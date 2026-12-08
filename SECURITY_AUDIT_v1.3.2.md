@@ -329,11 +329,11 @@ Never delete or overwrite `shared/.env`, `shared/data`, `shared/uploads`, `share
 | | |
 |---|---|
 | Branch | `security/v1.3.2-hardening` (from `origin/main` = `v1.3.1`) |
-| Commits | added after push |
-| Pull Request | added after creation |
-| GitHub Actions | added after the CI run |
-| Release | **not created.** The `v1.3.2` tag and release need PR approval, a merge and the administrator's consent. The `v1.3.1` release is not changed. |
-| Final test count | 18/18 on Node 22.13.0, 22.23.5 and 24.23.0 (0 skipped) |
+| Commits | `2c0ce00` fix(security): prevent MFA bypass · `670b2fb` fix(rbac): enforce strict account hierarchy · `3f663b4` fix(auth): harden login rate limiting · `29c50eb` fix(auth): enforce mandatory MFA · `25a6f22` fix(proxy): validate trusted HTTPS headers · `f6cf738` feat(auth): implement secure SMTP password recovery · `ea5b418` perf(database): optimize state queries · `1d2976a` test(security): add authentication regression tests · `b8c1036` docs: update deployment and security documentation · `ade1d51` fix(test): isolate tests from the host environment · `a3faa31` docs: document checkout application root |
+| Pull Request | [#1 Security hardening v1.3.2](https://github.com/RoyalArm001/smarttech-pm/pull/1), merged with a merge commit (history kept, no force push) |
+| Merge commit | `7ed2970d46e208ff8a610dba3034158961d405e7` (`main`) |
+| GitHub Actions | All green on the PR run, on `main` after the merge and on the `v1.3.2` tag: server jobs on Node 22.13.0, 22.23.5, 22 (resolved to 22.23.5) and 24 (24.22.3) — 18 tests, 18 pass, 0 fail, 0 skipped each; release bundle check 47 files; mobile export iOS + Android; `publish` succeeded on the tag |
+| Release | [v1.3.2](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.3.2) on tag `v1.3.2` → `7ed2970`. Assets `smarttech-pm.json` and `SHA256SUMS.txt`; SHA-256 `22bc2679adb9a1f78c6f4462b4dcb765359cade82a0b438bb700236d90054676`, re-checked after download. The `v1.3.1` release is unchanged. Production is **not** deployed; the administrator updates cPanel manually (`DEPLOYMENT.md` §7). || Final test count | 18/18 on Node 22.13.0, 22.23.5 and 24.23.0 (0 skipped) |
 
 ## 10. Remaining risks and open issues
 
