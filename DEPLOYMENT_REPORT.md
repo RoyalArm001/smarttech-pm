@@ -15,7 +15,7 @@
 | 3 | Բացակայող `package.json` Application Root-ում | `lib/deployment.mjs`, `scripts/worker.mjs` | CloudLinux cPanel-ի **Run NPM Install** կոճակը անջատված էր | Ուղղված է (`syncRootRuntimeFiles` + `worker.mjs` sync `package.json` & `package-lock.json`) |
 | 4 | `lib/release.mjs`-ը բաց էր թողնում `src/`, `migrations/`, `deploy/` | `lib/release.mjs` (`allowed`, `required`) | Release bundle-ը չէր պարունակի hardened backend-ը | Ուղղված է + ստուգված `ci.yml`-ում |
 | 5 | `lib/deployment.mjs` չգաղտնագրված `.db` backup + v1 schema limit | `lib/deployment.mjs`, `lib/schema.mjs`, `version.json` | Plaintext PII backup-ում և v3 schema migration արգելափակում | Ուղղված է (AES-256-GCM `STBK1` backup + `scripts/migrate.mjs` + `schema: 3`) |
-| 6 | Application URL `the former subpath` + `Permission denied (publickey)` | cPanel կարգավորում / SSH deploy key | Սխալ subdomain routing և Git checkout-ի մերժում | Հստակ հրահանգներ և `scripts/cpanel-install.sh` (`github-smarttech-pm` alias) |
+| 6 | Սխալ Application URL / subpath + SSH deploy key | cPanel կարգավորում / SSH deploy key | Սխալ subdomain routing և Git checkout-ի մերժում | Հստակ հրահանգներ և `scripts/cpanel-install.sh` |
 | 7 | Node.js `22.23.5` համատեղելիություն | `tests/security-auth-rbac-api.test.mjs` | Node 22-ում `crypto.argon2` բացակայում է (fallback `scrypt2$`) | Ուղղված է (ավտոմատ `Argon2id` Node 24-ում և ուժեղացված `scrypt2$` Node 22-ում) |
 | 8 | MySQL vs SQLite անհամապատասխանություն պահանջի և կոդի միջև | Իրական կոդը օգտագործում է `node:sqlite`, ոչ MySQL | `DB_HOST`/`DB_USER` կոդում չեն օգտագործվում | Բացահայտ զեկուցված է, առանց թույլտվության DB շարժիչը չի փոխվել |
 | 9 | `mobile/App.js` հին `/api/v1/mobile/login` և միայնակ token | `mobile/App.js` | Չէր աջակցում 2FA և rotating refresh token-ներ | Ուղղված է (`mobile/App.js` թարմացված + `expo export` անցած) |
@@ -39,7 +39,7 @@
 - **Application Root:** `/home/CPANEL_USER/employees-app`
 - **Application URL:** `bebest.am` (Base URI `/`)
 - **Application Startup File:** `app.js`
-- **Document Root:** `/home/CPANEL_USER/public_html/pm`
+- **Document Root:** `/home/CPANEL_USER/bebest.am` (առանձնացված `smarttechllc.am`-ի `public_html`-ից)
 - **SSL/TLS:** AutoSSL + Force HTTPS Redirect միացված (`APP_URL=https://bebest.am`, `TRUST_PROXY=1`, `COOKIE_SECURE=1`)
 
 ---

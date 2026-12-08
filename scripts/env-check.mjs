@@ -12,7 +12,7 @@ try {
   if(!root || !file)throw Error('Provide APP_ROOT and candidate env file, optionally an encrypted backup');
   const shared=path.resolve(root,'shared');
   const env=parseEnv(fs.readFileSync(file,'utf8'));
-  for(const [name,value] of Object.entries(env)) if(/^(EXISTING_|REPLACE_|CHANGE_ME)/i.test(value))throw Error('Placeholder in '+name);
+  for(const [name,value] of Object.entries(env)) if(/^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(value))throw Error('Placeholder in '+name);
   const cfg=loadConfig({...env,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:env.DB_PATH || path.join(shared,'data','smarttech.db')});
   if(cfg.appOrigin!=='https://bebest.am' || !cfg.cookieSecure)throw Error('Check APP_URL and COOKIE_SECURE');
   if(fs.existsSync(cfg.dbPath)) {

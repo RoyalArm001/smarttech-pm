@@ -6,11 +6,18 @@ import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomBytes} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {pathToFileURL} from 'node:url';
+import {execFileSync,spawnSync} from 'node:child_process';
 import {withSnapshot} from '../lib/diagnostics.mjs';
 import {installation,runWorker} from '../lib/deployment.mjs';
 import {openOperations,save} from '../lib/operations.mjs';
 import {pack} from '../lib/release.mjs';
+import {openDatabase} from '../src/db.mjs';
+import {runMigrations} from '../src/migrate.mjs';
+import {createEncryptedBackup} from '../src/backup.mjs';
+import {loadConfig} from '../src/config.mjs';
+import {encryptField} from '../src/crypto.mjs';
+import {piiSubkey} from '../src/auth.mjs';
 import {root} from './helpers.mjs';
 const key=()=>randomBytes(32).toString('hex');
 const temp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'sm-recovery-'));
@@ -70,4 +77,83 @@ test('installer refuses a lost .env before network or secret generation', {skip:
   const file=path.join(data,'smarttech.db');fs.writeFileSync(file,'preserve');
   assert.throws(()=>execFileSync('bash',[path.join(root,'scripts/cpanel-install.sh')],{env:{HOME:home,PATH:process.env.PATH},stdio:'pipe'}),/Recover the original/);
   assert.equal(fs.readFileSync(file,'utf8'),'preserve');assert.equal(fs.existsSync(path.join(data,'..','.env')),false);
+});
+test('app.js fails closed with clear Passenger diagnostics when active.json, DB_PATH or keys are invalid',t=>{
+  const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
+  const relId='11111111-1111-4111-8111-111111111111';
+  const relDir=path.join(ctx.releases,relId);
+  fs.mkdirSync(relDir,{recursive:true});
+  fs.copyFileSync(path.join(root,'app.js'),path.join(ctx.root,'app.js'));
+  fs.writeFileSync(path.join(relDir,'server.mjs'),'throw new Error("should not reach server");');
+  fs.writeFileSync(path.join(ctx.shared,'.env'),['APP_URL=https://bebest.am','DB_PATH='+ctx.dbPath,'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n'));
+  fs.writeFileSync(ctx.dbPath,'');
+
+  const resMissingPtr=spawnSync(process.execPath,[path.join(ctx.root,'app.js')],{encoding:'utf8'});
+  assert.notEqual(resMissingPtr.status,0);
+  assert.match(resMissingPtr.stderr,/Missing active\.json/);
+
+  fs.writeFileSync(ctx.pointer,JSON.stringify({current:relId,previous:null}));
+  fs.rmSync(ctx.dbPath);
+  const resMissingDb=spawnSync(process.execPath,[path.join(ctx.root,'app.js')],{encoding:'utf8'});
+  assert.notEqual(resMissingDb.status,0);
+  assert.match(resMissingDb.stderr,/Configured production database is missing/);
+});
+test('env-check.mjs proves keys offline without leaking secrets and rejects EXISTING_ placeholders',t=>{
+  const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
+  const kData=key(),kAuth=key(),kBackup=key();
+  const envStr=['APP_URL=https://bebest.am','TRUST_PROXY=1','CORS_ORIGINS=https://bebest.am','DB_PATH='+ctx.dbPath,'DATA_ENCRYPTION_KEY='+kData,'AUTH_TOKEN_SECRET='+kAuth,'BACKUP_ENCRYPTION_KEY='+kBackup].join('\n');
+  const candidate=path.join(ctx.shared,'.env.candidate');
+  fs.writeFileSync(candidate,envStr,{mode:0o600});
+  const cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:ctx.shared,DB_PATH:ctx.dbPath,APP_URL:'https://bebest.am',DATA_ENCRYPTION_KEY:kData,AUTH_TOKEN_SECRET:kAuth,BACKUP_ENCRYPTION_KEY:kBackup});
+  const db=openDatabase(ctx.dbPath);
+  let backupFile;
+  try{
+    runMigrations(db,cfg,{skipBackup:true});
+    db.run("INSERT INTO users (name,email,password_hash,access) VALUES ('Ops','ops@bebest.am','scrypt2$0000000000000000$0000000000000000','admin')");
+    db.run("INSERT INTO employee_profiles (user_id,phone_enc,employment_status) VALUES (1,?,'active')",encryptField('+37491000001',piiSubkey(cfg),'emp:1'));
+    backupFile=createEncryptedBackup(db,cfg,{kind:'manual',verifyAfter:true}).filePath;
+  } finally{db.close();}
+
+  const ok=spawnSync(process.execPath,[path.join(root,'scripts/env-check.mjs'),ctx.root,candidate,backupFile],{encoding:'utf8'});
+  assert.equal(ok.status,0,ok.stderr);
+  assert.match(ok.stdout,/PASS DATA_ENCRYPTION_KEY/);
+  assert.match(ok.stdout,/PASS BACKUP_ENCRYPTION_KEY/);
+  assert.equal(ok.stdout.includes(kData),false);
+  assert.equal(ok.stdout.includes(kAuth),false);
+  assert.equal(ok.stdout.includes(kBackup),false);
+
+  const bad=path.join(ctx.shared,'.env.bad');
+  fs.writeFileSync(bad,envStr.replace(kData,'EXISTING_'+kData.slice(9)));
+  const failPlaceholder=spawnSync(process.execPath,[path.join(root,'scripts/env-check.mjs'),ctx.root,bad,backupFile],{encoding:'utf8'});
+  assert.notEqual(failPlaceholder.status,0);
+  assert.match(failPlaceholder.stderr,/DATA_ENCRYPTION_KEY/);
+  assert.equal(failPlaceholder.stderr.includes(kData.slice(9)),false);
+});
+test('doctor.mjs runs strictly read-only, reports missing active.json & placeholders without leaking secrets',t=>{
+  const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
+  const kData=key(),kAuth=key(),kBackup=key();
+  const envFile=path.join(ctx.shared,'.env');
+  fs.writeFileSync(envFile,['APP_URL=https://bebest.am','DB_PATH='+ctx.dbPath,'DATA_ENCRYPTION_KEY=EXISTING_'+kData.slice(9),'AUTH_TOKEN_SECRET='+kAuth,'BACKUP_ENCRYPTION_KEY='+kBackup].join('\n'),{mode:0o600});
+  const db=openDatabase(ctx.dbPath);db.raw.exec('CREATE TABLE t(x INT); INSERT INTO t VALUES(1);');db.close();
+  const ops=openOperations(ctx.shared);ops.close();
+  const hookDir=temp();t.after(()=>fs.rmSync(hookDir,{force:true,recursive:true}));
+  const offlineHook=path.join(hookDir,'offline-fetch.mjs');
+  fs.writeFileSync(offlineHook,`globalThis.fetch = async (u) => { if (String(u).includes('/api/v1/health') || String(u).startsWith('https://bebest.am/')) return new Response('500 Simulated offline Passenger error', { status: 500 }); throw new Error('Network disabled in test'); };`);
+
+  const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name)).map(e=>{
+    const p=path.join(dir,e.name);
+    return e.isDirectory()?[e.name,walk(p)]:[e.name,sha(fs.readFileSync(p))];
+  });
+  const before=walk(ctx.root);
+  const res=spawnSync(process.execPath,[path.join(root,'scripts/doctor.mjs'),ctx.root],{
+    encoding:'utf8',
+    env:{...process.env,SMARTTECH_DOCROOT:path.join(ctx.root,'docroot'),NODE_OPTIONS:'--import='+pathToFileURL(offlineHook).href},
+  });
+  assert.equal(res.status,1);
+  assert.match(res.stdout,/FAIL Active release/);
+  assert.match(res.stdout,/FAIL Placeholder settings — DATA_ENCRYPTION_KEY/);
+  assert.match(res.stdout,/FAIL HTTP \/api\/v1\/health — status 500/);
+  assert.equal(res.stdout.includes(kAuth),false);
+  assert.equal(res.stdout.includes(kBackup),false);
+  assert.deepEqual(walk(ctx.root),before,'doctor.mjs must remain strictly read-only');
 });

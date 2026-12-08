@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.6 ? Production recovery
+## 1.3.6 — 2026-12-08 (Production Recovery & Diagnostics)
 
 - Preserve the selected release after a failed first health check. Verify installed files, GitHub SHA-256 and schema before recovery or rollback.
 - Validate production configuration before installing. Preserve existing keys and use the configured SQLite path consistently.

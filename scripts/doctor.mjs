@@ -34,7 +34,7 @@ await check('Startup file',()=>{const file=path.join(root,'app.js');execFileSync
 let config={},cfg;
 await check('ENV',()=>{
   config=readEnv(path.join(shared,'.env'));
-  const placeholders=Object.keys(config).filter(k=>/^(EXISTING_|REPLACE_|CHANGE_ME)/i.test(config[k]));
+  const placeholders=Object.keys(config).filter(k=>/^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(config[k]));
   if(placeholders.length) {report('FAIL','Placeholder settings',placeholders.filter(k=>/^[A-Z_0-9]+$/.test(k)).join(', '));throw Error();}
   cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:config.DB_PATH || path.join(shared,'data','smarttech.db')});
   if(cfg.appOrigin!==origin || !cfg.cookieSecure)throw Error();
@@ -64,14 +64,19 @@ await check('Deployment history',()=>withSnapshot(path.join(shared,'operations.d
 const receiptDb={prepare:()=>({get:key=>settings.has(key)?{value:JSON.stringify(settings.get(key))}:undefined})};
 const workerFile=path.join(shared,'worker.env');
 let worker={};
-await check('Release source',()=>{if(fs.existsSync(workerFile))worker=readEnv(workerFile);return 'worker configuration read';},'Check worker.env permissions.');
-const source=githubSource(worker.GITHUB_REPOSITORY || 'RoyalArm001/smarttech-pm',worker.GITHUB_TOKEN);
+let source=null;
+await check('Release source',()=>{
+  if(fs.existsSync(workerFile))worker=readEnv(workerFile);
+  source=githubSource(worker.GITHUB_REPOSITORY || 'RoyalArm001/smarttech-pm',worker.GITHUB_TOKEN);
+  return 'worker configuration read';
+},'Check worker.env repository and permissions.');
 let candidates=[];
 try {candidates=fs.readdirSync(releases).filter(id=>releaseId.test(id));} catch {}
 if(!candidates.includes(active))report('FAIL','Installed active release','No matching release directory; use a verified candidate.');
 for(const id of candidates) await check('Release '+id,async()=>{
+  if(!source) throw Error();
   const m=await verifyInstalled({shared,releases},id,source,receiptDb);
-  if(!(schema>=m.schema.min && schema<=m.schema.max)) throw Error();
+  if(schema===undefined || !(schema>=m.schema.min && schema<=m.schema.max)) throw Error();
   return 'v'+m.version+' SHA-256, exact source/build files and schema verified';
 },'Check release asset access, retained files and schema before recovery.');
 await check('Git',()=>{const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8',stdio:'pipe'}).trim();return (git('branch','--show-current') || 'detached tag/commit')+' '+git('rev-parse','--short','HEAD');},'Check the repository checkout.','WARN');
