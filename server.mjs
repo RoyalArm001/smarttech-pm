@@ -1,5 +1,7 @@
 // Smart Tech — сервер управления проектами
 // Требуется Node.js 22.13+ (используются встроенные модули, npm install не нужен).
+import { migrate, snapshot } from './lib/schema.mjs';
+import { openOperations, enqueue, statusOf, compare, stable, version, mobilePolicy } from './lib/operations.mjs';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
@@ -15,11 +17,17 @@ if (NODE_MAJOR < 22 || (NODE_MAJOR === 22 && NODE_MINOR < 13)) {
 }
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC = path.join(ROOT, 'public');
-const PORT = Number(process.env.PORT) || 3000;
+const production = process.env.NODE_ENV === 'production';
+const PUBLIC = path.join(ROOT, ...(production ? ['dist','public'] : ['public']));
+const origin = production ? new URL(process.env.APP_URL) : null;
+if (origin && (origin.protocol !== 'https:' || origin.pathname !== '/' || origin.username || origin.password || origin.search || origin.hash)) throw new Error('APP_URL must be a dedicated HTTPS origin');
+const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const DB_PATH = process.env.DB_PATH || path.join(ROOT, 'data', 'smarttech.db');
-const SECURE_COOKIE = process.env.COOKIE_SECURE === '1';   // включить при работе через HTTPS
+if (production && (!path.isAbsolute(DB_PATH) || !process.env.SHARED_DIR || !path.isAbsolute(process.env.SHARED_DIR) || [DB_PATH, process.env.SHARED_DIR].some(p => p === ROOT || p.startsWith(ROOT + path.sep)))) throw new Error('Production needs external DB_PATH and SHARED_DIR');
+const ops = openOperations(process.env.SHARED_DIR || path.dirname(DB_PATH));
+const superId = Number(process.env.SUPER_ADMIN_ID);
+const SECURE_COOKIE = production || process.env.COOKIE_SECURE === '1';   // включить при работе через HTTPS
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';       // включить, если сервер стоит за nginx/IIS
 const SESSION_DAYS = 30;
 
@@ -30,72 +38,10 @@ const ACCESS = ['admin', 'manager', 'member'];
 
 /* ================= База данных ================= */
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+if (production && !fs.existsSync(DB_PATH)) throw new Error('Shared database missing; run deploy or restore backup');
+migrate(DB_PATH);
 const db = new DatabaseSync(DB_PATH);
-db.exec(`
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  title TEXT NOT NULL DEFAULT '',
-  email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  password_hash TEXT NOT NULL,
-  access TEXT NOT NULL DEFAULT 'member',
-  active INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE IF NOT EXISTS sessions (
-  token_hash TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  expires_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS projects (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  client TEXT NOT NULL DEFAULT '',
-  description TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'planning',
-  priority TEXT NOT NULL DEFAULT 'medium',
-  start_date TEXT,
-  deadline TEXT,
-  owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  budget REAL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE IF NOT EXISTS tasks (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  description TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'todo',
-  priority TEXT NOT NULL DEFAULT 'medium',
-  assignee_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  due_date TEXT,
-  estimate REAL,
-  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE IF NOT EXISTS comments (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  body TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE IF NOT EXISTS task_members (
-  task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  role TEXT NOT NULL CHECK (role IN ('coassignee', 'watcher')),
-  PRIMARY KEY (task_id, user_id, role)
-);
-CREATE INDEX IF NOT EXISTS idx_task_members_user ON task_members(user_id);
-CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
-CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_id);
-CREATE INDEX IF NOT EXISTS idx_comments_task ON comments(task_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-`);
+db.exec('PRAGMA busy_timeout=10000; PRAGMA foreign_keys=ON');
 
 const stmtCache = new Map();
 const st = sql => { let s = stmtCache.get(sql); if (!s) { s = db.prepare(sql); stmtCache.set(sql, s); } return s; };
@@ -137,19 +83,20 @@ function parseCookies(header = '') {
 }
 const cookie = (value, maxAge) => `sid=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${SECURE_COOKIE ? '; Secure' : ''}`;
 
-function sessionToken(req) { return parseCookies(req.headers.cookie).sid || null; }
+function sessionToken(req) { return /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization || '')?.[1] || parseCookies(req.headers.cookie).sid || null; }
 function currentUser(req) {
   const tok = sessionToken(req);
   if (!tok) return null;
   const row = get(`SELECT u.id, u.name, u.title, u.email, u.access, u.active, s.expires_at AS exp
     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`, sha256(tok));
   if (!row || row.exp < Date.now() || !row.active) return null;
-  return { id: row.id, name: row.name, title: row.title, email: row.email, access: row.access };
+  return { id: row.id, name: row.name, title: row.title, email: row.email, access: row.access, superAdmin: row.access === 'admin' && row.id === superId };
 }
 function createSession(res, userId) {
   const tok = crypto.randomBytes(32).toString('base64url');
   run('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)', sha256(tok), userId, Date.now() + SESSION_DAYS * 864e5);
-  res.setHeader('Set-Cookie', cookie(tok, SESSION_DAYS * 86400));
+  if (res) res.setHeader('Set-Cookie', cookie(tok, SESSION_DAYS * 86400));
+  return tok;
 }
 setInterval(() => run('DELETE FROM sessions WHERE expires_at < ?', Date.now()), 3600e3).unref();
 
@@ -226,7 +173,7 @@ const canEditTask = (u, t) => isManager(u) || t.assigneeId === u.id || t.created
 const canDeleteTask = (u, t) => isManager(u) || t.createdBy === u.id;
 
 // --- Вход и профиль ---
-route('POST', '/api/login', { public: true }, ({ res, body, ip }) => {
+function login({ res, body, ip }, mobile = false) {
   checkLoginLimit(ip);
   const e = String(body.email || '').trim().toLowerCase();
   const pw = typeof body.password === 'string' ? body.password : '';
@@ -234,9 +181,30 @@ route('POST', '/api/login', { public: true }, ({ res, body, ip }) => {
   const ok = u ? verifyPassword(pw, u.password_hash) : (verifyPassword(pw, DUMMY_HASH), false);
   if (!ok || !u.active) { loginFailed(ip); throw new HttpError(401, 'Неверный email или пароль'); }
   loginAttempts.delete(ip);
-  createSession(res, u.id);
-  return { ok: true };
+  const token = createSession(mobile ? null : res, u.id);
+  return mobile ? {token} : {ok:true};
+}
+route('POST', '/api/login', {public:true}, ctx => login(ctx));
+route('POST', '/api/mobile/login', {public:true}, ctx => login(ctx, true));
+
+route('GET', '/api/health', {public:true}, () => ({
+  ok: get('SELECT 1 AS healthy').healthy === 1, version, instance: process.env.RELEASE_INSTANCE || 'development'
+}));
+route('GET', '/api/mobile/version', {public:true}, ({url}) => {
+  const platform = url.searchParams.get('platform'), installed = url.searchParams.get('version');
+  if (!['android','ios'].includes(platform) || !stable.test(installed || '')) throw new HttpError(400,'Invalid platform or version');
+  const policy = mobilePolicy(platform);
+  return {...policy, updateAvailable:compare(policy.latest, installed) > 0, required:compare(policy.minimum, installed) > 0};
 });
+route('GET', '/api/system', {superOnly:true}, () => statusOf(ops));
+for (const action of ['check','install','backup','rollback']) {
+  route('POST', '/api/system/' + action, {superOnly:true}, ({user, body}) => {
+    if (Object.keys(body).length) throw new HttpError(400,'This action takes no arguments');
+    if (!process.env.APP_ROOT) throw new HttpError(503,'Deployment worker is not configured');
+    try { return {id:enqueue(ops,action,String(user.id))}; }
+    catch (e) { if (e.code === 'BUSY') throw new HttpError(409,e.message); throw e; }
+  });
+}
 
 route('POST', '/api/logout', { public: true }, ({ req, res }) => {
   const tok = sessionToken(req);
@@ -408,6 +376,7 @@ route('POST', '/api/users', { roles: ['admin'] }, ({ body }) => {
 route('PUT', '/api/users/:id', { roles: ['admin'] }, ({ user, params, body }) => {
   const cur = get(`SELECT ${USER_COLS} FROM users WHERE id = ?`, params.id);
   if (!cur) throw new HttpError(404, 'Сотрудник не найден');
+  if (cur.id === superId && !user.superAdmin) throw new HttpError(403, '???? ??????? ???????');
   const b = { ...cur, ...body };
   const u = {
     name: str(b.name, 'Имя', { required: true }), title: str(b.title, 'Должность'), email: email(b.email),
@@ -430,9 +399,10 @@ route('PUT', '/api/users/:id', { roles: ['admin'] }, ({ user, params, body }) =>
 
 // --- Резервная копия базы (только администратор) ---
 route('GET', '/api/admin/backup', { roles: ['admin'] }, ({ res }) => {
-  const tmp = path.join(os.tmpdir(), `smarttech-backup-${process.pid}-${Date.now()}.db`);
-  db.exec(`VACUUM INTO '${tmp.replace(/'/g, "''")}'`);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(),'smarttech-backup-'));
+  const tmp = path.join(directory,'snapshot.db');
   try {
+    snapshot(DB_PATH,tmp);
     const buf = fs.readFileSync(tmp);
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',
@@ -440,7 +410,7 @@ route('GET', '/api/admin/backup', { roles: ['admin'] }, ({ res }) => {
       'Cache-Control': 'no-store',
     });
     res.end(buf);
-  } finally { fs.rmSync(tmp, { force: true }); }
+  } finally { fs.rmSync(directory, {recursive:true,force:true}); }
   return RAW;
 });
 
@@ -482,9 +452,10 @@ async function handleApi(req, res, url) {
   if (req.method !== 'GET' && req.headers['x-requested-with'] !== 'fetch') throw new HttpError(403, 'Запрос отклонён');
   const user = currentUser(req);
   if (!r.public && !user) throw new HttpError(401, 'Требуется вход');
+  if (r.superOnly && !user?.superAdmin) throw new HttpError(403, '?????? ??????????????????');
   if (r.roles && !r.roles.includes(user.access)) throw new HttpError(403, 'Недостаточно прав');
   const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : {};
-  const out = await r.handler({ req, res, user, params, body, ip: clientIp(req) });
+  const out = await r.handler({ req, res, user, params, body, url, ip: clientIp(req) });
   if (out !== RAW) sendJson(res, 200, out ?? { ok: true });
 }
 
@@ -493,7 +464,7 @@ function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Метод не поддерживается');
   let p;
   try { p = decodeURIComponent(url.pathname); } catch { throw new HttpError(400, 'Неверный адрес'); }
-  if (p === '/') p = '/index.html';
+  if (p === '/' || (!p.split('/').some(part => part.includes('.')) && req.headers.accept?.includes('text/html'))) p = '/index.html';
   const file = path.resolve(PUBLIC, '.' + p);
   if (!file.startsWith(PUBLIC + path.sep)) throw new HttpError(404, 'Не найдено');
   let buf;
@@ -508,7 +479,14 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Referrer-Policy', 'same-origin');
   try {
     const url = new URL(req.url, 'http://localhost');
-    if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
+    if (production) {
+      res.setHeader('Strict-Transport-Security','max-age=31536000');
+      if (!(req.socket.encrypted || (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https'))) {
+        res.writeHead(308, {Location: origin.origin + url.pathname + url.search}); return res.end();
+      }
+    }
+    url.pathname = url.pathname.replace(/^\/api\/v1(?=\/|$)/, '/api');
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) await handleApi(req, res, url);
     else serveStatic(req, res, url);
   } catch (err) {
     const status = err instanceof HttpError ? err.status : 500;
@@ -521,6 +499,8 @@ const server = http.createServer(async (req, res) => {
 if (!get('SELECT COUNT(*) AS n FROM users').n) {
   const adminEmail = (process.env.ADMIN_EMAIL || 'admin@smarttech.local').toLowerCase();
   const generated = !process.env.ADMIN_PASSWORD;
+  if (production && (generated || !process.env.ADMIN_EMAIL)) throw new Error('Set initial ADMIN_EMAIL and ADMIN_PASSWORD');
+  if (production) password(process.env.ADMIN_PASSWORD);
   const pw = process.env.ADMIN_PASSWORD || crypto.randomBytes(9).toString('base64url');
   run('INSERT INTO users (name, title, email, password_hash, access) VALUES (?, ?, ?, ?, ?)', 'Администратор', 'Администратор системы', adminEmail, hashPassword(pw), 'admin');
   console.log('\n=== Создан администратор ===');
@@ -566,4 +546,5 @@ if (process.argv.includes('--demo') && !get('SELECT COUNT(*) AS n FROM projects'
   console.log(`Демо-данные добавлены. Демо-сотрудники (aram@, anna@, david@, mariam@, levon@smarttech.local), пароль: ${demoPw}\n`);
 }
 
-server.listen(PORT, HOST, () => console.log(`Smart Tech PM запущен: http://localhost:${PORT}`));
+if (typeof PhusionPassenger !== 'undefined') server.listen('passenger');
+else server.listen(PORT, HOST, () => console.log('Smart Tech PM listening', server.address().port));
