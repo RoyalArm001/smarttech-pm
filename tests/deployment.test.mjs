@@ -12,8 +12,10 @@ import { migrate } from '../lib/schema.mjs';
 import { githubSource, inspect, pack } from '../lib/release.mjs';
 import { makeSelfSignedCert } from './tls-fixture.mjs';
 import https from 'node:https';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import { verifyEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { root, start } from './helpers.mjs';
@@ -62,7 +64,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     fs.writeFileSync(path.join(ctx.shared, name, 'example.txt'), 'preserve');
   }
 
-  let release = fixture('1.3.3');
+  let release = fixture('1.3.4');
   let failNext = false;
   const services = {
     latest: async () => ({ version: release.version, digest: release.digest, published: '2026-01-01', notes: 'Test fixture', asset: 42 }),
@@ -183,7 +185,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
 });
 
 test('rejects malformed deployment packages', () => {
-  const r = fixture('1.3.3');
+  const r = fixture('1.3.4');
   const bundle = JSON.parse(r.bytes);
   bundle.files['../shared/.env'] = 'QQ==';
   const bytes = Buffer.from(JSON.stringify(bundle));
@@ -229,7 +231,7 @@ test('githubSource downloads public repository releases without a token and send
       return new Response(JSON.stringify({
         draft: false,
         prerelease: false,
-        tag_name: 'v1.3.3',
+        tag_name: 'v1.3.4',
         published_at: '2026-12-08T00:00:00Z',
         body: 'Public release notes',
         assets: [{
@@ -250,7 +252,7 @@ test('githubSource downloads public repository releases without a token and send
     // 1. Empty or placeholder token -> works cleanly for public repositories without Authorization header.
     const pub = githubSource('RoyalArm001/smarttech-pm', 'REPLACE_WITH_FINE_GRAINED_CONTENTS_READ_ONLY_TOKEN');
     const rel = await pub.latest();
-    assert.equal(rel.version, '1.3.3');
+    assert.equal(rel.version, '1.3.4');
     const bytes = await pub.download(rel);
     assert.equal(bytes.toString('utf8'), '{"format":1}');
     assert.equal(calls[0].headers.Authorization, undefined);
@@ -275,7 +277,7 @@ test('dispatch.sh resolves CloudLinux nodevenv node and CRLF shared/node.path in
   const id = randomUUID();
   const { cert, key } = makeSelfSignedCert(fakeHome);
   fs.mkdirSync(path.join(ctx.releases, id), { recursive: true });
-  fs.writeFileSync(path.join(ctx.releases, id, 'version.json'), JSON.stringify({ version: '1.3.3' }));
+  fs.writeFileSync(path.join(ctx.releases, id, 'version.json'), JSON.stringify({ version: '1.3.4' }));
   fs.writeFileSync(ctx.pointer, JSON.stringify({ current: id }));
 
   const nodeBinDir = path.join(fakeHome, 'nodevenv', 'employees-app', '22', 'bin');
@@ -283,7 +285,7 @@ test('dispatch.sh resolves CloudLinux nodevenv node and CRLF shared/node.path in
   fs.symlinkSync(process.execPath, path.join(nodeBinDir, 'node'));
 
   const srv = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
-    res.end(JSON.stringify({ ok: true, version: '1.3.3', instance: id }));
+    res.end(JSON.stringify({ ok: true, version: '1.3.4', instance: id }));
   });
   srv.listen(0, '127.0.0.1');
   await once(srv, 'listening');
@@ -298,10 +300,10 @@ test('dispatch.sh resolves CloudLinux nodevenv node and CRLF shared/node.path in
     PATH: '/usr/bin:/bin',
     NODE_EXTRA_CA_CERTS: cert,
   };
-  execFileSync('/bin/bash', [path.join(root, 'scripts/dispatch.sh'), 'health'], { env: envMinimal, timeout: 12000 });
+  await execFileAsync('/bin/bash', [path.join(root, 'scripts/dispatch.sh'), 'health'], { env: envMinimal, timeout: 12000 });
   assert.ok(fs.existsSync(path.join(ctx.shared, 'node.path')));
 
   // Verify CRLF line endings in shared/node.path are stripped safely.
   fs.writeFileSync(path.join(ctx.shared, 'node.path'), `${process.execPath}\r\n`);
-  execFileSync('/bin/bash', [path.join(root, 'scripts/dispatch.sh'), 'health'], { env: envMinimal, timeout: 12000 });
+  await execFileAsync('/bin/bash', [path.join(root, 'scripts/dispatch.sh'), 'health'], { env: envMinimal, timeout: 12000 });
 });

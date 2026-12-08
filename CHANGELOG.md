@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.3.3 — 2026-12-08 (cPanel & Public Release Installer Fixes)
+## 1.3.4 — 2026-12-08 (cPanel & Public Release Installer Fixes)
 
 - **cPanel & GitHub Release Deployment Fixes:**
   - `scripts/cpanel-install.sh`: supports HTTPS Git remotes (`https://github.com/RoyalArm001/smarttech-pm.git`) without mandatory SSH keys, auto-discovers CloudLinux Node `22.23.5` (`nodevenv`), safely backs up default cPanel `app.js` stubs into `shared/backups/bootstrap/` before installing the real Passenger bootstrap, and keeps `$HOME/employees-app` + `$HOME/repositories/smarttech-pm`.
