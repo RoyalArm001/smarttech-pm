@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 — 2026-12-08
+
+- Fixed legacy `scrypt$` password hash auto-upgrade on Node.js 22 (`cPanel 22.23.5` and CI `22.13.0`/`22`): `verifyPassword` now flags `scrypt$` for immediate upgrade to hardened `scrypt2$` (`N=32768`) when `crypto.argon2` is unavailable, and to `$argon2id$` on Node 24+.
+
 ## 1.3.0 — 2026-12-08
 
 - Added unified Employee File Sharing & Storage Management system (`migrations/004_storage_and_file_sharing.sql`, `src/storage.mjs`, `src/storage-routes.mjs`).

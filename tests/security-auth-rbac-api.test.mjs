@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.mjs';
-import { generateTotpCode } from '../src/crypto.mjs';
+import { generateTotpCode, verifyPassword } from '../src/crypto.mjs';
 import { assertSafeOutboundUrl } from '../src/validation.mjs';
 
 function mkTempDir(name) {
@@ -429,10 +429,14 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     const oldTokenCheck = await reqJson(baseUrl, 'GET', '/api/state', { bearer: afterUnlock.accessToken });
     assert.equal(oldTokenCheck.status, 401);
 
-    // 15b. Legacy scrypt$ password auto-upgrades to Argon2id on login
+    // 15b. Legacy scrypt$ password auto-upgrades on login (scrypt2$ on Node 22, $argon2id$ on Node 24+)
     const legSalt = crypto.randomBytes(16);
     const legPass = 'LegacyUpgrade#2026';
     const legHash = `scrypt$${legSalt.toString('hex')}$${crypto.scryptSync(legPass, legSalt, 64).toString('hex')}`;
+    const scrypt2Hash = `scrypt2$${legSalt.toString('hex')}$${crypto.scryptSync(legPass, legSalt, 64, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString('hex')}`;
+    assert.equal((await verifyPassword(legPass, legHash, { supportsArgon2: false })).needsRehash, true);
+    assert.equal((await verifyPassword(legPass, scrypt2Hash, { supportsArgon2: false })).needsRehash, false);
+    assert.equal((await verifyPassword(legPass, scrypt2Hash, { supportsArgon2: true })).needsRehash, true);
     app.db.run('UPDATE users SET password_hash = ? WHERE id = ?', legHash, uEmp2.id);
     const legLogin = await mobileLogin('emp2@st.am', legPass);
     assert.ok(legLogin.accessToken);

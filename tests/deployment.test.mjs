@@ -57,7 +57,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     fs.writeFileSync(path.join(ctx.shared, name, 'example.txt'), 'preserve');
   }
 
-  let release = fixture('1.3.0');
+  let release = fixture('1.3.1');
   let failNext = false;
   const services = {
     latest: async () => ({ version: release.version, digest: release.digest, published: '2026-01-01', notes: 'Test fixture', asset: 42 }),
@@ -178,7 +178,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
 });
 
 test('rejects malformed deployment packages', () => {
-  const r = fixture('1.3.0');
+  const r = fixture('1.3.1');
   const bundle = JSON.parse(r.bytes);
   bundle.files['../shared/.env'] = 'QQ==';
   const bytes = Buffer.from(JSON.stringify(bundle));

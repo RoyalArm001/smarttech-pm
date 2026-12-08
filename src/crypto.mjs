@@ -56,7 +56,7 @@ export function hashPasswordSync(plain) {
   return `scrypt2$${nonce.toString('hex')}$${key.toString('hex')}`;
 }
 
-export async function verifyPassword(plain, stored) {
+export async function verifyPassword(plain, stored, { supportsArgon2 = Boolean(argon2Async) } = {}) {
   const s = String(stored || '');
   const pw = String(plain ?? '');
   if (!s) return { valid: false, needsRehash: false };
@@ -97,7 +97,9 @@ export async function verifyPassword(plain, stored) {
     const opts = scheme === 'scrypt2' ? { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 } : undefined;
     const actual = await scryptAsync(pw, salt, expected.length, opts);
     const valid = actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
-    return { valid, needsRehash: valid && Boolean(argon2Async) };
+    // Legacy weak scrypt$ must upgrade on every Node runtime (scrypt2$ on Node 22, $argon2id$ on Node 24+).
+    const needsRehash = valid && (supportsArgon2 || scheme === 'scrypt');
+    return { valid, needsRehash };
   }
 
   return { valid: false, needsRehash: false };
