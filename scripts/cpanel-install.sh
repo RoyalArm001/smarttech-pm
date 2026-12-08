@@ -1,10 +1,9 @@
 #!/bin/bash
 # SmartTech PM — Safe cPanel First-Time Verification & Installation Script
 # Strictly scoped ONLY to:
-#   APP_DIR:  /home/CPANEL_USER/employees-app (or $SMARTTECH_ROOT)
-#   REPO_DIR: /home/CPANEL_USER/repositories/smarttech-pm (or $SMARTTECH_REPO)
-#   DOC_ROOT: /home/CPANEL_USER/public_html/pm (read-only / optional .htaccess check)
-# Never touches any other project directory on the cPanel account.
+#   APP_DIR:  $HOME/employees-app (or $SMARTTECH_ROOT)
+#   REPO_DIR: $HOME/repositories/smarttech-pm (or $SMARTTECH_REPO)
+#   DOC_ROOT: $HOME/public_html/pm (read-only check; never modifies sibling sites)
 
 set -euo pipefail
 umask 077
@@ -24,38 +23,85 @@ echo "REPO_DIR: $REPO_DIR"
 echo "DOC_ROOT: $DOC_ROOT"
 echo "APP_URL:  $APP_URL"
 
-# 1. Verify Node.js & SQLite
-NODE_BIN="$(command -v node || true)"
-if [[ -z "$NODE_BIN" ]]; then
-  echo "ERROR: node not found in PATH. Activate CloudLinux Node.js Virtual Environment first." >&2
-  exit 1
-fi
-echo "Node binary: $NODE_BIN ($("$NODE_BIN" -v))"
-"$NODE_BIN" -e "
-  const [maj, min] = process.versions.node.split('.').map(Number);
-  if (maj < 22 || (maj === 22 && min < 13)) { console.error('Need Node >=22.13'); process.exit(1); }
-  require('node:sqlite');
-  console.log('node:sqlite check: OK');
-"
+is_valid_node() {
+  local bin="${1:-}"
+  [[ -n "$bin" && "$bin" = /* && -x "$bin" ]] || return 1
+  "$bin" -e "const [maj,min]=process.versions.node.split('.').map(Number); if(maj<22||(maj===22&&min<13)) process.exit(1); require('node:sqlite');" >/dev/null 2>&1
+}
 
-# 2. Verify repository & SSH access without modifying other repos
+# 1. Verify Node.js >=22.13 (22.23.5) & SQLite, auto-discovering CloudLinux nodevenv if needed
+NODE_BIN="$(command -v node || true)"
+if [[ -n "$NODE_BIN" && "$NODE_BIN" != /* ]]; then
+  NODE_BIN="$(cd -- "$(dirname -- "$NODE_BIN")" && pwd)/$(basename -- "$NODE_BIN")"
+fi
+if ! is_valid_node "$NODE_BIN"; then
+  app_name="$(basename -- "$APP_DIR")"
+  for cand in \
+    "$HOME/nodevenv/${app_name}/22/bin/node" \
+    "$HOME/nodevenv/${app_name}"/*/bin/node \
+    "$HOME/nodevenv/repositories/smarttech-pm/22/bin/node" \
+    "$HOME/nodevenv/repositories/smarttech-pm"/*/bin/node \
+    /opt/alt/alt-nodejs22/root/usr/bin/node \
+    /opt/alt/alt-nodejs24/root/usr/bin/node \
+    /usr/local/bin/node; do
+    if is_valid_node "$cand"; then
+      NODE_BIN="$cand"
+      break
+    fi
+  done
+fi
+
+if ! is_valid_node "${NODE_BIN:-}"; then
+  echo "ERROR: Node.js >=22.13 with node:sqlite not found. Activate CloudLinux Node.js 22.23.5 environment first." >&2
+  exit 1
+fi
+real_node_dir="$(dirname -- "$(readlink -f "$NODE_BIN" 2>/dev/null || echo "$NODE_BIN")")"
+export PATH="$(dirname -- "$NODE_BIN"):${real_node_dir}:$PATH"
+echo "Node binary: $NODE_BIN ($("$NODE_BIN" -v))"
+
+# 2. Verify repository & remote access (supports public HTTPS without mandatory SSH, or SSH Deploy Key)
 if [[ ! -d "$REPO_DIR/.git" ]]; then
-  echo "ERROR: Git repository not found at $REPO_DIR" >&2
-  exit 1
+  echo "Cloning https://github.com/${GITHUB_REPO}.git into $REPO_DIR..."
+  mkdir -p "$(dirname -- "$REPO_DIR")"
+  git clone "https://github.com/${GITHUB_REPO}.git" "$REPO_DIR"
 fi
-echo "Checking SSH key auth against ${SSH_HOST_ALIAS}..."
-set +e
-ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T "git@${SSH_HOST_ALIAS}" >/tmp/st_ssh_check.$$ 2>&1
-SSH_RC=$?
-set -e
-if ! grep -qi "successfully authenticated" /tmp/st_ssh_check.$$; then
-  cat /tmp/st_ssh_check.$$ >&2
-  rm -f /tmp/st_ssh_check.$$
-  echo "ERROR: SSH authentication failed (Permission denied (publickey)). Configure Deploy Key and ~/.ssh/config first." >&2
-  exit 1
+
+ORIGIN_URL="$(git -C "$REPO_DIR" remote get-url origin 2>/dev/null || true)"
+if [[ -z "$ORIGIN_URL" ]]; then
+  ORIGIN_URL="https://github.com/${GITHUB_REPO}.git"
+  git -C "$REPO_DIR" remote add origin "$ORIGIN_URL"
 fi
-rm -f /tmp/st_ssh_check.$$
-echo "SSH Deploy Key auth: OK"
+
+if [[ "$ORIGIN_URL" == https://* || "$ORIGIN_URL" == http://* ]]; then
+  echo "Git remote uses HTTPS ($ORIGIN_URL); verifying without mandatory SSH..."
+  if ! git -C "$REPO_DIR" ls-remote --heads origin >/dev/null 2>&1; then
+    echo "ERROR: Failed to reach HTTPS git remote $ORIGIN_URL." >&2
+    echo "Verify network connectivity or configure Git credentials if this repository is private." >&2
+    exit 1
+  fi
+  echo "Git HTTPS remote check: OK"
+else
+  SSH_TARGET_HOST="$SSH_HOST_ALIAS"
+  if [[ "$ORIGIN_URL" =~ ^git@([^:]+): ]]; then
+    SSH_TARGET_HOST="${BASH_REMATCH[1]}"
+  elif [[ "$ORIGIN_URL" =~ ^ssh://([^/@]+@)?([^/:]+) ]]; then
+    SSH_TARGET_HOST="${BASH_REMATCH[2]}"
+  fi
+  echo "Checking SSH key auth against ${SSH_TARGET_HOST}..."
+  ssh_log="$(mktemp)"
+  set +e
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T "git@${SSH_TARGET_HOST}" >"$ssh_log" 2>&1
+  set -e
+  if ! grep -qi "successfully authenticated" "$ssh_log"; then
+    cat "$ssh_log" >&2
+    rm -f "$ssh_log"
+    echo "ERROR: SSH authentication failed. For public repositories you can switch remote to HTTPS:" >&2
+    echo "  git -C \"$REPO_DIR\" remote set-url origin \"https://github.com/${GITHUB_REPO}.git\"" >&2
+    exit 1
+  fi
+  rm -f "$ssh_log"
+  echo "SSH Deploy Key auth: OK"
+fi
 
 # 3. Verify document root safety (never touch sibling websites)
 if [[ -d "$DOC_ROOT" ]]; then
@@ -64,17 +110,17 @@ if [[ -d "$DOC_ROOT" ]]; then
   if [[ -n "$non_empty" ]]; then
     echo "WARNING: $DOC_ROOT contains files besides .htaccess/.well-known:"
     echo "$non_empty"
-    echo "Ensure Passenger serves https://pm.smarttechllc.am directly and remove unintended static files from pm/ if conflicting."
+    echo "Ensure Passenger serves $APP_URL directly and remove unintended static files from pm/ if conflicting."
   fi
 fi
 
-# 4. Initialize isolated shared directories inside APP_DIR
+# 4. Initialize isolated shared directories inside APP_DIR (preserves existing data)
 mkdir -p "$APP_DIR/shared/data" "$APP_DIR/shared/backups" "$APP_DIR/shared/uploads" "$APP_DIR/shared/documents" "$APP_DIR/shared/logs" "$APP_DIR/releases" "$APP_DIR/tmp"
 chmod 700 "$APP_DIR/shared" "$APP_DIR/shared/data" "$APP_DIR/shared/backups" "$APP_DIR/shared/uploads" "$APP_DIR/shared/documents" "$APP_DIR/shared/logs" "$APP_DIR/releases" "$APP_DIR/tmp"
-echo "$NODE_BIN" > "$APP_DIR/shared/node.path"
+printf '%s\n' "$NODE_BIN" > "$APP_DIR/shared/node.path"
 chmod 600 "$APP_DIR/shared/node.path"
 
-# 5. Initialize shared/.env securely if missing (generating distinct 256-bit random secrets)
+# 5. Initialize shared/.env securely only if missing (generating distinct 256-bit random secrets)
 if [[ ! -f "$APP_DIR/shared/.env" ]]; then
   DATA_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
   AUTH_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
@@ -109,30 +155,65 @@ else
   echo "Existing $APP_DIR/shared/.env preserved."
 fi
 
-# 6. Check shared/worker.env for private GitHub Release downloads
+# 6. Configure shared/worker.env (optional token for public repos; token supported for private repos)
 if [[ ! -f "$APP_DIR/shared/worker.env" ]]; then
   cat > "$APP_DIR/shared/worker.env" <<EOF
 GITHUB_REPOSITORY=${GITHUB_REPO}
-GITHUB_TOKEN=REPLACE_WITH_FINE_GRAINED_CONTENTS_READ_ONLY_TOKEN
+# Optional for public repositories; set a read-only token if private:
+GITHUB_TOKEN=
 EOF
   chmod 600 "$APP_DIR/shared/worker.env"
-  echo "ACTION REQUIRED: Edit $APP_DIR/shared/worker.env and insert your read-only GitHub token, then re-run:"
-  echo "  SMARTTECH_ROOT=$APP_DIR bash $REPO_DIR/scripts/deploy.sh"
-  exit 0
-fi
-
-if grep -q "REPLACE_WITH_FINE_GRAINED" "$APP_DIR/shared/worker.env"; then
-  echo "ERROR: $APP_DIR/shared/worker.env still contains placeholder token." >&2
-  exit 1
-fi
-chmod 600 "$APP_DIR/shared/worker.env"
-
-# 7. Sync startup bootstrap files and deploy latest verified GitHub release
-for f in app.js package.json package-lock.json; do
-  if [[ -f "$REPO_DIR/$f" && ! -f "$APP_DIR/$f" ]]; then
-    cp "$REPO_DIR/$f" "$APP_DIR/$f"
+  echo "Created $APP_DIR/shared/worker.env (no token required for public repository)."
+else
+  chmod 600 "$APP_DIR/shared/worker.env"
+  if grep -q "REPLACE_WITH_FINE_GRAINED" "$APP_DIR/shared/worker.env"; then
+    pub_status="$("$NODE_BIN" -e "
+      fetch('https://api.github.com/repos/' + process.argv[1] + '/releases/latest', {
+        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'SmartTechPM-Installer' }
+      }).then(r => console.log(r.status)).catch(() => console.log(0));
+    " "$GITHUB_REPO")"
+    if [[ "$pub_status" == "200" ]]; then
+      tmp_wenv="$(mktemp)"
+      sed 's/^GITHUB_TOKEN=REPLACE_WITH.*/GITHUB_TOKEN=/' "$APP_DIR/shared/worker.env" > "$tmp_wenv"
+      mv -f "$tmp_wenv" "$APP_DIR/shared/worker.env"
+      chmod 600 "$APP_DIR/shared/worker.env"
+      echo "Cleared legacy token placeholder in $APP_DIR/shared/worker.env (public repository verified)."
+    else
+      echo "ERROR: $APP_DIR/shared/worker.env contains placeholder token and repository returned HTTP $pub_status." >&2
+      echo "Insert a fine-grained read-only GitHub token (Contents: Read-only) into $APP_DIR/shared/worker.env." >&2
+      exit 1
+    fi
   fi
+fi
+
+# 7. Safely back up default cPanel stub files and install genuine SmartTech PM bootstrap
+backup_ts="$(date -u +%Y%m%dT%H%M%SZ)"
+backup_dir="$APP_DIR/shared/backups/bootstrap-$backup_ts"
+for f in app.js package.json package-lock.json; do
+  src_file="$REPO_DIR/$f"
+  dst_file="$APP_DIR/$f"
+  [[ -f "$src_file" ]] || continue
+  if [[ -f "$dst_file" ]] && ! cmp -s "$src_file" "$dst_file"; then
+    mkdir -p "$backup_dir"
+    chmod 700 "$backup_dir"
+    cp "$dst_file" "$backup_dir/$f"
+    chmod 600 "$backup_dir/$f"
+    echo "Backed up existing $dst_file -> $backup_dir/$f"
+  fi
+  tmp_copy="${dst_file}.tmp.$$"
+  cp "$src_file" "$tmp_copy"
+  chmod 644 "$tmp_copy"
+  mv -f "$tmp_copy" "$dst_file"
 done
+
+# Ensure Passenger uses active.json -> releases/<id>/server.mjs rather than any stale stub server.mjs in APP_DIR
+if [[ -f "$APP_DIR/server.mjs" && "$(cd -- "$APP_DIR" && pwd)" != "$(cd -- "$REPO_DIR" && pwd)" ]]; then
+  mkdir -p "$backup_dir"
+  chmod 700 "$backup_dir"
+  mv -f "$APP_DIR/server.mjs" "$backup_dir/server.mjs"
+  chmod 600 "$backup_dir/server.mjs"
+  echo "Moved stray $APP_DIR/server.mjs -> $backup_dir/server.mjs"
+fi
 
 echo "Running deployment from verified GitHub Release..."
 SMARTTECH_ROOT="$APP_DIR" bash "$REPO_DIR/scripts/deploy.sh"

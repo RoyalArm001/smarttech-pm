@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.3 — 2026-12-08 (cPanel & Public Release Installer Fixes)
+
+- **cPanel & GitHub Release Deployment Fixes:**
+  - `scripts/cpanel-install.sh`: supports HTTPS Git remotes (`https://github.com/RoyalArm001/smarttech-pm.git`) without mandatory SSH keys, auto-discovers CloudLinux Node `22.23.5` (`nodevenv`), safely backs up default cPanel `app.js` stubs into `shared/backups/bootstrap/` before installing the real Passenger bootstrap, and keeps `$HOME/employees-app` + `$HOME/repositories/smarttech-pm`.
+  - `scripts/dispatch.sh` & `scripts/cleanup.sh`: safely validate arguments, handle CRLF in `shared/node.path`, default to `$HOME/employees-app`, and resolve CloudLinux `nodevenv` + `npm` paths even under minimal Cron/Git-hook `PATH`.
+  - `lib/release.mjs`, `lib/deployment.mjs` & `scripts/worker.mjs`: allow public GitHub Release downloads without a mandatory `GITHUB_TOKEN` (preserving token auth for private repos) and automatically back up unrecognized root startup files before atomic activation.
+
 ## 1.3.2 — 2026-12-08 (security hardening)
 
 Upgrade notes: update the repository checkout to `v1.3.2` **before** installing (see `DEPLOYMENT.md` → "Updating to v1.3.2"). Privileged accounts without 2FA will have to enrol it at their next sign-in. Details, test results and remaining risks: `SECURITY_AUDIT_v1.3.2.md`.

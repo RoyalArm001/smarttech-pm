@@ -11,7 +11,17 @@
 
 ---
 
-## 1. SSH Deploy Key-ի կարգավորում (`Permission denied (publickey)`-ի լուծում)
+## 1. GitHub Repository Միացում (Public HTTPS կամ Private SSH)
+
+### Տարբերակ A (Խորհուրդ է տրվում Public Repository-ի համար) — HTTPS առանց SSH բանալու
+```bash
+mkdir -p "$HOME/repositories"
+git clone https://github.com/RoyalArm001/smarttech-pm.git "$HOME/repositories/smarttech-pm"
+# Եթե արդեն clone արված է և ուզում եք անցնել HTTPS-ի.
+git -C "$HOME/repositories/smarttech-pm" remote set-url origin https://github.com/RoyalArm001/smarttech-pm.git
+```
+
+### Տարբերակ B (Միայն Private Repository-ի համար) — Read-Only SSH Deploy Key
 
 cPanel Terminal-ում ստեղծեք առանձին read-only SSH բանալի՝ չվնասելով գոյություն ունեցող `~/.ssh/id_*` բանալիները.
 
@@ -58,40 +68,24 @@ git clone git@github-smarttech-pm:RoyalArm001/smarttech-pm.git /home/CPANEL_USER
 
 ---
 
-## 3. Առաջին տեղադրման Terminal հրամանները
+## 3. Առաջին տեղադրման Terminal հրամանները (`$HOME/employees-app`)
 
-Մուտք գործեք cPanel Terminal, ակտիվացրեք CloudLinux Node.js virtual environment-ը (ըստ cPanel-ի ցուցադրած `source` ուղու) և գործարկեք `cpanel-install.sh`-ը.
+Մուտք գործեք cPanel Terminal և գործարկեք տեղադրող սկրիպտը (սկրիպտը ինքնուրույն հայտնաբերում է CloudLinux Node.js `22.23.5`-ը, աջակցում է HTTPS remote առանց SSH-ի, կատարում է ստանդարտ cPanel `app.js`-ի backup և տեղադրում իրական bootstrap-ը).
 
 ```bash
-source /home/CPANEL_USER/nodevenv/employees-app/22/bin/activate
-cd /home/CPANEL_USER/repositories/smarttech-pm
+cd "$HOME/repositories/smarttech-pm"
 git fetch origin --tags
-git checkout main # կամ համաձայնեցված թողարկման tag/branch
+git checkout main
 
-SMARTTECH_ROOT=/home/CPANEL_USER/employees-app \
-SMARTTECH_REPO=/home/CPANEL_USER/repositories/smarttech-pm \
-SMARTTECH_DOCROOT=/home/CPANEL_USER/public_html/pm \
-GITHUB_SSH_ALIAS=github-smarttech-pm \
+SMARTTECH_ROOT="$HOME/employees-app" \
+SMARTTECH_REPO="$HOME/repositories/smarttech-pm" \
+SMARTTECH_DOCROOT="$HOME/public_html/pm" \
 bash scripts/cpanel-install.sh
 ```
 
-Երբ սկրիպտը ստեղծի `/home/CPANEL_USER/employees-app/shared/worker.env`, լրացրեք fine-grained GitHub token-ը (**Contents: Read-only** միայն `RoyalArm001/smarttech-pm`-ի համար) և կրկին գործարկեք.
+Public repository-ի դեպքում `GITHUB_TOKEN` պարտադիր չէ (`shared/worker.env`-ում մնում է դատարկ)։ Եթե repository-ն private է, լրացրեք `GITHUB_TOKEN=` դաշտը **Contents: Read-only** token-ով և վերագործարկեք `bash scripts/cpanel-install.sh`։
 
-```bash
-cat > /home/CPANEL_USER/employees-app/shared/worker.env <<'EOF'
-GITHUB_REPOSITORY=RoyalArm001/smarttech-pm
-GITHUB_TOKEN=github_pat_REPLACE_ME
-EOF
-chmod 600 /home/CPANEL_USER/employees-app/shared/worker.env
-
-SMARTTECH_ROOT=/home/CPANEL_USER/employees-app \
-SMARTTECH_REPO=/home/CPANEL_USER/repositories/smarttech-pm \
-SMARTTECH_DOCROOT=/home/CPANEL_USER/public_html/pm \
-GITHUB_SSH_ALIAS=github-smarttech-pm \
-bash scripts/cpanel-install.sh
-```
-
-Տեղադրումից հետո `/home/CPANEL_USER/employees-app/package.json`-ը համաժամեցված կլինի ակտիվ release-ի հետ, ուստի cPanel-ի **Run NPM Install** կոճակը կլինի ակտիվ։ Առաջին մուտքից հետո մուտք գործեք `https://pm.smarttechllc.am`, փոխեք ժամանակավոր `ADMIN_PASSWORD`-ը և ջնջեք `ADMIN_PASSWORD=` տողը `shared/.env`-ից։
+Տեղադրումից հետո `$HOME/employees-app/app.js`-ը և `package.json`-ը համաժամեցված կլինեն ակտիվ release-ի հետ (իսկ հին cPanel `app.js`-ը պահված կլինի `shared/backups/bootstrap/`-ում), ուստի cPanel-ի **Run NPM Install** կոճակը կլինի ակտիվ։ Առաջին մուտքից հետո մուտք գործեք `https://pm.smarttechllc.am`, փոխեք ժամանակավոր `ADMIN_PASSWORD`-ը և ջնջեք `ADMIN_PASSWORD=` տողը `shared/.env`-ից։
 
 ---
 

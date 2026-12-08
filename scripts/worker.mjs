@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { installation, health, runWorker } from '../lib/deployment.mjs';
+import { installation, health, runWorker, syncRuntimeBootstrap } from '../lib/deployment.mjs';
 import { githubSource } from '../lib/release.mjs';
 
 process.umask(0o077);
@@ -27,19 +27,15 @@ if (action === 'health') {
   await check(ctx, current);
 } else {
   if (action === 'deploy') {
-    for (const file of ['app.js', 'package.json', 'package-lock.json']) {
-      try {
-        fs.copyFileSync(path.join(source, file), path.join(root, file), fs.constants.COPYFILE_EXCL);
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-    }
+    syncRuntimeBootstrap(source, ctx, { overwriteAll: false });
   }
   let github;
   const remote = () => {
     if (!github) {
-      const settings = parseEnv(fs.readFileSync(path.join(ctx.shared, 'worker.env'), 'utf8'));
-      github = githubSource(settings.GITHUB_REPOSITORY, settings.GITHUB_TOKEN);
+      const workerEnvPath = path.join(ctx.shared, 'worker.env');
+      const settings = fs.existsSync(workerEnvPath) ? parseEnv(fs.readFileSync(workerEnvPath, 'utf8')) : {};
+      const repo = settings.GITHUB_REPOSITORY || config.GITHUB_REPOSITORY || 'RoyalArm001/smarttech-pm';
+      github = githubSource(repo, settings.GITHUB_TOKEN || '');
     }
     return github;
   };

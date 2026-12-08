@@ -33,7 +33,10 @@ In both modes the database, uploads, backups and keys live **outside** the code 
 
 ---
 
-## 1. GitHub Private Repo SSH Deploy Key (Fixes `Permission denied (publickey)`)
+## 1. GitHub Access (Public HTTPS or Private SSH Deploy Key)
+
+- **Public repository (no SSH required):** `git clone https://github.com/RoyalArm001/smarttech-pm.git "$HOME/repositories/smarttech-pm"`. `cpanel-install.sh` and `githubSource()` work with HTTPS remotes and download public GitHub Releases without requiring `GITHUB_TOKEN`.
+- **Private repository (optional SSH Deploy Key):**
 
 1. In cPanel Terminal, generate a dedicated read-only SSH key for this repo (do **not** overwrite existing keys used by any other `smarttech` project):
    ```bash
@@ -73,26 +76,22 @@ In both modes the database, uploads, backups and keys live **outside** the code 
 
 ---
 
-## 3. First-Time Automated Install (cPanel Terminal)
+## 3. First-Time Automated Install (cPanel Terminal, `$HOME/employees-app`)
 
-Activate your CloudLinux Node.js Virtual Environment, then run the scoped installer (it modifies **only** `employees-app`, `repositories/smarttech-pm`, and checks `public_html/pm`):
+Run the scoped installer (it auto-discovers CloudLinux Node.js `22.23.5`, supports HTTPS remotes without SSH, backs up any default cPanel `app.js` under `shared/backups/bootstrap/`, and modifies **only** `employees-app`, `repositories/smarttech-pm`, and read-only checks `public_html/pm`):
 
 ```bash
-source /home/CPANEL_USER/nodevenv/employees-app/22/bin/activate
-cd /home/CPANEL_USER/repositories/smarttech-pm
-SMARTTECH_ROOT=/home/CPANEL_USER/employees-app \
-SMARTTECH_REPO=/home/CPANEL_USER/repositories/smarttech-pm \
-SMARTTECH_DOCROOT=/home/CPANEL_USER/public_html/pm \
-GITHUB_SSH_ALIAS=github-smarttech-pm \
+cd "$HOME/repositories/smarttech-pm"
+git fetch origin --tags
+git checkout main
+
+SMARTTECH_ROOT="$HOME/employees-app" \
+SMARTTECH_REPO="$HOME/repositories/smarttech-pm" \
+SMARTTECH_DOCROOT="$HOME/public_html/pm" \
 bash scripts/cpanel-install.sh
 ```
 
-Then populate `/home/CPANEL_USER/employees-app/shared/worker.env` (`chmod 600`) with your fine-grained GitHub token (**Contents: Read-only**):
-```dotenv
-GITHUB_REPOSITORY=RoyalArm001/smarttech-pm
-GITHUB_TOKEN=github_pat_...
-```
-Re-run `bash scripts/cpanel-install.sh`, then click **Run NPM Install** / **Restart** in cPanel Setup Node.js App if desired (`package.json` is automatically synced to `/home/CPANEL_USER/employees-app/package.json`).
+For public repositories, `GITHUB_TOKEN` in `$HOME/employees-app/shared/worker.env` stays empty and downloads work automatically. For private repositories, add `GITHUB_TOKEN=github_pat_...` (**Contents: Read-only**) to `shared/worker.env` (`chmod 600`) and re-run `bash scripts/cpanel-install.sh`. Click **Restart** (and **Run NPM Install** if desired) in cPanel Setup Node.js App (`package.json` is automatically synced to `$HOME/employees-app/package.json`).
 
 ---
 

@@ -6,10 +6,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { installation, runWorker } from '../lib/deployment.mjs';
+import { installation, runWorker, syncRuntimeBootstrap } from '../lib/deployment.mjs';
 import { enqueue, openOperations, statusOf } from '../lib/operations.mjs';
 import { migrate } from '../lib/schema.mjs';
-import { inspect, pack } from '../lib/release.mjs';
+import { githubSource, inspect, pack } from '../lib/release.mjs';
+import { makeSelfSignedCert } from './tls-fixture.mjs';
+import https from 'node:https';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { verifyEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { root, start } from './helpers.mjs';
@@ -58,7 +62,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     fs.writeFileSync(path.join(ctx.shared, name, 'example.txt'), 'preserve');
   }
 
-  let release = fixture('1.3.1');
+  let release = fixture('1.3.3');
   let failNext = false;
   const services = {
     latest: async () => ({ version: release.version, digest: release.digest, published: '2026-01-01', notes: 'Test fixture', asset: 42 }),
@@ -179,10 +183,125 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
 });
 
 test('rejects malformed deployment packages', () => {
-  const r = fixture('1.3.1');
+  const r = fixture('1.3.3');
   const bundle = JSON.parse(r.bytes);
   bundle.files['../shared/.env'] = 'QQ==';
   const bytes = Buffer.from(JSON.stringify(bundle));
   const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
   assert.throws(() => inspect(bytes, { ...r, digest }), /Invalid release file/);
+});
+
+test('replaces default cPanel stub app.js after creating a backup and stays idempotent on repeat sync', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-bootstrap-'));
+  try {
+    const ctx = installation(dir);
+    const stubApp = "const http = require('http'); http.createServer((req, res) => res.end('It works!')).listen();";
+    const stubPkg = '{"name":"cpanel-default-stub","version":"0.0.0"}';
+    fs.writeFileSync(path.join(dir, 'app.js'), stubApp);
+    fs.writeFileSync(path.join(dir, 'package.json'), stubPkg);
+
+    const backed = syncRuntimeBootstrap(root, ctx, { overwriteAll: false });
+    assert.equal(backed.length, 2);
+    const appBackup = backed.find(p => p.endsWith(`${path.sep}app.js`));
+    const pkgBackup = backed.find(p => p.endsWith(`${path.sep}package.json`));
+    assert.ok(appBackup && fs.existsSync(appBackup));
+    assert.ok(pkgBackup && fs.existsSync(pkgBackup));
+    assert.equal(fs.readFileSync(appBackup, 'utf8'), stubApp);
+    assert.equal(fs.readFileSync(pkgBackup, 'utf8'), stubPkg);
+
+    assert.equal(fs.readFileSync(path.join(dir, 'app.js'), 'utf8'), fs.readFileSync(path.join(root, 'app.js'), 'utf8'));
+    assert.equal(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'), fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+
+    // Repeat sync with genuine SmartTech PM bootstrap must not create duplicate backups.
+    const second = syncRuntimeBootstrap(root, ctx, { overwriteAll: true });
+    assert.deepEqual(second, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('githubSource downloads public repository releases without a token and sends Bearer auth when provided', async () => {
+  const calls = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    calls.push({ url: String(url), headers: init.headers || {} });
+    if (String(url).endsWith('/releases/latest')) {
+      return new Response(JSON.stringify({
+        draft: false,
+        prerelease: false,
+        tag_name: 'v1.3.3',
+        published_at: '2026-12-08T00:00:00Z',
+        body: 'Public release notes',
+        assets: [{
+          id: 777,
+          name: 'smarttech-pm.json',
+          state: 'uploaded',
+          size: 64,
+          digest: 'sha256:' + 'a'.repeat(64),
+        }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (String(url).includes('/releases/assets/777')) {
+      return new Response(Buffer.from('{"format":1}'), { status: 200 });
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+  try {
+    // 1. Empty or placeholder token -> works cleanly for public repositories without Authorization header.
+    const pub = githubSource('RoyalArm001/smarttech-pm', 'REPLACE_WITH_FINE_GRAINED_CONTENTS_READ_ONLY_TOKEN');
+    const rel = await pub.latest();
+    assert.equal(rel.version, '1.3.3');
+    const bytes = await pub.download(rel);
+    assert.equal(bytes.toString('utf8'), '{"format":1}');
+    assert.equal(calls[0].headers.Authorization, undefined);
+    assert.equal(calls[1].headers.Authorization, undefined);
+
+    // 2. Explicit token -> attaches Bearer Authorization header for private repositories.
+    const priv = githubSource('RoyalArm001/smarttech-pm', 'ghp_private_secret');
+    await priv.latest();
+    assert.equal(calls[2].headers.Authorization, 'Bearer ghp_private_secret');
+
+    // 3. Invalid repo identifier still rejected.
+    assert.throws(() => githubSource('invalid repo'), /owner\/name/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('dispatch.sh resolves CloudLinux nodevenv node and CRLF shared/node.path in minimal cron PATH', { skip: process.platform === 'win32' }, async t => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-dispatch-'));
+  const appRoot = path.join(fakeHome, 'employees-app');
+  const ctx = installation(appRoot);
+  const id = randomUUID();
+  const { cert, key } = makeSelfSignedCert(fakeHome);
+  fs.mkdirSync(path.join(ctx.releases, id), { recursive: true });
+  fs.writeFileSync(path.join(ctx.releases, id, 'version.json'), JSON.stringify({ version: '1.3.3' }));
+  fs.writeFileSync(ctx.pointer, JSON.stringify({ current: id }));
+
+  const nodeBinDir = path.join(fakeHome, 'nodevenv', 'employees-app', '22', 'bin');
+  fs.mkdirSync(nodeBinDir, { recursive: true });
+  fs.symlinkSync(process.execPath, path.join(nodeBinDir, 'node'));
+
+  const srv = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
+    res.end(JSON.stringify({ ok: true, version: '1.3.3', instance: id }));
+  });
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  t.after(async () => {
+    await new Promise(r => srv.close(r));
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  });
+
+  fs.writeFileSync(path.join(ctx.shared, '.env'), `APP_URL=https://127.0.0.1:${srv.address().port}\n`);
+  const envMinimal = {
+    HOME: fakeHome,
+    PATH: '/usr/bin:/bin',
+    NODE_EXTRA_CA_CERTS: cert,
+  };
+  execFileSync('/bin/bash', [path.join(root, 'scripts/dispatch.sh'), 'health'], { env: envMinimal, timeout: 12000 });
+  assert.ok(fs.existsSync(path.join(ctx.shared, 'node.path')));
+
+  // Verify CRLF line endings in shared/node.path are stripped safely.
+  fs.writeFileSync(path.join(ctx.shared, 'node.path'), `${process.execPath}\r\n`);
+  execFileSync('/bin/bash', [path.join(root, 'scripts/dispatch.sh'), 'health'], { env: envMinimal, timeout: 12000 });
 });
