@@ -62,7 +62,15 @@ async function api(method, url, body) {
     showLogin();
     throw new Error('Сессия истекла, войдите снова');
   }
-  if (!res.ok) throw new Error(data?.error || `Ошибка ${res.status}`);
+  if (res.status === 403 && data?.code === 'MFA_SETUP_REQUIRED' && !url.startsWith('/api/auth/')) {
+    showMfaEnrollment();
+  }
+  if (!res.ok) {
+    const err = new Error(data?.error || `Ошибка ${res.status}`);
+    err.status = res.status;
+    err.code = data?.code;
+    throw err;
+  }
   if (data?.csrfToken) csrfToken = data.csrfToken;
   return data;
 }
@@ -91,7 +99,7 @@ const canDeleteTask = t => isAdmin() || (S.me?.access === 'manager' && project(t
 
 function allowedRolesForMe() {
   if (S.me?.access === 'super_admin') return ['super_admin', 'admin', 'hr', 'manager', 'employee'];
-  if (S.me?.access === 'admin') return ['admin', 'hr', 'manager', 'employee'];
+  if (S.me?.access === 'admin') return ['hr', 'manager', 'employee'];
   if (S.me?.access === 'hr') return ['manager', 'employee'];
   return [];
 }
@@ -124,6 +132,8 @@ function showLogin() {
   $('#loginForm [name=mfaCode]').value = '';
   const pwInput = $('#loginPassword');
   if (pwInput) pwInput.type = 'password';
+  $('#mfaEnroll')?.remove();
+  $('#loginForm').hidden = false;
   $('#app').hidden = true; $('#login').hidden = false;
   if ($('#dlg').open) $('#dlg').close();
   $('#loginForm [name=email]').focus();
@@ -165,27 +175,116 @@ $('#loginForm').addEventListener('submit', async e => {
       return;
     }
     f.password.value = '';
+    if (res.mfaSetupRequired) return showMfaEnrollment();
     await refresh();
   } catch (err) { $('#loginError').textContent = err.message; }
   finally { btn.disabled = false; }
 });
 
-$('#openResetBtn').onclick = () => {
+/* ---------- 2FA: настройка / замена ---------- */
+// Шаг 1 требует текущий пароль (и текущий код, если 2FA уже включена). Старая 2FA действует до подтверждения новой.
+function renderMfaSetup(box, {replacing = false, onDone} = {}) {
+  box.innerHTML = `<div class="hdr-actions mt-12">
+      <input type="password" id="mfaSetPw" placeholder="Текущий пароль" autocomplete="current-password">
+      ${replacing ? '<input id="mfaSetCode" placeholder="Текущий код 2FA" autocomplete="one-time-code">' : ''}
+      <button type="button" class="btn sm primary" id="btnMfaSetGo">${replacing ? 'Создать новый ключ' : 'Продолжить'}</button>
+    </div>`;
+  $('#btnMfaSetGo').onclick = async () => {
+    try {
+      const body = {currentPassword: $('#mfaSetPw').value};
+      if (replacing) body.code = $('#mfaSetCode').value.trim();
+      const s = await api('POST', '/api/auth/mfa/setup', body);
+      box.innerHTML = `<div class="code-box">Добавьте ключ в приложение-аутентификатор (Google Authenticator, Microsoft Authenticator, Aegis…).<br>
+          Секрет: ${esc(s.secret)}<br>URI: ${esc(s.otpauthUri)}<br>Действителен до: ${esc(fmtDateTime(s.expiresAt))}</div>
+        <div class="hdr-actions"><input id="mfaConfirmCode" placeholder="6-значный код из приложения" autocomplete="one-time-code">
+          <button type="button" class="btn sm primary" id="btnMfaConfirm">Подтвердить</button></div>`;
+      $('#btnMfaConfirm').onclick = async () => {
+        try {
+          const res = await api('POST', '/api/auth/mfa/confirm', {code: $('#mfaConfirmCode').value.trim()});
+          if (S.me) S.me.mfaEnabled = true;
+          box.innerHTML = `<div class="code-box">2FA ${replacing ? 'заменена' : 'включена'}. Сохраните резервные коды в надёжном месте — они показываются один раз:<br>${esc(res.recoveryCodes.join('  '))}</div>`;
+          onDone?.(res);
+        } catch (err) { toast(err.message, true); }
+      };
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+// Привилегированная учётная запись без 2FA получает только ограниченную сессию: доступна лишь настройка 2FA.
+async function showMfaEnrollment() {
+  if ($('#mfaEnroll')) return;
+  S.me = null;
+  if ($('#dlg').open) $('#dlg').close();
+  $('#app').hidden = true; $('#login').hidden = false;
+  $('#loginForm').hidden = true;
+  const card = document.createElement('div');
+  card.id = 'mfaEnroll';
+  card.className = 'login-card';
+  card.innerHTML = `<h2>Требуется двухфакторная аутентификация</h2>
+    <p class="sub">Для вашей роли 2FA обязательна. Пока она не настроена, доступ к данным закрыт. Сессия ограничена 15 минутами.</p>
+    <div id="mfaEnrollBox"></div>
+    <div class="hdr-actions mt-12" id="mfaEnrollNext" hidden><button type="button" class="btn primary" id="btnEnrollContinue">Перейти в систему</button></div>
+    <div class="login-links"><button type="button" class="link" id="btnEnrollLogout">Выйти</button></div>`;
+  $('#login').appendChild(card);
+  try {
+    const me = await api('GET', '/api/auth/me');
+    if (me.csrfToken) csrfToken = me.csrfToken;
+    if (!me.mfaSetupRequired) { card.remove(); $('#loginForm').hidden = false; return refresh(); }
+    renderMfaSetup($('#mfaEnrollBox'), {
+      replacing: Boolean(me.mfaEnabled),
+      onDone: () => { $('#mfaEnrollNext').hidden = false; },
+    });
+  } catch (err) { $('#mfaEnrollBox').textContent = err.message; }
+  $('#btnEnrollContinue').onclick = async () => { card.remove(); $('#loginForm').hidden = false; await refresh(); };
+  $('#btnEnrollLogout').onclick = async () => { try { await api('POST', '/api/logout'); } catch { /* ignore */ } showLogin(); };
+}
+
+/* ---------- Восстановление пароля ---------- */
+$('#openForgotBtn').onclick = async () => {
+  let emailDelivery = false;
+  try { emailDelivery = (await api('GET', '/api/auth/password-reset/status')).emailDelivery; } catch { /* ignore */ }
+  if (!emailDelivery) {
+    toast('Восстановление пароля по email не настроено. Обратитесь к администратору или HR.', true);
+    return;
+  }
   openForm({
-    title: 'Сброс пароля по токену',
+    title: 'Восстановление пароля',
+    fields: [{name:'email', label:'Email учётной записи', type:'email', required:true, full:true, autocomplete:'username'}],
+    onSave: async d => {
+      const r = await api('POST', '/api/auth/password-reset/request', {email: d.email});
+      toast(r.message || 'Если адрес зарегистрирован, письмо отправлено');
+    },
+  });
+};
+
+function openResetForm(token = '') {
+  openForm({
+    title: 'Установка нового пароля',
+    values: {token},
     fields: [
-      {name:'token', label:'Одноразовый токен сброса (выдан администратором/HR)', required:true, full:true},
+      {name:'token', label:'Одноразовый код сброса из письма', required:true, full:true},
       {name:'newPassword', label:'Новый пароль', type:'password', required:true, full:true, autocomplete:'new-password',
         hint:'Минимум 10 символов и 3 категории (заглавные, строчные, цифры, спецсимволы).'},
       {name:'repeat', label:'Повторите новый пароль', type:'password', required:true, full:true, autocomplete:'new-password'},
     ],
     onSave: async d => {
       if (d.newPassword !== d.repeat) throw new Error('Пароли не совпадают');
-      await api('POST', '/api/auth/password-reset/confirm', {token: d.token, newPassword: d.newPassword});
-      toast('Пароль сброшен, войдите с новым паролем');
+      await api('POST', '/api/auth/password-reset/confirm', {token: d.token.trim(), newPassword: d.newPassword});
+      toast('Пароль изменён. Все прежние сессии завершены — войдите с новым паролем');
     },
   });
-};
+}
+$('#openResetBtn').onclick = () => openResetForm();
+
+// Ссылка из письма: /#reset-token=… — токен сразу убирается из адресной строки и истории.
+function takeResetTokenFromUrl() {
+  const m = /^#reset-token=([^&]+)/.exec(location.hash);
+  if (!m) return '';
+  history.replaceState(null, '', location.pathname + location.search);
+  try { return decodeURIComponent(m[1]); } catch { return ''; }
+}
+const resetTokenFromUrl = takeResetTokenFromUrl();
+if (resetTokenFromUrl) view = 'dashboard';
 
 async function refresh() {
   S = await api('GET', '/api/state');
@@ -1134,8 +1233,9 @@ function editUser(id) {
     extra: u ? `<div class="sec-block">
       <div class="hdr-actions">
         <button type="button" class="btn sm" id="btnUnlockUser">Разблокировать вход</button>
-        <button type="button" class="btn sm" id="btnResetToken">Создать токен сброса пароля</button>
+        <button type="button" class="btn sm" id="btnResetToken">Отправить письмо для сброса пароля</button>
         ${isAdmin() ? `<button type="button" class="btn sm danger" id="btnRevokeUserSessions">Завершить все сессии</button>` : ''}
+        ${isAdmin() ? `<button type="button" class="btn sm danger" id="btnResetUserMfa">Сбросить 2FA</button>` : ''}
       </div>
       <div id="userAdminOut"></div>
     </div>` : '',
@@ -1147,9 +1247,18 @@ function editUser(id) {
       $('#btnResetToken').onclick = async () => {
         try {
           const r = await api('POST', `/api/users/${u.id}/password-reset`);
-          $('#userAdminOut').innerHTML = `<div class="code-box">Токен сброса (действителен до ${esc(fmtDateTime(r.expiresAt))}): ${esc(r.resetToken)}</div>`;
+          // Сам токен никогда не возвращается сервером — он уходит только на email сотрудника.
+          $('#userAdminOut').innerHTML = `<div class="code-box">Письмо со ссылкой для сброса отправлено на ${esc(u.email)}.
+            Ссылка действительна до ${esc(fmtDateTime(r.expiresAt))}.</div>`;
         } catch (err) { toast(err.message, true); }
       };
+      if ($('#btnResetUserMfa')) {
+        $('#btnResetUserMfa').onclick = async () => {
+          if (!confirm(`Сбросить 2FA для ${u.name}? Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново.`)) return;
+          try { await api('POST', `/api/users/${u.id}/mfa-reset`); toast('2FA сброшена, сессии завершены'); }
+          catch (err) { toast(err.message, true); }
+        };
+      }
       if ($('#btnRevokeUserSessions')) {
         $('#btnRevokeUserSessions').onclick = async () => {
           try { const r = await api('POST', `/api/users/${u.id}/revoke-sessions`); toast(`Отозвано сессий: ${r.revokedCount}`); }
@@ -1224,7 +1333,8 @@ async function openMyProfile() {
           <h3>Двухфакторная аутентификация (2FA / TOTP): ${S.me.mfaEnabled ? badge('Включена', 'b-ok') : badge('Выключена', 'b-mute')}</h3>
           <div class="hdr-actions">
             ${S.me.mfaEnabled
-              ? '<button type="button" class="btn sm danger" id="btnMfaDisable">Отключить 2FA</button>'
+              ? `<button type="button" class="btn sm" id="btnMfaReplace">Заменить устройство 2FA</button>
+                 ${['super_admin', 'admin', 'hr'].includes(S.me.access) ? '' : '<button type="button" class="btn sm danger" id="btnMfaDisable">Отключить 2FA</button>'}`
               : '<button type="button" class="btn sm" id="btnMfaSetup">Настроить 2FA (TOTP)</button>'}
           </div>
           <div id="mfaBox"></div>
@@ -1239,22 +1349,8 @@ async function openMyProfile() {
           <button type="button" class="btn sm danger mt-12" id="btnLogoutAll">Выйти со всех устройств</button>
         </div>`,
       afterOpen: () => {
-        if ($('#btnMfaSetup')) {
-          $('#btnMfaSetup').onclick = async () => {
-            try {
-              const s = await api('POST', '/api/auth/mfa/setup');
-              $('#mfaBox').innerHTML = `<div class="code-box">Секрет: ${esc(s.secret)}<br>URI: ${esc(s.otpauthUri)}</div>
-                <div class="hdr-actions"><input id="mfaConfirmCode" placeholder="6-значный код"><button type="button" class="btn sm primary" id="btnMfaConfirm">Подтвердить</button></div>`;
-              $('#btnMfaConfirm').onclick = async () => {
-                try {
-                  const res = await api('POST', '/api/auth/mfa/confirm', {code: $('#mfaConfirmCode').value.trim()});
-                  S.me.mfaEnabled = true;
-                  $('#mfaBox').innerHTML = `<div class="code-box">2FA включена! Сохраните резервные коды:<br>${esc(res.recoveryCodes.join('  '))}</div>`;
-                } catch (err) { toast(err.message, true); }
-              };
-            } catch (err) { toast(err.message, true); }
-          };
-        }
+        if ($('#btnMfaSetup')) $('#btnMfaSetup').onclick = () => renderMfaSetup($('#mfaBox'));
+        if ($('#btnMfaReplace')) $('#btnMfaReplace').onclick = () => renderMfaSetup($('#mfaBox'), {replacing: true});
         if ($('#btnMfaDisable')) {
           $('#btnMfaDisable').onclick = () => {
             $('#mfaBox').innerHTML = `<div class="hdr-actions mt-12">
@@ -1386,4 +1482,9 @@ setInterval(() => {
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
 }, 30000);
 
-refresh().catch(() => showLogin());
+if (resetTokenFromUrl) {
+  showLogin();
+  openResetForm(resetTokenFromUrl);
+} else {
+  refresh().catch(err => { if (err?.code !== 'MFA_SETUP_REQUIRED') showLogin(); });
+}
