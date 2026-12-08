@@ -255,6 +255,22 @@ export function verifyTotpCode(secret, code, timeMs = Date.now(), window = 1) {
   return false;
 }
 
+/**
+ * Returns the matched TOTP time-step (counter) or null. Callers store the last accepted step per user
+ * and reject any step <= the stored one, so a code can never be replayed within its validity window.
+ */
+export function matchTotpStep(secret, code, timeMs = Date.now(), window = 1, stepSec = 30) {
+  const cleanCode = String(code || '').trim();
+  if (!/^\d{6}$/.test(cleanCode)) return null;
+  const base = Math.floor(timeMs / 1000 / stepSec);
+  let hit = null;
+  for (let w = -window; w <= window; w++) {
+    const expected = generateTotpCode(secret, (base + w) * stepSec * 1000, stepSec);
+    if (crypto.timingSafeEqual(Buffer.from(cleanCode), Buffer.from(expected)) && hit === null) hit = base + w;
+  }
+  return hit;
+}
+
 export function buildOtpAuthUri(email, secret, issuer = 'SmartTechPM') {
   const label = encodeURIComponent(`${issuer}:${email}`);
   return `otpauth://totp/${label}?secret=${encodeURIComponent(secret)}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
