@@ -29,9 +29,11 @@
 | Վեբ մուտք և session, սխալ գաղտնաբառ, CSRF, Super Admin, սովորական admin, manager և member | API ստուգումներն անցել են |
 | Chrome համակարգի թարմացման բաժին | Մուտքը, նավիգացիան, կոճակի սեղմումը, առաջընթացը, հերթի կողպումը և մատյանը ստուգվել են իրական Chromium շարժիչով |
 | SQLite և backup | Անցել են WAL բազայի snapshot, integrity check, աշխատակցի տվյալների ընթերցում և գոյություն ունեցող backup-ի վերագրման մերժում |
+| Իրական v1.0.0-ից անցում | Նախնական Git tag-ի կոդով ստեղծված փորձնական բազան փոխանցվել է 1.1.0-ին։ Նախկին session-ով մուտքը, ադմինը, նախագիծը, առաջադրանքը և մեկնաբանությունը ստուգվել են նոր API-ով։ |
 | Deployment, install, rollback, restart և տվյալների պահպանում | Տեղական release-ներով գործարկվել են իրական npm ci, build, migration և հավելվածի պրոցեսներ։ Հաջող և ձախողված թարմացումը, ընդհատված worker-ը, զուգահեռ աշխատանքի արգելքը և սխալ digest-ը ստուգվել են։ Բազայում հետթարմացման գրառումը, ֆայլերը, .env-ը և պատմությունը պահպանվել են։ |
 | HTTPS healthcheck | CLI-ն ստուգվել է իրական տեղական TLS կապով և կոնկրետ release ID-ով |
 | Mobile API և build | Android/iOS տարբերակի ստուգումը, mobile մուտքը, shared task-ի փոփոխությունը և logout-ն անցել են։ Երկու հարթակների production JavaScript/Hermes փաթեթները հավաքվել են։ |
+| Native նախագծեր | Android նախագիծը գեներացվել է ամրագրված SDK 56 template-ով։ Windows-ում Expo-ն հրաժարվել է գեներացնել iOS native նախագիծը։ Ստորագրված IPA-ի համար անհրաժեշտ են macOS/Xcode և Apple-ի ստորագրման տվյալներ։ |
 | Bash deployment գործիքներ | Բոլոր shell script-երն անցել են `bash -n` ստուգումը |
 
 ## cPanel մուտքագրման տվյալներ
@@ -42,6 +44,8 @@
 
 ## GitHub և արտադրական սահմանափակումներ
 
-Թողարկման պահոցը `RoyalArm001/smarttech-pm` է։ Git-ում պահվում են աղբյուրները, lockfile-ները, թեստերը, փաստաթղթերը և CI-ն։ Stable release-ի asset-ը պարունակում է սերվերի և web-ի գործարկման ֆայլերը։ Առանձին ընթացող `security/database-hardening` ճյուղը մշակվում է սեփական աշխատանքային պանակում։ [Պահոց](https://github.com/RoyalArm001/smarttech-pm)
+`main` ճյուղում ուղարկվել են աղբյուրները, երկու lockfile-ները, թեստերը, փաստաթղթերը և CI-ն։ `v1.1.0`-ի annotated tag-ը մատնանշում է `594c6fc8e412d73679ccc180764d7696b28b2e94` կոմիթը։ GitHub-ի Linux runner-ներում հաջողվել են Node 22.13.0, Node 24 ու mobile ստուգումները։ Publish job-ը հրապարակել է stable Release-ը։ Առանձին ընթացող `security/database-hardening` ճյուղը մշակվում է սեփական աշխատանքային պանակում։ [Թողարկում](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.1.0) · [CI և հրապարակում](https://github.com/RoyalArm001/smarttech-pm/actions/runs/48073287124)
+
+Հրապարակված `smarttech-pm.json` asset-ը ներբեռնվել է մասնավոր GitHub API-ից և ամբողջությամբ տեղադրվել ժամանակավոր մաքուր պանակում։ Ստուգվել են GitHub-ի SHA-256 digest-ը, բազայի սկզբնական migration-ը և գործարկված հավելվածի version/instance պատասխանը։ SHA-256՝ `ea3d11430f04cad11b6e8e364bd213cbeb8f215ea45fa7d90f7cb1cfd752590e`։ Նախքան push-ը վերանայվել են ուղարկվող ֆայլերը և կատարվել է credential pattern-ների ստուգում։
 
 Կոնկրետ հոսթինգի Passenger/Selector տարբերակը, proxy headers-ը, սկավառակի WAL/locking աջակցությունը, Cron պարբերականությունն ու արտաքին HTTPS հասանելիությունը ենթակա են ստուգման տեղադրման ժամանակ։ Android/iOS խանութների հաշիվները, վերջնական հավելվածի ID-ները և ստորագրման բանալիները պետք են store հրապարակման փուլում։ Ֆիզիկական սարքերի և խանութների ընդունման ստուգումները դեռ առանձին քայլեր են։
