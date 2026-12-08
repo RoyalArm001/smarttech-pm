@@ -173,6 +173,19 @@ All tests ran on isolated, temporary, synthetic data. No production database was
 | **Current Status** | Fixed |
 | **Remaining Risks** | `DATABASE_REPORT.md` and `DEPLOYMENT_REPORT.md` are historical reports and keep their old texts (with the username replaced). |
 
+### F-12. Tests on the server used the production environment (the 3 failing cPanel suites)
+
+| | |
+|---|---|
+| **Severity** | High (risk to production data when tests run on the server) |
+| **Affected File** | `src/config.mjs`, `src/storage.mjs`, `tests/*.test.mjs`, `tests/helpers.mjs` |
+| **Root Cause** | <ul><li>On cPanel the tests were run in a shell where the nodevenv activation and/or `shared/.env` had exported the production variables (`NODE_ENV`, `DB_PATH`, `SMARTTECH_DATA_DIR`, keys, `TRUST_PROXY`, …).</li><li>The test servers inherited them: `deployment.test` started an app that opened the **production** `DB_PATH` ("file is not a database" with the test key), and `api.test`/auth tests ran with production cookie, proxy and MFA rules.</li><li>`storage-and-files.test` read the real disk of the shared hosting account, so quota warnings and upload blocks depended on how full the server was.</li></ul> These match the three suites that failed on the server: Deployment, Authentication/RBAC and Storage/File Management. |
+| **Implemented Fix** | <ul><li>New `tests/isolated-env.mjs`, imported first by every test file: removes every application variable (`NODE_ENV`, `DB_PATH`, `*_DIR`, keys, `SMTP_*`, `GITHUB_*`, `ADMIN_*`, proxy and cookie settings, quota, …) from the test process before any code reads it.</li><li>Disk statistics in tests come from a fixed simulated disk (`SMARTTECH_TEST_DISK_STATS`, honoured **only** when `NODE_ENV=test`), never from the real partition.</li><li>`HOSTING_DISK_QUOTA_BYTES` added as an explicit config value.</li><li>Docs: never run tests in a shell with the production environment.</li></ul> |
+| **Regression Test** | All 18 tests run with a production-like environment exported (production `NODE_ENV`, `DB_PATH` to a sentinel database, real keys, `TRUST_PROXY`, a 1 KB hosting quota). |
+| **Test Result** | Before: `deployment.test` and `api.test` failed, matching the server. After: 18/18 pass; the sentinel "production" database is byte-for-byte unchanged (SHA-256 before = after). |
+| **Current Status** | Fixed |
+| **Remaining Risks** | If tests were run on the server with v1.3.1 and the production environment, test servers may have opened the production database. Before the update: `PRAGMA integrity_check`, and look in the audit log / users for test entries such as `*@example.invalid` or `*.test` addresses. Not checked on the server (no access). |
+
 CSP is unchanged (`default-src 'self'; script-src 'self'; …`). The new UI adds no inline scripts or styles.
 
 ---
@@ -183,6 +196,8 @@ CSP is unchanged (`default-src 'self'; script-src 'self'; …`). The new UI adds
 - `migrations/005_security_hardening_v132.sql`
 - `src/mail.mjs`
 - `scripts/reset-mfa.mjs`
+- `scripts/prepare-rollback.mjs` (manual code rollback in checkout mode)
+- `tests/isolated-env.mjs`
 - `tests/security-v132.test.mjs`
 - `tests/smtp-fake.mjs`
 - `tests/tls-fixture.mjs`
@@ -190,10 +205,10 @@ CSP is unchanged (`default-src 'self'; script-src 'self'; …`). The new UI adds
 - `SECURITY_AUDIT_v1.3.2.md`
 
 **Changed:**
-- code: `src/auth.mjs`, `src/config.mjs`, `src/crypto.mjs`, `src/http.mjs`, `src/rbac.mjs`, `src/routes.mjs`, `lib/deployment.mjs`, `public/app.js`, `public/index.html`, `mobile/App.js`, `mobile/api.mjs`
+- code: `src/auth.mjs`, `src/config.mjs`, `src/crypto.mjs`, `src/http.mjs`, `src/rbac.mjs`, `src/routes.mjs`, `src/storage.mjs`, `lib/deployment.mjs`, `public/app.js`, `public/index.html`, `mobile/App.js`, `mobile/api.mjs`
 - version and CI: `version.json`, `package.json`, `package-lock.json`, `.github/workflows/ci.yml`
-- tests: `tests/database-and-backup.test.mjs`, `tests/deployment.test.mjs`, `tests/health.test.mjs`, `tests/security-auth-rbac-api.test.mjs`
-- docs and config: `.env.example`, `README.md`, `API_SECURITY.md`, `SECURITY_REPORT.md`, `SECURITY_CONTRACT.md`, `CPANEL_INSTALLATION.md`, `DEPLOYMENT.md`, `DEPLOYMENT_REPORT.md`, `SECURITY.md`, `STORAGE_MANAGEMENT.md`, `CHANGELOG.md`, `scripts/cpanel-install.sh` (comments only)
+- tests: every `tests/*.test.mjs` and `tests/helpers.mjs` (isolation import); content changes in `tests/database-and-backup.test.mjs`, `tests/deployment.test.mjs`, `tests/health.test.mjs`, `tests/security-auth-rbac-api.test.mjs`, `tests/storage-and-files.test.mjs`
+- docs and config: `.env.example`, `README.md`, `API_SECURITY.md`, `SECURITY_REPORT.md`, `SECURITY_CONTRACT.md`, `CPANEL_INSTALLATION.md`, `DEPLOYMENT.md`, `DEPLOYMENT_REPORT.md`, `SECURITY.md`, `STORAGE_MANAGEMENT.md`, `CHANGELOG.md`, `.gitignore` (`tmp/`), `scripts/cpanel-install.sh` (comments only)
 
 Migrations 001–004 are not modified (their checksums are protected). Migration 005 is additive only.
 
@@ -247,7 +262,9 @@ Data is not modified. Before migrating a non-empty database, an encrypted backup
 | `bash -n scripts/*.sh` (10 files) | ✅ (Git Bash) | | |
 | `npm run release` + bundle check (incl. `src/mail.mjs`, migration 005) | | ✅ 45 files | |
 | `npm ci --prefix mobile` + `npm --prefix mobile run build` | | | ✅ (short path) |
-| Update E2E v1.3.1 → v1.3.2 → rollback → v1.3.2, two orders | | ✅ | |
+| Update E2E v1.3.1 → v1.3.2 → rollback → v1.3.2, two orders (release-worker mode) | | ✅ | |
+| Update E2E in checkout mode (Application root = `repositories/smarttech-pm`), real `git checkout` | | ✅ | |
+| `npm test` with a production-like environment exported (F-12) | | ✅ 18/18, sentinel DB unchanged | ✅ 18/18 |
 | `/api/state` benchmark 100 / 1,000 / 10,000 | | | ✅ |
 
 Before the fixes, the new tests failed on v1.3.1 behaviour, and Node 22.13.0 had 4 failures (F-9). Failures were investigated, not hidden; none of the tests is skipped or disabled. `mobile` `npm audit`: 6 vulnerabilities (3 moderate, 3 high) in Expo build tooling. They existed before v1.3.2 and `mobile/package-lock.json` is unchanged (R-4).
@@ -294,7 +311,16 @@ What the test used:
 
 **Order A (only the release is installed, the checkout still has the v1.3.1 worker):** the install succeeds. The v1.3.1 worker **safely refuses** a rollback ("Incompatible rollback schema") and v1.3.2 stays healthy. After the checkout is updated, the rollback works.
 
-**Conclusion:** update the checkout (`git checkout v1.3.2`) first, then install. Instructions: `DEPLOYMENT.md` §6 (English) and `CPANEL_INSTALLATION.md` §6 (Armenian).
+**Conclusion for release-worker mode:** update the checkout (`git checkout v1.3.2`) first, then install. Instructions: `DEPLOYMENT.md` §6 (English) and `CPANEL_INSTALLATION.md` §6 (Armenian).
+
+**Checkout mode — the current production layout (cPanel Application root = `/home/CPANEL_USER/repositories/smarttech-pm`).** Passenger runs `app.js` → `server.mjs` straight from the git checkout; settings come from the cPanel environment variables; data in `SMARTTECH_DATA_DIR` outside the checkout. Tested on Node 22.23.5 with a clone of this repository, real `git checkout`, `npm ci --omit=dev --ignore-scripts`, `npm run build`, separate server processes in production mode:
+1. v1.3.1 from the checkout; users, project, task and an upload created.
+2. `git checkout` v1.3.2 **without** `npm run build`: the browser still receives the old v1.3.1 `dist/public` frontend → `npm run build` is a required step (documented).
+3. Proper update (checkout, `npm ci`, build, `scripts/migrate.mjs`, restart): version 1.3.2, schema 5, user and task counts unchanged, upload file intact, an encrypted pre-migration backup in `SMARTTECH_DATA_DIR/backups`, the browser gets the new frontend, Super Admin gets 2FA enrolment (not a lockout), nothing written into the checkout, no tracked file modified.
+4. Rollback: `scripts/prepare-rollback.mjs` revokes restricted sessions → `git checkout v1.3.1` + `npm ci` + build → v1.3.1 runs on schema 5 and keeps the data written after the update.
+5. Roll forward to v1.3.2 again works.
+
+In checkout mode the in-app "Обновления" page and `check.sh`/`update.sh`/`rollback.sh` install into `employees-app/releases`, which Passenger does not serve; they must not be used there. Instructions: `DEPLOYMENT.md` §7 and `CPANEL_INSTALLATION.md` §7.
 
 Never delete or overwrite `shared/.env`, `shared/data`, `shared/uploads`, `shared/documents` or `shared/backups`, or the keys. The worker does not touch them.
 
@@ -323,6 +349,8 @@ Never delete or overwrite `shared/.env`, `shared/data`, `shared/uploads`, `share
 | R-8 | `/api/state` for Admins returns every task (≈75 ms at 10,000) | Low | Pagination, as a separate task |
 | R-9 | The mobile app has no 2FA enrolment screen of its own | Low | Privileged users enrol in the web version |
 | R-10 | A watcher of a task can read the task's project (existing rule) | Low | Product decision |
+| R-11 | Tests may have run against the production database on the server before v1.3.2 (F-12) | Medium (until checked) | Before updating: `PRAGMA integrity_check`; search users / audit log for test addresses (`example.invalid`, `*.test`) |
+| R-12 | Checkout mode has no automatic web update or automatic rollback; it is a manual, documented procedure | Low | Follow `DEPLOYMENT.md` §7; or switch to release-worker mode later |
 
 **The system is not declared fully secure.** Every Critical and High finding in scope is fixed and tested. Before staff use the production system:
 1. CI must pass and the PR must be approved;

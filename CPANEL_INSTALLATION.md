@@ -2,7 +2,7 @@
 
 **Production Domain:** `https://pm.smarttechllc.am`  
 **cPanel User:** `CPANEL_USER`  
-**Application Root:** `/home/CPANEL_USER/employees-app`  
+**Application Root (ընթացիկ production):** `/home/CPANEL_USER/repositories/smarttech-pm` — git checkout-ը (checkout mode, տե՛ս բաժին 7)։ Այլընտրանք՝ `/home/CPANEL_USER/employees-app` (release-worker mode, բաժիններ 3–6)  
 **Git Checkout:** `/home/CPANEL_USER/repositories/smarttech-pm`  
 **Document Root:** `/home/CPANEL_USER/public_html/pm`  
 **Node.js:** `22.23.5` (Production, startup file `app.js`)
@@ -51,7 +51,7 @@ git clone git@github-smarttech-pm:RoyalArm001/smarttech-pm.git /home/CPANEL_USER
 3. **cPanel → Setup Node.js App** բաժնում փոխեք հավելվածի կարգավորումները.
    - **Node.js version:** `22.23.5`
    - **Application mode:** `Production`
-   - **Application root:** `/home/CPANEL_USER/employees-app`
+   - **Application root:** `/home/CPANEL_USER/repositories/smarttech-pm` (checkout mode, ընթացիկ production) կամ `/home/CPANEL_USER/employees-app` (release-worker mode)
    - **Application URL:** ընտրեք **`pm.smarttechllc.am`** (և ուղին՝ `/`) — հեռացրեք հին `smarttechllc.am/pm` արժեքը
    - **Application startup file:** `app.js`
    - Սեղմեք **Save**։
@@ -123,7 +123,9 @@ node /home/CPANEL_USER/repositories/smarttech-pm/scripts/migrate.mjs
 
 ---
 
-## 6. Թարմացում v1.3.2-ի (անվտանգության թարմացում)
+## 6. Թարմացում v1.3.2-ի release-worker mode-ում (Application root = `employees-app`)
+
+> Եթե ձեր Application root-ը `repositories/smarttech-pm` է, օգտագործեք **բաժին 7**-ը։
 
 Ամբողջական, փորձարկված հերթականությունը՝ `DEPLOYMENT.md` → «Updating to v1.3.2»։ Մի սկսեք առանց ադմինիստրատորի հաստատման։ Թարմացումը չի փոփոխում `shared/.env`-ը, տվյալների բազան, `uploads`-ը և բանալիները։
 
@@ -151,3 +153,50 @@ SMARTTECH_ROOT=/home/CPANEL_USER/employees-app bash scripts/update.sh
 - Թարմացումից հետո Super Admin, Admin և HR օգտատերերը, որոնք չունեն 2FA, մուտքի ժամանակ կտեսնեն 2FA կարգավորման էկրանը (ոչ ոք չի արգելափակվում)։
 - Rollback՝ «Обновления» → rollback կամ `bash scripts/rollback.sh` (միայն քայլ 2-ից հետո)։ Տվյալները պահպանվում են։
 - cPanel-ի **Run NPM Install** կոճակը կատարում է `npm install`։ Սերվերը արտաքին կախվածություններ չունի, ուստի դա անվնաս է։ Release-ները worker-ը միշտ կառուցում է `npm ci`-ով։
+---
+
+## 7. Թարմացում v1.3.2-ի checkout mode-ում (Application root = `repositories/smarttech-pm`)
+
+Ընթացիկ production-ում Passenger-ը `app.js` → `server.mjs`-ը գործարկում է անմիջապես git checkout-ից, կարգավորումները վերցվում են cPanel → Setup Node.js App → *Environment variables*-ից, իսկ տվյալները գտնվում են checkout-ից դուրս՝ `SMARTTECH_DATA_DIR`-ում (օր.՝ `/home/CPANEL_USER/employees-app/shared`)։ Հերթականությունը փորձարկված է Node 22.23.5-ով (մանրամասներ՝ `DEPLOYMENT.md`, բաժին 7)։ Մի սկսեք առանց ադմինիստրատորի հաստատման։
+
+```bash
+# 0. Shell՝ նույն միջավայրով, ինչ հավելվածը
+source /home/CPANEL_USER/nodevenv/repositories/smarttech-pm/22/bin/activate
+cd /home/CPANEL_USER/repositories/smarttech-pm
+echo "$NODE_ENV $SMARTTECH_DATA_DIR"   # պետք է լինի՝ production /home/CPANEL_USER/employees-app/shared
+# եթե դատարկ է՝ set -a; . /home/CPANEL_USER/employees-app/shared/.env; set +a
+
+# 1. Ստուգված գաղտնագրված backup
+node scripts/backup.mjs --kind=manual
+node scripts/verify-backup.mjs --latest
+
+# 2. Checkout-ում չպետք է լինեն տեղային փոփոխություններ (արդյունքը պետք է դատարկ լինի)
+git status --short --untracked-files=no
+
+# 3. Կոդ, կախվածություններ, frontend build (build-ը պարտադիր է, այլապես կմնա հին UI-ը)
+git fetch origin --tags
+git checkout v1.3.2
+npm ci --omit=dev --ignore-scripts
+npm run build
+
+# 4. Միգրացիա (սխեմա 4 → 5, նախապես ավտոմատ գաղտնագրված backup)
+node scripts/migrate.mjs
+
+# 5. Վերագործարկում (կամ cPanel → Setup Node.js App → Restart)
+mkdir -p tmp && touch tmp/restart.txt
+curl -s https://pm.smarttechllc.am/api/v1/health   # "version":"1.3.2"
+```
+
+Rollback v1.3.1-ի (միայն կոդը. տվյալների բազան մնում է սխեմա 5-ում, որը v1.3.1-ը կարող է օգտագործել, թարմացումից հետո գրված տվյալները պահպանվում են).
+
+```bash
+node scripts/prepare-rollback.mjs
+git checkout v1.3.1
+npm ci --omit=dev --ignore-scripts
+npm run build
+mkdir -p tmp && touch tmp/restart.txt
+```
+
+- Այս mode-ում **մի օգտագործեք** «Обновления» էջը, `check.sh`/`update.sh`/`rollback.sh`-ը. դրանք տեղադրում են `employees-app/releases`-ում, որը Passenger-ը այստեղ չի սպասարկում։
+- Օրական backup-ի cron-ը (բաժին 5) կարդում է `employees-app/shared/.env`-ը, ուստի այդ ֆայլում (`chmod 600`) բանալիները և `SMARTTECH_DATA_DIR`-ը պետք է համընկնեն cPanel-ի environment variables-ի հետ։
+- **Երբեք մի գործարկեք `npm test` production միջավայրով shell-ում.** թեստերի համար բացեք նոր, մաքուր shell։
