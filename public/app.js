@@ -1,10 +1,17 @@
 'use strict';
-/* Smart Tech — интерфейс управления проектами (работает через API сервера) */
+/* Smart Tech — интерфейс управления проектами (RBAC, 2FA, CSRF, Encrypted PII) */
 
 const STATUS_P = {planning:'Планирование', active:'В работе', hold:'Приостановлен', done:'Завершён'};
 const STATUS_T = {todo:'К выполнению', progress:'В работе', review:'На проверке', done:'Готово'};
 const PRIO = {low:'Низкий', medium:'Средний', high:'Высокий', critical:'Критичный'};
-const ACCESS = {admin:'Администратор', manager:'Менеджер', member:'Сотрудник'};
+const ACCESS = {
+  super_admin:'Супер-администратор',
+  admin:'Администратор',
+  hr:'HR-менеджер',
+  manager:'Менеджер',
+  employee:'Сотрудник',
+};
+const EMP_STATUS = {active:'Активен', on_leave:'В отпуске', terminated:'Уволен'};
 const PRIO_CLS = {low:'b-mute', medium:'', high:'b-warn', critical:'b-bad'};
 const PSTAT_CLS = {planning:'b-mute', active:'', hold:'b-warn', done:'b-ok'};
 const PRIO_ORDER = {critical:0, high:1, medium:2, low:3};
@@ -14,18 +21,38 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const pad = n => String(n).padStart(2, '0');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
 const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString('ru-RU', {day:'2-digit', month:'short', year:'numeric'}) : '—';
-const fmtDateTime = s => s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleString('ru-RU', {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'}) : '';
+const fmtDateTime = s => s ? new Date(String(s).includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleString('ru-RU', {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'}) : '';
 const initials = n => String(n || '?').split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+
+function readCookie(name) {
+  const hit = document.cookie.split(';').map(s => s.trim()).find(s => s.startsWith(name + '='));
+  return hit ? decodeURIComponent(hit.slice(name.length + 1)) : '';
+}
+
+let csrfToken = '';
+let pendingChallengeId = null;
 
 /* ---------- API ---------- */
 async function api(method, url, body) {
-  const opt = {method, credentials:'same-origin', headers:{'X-Requested-With':'fetch'}};
-  if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  const token = csrfToken || readCookie('csrf_token');
+  const headers = {'X-Requested-With':'fetch'};
+  if (token) headers['X-CSRF-Token'] = token;
+  const opt = {method, credentials:'same-origin', headers};
+  if (body instanceof FormData) {
+    opt.body = body;
+  } else if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    opt.body = JSON.stringify(body);
+  }
   const res = await fetch(url, opt);
   let data = null;
   try { data = await res.json(); } catch { /* пустой ответ */ }
-  if (res.status === 401 && url !== '/api/login') { showLogin(); throw new Error('Сессия истекла, войдите снова'); }
+  if (res.status === 401 && url !== '/api/login' && url !== '/api/auth/mfa/verify') {
+    showLogin();
+    throw new Error('Сессия истекла, войдите снова');
+  }
   if (!res.ok) throw new Error(data?.error || `Ошибка ${res.status}`);
+  if (data?.csrfToken) csrfToken = data.csrfToken;
   return data;
 }
 
@@ -42,11 +69,21 @@ let view = location.hash.slice(1) || 'dashboard';
 const boardFilter = {project:'', assignee:'', q:''};
 const projFilter = {status:'', q:''};
 
-const isAdmin = () => S.me?.access === 'admin';
-const isMgr = () => S.me?.access === 'admin' || S.me?.access === 'manager';
-const canEditTask = t => isMgr() || t.assigneeId === S.me.id || t.createdBy === S.me.id || (t.coassignees || []).includes(S.me.id);
+const isSuperAdmin = () => S.me?.access === 'super_admin';
+const isAdmin = () => S.me?.access === 'super_admin' || S.me?.access === 'admin';
+const isHr = () => S.me?.access === 'super_admin' || S.me?.access === 'hr';
+const canManageUsers = () => ['super_admin', 'admin', 'hr'].includes(S.me?.access);
+const isMgr = () => ['super_admin', 'admin', 'manager'].includes(S.me?.access);
+const canEditTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.assigneeId === S.me.id || t.createdBy === S.me.id || (t.coassignees || []).includes(S.me.id);
 const isParticipant = (t, uid) => t.assigneeId === uid || (t.coassignees || []).includes(uid);
-const canDeleteTask = t => isMgr() || t.createdBy === S.me.id;
+const canDeleteTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.createdBy === S.me.id;
+
+function allowedRolesForMe() {
+  if (S.me?.access === 'super_admin') return ['super_admin', 'admin', 'hr', 'manager', 'employee'];
+  if (S.me?.access === 'admin') return ['admin', 'hr', 'manager', 'employee'];
+  if (S.me?.access === 'hr') return ['manager', 'employee'];
+  return [];
+}
 
 const user = id => S.users.find(x => x.id === id);
 const project = id => S.projects.find(x => x.id === id);
@@ -57,42 +94,89 @@ function progress(pid) {
 }
 
 const who = id => { const u = user(id); return u ? `<span class="who"><span class="avatar">${esc(initials(u.name))}</span>${esc(u.name)}</span>` : '<span class="muted">—</span>'; };
-// Набор аватарок (соисполнители, наблюдатели) с именами во всплывающей подсказке
 const avatars = (ids = [], max = 4) => {
   if (!ids.length) return '<span class="muted">—</span>';
   const list = ids.map(user).filter(Boolean);
   return `<span class="stack" title="${esc(list.map(u => u.name).join(', '))}">${list.slice(0, max).map(u => `<span class="avatar">${esc(initials(u.name))}</span>`).join('')}${list.length > max ? `<span class="avatar more">+${list.length - max}</span>` : ''}</span>`;
 };
 const badge = (txt, cls = '') => `<span class="badge ${cls}">${esc(txt)}</span>`;
-const progBar = v => `<div class="prog"><div class="bar"><i style="width:${Number(v)}%"></i></div><span>${Number(v)}%</span></div>`;
+const progBar = v => `<div class="prog"><progress class="pbar" value="${Number(v)}" max="100"></progress><span>${Number(v)}%</span></div>`;
 const dueCell = t => isOverdue(t) ? badge('⚠ ' + fmtDate(t.due), 'b-bad') : esc(fmtDate(t.due));
 const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < today() ? badge('⚠ ' + fmtDate(p.deadline), 'b-bad') : esc(fmtDate(p.deadline));
 
-/* ---------- Вход / выход ---------- */
+/* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
   S.me = null;
+  csrfToken = '';
+  pendingChallengeId = null;
+  $('#mfaStep').hidden = true;
+  $('#loginForm [name=mfaCode]').value = '';
   $('#app').hidden = true; $('#login').hidden = false;
   if ($('#dlg').open) $('#dlg').close();
   $('#loginForm [name=email]').focus();
 }
+
 $('#loginForm').addEventListener('submit', async e => {
   e.preventDefault();
-  const f = e.target, btn = f.querySelector('button');
+  const f = e.target, btn = f.querySelector('button[type=submit]');
   $('#loginError').textContent = ''; btn.disabled = true;
   try {
-    await api('POST', '/api/login', {email: f.email.value, password: f.password.value});
+    if (pendingChallengeId) {
+      const code = f.mfaCode.value.trim();
+      const body = code.length === 6 && /^\d+$/.test(code)
+        ? {challengeId: pendingChallengeId, code}
+        : {challengeId: pendingChallengeId, recoveryCode: code};
+      await api('POST', '/api/auth/mfa/verify', body);
+      pendingChallengeId = null;
+      f.password.value = '';
+      f.mfaCode.value = '';
+      $('#mfaStep').hidden = true;
+      await refresh();
+      return;
+    }
+
+    const res = await api('POST', '/api/login', {email: f.email.value, password: f.password.value, clientType: 'web'});
+    if (res.mfaRequired) {
+      pendingChallengeId = res.challengeId;
+      $('#mfaStep').hidden = false;
+      f.mfaCode.focus();
+      toast('Введите 6-значный код 2FA или резервный код');
+      return;
+    }
     f.password.value = '';
     await refresh();
   } catch (err) { $('#loginError').textContent = err.message; }
   finally { btn.disabled = false; }
 });
 
+$('#openResetBtn').onclick = () => {
+  openForm({
+    title: 'Сброс пароля по токену',
+    fields: [
+      {name:'token', label:'Одноразовый токен сброса (выдан администратором/HR)', required:true, full:true},
+      {name:'newPassword', label:'Новый пароль', type:'password', required:true, full:true, autocomplete:'new-password',
+        hint:'Минимум 10 символов и 3 категории (заглавные, строчные, цифры, спецсимволы).'},
+      {name:'repeat', label:'Повторите новый пароль', type:'password', required:true, full:true, autocomplete:'new-password'},
+    ],
+    onSave: async d => {
+      if (d.newPassword !== d.repeat) throw new Error('Пароли не совпадают');
+      await api('POST', '/api/auth/password-reset/confirm', {token: d.token, newPassword: d.newPassword});
+      toast('Пароль сброшен, войдите с новым паролем');
+    },
+  });
+};
+
 async function refresh() {
   S = await api('GET', '/api/state');
+  if (S.me?.csrfToken) csrfToken = S.me.csrfToken;
   $('#login').hidden = true; $('#app').hidden = false;
-  $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access])}</small>`;
+  $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
   $('#backupBtn').hidden = !isAdmin();
+  $('#navSecurity').hidden = !isAdmin();
   render();
+  if (S.me.mustChangePassword) {
+    changePassword(true);
+  }
 }
 
 /* ---------- Навигация ---------- */
@@ -104,14 +188,21 @@ function render() {
   const [base, arg] = view.split('/');
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === (base === 'project' ? 'projects' : base)));
   if (base === 'project') return renderProject(Number(arg));
-  ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, team:renderTeam}[base] || renderDashboard)();
+  ({
+    dashboard: renderDashboard,
+    projects: renderProjects,
+    board: renderBoard,
+    mine: renderMine,
+    team: renderTeam,
+    security: renderSecurity,
+  }[base] || renderDashboard)();
 }
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions; }
 const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задача</button>`;
 
 /* ---------- Обзор ---------- */
 function renderDashboard() {
-  setHeader('Обзор', btnNewTask);
+  setHeader('Обзор', S.me?.access === 'hr' ? '' : btnNewTask);
   const open = S.tasks.filter(t => t.status !== 'done');
   const overdue = open.filter(isOverdue);
   const done = S.tasks.length - open.length;
@@ -121,14 +212,14 @@ function renderDashboard() {
 
   $('#view').innerHTML = `
     <div class="cards">
-      <div class="stat"><div class="v">${S.projects.length}</div><div class="l">Всего проектов</div></div>
+      <div class="stat"><div class="v">${S.projects.length}</div><div class="l">Доступных проектов</div></div>
       <div class="stat"><div class="v">${S.projects.filter(p => p.status === 'active').length}</div><div class="l">Активных проектов</div></div>
       <div class="stat"><div class="v">${open.length}</div><div class="l">Открытых задач</div></div>
       <div class="stat"><div class="v ${overdue.length ? 'bad' : ''}">${overdue.length}</div><div class="l">Просрочено</div></div>
       <div class="stat"><div class="v">${rate}%</div><div class="l">Задач выполнено</div></div>
     </div>
     <div class="panel"><h2>Проекты</h2>
-      ${S.projects.length ? `<table><tr><th>Проект</th><th>Статус</th><th>Руководитель</th><th>Дедлайн</th><th style="width:180px">Прогресс</th></tr>
+      ${S.projects.length ? `<table><tr><th>Проект</th><th>Статус</th><th>Руководитель</th><th>Дедлайн</th><th class="w-180">Прогресс</th></tr>
       ${S.projects.map(p => `<tr>
         <td><button class="link" data-act="open-project" data-id="${p.id}">${esc(p.name)}</button><div class="sub">${esc(p.client)}</div></td>
         <td>${badge(STATUS_P[p.status], PSTAT_CLS[p.status])}</td>
@@ -162,8 +253,11 @@ function renderProjects() {
       <select id="ps"><option value="">Все статусы</option>${Object.entries(STATUS_P).map(([k, v]) => `<option value="${k}" ${projFilter.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
     </div>
     <div class="panel">${list.length ? `<table>
-      <tr><th>Проект</th><th>Статус</th><th>Приоритет</th><th>Руководитель</th><th>Сроки</th><th>Бюджет</th><th>Задачи</th><th style="width:150px">Прогресс</th><th></th></tr>
-      ${list.map(p => { const ts = S.tasks.filter(t => t.projectId === p.id); return `<tr>
+      <tr><th>Проект</th><th>Статус</th><th>Приоритет</th><th>Руководитель</th><th>Сроки</th><th>Бюджет</th><th>Задачи</th><th class="w-150">Прогресс</th><th></th></tr>
+      ${list.map(p => {
+        const ts = S.tasks.filter(t => t.projectId === p.id);
+        const canEditP = isAdmin() || (S.me?.access === 'manager' && p.ownerId === S.me.id);
+        return `<tr>
         <td><button class="link" data-act="open-project" data-id="${p.id}">${esc(p.name)}</button><div class="sub">${esc(p.client)}</div></td>
         <td>${badge(STATUS_P[p.status], PSTAT_CLS[p.status])}</td>
         <td>${badge(PRIO[p.priority], PRIO_CLS[p.priority])}</td>
@@ -172,7 +266,7 @@ function renderProjects() {
         <td>${p.budget != null ? esc(Number(p.budget).toLocaleString('ru-RU')) + ' $' : '—'}</td>
         <td>${ts.filter(t => t.status === 'done').length}/${ts.length}</td>
         <td>${progBar(progress(p.id))}</td>
-        <td class="row-actions"><button class="btn sm" data-act="edit-project" data-id="${p.id}">${isMgr() ? 'Изменить' : 'Открыть'}</button></td></tr>`; }).join('')}
+        <td class="row-actions"><button class="btn sm" data-act="edit-project" data-id="${p.id}">${canEditP ? 'Изменить' : 'Открыть'}</button></td></tr>`; }).join('')}
     </table>` : '<div class="empty">Проекты не найдены</div>'}</div>`;
   bindSearch('#pq', v => projFilter.q = v, renderProjects);
   $('#ps').onchange = e => { projFilter.status = e.target.value; renderProjects(); };
@@ -182,10 +276,11 @@ function renderProjects() {
 function renderProject(id) {
   const p = project(id);
   if (!p) { go('projects'); return; }
+  const canEditP = isAdmin() || (S.me?.access === 'manager' && p.ownerId === S.me.id);
   setHeader(p.name, `<div class="hdr-actions">
-    ${isMgr() ? `<button class="btn" data-act="edit-project" data-id="${p.id}">Изменить проект</button>` : ''}
+    ${canEditP ? `<button class="btn" data-act="edit-project" data-id="${p.id}">Изменить проект</button>` : ''}
     <button class="btn" data-act="open-board" data-id="${p.id}">🗂 На доске</button>
-    <button class="btn primary" data-act="new-task" data-project="${p.id}">+ Задача в проект</button></div>`);
+    ${S.me?.access === 'hr' ? '' : `<button class="btn primary" data-act="new-task" data-project="${p.id}">+ Задача в проект</button>`}</div>`);
   const ts = S.tasks.filter(t => t.projectId === p.id);
   const open = ts.filter(t => t.status !== 'done');
   const sortT = (a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9');
@@ -211,7 +306,7 @@ function renderProject(id) {
       return list.length ? `<div class="panel"><h2>${label} <span class="muted">${list.length}</span></h2><table>
         <tr><th>Задача</th><th>Исполнитель</th><th>Соисполнители</th><th>Наблюдатели</th><th>Приоритет</th><th>Срок</th><th>Оценка</th></tr>
         ${list.map(row).join('')}</table></div>` : '';
-    }).join('') : `<div class="panel empty">В проекте пока нет задач.<br><br><button class="btn primary" data-act="new-task" data-project="${p.id}">+ Добавить первую задачу</button></div>`}`;
+    }).join('') : `<div class="panel empty">В проекте пока нет задач.</div>`}`;
 }
 
 function bindSearch(sel, set, rerender) {
@@ -239,7 +334,7 @@ function taskCard(t) {
 }
 
 function renderBoard() {
-  setHeader('Доска задач', btnNewTask);
+  setHeader('Доска задач', S.me?.access === 'hr' ? '' : btnNewTask);
   const q = boardFilter.q.toLowerCase();
   const list = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
     && (!boardFilter.assignee || isParticipant(t, Number(boardFilter.assignee)))
@@ -270,7 +365,7 @@ function renderBoard() {
       const t = S.tasks.find(x => x.id === Number(e.dataTransfer.getData('text/plain')));
       if (!t || t.status === col.dataset.status) return;
       const prev = t.status;
-      t.status = col.dataset.status; renderBoard();           // сразу показываем, потом сохраняем
+      t.status = col.dataset.status; renderBoard();
       try { await api('PUT', `/api/tasks/${t.id}`, {status: t.status}); }
       catch (err) { t.status = prev; renderBoard(); toast(err.message, true); }
     };
@@ -289,7 +384,7 @@ function myRoles(t) {
   return r;
 }
 function renderMine() {
-  setHeader('Мои задачи', btnNewTask);
+  setHeader('Мои задачи', S.me?.access === 'hr' ? '' : btnNewTask);
   const all = S.tasks.map(t => ({t, roles: myRoles(t)})).filter(x => x.roles.length);
   const count = role => all.filter(x => x.roles.includes(role)).length;
   const mine = all.filter(x => mineFilter.role ? x.roles.includes(mineFilter.role) : x.roles.some(r => r !== 'creator'))
@@ -304,7 +399,7 @@ function renderMine() {
     ${mine.map(({t, roles}) => `<tr>
       <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}</div></td>
       <td>${roles.map(r => badge(MY_ROLES[r], r === 'watcher' || r === 'creator' ? 'b-mute' : '')).join(' ')}</td>
-      <td><select data-status-of="${t.id}" style="width:auto" ${canEditTask(t) ? '' : 'disabled title="Наблюдатель не может менять статус"'}>${Object.entries(STATUS_T).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+      <td><select class="w-auto" data-status-of="${t.id}" ${canEditTask(t) ? '' : 'disabled title="Наблюдатель не может менять статус"'}>${Object.entries(STATUS_T).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td>${who(t.assigneeId)}</td>
       <td>${badge(PRIO[t.priority], PRIO_CLS[t.priority])}</td><td>${dueCell(t)}</td></tr>`).join('')}
   </table>` : '<div class="empty">Задач нет</div>'}</div>`;
@@ -316,18 +411,86 @@ function renderMine() {
 
 /* ---------- Команда ---------- */
 function renderTeam() {
-  setHeader('Команда', isAdmin() ? `<button class="btn primary" data-act="new-user">+ Сотрудник</button>` : '');
+  setHeader('Команда', canManageUsers() ? `<button class="btn primary" data-act="new-user">+ Сотрудник</button>` : '');
+  const showEmails = canManageUsers();
   $('#view').innerHTML = `<div class="panel"><table>
-    <tr><th>Сотрудник</th><th>Должность</th><th>Email</th><th>Права</th><th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
-    ${S.users.map(u => { const ts = S.tasks.filter(t => t.assigneeId === u.id); return `<tr class="${u.active ? '' : 'inactive'}">
+    <tr><th>Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Права</th><th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
+    ${S.users.map(u => {
+      const ts = S.tasks.filter(t => t.assigneeId === u.id);
+      const canManageThis = canManageUsers() && (isSuperAdmin() || (u.access !== 'super_admin' && !(S.me.access === 'hr' && u.access === 'admin')));
+      return `<tr class="${u.active ? '' : 'inactive'}">
       <td>${who(u.id)}${u.active ? '' : ' <span class="sub">(отключён)</span>'}</td><td>${esc(u.title)}</td>
-      <td><a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a></td>
-      <td>${badge(ACCESS[u.access], u.access === 'admin' ? 'b-warn' : u.access === 'manager' ? '' : 'b-mute')}</td>
+      ${showEmails ? `<td>${u.email ? `<a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : '—'}</td>` : ''}
+      <td>${badge(ACCESS[u.access] || u.access, u.access === 'super_admin' || u.access === 'admin' ? 'b-warn' : u.access === 'hr' ? '' : 'b-mute')}</td>
       <td>${S.projects.filter(p => p.ownerId === u.id).length}</td>
       <td><button class="link" data-act="user-tasks" data-id="${u.id}">${ts.filter(t => t.status !== 'done').length}</button></td>
       <td>${ts.filter(t => t.status === 'done').length}</td>
-      <td class="row-actions">${isAdmin() ? `<button class="btn sm" data-act="edit-user" data-id="${u.id}">Изменить</button>` : ''}</td></tr>`; }).join('')}
+      <td class="row-actions">
+        ${isHr() && (isSuperAdmin() || u.access !== 'super_admin') ? `<button class="btn sm" data-act="hr-profile" data-id="${u.id}">HR-профиль</button>` : ''}
+        ${canManageThis ? `<button class="btn sm" data-act="edit-user" data-id="${u.id}">Изменить</button>` : ''}
+      </td></tr>`;
+    }).join('')}
   </table></div>`;
+}
+
+/* ---------- Безопасность, Аудит и Резервные копии (Admin / Super Admin) ---------- */
+async function renderSecurity() {
+  if (!isAdmin()) { go('dashboard'); return; }
+  setHeader('Безопасность и резервные копии', `
+    <div class="hdr-actions">
+      <button class="btn" id="runDailyBk">Создать и проверить backup</button>
+      <button class="btn primary" data-act="download-backup">⬇ Скачать зашифр. копию</button>
+    </div>`);
+  $('#view').innerHTML = '<div class="panel">Загрузка данных безопасности…</div>';
+  try {
+    const [logs, backups, sys] = await Promise.all([
+      api('GET', '/api/admin/audit-logs?limit=40'),
+      api('GET', '/api/admin/backups'),
+      isSuperAdmin() ? api('GET', '/api/admin/system/status') : Promise.resolve(null),
+    ]);
+    $('#view').innerHTML = `
+      ${sys ? `<div class="panel"><h2>Состояние системы (Super Admin)</h2>
+        <div class="proj-info">
+          <div class="kv"><span>Node.js</span>${esc(sys.nodeVersion)}</div>
+          <div class="kv"><span>БД вне кода</span>${badge(sys.storageIsolatedFromAppRoot ? 'Да' : 'Внутри папки кода (dev)', sys.storageIsolatedFromAppRoot ? 'b-ok' : 'b-warn')}</div>
+          <div class="kv"><span>SQLite quick_check</span>${badge(sys.sqliteQuickCheck, sys.sqliteQuickCheck === 'ok' ? 'b-ok' : 'b-bad')}</div>
+          <div class="kv"><span>Миграции</span>${sys.migrations.map(m => m.version).join(', ')}</div>
+        </div></div>` : ''}
+      <div class="panel"><h2>Зашифрованные резервные копии (${backups.files.length})</h2>
+        ${backups.files.length ? `<table><tr><th>ID</th><th>Тип</th><th>Схема</th><th>Размер</th><th>Создана</th><th></th></tr>
+        ${backups.files.map(b => `<tr>
+          <td class="sub">${esc(b.backupId)}</td><td>${badge(b.kind)}</td><td>v${esc(b.schemaVersion)}</td>
+          <td>${Math.round(b.sizeBytes / 1024)} КБ</td><td>${esc(fmtDateTime(b.createdAt))}</td>
+          <td><button class="btn sm" data-verify-bk="${esc(b.backupId)}">Проверить целостность</button></td></tr>`).join('')}</table>`
+        : '<div class="empty">Резервных копий пока нет</div>'}
+      </div>
+      <div class="panel"><h2>Журнал аудита безопасности (последние ${logs.length})</h2>
+        <table><tr><th>Время</th><th>Событие</th><th>Пользователь</th><th>Статус</th><th>IP</th><th>Цель</th></tr>
+        ${logs.map(l => `<tr>
+          <td class="sub">${esc(fmtDateTime(l.ts))}</td>
+          <td><code>${esc(l.action)}</code></td>
+          <td>${l.actorUserId ? esc(user(l.actorUserId)?.name || ('ID ' + l.actorUserId)) : '—'} <span class="sub">${esc(l.actorRole || '')}</span></td>
+          <td>${badge(l.status, l.status === 'success' ? 'b-ok' : l.status === 'denied' ? 'b-warn' : 'b-bad')}</td>
+          <td class="sub">${esc(l.ipAddress)}</td>
+          <td class="sub">${esc(l.targetType || '')} ${esc(l.targetId || '')}</td></tr>`).join('')}
+        </table>
+      </div>`;
+    $('#runDailyBk').onclick = async () => {
+      try {
+        const res = await api('POST', '/api/admin/backups/run', {kind: 'manual'});
+        toast(`Backup ${res.backupId} создан и проверен`);
+        renderSecurity();
+      } catch (err) { toast(err.message, true); }
+    };
+    document.querySelectorAll('[data-verify-bk]').forEach(btn => btn.onclick = async () => {
+      try {
+        const r = await api('POST', '/api/admin/backups/verify', {backupId: btn.dataset.verifyBk});
+        toast(r.ok ? `Целостность OK (пользователей: ${r.counts.users})` : `Ошибка: ${r.error}`, !r.ok);
+      } catch (err) { toast(err.message, true); }
+    });
+  } catch (err) {
+    $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+  }
 }
 
 /* ---------- Формы ---------- */
@@ -344,7 +507,6 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     const dis = readOnly ? 'disabled' : '';
     let input;
     if (fl.type === 'multi') {
-      // Выбор нескольких сотрудников галочками
       const sel = (Array.isArray(v) ? v : []).map(String);
       return `<div class="field ${fl.full ? 'full' : ''}"><div class="field-label">${esc(fl.label)} <span class="cnt" data-cnt="${fl.name}">${sel.length || ''}</span></div>
         <div class="multi">${fl.options.map(o => `<label class="chk"><input type="checkbox" name="${fl.name}" value="${esc(o.value)}" ${sel.includes(String(o.value)) ? 'checked' : ''} ${dis}><span>${esc(o.label)}</span></label>`).join('') || '<span class="muted">Нет сотрудников</span>'}</div></div>`;
@@ -357,7 +519,7 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
   <div class="form-error" id="fErr"></div>
   <div class="actions">${onDelete && !readOnly ? '<button type="button" class="btn danger left" id="fDel">Удалить</button>' : ''}
     <button type="button" class="btn" id="fCancel">${readOnly ? 'Закрыть' : 'Отмена'}</button>
-    ${readOnly ? '' : '<button type="submit" class="btn primary" id="fSave">Сохранить</button>'}</div>${extra}`;
+    ${readOnly || !onSave ? '' : '<button type="submit" class="btn primary" id="fSave">Сохранить</button>'}</div>${extra}`;
   const dlg = $('#dlg');
   const fail = err => { $('#fErr').textContent = err.message; };
   $('#fCancel').onclick = () => dlg.close();
@@ -367,7 +529,7 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
   };
   f.onsubmit = async e => {
     e.preventDefault();
-    if (readOnly) return;
+    if (readOnly || !onSave) return;
     const fd = new FormData(f);
     const data = Object.fromEntries(fd.entries());
     for (const fl of fields) if (fl.type === 'multi') data[fl.name] = fd.getAll(fl.name).map(Number);
@@ -390,14 +552,15 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
 
 function editProject(id) {
   const p = id ? project(id) : null;
+  const canEditP = p ? (isAdmin() || (S.me?.access === 'manager' && p.ownerId === S.me.id)) : isMgr();
   openForm({
-    title: p ? (isMgr() ? 'Редактировать проект' : 'Проект') : 'Новый проект',
-    readOnly: !isMgr(),
+    title: p ? (canEditP ? 'Редактировать проект' : 'Проект') : 'Новый проект',
+    readOnly: !canEditP,
     values: p || {start: today()},
     fields: [
       {name:'name', label:'Название', required:true, full:true},
       {name:'client', label:'Клиент'},
-      {name:'ownerId', label:'Руководитель', type:'select', options:userOpts(p?.ownerId)},
+      ...(isAdmin() ? [{name:'ownerId', label:'Руководитель', type:'select', options:userOpts(p?.ownerId)}] : []),
       {name:'status', label:'Статус', type:'select', options:opts(STATUS_P), default:'planning'},
       {name:'priority', label:'Приоритет', type:'select', options:opts(PRIO), default:'medium'},
       {name:'start', label:'Начало', type:'date'},
@@ -405,8 +568,11 @@ function editProject(id) {
       {name:'budget', label:'Бюджет, $', type:'number'},
       {name:'description', label:'Описание', type:'textarea', full:true},
     ],
-    onSave: d => p ? api('PUT', `/api/projects/${p.id}`, d) : api('POST', '/api/projects', d),
-    onDelete: p && (async () => {
+    onSave: d => {
+      if (d.budget === '') d.budget = null;
+      return p ? api('PUT', `/api/projects/${p.id}`, d) : api('POST', '/api/projects', d);
+    },
+    onDelete: p && canEditP && (async () => {
       const n = S.tasks.filter(t => t.projectId === p.id).length;
       if (n && !confirm(`Вместе с проектом будут удалены задачи (${n}). Продолжить?`)) return false;
       await api('DELETE', `/api/projects/${p.id}`);
@@ -415,7 +581,6 @@ function editProject(id) {
   });
 }
 
-// Сотрудники для списков соисполнителей / наблюдателей: активные + уже выбранные отключённые
 const peopleOpts = (selected = []) => S.users.filter(u => u.active || selected.includes(u.id))
   .map(u => ({value:u.id, label:u.name + (u.active ? '' : ' (отключён)')}));
 
@@ -442,10 +607,13 @@ function editTask(id, preset = {}) {
       {name:'watchers', label:'Наблюдатели — видят ход работы и комментируют', type:'multi', options:peopleOpts(t?.watchers)},
       {name:'description', label:'Описание', type:'textarea', full:true},
     ],
-    onSave: d => t ? api('PUT', `/api/tasks/${t.id}`, d) : api('POST', '/api/tasks', d),
+    onSave: d => {
+      if (d.estimate === '') d.estimate = null;
+      return t ? api('PUT', `/api/tasks/${t.id}`, d) : api('POST', '/api/tasks', d);
+    },
     onDelete: t && canDeleteTask(t) && (() => api('DELETE', `/api/tasks/${t.id}`)),
     extra: t ? `<div class="comments">
-      <div class="sub" style="margin-bottom:8px">Создал(а): ${esc(author?.name || '—')} · ${esc(fmtDateTime(t.createdAt))}</div>
+      <div class="sub mb-8">Создал(а): ${esc(author?.name || '—')} · ${esc(fmtDateTime(t.createdAt))}</div>
       <h3>Комментарии</h3><div id="cList" class="sub">Загрузка…</div>
       <div class="c-new"><textarea id="cText" placeholder="Написать комментарий…" maxlength="5000"></textarea>
       <button type="button" class="btn" id="cSend">Отправить</button></div></div>` : '',
@@ -469,42 +637,236 @@ async function loadComments(taskId) {
     box.innerHTML = list.length ? list.map(c => `<div class="comment">
       <div class="h"><b>${esc(c.userName)}</b><span>${esc(fmtDateTime(c.createdAt))}</span>
       ${c.userId === S.me.id || isAdmin() ? `<button type="button" class="link" data-act="del-comment" data-id="${c.id}" data-task="${taskId}">удалить</button>` : ''}</div>
-      <div class="b">${esc(c.body)}</div></div>`).join('') : '<div class="sub" style="margin-bottom:8px">Комментариев пока нет</div>';
+      <div class="b">${esc(c.body)}</div></div>`).join('') : '<div class="sub mb-8">Комментариев пока нет</div>';
   } catch (err) { box.textContent = err.message; }
 }
 
 function editUser(id) {
   const u = id ? user(id) : null;
+  const roleChoices = allowedRolesForMe();
+  const roleOpts = roleChoices.map(r => ({value:r, label:ACCESS[r] || r}));
   openForm({
     title: u ? 'Редактировать сотрудника' : 'Новый сотрудник',
-    values: u ? {...u, active: u.active ? '1' : '0'} : {access:'member', active:'1'},
+    values: u ? {...u, active: u.active ? '1' : '0'} : {access:'employee', active:'1'},
     fields: [
       {name:'name', label:'Имя и фамилия', required:true, full:true},
       {name:'title', label:'Должность'},
       {name:'email', label:'Email (логин)', type:'email', required:true, autocomplete:'off'},
-      {name:'access', label:'Права', type:'select', options:opts(ACCESS)},
+      {name:'access', label:'Права', type:'select', options:roleOpts},
       ...(u ? [{name:'active', label:'Доступ', type:'select', options:[{value:'1', label:'Активен'}, {value:'0', label:'Отключён'}]}] : []),
       {name:'password', label: u ? 'Новый пароль' : 'Пароль', type:'password', required:!u, full:true, autocomplete:'new-password',
-        hint: u ? 'Оставьте пустым, чтобы не менять. Минимум 8 символов.' : 'Минимум 8 символов. Передайте его сотруднику, он сможет сменить пароль сам.'},
+        hint: u ? 'Оставьте пустым, чтобы не менять. Минимум 10 символов и 3 категории.' : 'Минимум 10 символов и 3 категории. При первом входе потребуется смена пароля.'},
     ],
     onSave: d => {
       if (u && !d.password) delete d.password;
       return u ? api('PUT', `/api/users/${u.id}`, d) : api('POST', '/api/users', d);
     },
+    extra: u ? `<div class="sec-block">
+      <div class="hdr-actions">
+        <button type="button" class="btn sm" id="btnUnlockUser">Разблокировать вход</button>
+        <button type="button" class="btn sm" id="btnResetToken">Создать токен сброса пароля</button>
+        ${isAdmin() ? `<button type="button" class="btn sm danger" id="btnRevokeUserSessions">Завершить все сессии</button>` : ''}
+      </div>
+      <div id="userAdminOut"></div>
+    </div>` : '',
+    afterOpen: u ? () => {
+      $('#btnUnlockUser').onclick = async () => {
+        try { await api('POST', `/api/users/${u.id}/unlock`); toast('Блокировка снята'); }
+        catch (err) { toast(err.message, true); }
+      };
+      $('#btnResetToken').onclick = async () => {
+        try {
+          const r = await api('POST', `/api/users/${u.id}/password-reset`);
+          $('#userAdminOut').innerHTML = `<div class="code-box">Токен сброса (действителен до ${esc(fmtDateTime(r.expiresAt))}): ${esc(r.resetToken)}</div>`;
+        } catch (err) { toast(err.message, true); }
+      };
+      if ($('#btnRevokeUserSessions')) {
+        $('#btnRevokeUserSessions').onclick = async () => {
+          try { const r = await api('POST', `/api/users/${u.id}/revoke-sessions`); toast(`Отозвано сессий: ${r.revokedCount}`); }
+          catch (err) { toast(err.message, true); }
+        };
+      }
+    } : null,
   });
 }
 
-function changePassword() {
+async function openHrProfile(userId) {
+  try {
+    const prof = await api('GET', `/api/employees/${userId}`);
+    openForm({
+      title: `HR-профиль: ${prof.name}`,
+      values: prof,
+      fields: [
+        {name:'department', label:'Отдел'},
+        {name:'hireDate', label:'Дата найма', type:'date'},
+        {name:'employmentStatus', label:'Статус', type:'select', options:opts(EMP_STATUS)},
+        {name:'phone', label:'Телефон (зашифр.)'},
+        {name:'address', label:'Адрес (зашифр.)', full:true},
+        {name:'nationalId', label:'Паспорт / ID (зашифр.)'},
+        {name:'emergencyContact', label:'Экстренный контакт (зашифр.)'},
+        {name:'salary', label:'Оклад (зашифр.)'},
+        {name:'hrNotes', label:'HR-заметки (зашифр.)', type:'textarea', full:true},
+      ],
+      onSave: d => api('PUT', `/api/employees/${userId}`, d),
+      extra: `<div class="sec-block"><h3>Документы сотрудника (зашифрованы)</h3><div id="empDocs">Загрузка…</div>
+        <div class="hdr-actions mt-12"><input type="file" id="hrDocFile"><button type="button" class="btn sm" id="hrDocUpload">Загрузить HR-документ</button></div></div>`,
+      afterOpen: () => {
+        const loadDocs = async () => {
+          const list = await api('GET', `/api/documents?ownerUserId=${userId}`);
+          $('#empDocs').innerHTML = list.length ? list.map(d => `<div class="comment"><div class="h"><b>${esc(d.originalName)}</b>
+            <span class="sub">${badge(d.scope)} ${Math.round(d.sizeBytes / 1024)} КБ</span>
+            <button type="button" class="link" data-dl-doc="${d.id}">скачать</button></div></div>`).join('') : '<div class="sub">Документов нет</div>';
+          document.querySelectorAll('[data-dl-doc]').forEach(b => b.onclick = () => downloadDocument(Number(b.dataset.dlDoc)));
+        };
+        loadDocs().catch(e => { $('#empDocs').textContent = e.message; });
+        $('#hrDocUpload').onclick = async () => {
+          const file = $('#hrDocFile').files?.[0];
+          if (!file) return toast('Выберите файл', true);
+          const fd = new FormData();
+          fd.append('scope', 'employee_hr');
+          fd.append('ownerUserId', String(userId));
+          fd.append('file', file);
+          try { await api('POST', '/api/documents', fd); $('#hrDocFile').value = ''; await loadDocs(); toast('Документ зашифрован и загружен'); }
+          catch (err) { toast(err.message, true); }
+        };
+      },
+    });
+  } catch (err) { toast(err.message, true); }
+}
+
+async function openMyProfile() {
+  try {
+    const [prof, sessions] = await Promise.all([
+      api('GET', '/api/employees/me'),
+      api('GET', '/api/auth/sessions'),
+    ]);
+    openForm({
+      title: 'Мой профиль, 2FA и активные сессии',
+      values: prof,
+      fields: [
+        {name:'phone', label:'Личный телефон'},
+        {name:'emergencyContact', label:'Экстренный контакт'},
+        {name:'address', label:'Адрес проживания', full:true},
+      ],
+      onSave: d => api('PUT', '/api/employees/me', d),
+      extra: `
+        <div class="sec-block">
+          <h3>Двухфакторная аутентификация (2FA / TOTP): ${S.me.mfaEnabled ? badge('Включена', 'b-ok') : badge('Выключена', 'b-mute')}</h3>
+          <div class="hdr-actions">
+            ${S.me.mfaEnabled
+              ? '<button type="button" class="btn sm danger" id="btnMfaDisable">Отключить 2FA</button>'
+              : '<button type="button" class="btn sm" id="btnMfaSetup">Настроить 2FA (TOTP)</button>'}
+          </div>
+          <div id="mfaBox"></div>
+        </div>
+        <div class="sec-block">
+          <h3>Активные сессии (${sessions.length})</h3>
+          <div id="sessList">${sessions.map(s => `<div class="comment"><div class="h">
+            <b>${esc(s.clientType.toUpperCase())}${s.current ? ' (текущая)' : ''}</b>
+            <span class="sub">${esc(s.ipAddress)} · ${esc(fmtDateTime(new Date(s.lastUsedAt).toISOString()))}</span>
+            ${s.current ? '' : `<button type="button" class="link" data-revoke-sess="${esc(s.id)}">завершить</button>`}
+          </div></div>`).join('')}</div>
+          <button type="button" class="btn sm danger mt-12" id="btnLogoutAll">Выйти со всех устройств</button>
+        </div>`,
+      afterOpen: () => {
+        if ($('#btnMfaSetup')) {
+          $('#btnMfaSetup').onclick = async () => {
+            try {
+              const s = await api('POST', '/api/auth/mfa/setup');
+              $('#mfaBox').innerHTML = `<div class="code-box">Секрет: ${esc(s.secret)}<br>URI: ${esc(s.otpauthUri)}</div>
+                <div class="hdr-actions"><input id="mfaConfirmCode" placeholder="6-значный код"><button type="button" class="btn sm primary" id="btnMfaConfirm">Подтвердить</button></div>`;
+              $('#btnMfaConfirm').onclick = async () => {
+                try {
+                  const res = await api('POST', '/api/auth/mfa/confirm', {code: $('#mfaConfirmCode').value.trim()});
+                  S.me.mfaEnabled = true;
+                  $('#mfaBox').innerHTML = `<div class="code-box">2FA включена! Сохраните резервные коды:<br>${esc(res.recoveryCodes.join('  '))}</div>`;
+                } catch (err) { toast(err.message, true); }
+              };
+            } catch (err) { toast(err.message, true); }
+          };
+        }
+        if ($('#btnMfaDisable')) {
+          $('#btnMfaDisable').onclick = () => {
+            $('#mfaBox').innerHTML = `<div class="hdr-actions mt-12">
+              <input type="password" id="mfaDisPw" placeholder="Текущий пароль">
+              <input id="mfaDisCode" placeholder="Код 2FA">
+              <button type="button" class="btn sm danger" id="btnMfaDisGo">Подтвердить отключение</button></div>`;
+            $('#btnMfaDisGo').onclick = async () => {
+              try {
+                await api('POST', '/api/auth/mfa/disable', {currentPassword: $('#mfaDisPw').value, code: $('#mfaDisCode').value});
+                S.me.mfaEnabled = false;
+                toast('2FA отключена');
+                $('#dlg').close();
+              } catch (err) { toast(err.message, true); }
+            };
+          };
+        }
+        document.querySelectorAll('[data-revoke-sess]').forEach(btn => btn.onclick = async () => {
+          try { await api('DELETE', `/api/auth/sessions/${encodeURIComponent(btn.dataset.revokeSess)}`); btn.closest('.comment').remove(); toast('Сессия завершена'); }
+          catch (err) { toast(err.message, true); }
+        });
+        $('#btnLogoutAll').onclick = async () => {
+          try { await api('POST', '/api/auth/logout-all'); showLogin(); }
+          catch (err) { toast(err.message, true); }
+        };
+      },
+    });
+  } catch (err) { toast(err.message, true); }
+}
+
+async function downloadDocument(docId) {
+  try {
+    const token = csrfToken || readCookie('csrf_token');
+    const res = await fetch(`/api/documents/${docId}/download`, {
+      credentials: 'same-origin',
+      headers: token ? {'X-CSRF-Token': token} : {},
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || 'Ошибка скачивания'); }
+    const blob = await res.blob();
+    const cd = res.headers.get('content-disposition') || '';
+    const m = /filename="([^"]+)"/.exec(cd);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : `document-${docId}`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) { toast(err.message, true); }
+}
+
+async function downloadEncryptedBackup() {
+  try {
+    const token = csrfToken || readCookie('csrf_token');
+    const res = await fetch('/api/admin/backup', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {'X-Requested-With':'fetch', ...(token ? {'X-CSRF-Token': token} : {})},
+    });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || 'Ошибка резервного копирования'); }
+    const blob = await res.blob();
+    const cd = res.headers.get('content-disposition') || '';
+    const m = /filename="([^"]+)"/.exec(cd);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : 'smarttech-backup.db.gz.enc';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    toast('Зашифрованная резервная копия скачана');
+  } catch (err) { toast(err.message, true); }
+}
+
+function changePassword(forced = false) {
   openForm({
-    title: 'Смена пароля',
+    title: forced ? 'Требуется смена временного пароля' : 'Смена пароля',
     fields: [
       {name:'current', label:'Текущий пароль', type:'password', required:true, full:true, autocomplete:'current-password'},
-      {name:'next', label:'Новый пароль', type:'password', required:true, full:true, autocomplete:'new-password', hint:'Минимум 8 символов'},
+      {name:'next', label:'Новый пароль', type:'password', required:true, full:true, autocomplete:'new-password',
+        hint:'Минимум 10 символов и 3 категории (заглавные, строчные, цифры, спецсимволы)'},
       {name:'repeat', label:'Повторите новый пароль', type:'password', required:true, full:true, autocomplete:'new-password'},
     ],
-    onSave: d => {
+    onSave: async d => {
       if (d.next !== d.repeat) throw new Error('Новые пароли не совпадают');
-      return api('PUT', '/api/me/password', {current: d.current, next: d.next});
+      await api('PUT', '/api/me/password', {current: d.current, next: d.next});
+      S.me.mustChangePassword = false;
     },
   });
 }
@@ -526,7 +888,10 @@ document.addEventListener('click', async e => {
     case 'user-tasks': boardFilter.assignee = String(id); boardFilter.project = ''; go('board'); break;
     case 'new-user': editUser(); break;
     case 'edit-user': editUser(id); break;
+    case 'hr-profile': openHrProfile(id); break;
+    case 'profile': openMyProfile(); break;
     case 'password': changePassword(); break;
+    case 'download-backup': downloadEncryptedBackup(); break;
     case 'del-comment':
       if (!confirm('Удалить комментарий?')) return;
       try { await api('DELETE', `/api/comments/${id}`); loadComments(Number(el.dataset.task)); } catch (err) { toast(err.message, true); }
@@ -537,7 +902,6 @@ document.addEventListener('click', async e => {
   }
 });
 
-/* Подтягиваем изменения коллег каждые 30 секунд, если пользователь сейчас ничего не редактирует */
 setInterval(() => {
   const busy = $('#dlg').open || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});

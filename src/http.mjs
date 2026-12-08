@@ -1,0 +1,348 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { authenticateRequest, verifyCookieCsrf } from './auth.mjs';
+import { HttpError } from './validation.mjs';
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+const SENSITIVE_PREFIXES = ['/data', '/backups', '/logs', '/uploads', '/src', '/migrations', '/scripts', '/tests', '/deploy'];
+
+export function getClientIp(cfg, req) {
+  const remote = String(req.socket.remoteAddress || '');
+  if (cfg.trustProxy && cfg.trustedProxies.has(remote) && req.headers['x-forwarded-for']) {
+    const first = String(req.headers['x-forwarded-for']).split(',')[0].trim();
+    if (net.isIP(first)) return first;
+  }
+  return remote;
+}
+
+class BoundedRateLimiter {
+  constructor(windowMs, maxRequests, maxEntries = 10_000) {
+    this.windowMs = windowMs;
+    this.maxRequests = maxRequests;
+    this.maxEntries = maxEntries;
+    this.buckets = new Map();
+  }
+
+  check(key) {
+    const now = Date.now();
+    let entry = this.buckets.get(key);
+    if (!entry || now - entry.start >= this.windowMs) {
+      if (this.buckets.size >= this.maxEntries) {
+        const firstKey = this.buckets.keys().next().value;
+        this.buckets.delete(firstKey);
+      }
+      entry = { count: 1, start: now };
+      this.buckets.set(key, entry);
+      return;
+    }
+    entry.count++;
+    if (entry.count > this.maxRequests) {
+      const retrySec = Math.max(1, Math.ceil((entry.start + this.windowMs - now) / 1000));
+      throw new HttpError(429, `Слишком много запросов. Повторите через ${retrySec} сек.`, 'RATE_LIMIT');
+    }
+  }
+}
+
+export function applySecurityHeaders(cfg, req, res) {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+  if (cfg.cookieSecure) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+
+  const origin = req.headers.origin;
+  if (origin) {
+    if (cfg.corsOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Vary', 'Origin');
+    } else if (req.headers.host && (() => { try { return new URL(origin).host !== req.headers.host; } catch { return true; } })()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function sendJson(res, status, obj) {
+  if (res.headersSent) return res.end();
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Pragma: 'no-cache',
+  });
+  res.end(JSON.stringify(obj));
+}
+
+export function readRawBody(req, maxBytes = 512 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new HttpError(413, 'Слишком большой запрос'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+export async function readJsonBody(req, maxBytes = 512 * 1024) {
+  const buf = await readRawBody(req, maxBytes);
+  if (!buf.length) return {};
+  try {
+    const parsed = JSON.parse(buf.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Expected JSON object');
+    }
+    return parsed;
+  } catch {
+    throw new HttpError(400, 'Неверный JSON');
+  }
+}
+
+export function parseMultipartSingleFile(buf, contentType) {
+  const m = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(String(contentType || ''));
+  if (!m) throw new HttpError(400, 'Отсутствует boundary в multipart/form-data');
+  const boundary = m[1] || m[2];
+  const delim = Buffer.from(`--${boundary}`);
+  const fields = Object.create(null);
+  let file = null;
+
+  let pos = buf.indexOf(delim);
+  while (pos !== -1) {
+    pos += delim.length;
+    if (buf.subarray(pos, pos + 2).equals(Buffer.from('--'))) break;
+    if (buf.subarray(pos, pos + 2).equals(Buffer.from('\r\n'))) pos += 2;
+    const nextPos = buf.indexOf(delim, pos);
+    if (nextPos === -1) break;
+
+    let part = buf.subarray(pos, nextPos);
+    if (part.subarray(part.length - 2).equals(Buffer.from('\r\n'))) {
+      part = part.subarray(0, part.length - 2);
+    }
+    const headerEnd = part.indexOf(Buffer.from('\r\n\r\n'));
+    if (headerEnd !== -1) {
+      const headersText = part.subarray(0, headerEnd).toString('utf8');
+      const content = part.subarray(headerEnd + 4);
+      const disp = /content-disposition:[^\r\n]*\bname="([^"]+)"(?:[^\r\n]*\bfilename="([^"]*)")?/i.exec(headersText);
+      if (disp) {
+        const name = disp[1];
+        const filename = disp[2];
+        if (name && name !== '__proto__' && name !== 'constructor' && name !== 'prototype') {
+          if (filename !== undefined) {
+            file = { fieldName: name, filename, buffer: content };
+          } else {
+            fields[name] = content.toString('utf8');
+          }
+        }
+      }
+    }
+    pos = nextPos;
+  }
+
+  return { fields, file };
+}
+
+export function serveStaticFile(cfg, req, res, url) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    throw new HttpError(405, 'Метод не поддерживается');
+  }
+  let p;
+  try {
+    p = decodeURIComponent(url.pathname);
+  } catch {
+    throw new HttpError(400, 'Неверный адрес');
+  }
+  if (p.includes('\0') || p.includes('\\')) {
+    throw new HttpError(400, 'Недопустимый путь');
+  }
+  if (p === '/') p = '/index.html';
+
+  // Explicitly deny dotfiles (.env, .git, etc.) and internal paths
+  const segments = p.split('/').filter(Boolean);
+  if (segments.some(seg => seg.startsWith('.') || seg === '..')) {
+    throw new HttpError(403, 'Доступ запрещён');
+  }
+  const lower = p.toLowerCase();
+  if (SENSITIVE_PREFIXES.some(pref => lower === pref || lower.startsWith(pref + '/'))) {
+    throw new HttpError(403, 'Доступ запрещён');
+  }
+
+  const publicReal = fs.realpathSync(cfg.publicDir);
+  const candidate = path.resolve(publicReal, '.' + p);
+  if (!candidate.startsWith(publicReal + path.sep)) {
+    throw new HttpError(404, 'Не найдено');
+  }
+  if (!fs.existsSync(candidate)) {
+    throw new HttpError(404, 'Не найдено');
+  }
+
+  const resolvedReal = fs.realpathSync(candidate);
+  if (!resolvedReal.startsWith(publicReal + path.sep)) {
+    throw new HttpError(403, 'Доступ запрещён');
+  }
+  const st = fs.statSync(resolvedReal);
+  if (!st.isFile()) {
+    throw new HttpError(404, 'Не найдено');
+  }
+
+  const buf = fs.readFileSync(resolvedReal);
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(resolvedReal).toLowerCase()] || 'application/octet-stream',
+    'Cache-Control': 'no-cache',
+  });
+  res.end(req.method === 'HEAD' ? undefined : buf);
+}
+
+export const RAW_RESPONSE = Symbol('raw');
+
+export function createRequestHandler({ db, cfg, routes }) {
+  const globalLimiter = new BoundedRateLimiter(60_000, 300);
+  const sensitiveLimiter = new BoundedRateLimiter(15 * 60_000, 40);
+
+  return async (req, res) => {
+    const corsOk = applySecurityHeaders(cfg, req, res);
+    const ip = getClientIp(cfg, req);
+
+    if (req.method === 'OPTIONS') {
+      if (!corsOk) {
+        res.writeHead(403);
+        return res.end();
+      }
+      res.writeHead(204);
+      return res.end();
+    }
+
+    try {
+      const url = new URL(req.url || '/', 'http://localhost');
+
+      if (cfg.isProduction && cfg.appOrigin) {
+        const isHttps = req.socket.encrypted || (cfg.trustProxy && req.headers['x-forwarded-proto'] === 'https');
+        if (!isHttps) {
+          res.writeHead(308, { Location: cfg.appOrigin + url.pathname + url.search });
+          return res.end();
+        }
+      }
+
+      url.pathname = url.pathname.replace(/^\/api\/v1(?=\/|$)/, '/api');
+
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+        if (!corsOk) {
+          throw new HttpError(403, 'Cross-origin запрос отклонён политикой CORS');
+        }
+        globalLimiter.check(`g:${ip}`);
+        if (url.pathname.startsWith('/api/login') || url.pathname.startsWith('/api/auth/')) {
+          sensitiveLimiter.check(`s:${ip}`);
+        }
+
+        const matched = routes.find(r => r.method === req.method && r.re.test(url.pathname));
+        if (!matched) throw new HttpError(404, 'Не найдено');
+
+        const matchGroups = url.pathname.match(matched.re)?.groups || {};
+        const params = Object.fromEntries(
+          Object.entries(matchGroups).map(([k, v]) => [k, /^\d+$/.test(v) ? Number(v) : v])
+        );
+
+        const authCtx = authenticateRequest(db, cfg, req);
+        if (!matched.public) {
+          if (!authCtx) throw new HttpError(401, 'Требуется вход');
+          if (matched.roles && !matched.roles.includes(authCtx.user.access)) {
+            db.appendAuditLog({
+              actorUserId: authCtx.user.id,
+              actorRole: authCtx.user.access,
+              action: 'rbac.denied',
+              targetType: 'endpoint',
+              targetId: `${req.method} ${url.pathname}`,
+              status: 'denied',
+              ipAddress: ip,
+              userAgent: req.headers['user-agent'] || '',
+            });
+            throw new HttpError(403, 'Недостаточно прав');
+          }
+        }
+
+        // Enforce CSRF on cookie-authenticated state-changing requests (including backup export POST/etc.)
+        if (authCtx?.authType === 'cookie' && req.method !== 'GET' && req.method !== 'HEAD') {
+          verifyCookieCsrf(cfg, req, authCtx);
+        } else if (matched.csrfForCookie && authCtx?.authType === 'cookie') {
+          verifyCookieCsrf(cfg, req, authCtx);
+        }
+
+        // Force password change enforcement if flagged (except password change & auth endpoints)
+        if (
+          authCtx?.user?.mustChangePassword
+          && !matched.allowWhenMustChangePassword
+          && req.method !== 'GET'
+        ) {
+          throw new HttpError(403, 'Необходимо сначала сменить временный пароль', 'MUST_CHANGE_PASSWORD');
+        }
+
+        let body = {};
+        let rawPayload = null;
+        if (matched.multipart) {
+          const ct = String(req.headers['content-type'] || '');
+          if (ct.includes('multipart/form-data')) {
+            rawPayload = await readRawBody(req, matched.maxBodyBytes || 15 * 1024 * 1024);
+            rawPayload = parseMultipartSingleFile(rawPayload, ct);
+          } else {
+            body = await readJsonBody(req, matched.maxBodyBytes || 15 * 1024 * 1024);
+          }
+        } else if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+          body = await readJsonBody(req, matched.maxBodyBytes || 512 * 1024);
+        }
+
+        const out = await matched.handler({
+          req,
+          res,
+          url,
+          auth: authCtx,
+          user: authCtx?.user || null,
+          params,
+          body,
+          multipart: rawPayload,
+          ip,
+          userAgent: String(req.headers['user-agent'] || '').slice(0, 250),
+        });
+        if (out !== RAW_RESPONSE) {
+          sendJson(res, matched.statusCode || 200, out ?? { ok: true });
+        }
+      } else {
+        serveStaticFile(cfg, req, res, url);
+      }
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      if (status === 500) {
+        console.error('[SERVER_ERROR]', err);
+      }
+      sendJson(res, status, {
+        error: status === 500 ? 'Внутренняя ошибка сервера' : err.message,
+        ...(err instanceof HttpError && err.code ? { code: err.code } : {}),
+      });
+    }
+  };
+}

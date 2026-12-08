@@ -24,6 +24,11 @@ header.top h1{font-size:20px;margin:0;flex:1}
 select,input,textarea{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%}
 select:disabled,input:disabled,textarea:disabled{opacity:.75}
 textarea{min-height:70px;resize:vertical}
+.w-180{width:180px}
+.w-150{width:150px}
+.w-auto{width:auto}
+.mb-8{margin-bottom:8px}
+.mt-12{margin-top:12px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-bottom:16px}
 .stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
 .stat .v{font-size:26px;font-weight:700}
@@ -39,8 +44,10 @@ tr:last-child td{border-bottom:none}
 tr.inactive td{opacity:.5}
 .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;background:var(--accent-weak);color:var(--accent);white-space:nowrap}
 .b-ok{background:#1f9d5522;color:var(--ok)}.b-warn{background:#d98a0022;color:var(--warn)}.b-bad{background:#d6454522;color:var(--bad)}.b-mute{background:#8882;color:var(--muted)}
-.bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden;min-width:80px;flex:1}
-.bar i{display:block;height:100%;background:var(--accent)}
+.pbar{flex:1;min-width:80px;height:6px;border:none;border-radius:3px;background:var(--line);overflow:hidden;appearance:none}
+.pbar::-webkit-progress-bar{background:var(--line);border-radius:3px}
+.pbar::-webkit-progress-value{background:var(--accent);border-radius:3px}
+.pbar::-moz-progress-bar{background:var(--accent);border-radius:3px}
 .prog{display:flex;align-items:center;gap:8px}.prog span{font-size:12px;color:var(--muted);width:34px}
 .board{display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:12px;overflow-x:auto}
 .col{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px;min-height:360px}
@@ -56,7 +63,7 @@ tr.inactive td{opacity:.5}
 .filters select,.filters input{width:auto;min-width:170px}
 .empty{color:var(--muted);text-align:center;padding:20px}
 .empty.small{font-size:12px}
-dialog{border:none;border-radius:12px;padding:0;background:var(--panel);color:var(--text);width:min(580px,94vw);max-height:92vh;box-shadow:0 20px 60px #0005}
+dialog{border:none;border-radius:12px;padding:0;background:var(--panel);color:var(--text);width:min(620px,94vw);max-height:92vh;box-shadow:0 20px 60px #0005}
 dialog::backdrop{background:#0006}
 dialog form{padding:20px}
 dialog h2{margin:0 0 14px;font-size:17px}
@@ -73,7 +80,7 @@ label>input,label>select,label>textarea{margin-top:4px}
 .link{cursor:pointer;color:var(--accent);background:none;border:none;padding:0;font:inherit;text-align:left}
 .link:hover{text-decoration:underline}
 .sub{color:var(--muted);font-size:12px}
-.row-actions{white-space:nowrap;text-align:right}
+.row-actions{white-space:nowrap;text-align:right;display:flex;gap:4px;justify-content:flex-end}
 .muted{color:var(--muted)}
 .comments{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
 .comments h3{font-size:14px;margin:0 0 10px}
@@ -104,9 +111,13 @@ label.chk{display:flex;align-items:center;gap:6px;margin:0;font-size:13px;color:
 label.chk input{width:auto;margin:0}
 .tabs .btn{font-size:13px}
 #login{min-height:100vh;display:grid;place-items:center;padding:20px}
-.login-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:28px;width:min(360px,100%)}
+.login-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:28px;width:min(380px,100%)}
 .login-card .brand{padding:0 0 18px;font-size:18px}
 .login-card .btn{width:100%;padding:9px}
+.login-links{margin-top:12px;text-align:center;font-size:12px}
+.code-box{font-family:ui-monospace,Consolas,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;word-break:break-all;margin:6px 0}
+.sec-block{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+.sec-block h3{font-size:14px;margin:0 0 8px}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:10px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw;z-index:10}
 #toast.show{opacity:1}
 #toast.err{background:var(--bad);color:#fff}

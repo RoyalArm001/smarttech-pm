@@ -1,0 +1,1378 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isSubpath } from './config.mjs';
+import {
+  attachWebAuthCookies,
+  clearWebAuthCookies,
+  confirmMfa,
+  consumePasswordResetToken,
+  createPasswordResetToken,
+  disableMfa,
+  loginWithPassword,
+  piiSubkey,
+  rotateRefreshToken,
+  setupMfa,
+  verifyMfaChallenge,
+} from './auth.mjs';
+import { createEncryptedBackup, listBackupFiles, verifyEncryptedBackup } from './backup.mjs';
+import { decryptField, encryptField, hashPassword, verifyPassword } from './crypto.mjs';
+import {
+  canAccessDocument,
+  deleteStoredDocument,
+  readDecryptedDocument,
+  saveEncryptedDocument,
+} from './files.mjs';
+import { RAW_RESPONSE } from './http.mjs';
+import {
+  canAccessProject,
+  canActorManageUser,
+  canDeleteProject,
+  canDeleteTask,
+  canEditEmployeeHrFields,
+  canEditProject,
+  canEditTask,
+  canViewEmployeeProfile,
+  canViewSensitiveHrFields,
+  canViewTask,
+  isAdminOrAbove,
+  ROLES,
+} from './rbac.mjs';
+import {
+  dateStr,
+  emailStr,
+  HttpError,
+  idList,
+  num,
+  oneOf,
+  pickAllowed,
+  refId,
+  rejectUnknownFields,
+  str,
+  validatePassword,
+} from './validation.mjs';
+
+const PSTATUS = ['planning', 'active', 'hold', 'done'];
+const TSTATUS = ['todo', 'progress', 'review', 'done'];
+const PRIO = ['low', 'medium', 'high', 'critical'];
+const EMP_STATUS = ['active', 'on_leave', 'terminated'];
+
+const PROJECT_COLS = `id, name, client, description, status, priority, start_date AS start, deadline,
+  owner_id AS ownerId, budget, created_at AS createdAt, updated_at AS updatedAt`;
+const TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
+  due_date AS due, estimate, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
+
+export function createRoutes(db, cfg) {
+  const routes = [];
+  const route = (method, pattern, opts, handler) => {
+    const re = new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[A-Za-z0-9_-]+)') + '$');
+    routes.push({ method, re, ...opts, handler });
+  };
+
+  function withMembers(tasks) {
+    if (!tasks.length) return tasks;
+    const rows = tasks.length === 1
+      ? db.all('SELECT task_id AS t, user_id AS u, role FROM task_members WHERE task_id = ? ORDER BY rowid', tasks[0].id)
+      : db.all('SELECT task_id AS t, user_id AS u, role FROM task_members ORDER BY rowid');
+    const byId = new Map(tasks.map(t => [t.id, Object.assign(t, { coassignees: [], watchers: [] })]));
+    for (const r of rows) {
+      const t = byId.get(r.t);
+      if (t) (r.role === 'coassignee' ? t.coassignees : t.watchers).push(r.u);
+    }
+    return tasks;
+  }
+
+  function getProjectOrThrow(id) {
+    if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Некорректный ID проекта');
+    const p = db.get(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`, id);
+    if (!p) throw new HttpError(404, 'Проект не найден');
+    return p;
+  }
+
+  function getTaskOrThrow(id) {
+    if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Некорректный ID задачи');
+    const t = db.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
+    if (!t) throw new HttpError(404, 'Задача не найдена');
+    return withMembers([t])[0];
+  }
+
+  function saveTaskMembers(taskId, t) {
+    db.run('DELETE FROM task_members WHERE task_id = ?', taskId);
+    for (const id of t.coassignees) {
+      db.run("INSERT INTO task_members (task_id, user_id, role) VALUES (?, ?, 'coassignee')", taskId, id);
+    }
+    for (const id of t.watchers) {
+      db.run("INSERT INTO task_members (task_id, user_id, role) VALUES (?, ?, 'watcher')", taskId, id);
+    }
+  }
+
+  function formatEmployeeProfile(userRow, profRow, actor) {
+    const key = piiSubkey(cfg);
+    const aad = `emp:${userRow.id}`;
+    const showSensitiveHr = canViewSensitiveHrFields(actor);
+    const showPersonal = actor.id === userRow.id || showSensitiveHr;
+    const dec = enc => {
+      if (!enc) return '';
+      try { return decryptField(enc, key, aad); } catch { return '[DECRYPT_ERROR]'; }
+    };
+
+    const out = {
+      userId: userRow.id,
+      name: userRow.name,
+      title: userRow.title,
+      email: userRow.email,
+      access: userRow.access,
+      active: Boolean(userRow.active),
+      department: profRow?.department || '',
+      hireDate: profRow?.hire_date || null,
+      employmentStatus: profRow?.employment_status || (userRow.active ? 'active' : 'terminated'),
+      updatedAt: profRow?.updated_at || null,
+    };
+    if (showPersonal) {
+      out.phone = dec(profRow?.phone_enc);
+      out.address = dec(profRow?.address_enc);
+      out.emergencyContact = dec(profRow?.emergency_contact_enc);
+      out.nationalId = dec(profRow?.national_id_enc);
+    }
+    if (showSensitiveHr) {
+      out.salary = dec(profRow?.salary_enc);
+      out.hrNotes = dec(profRow?.hr_notes_enc);
+    }
+    return out;
+  }
+
+  function readAppVersionInfo() {
+    const versionJsonPath = path.join(cfg.appRoot, 'version.json');
+    if (fs.existsSync(versionJsonPath)) {
+      try { return JSON.parse(fs.readFileSync(versionJsonPath, 'utf8')); } catch { /* fallback */ }
+    }
+    const pkg = JSON.parse(fs.readFileSync(path.join(cfg.appRoot, 'package.json'), 'utf8'));
+    return {
+      version: pkg.version || '1.1.0',
+      mobile: {
+        android: { latest: '1.0.0', minimum: '1.0.0' },
+        ios: { latest: '1.0.0', minimum: '1.0.0' },
+      },
+    };
+  }
+
+  const SEMVER_RE = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+  function compareSemver(a, b) {
+    const pb = b.split('.').map(Number);
+    for (const [i, n] of a.split('.').map(Number).entries()) {
+      if (n !== pb[i]) return Math.sign(n - pb[i]);
+    }
+    return 0;
+  }
+
+  async function loadOpsModule() {
+    const opsFile = path.join(cfg.appRoot, 'lib', 'operations.mjs');
+    if (!fs.existsSync(opsFile)) return null;
+    return import(pathToFileURL(opsFile).href);
+  }
+
+  /* ==================== Health & Auth ==================== */
+  route('GET', '/api/health', { public: true }, () => {
+    const meta = readAppVersionInfo();
+    return {
+      ok: db.get('SELECT 1 AS healthy')?.healthy === 1,
+      status: 'healthy',
+      version: meta.version,
+      instance: cfg.releaseInstance,
+      time: new Date().toISOString(),
+    };
+  });
+
+  route('GET', '/api/mobile/version', { public: true }, ({ url }) => {
+    const platform = url.searchParams.get('platform');
+    const installed = url.searchParams.get('version');
+    if (!['android', 'ios'].includes(platform) || !SEMVER_RE.test(installed || '')) {
+      throw new HttpError(400, 'Invalid platform or version');
+    }
+    const meta = readAppVersionInfo();
+    const policy = meta.mobile?.[platform] || { latest: '1.0.0', minimum: '1.0.0' };
+    const rawStore = process.env[platform.toUpperCase() + '_STORE_URL'];
+    const allowedHost = platform === 'android' ? 'play.google.com' : 'apps.apple.com';
+    let storeUrl = null;
+    if (rawStore) {
+      const u = new URL(rawStore);
+      if (u.protocol !== 'https:' || u.hostname !== allowedHost || u.username || u.password) {
+        throw new HttpError(500, 'Invalid store URL configuration');
+      }
+      storeUrl = u.href;
+    }
+    return {
+      ...policy,
+      storeUrl,
+      updateAvailable: compareSemver(policy.latest, installed) > 0,
+      required: compareSemver(policy.minimum, installed) > 0,
+    };
+  });
+
+  route('GET', '/api/system', { roles: ['super_admin'] }, async () => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
+    try { return opsMod.statusOf(opsDb); } finally { opsDb.close(); }
+  });
+
+  for (const action of ['check', 'install', 'backup', 'rollback']) {
+    route('POST', `/api/system/${action}`, { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+      if (Object.keys(body).length) throw new HttpError(400, 'This action takes no arguments');
+      if (!cfg.deploymentRoot) throw new HttpError(503, 'Deployment worker is not configured');
+      const opsMod = await loadOpsModule();
+      if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+      const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
+      try {
+        const jobId = opsMod.enqueue(opsDb, action, String(user.id));
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: `system.enqueue_${action}`,
+          targetType: 'deployment_job',
+          targetId: jobId,
+          status: 'success',
+          ipAddress: ip,
+          userAgent,
+        });
+        return { id: jobId };
+      } catch (e) {
+        if (e.code === 'BUSY') throw new HttpError(409, e.message);
+        throw e;
+      } finally {
+        opsDb.close();
+      }
+    });
+  }
+
+  route('POST', '/api/login', { public: true, allowWhenMustChangePassword: true }, async ({ res, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['email', 'password', 'clientType']);
+    const result = await loginWithPassword(db, cfg, {
+      email: clean.email,
+      password: clean.password,
+      clientType: clean.clientType || 'web',
+      ip,
+      userAgent,
+    });
+    if (result.mfaRequired) {
+      return { mfaRequired: true, challengeId: result.challengeId, expiresIn: result.expiresIn };
+    }
+    if ((clean.clientType || 'web') === 'web') {
+      attachWebAuthCookies(res, cfg, result.issued);
+      return { ok: true, user: result.user, csrfToken: result.issued.csrfToken };
+    }
+    return {
+      ok: true,
+      user: result.user,
+      accessToken: result.issued.accessToken,
+      refreshToken: result.issued.refreshToken,
+      expiresIn: result.issued.expiresIn,
+    };
+  });
+
+  route('POST', '/api/auth/mfa/verify', { public: true }, ({ res, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['challengeId', 'code', 'recoveryCode']);
+    const result = verifyMfaChallenge(db, cfg, { ...clean, ip, userAgent });
+    if (result.clientType === 'web') {
+      attachWebAuthCookies(res, cfg, result.issued);
+      return {
+        ok: true,
+        user: {
+          id: result.user.id,
+          name: result.user.name,
+          access: result.user.access,
+          mustChangePassword: Boolean(result.user.must_change_password),
+          mfaEnabled: true,
+        },
+        csrfToken: result.issued.csrfToken,
+      };
+    }
+    return {
+      ok: true,
+      user: {
+        id: result.user.id,
+        name: result.user.name,
+        access: result.user.access,
+        mustChangePassword: Boolean(result.user.must_change_password),
+        mfaEnabled: true,
+      },
+      accessToken: result.issued.accessToken,
+      refreshToken: result.issued.refreshToken,
+      expiresIn: result.issued.expiresIn,
+    };
+  });
+
+  route('POST', '/api/auth/refresh', { public: true }, ({ body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['refreshToken']);
+    return rotateRefreshToken(db, cfg, clean.refreshToken, ip, userAgent);
+  });
+
+  route('POST', '/api/logout', { public: true, allowWhenMustChangePassword: true }, ({ res, auth, ip, userAgent }) => {
+    if (auth?.sessionId) {
+      db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout' WHERE id = ?", Date.now(), auth.sessionId);
+      db.appendAuditLog({
+        actorUserId: auth.user.id,
+        actorRole: auth.user.access,
+        action: 'auth.logout',
+        targetType: 'session',
+        targetId: auth.sessionId,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+      });
+    }
+    clearWebAuthCookies(res, cfg);
+    return { ok: true };
+  });
+
+  route('POST', '/api/auth/logout-all', { allowWhenMustChangePassword: true }, ({ res, user, ip, userAgent }) => {
+    db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout_all' WHERE user_id = ? AND revoked_at IS NULL", Date.now(), user.id);
+    clearWebAuthCookies(res, cfg);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'auth.logout_all',
+      targetType: 'user',
+      targetId: user.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true };
+  });
+
+  route('GET', '/api/auth/sessions', {}, ({ auth, user }) => {
+    const rows = db.all(
+      `SELECT id, client_type AS clientType, ip_address AS ipAddress, user_agent AS userAgent,
+              created_at AS createdAt, last_used_at AS lastUsedAt, expires_at AS expiresAt
+       FROM sessions
+       WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
+       ORDER BY last_used_at DESC`,
+      user.id, Date.now()
+    );
+    return rows.map(r => ({ ...r, current: r.id === auth.sessionId }));
+  });
+
+  route('DELETE', '/api/auth/sessions/:id', {}, ({ auth, user, params, ip, userAgent }) => {
+    const sessId = String(params.id || '');
+    const row = db.get('SELECT id, user_id FROM sessions WHERE id = ?', sessId);
+    if (!row) throw new HttpError(404, 'Сессия не найдена');
+    if (row.user_id !== user.id) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'auth.session_revoke_idor_denied',
+        targetType: 'session',
+        targetId: sessId,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+      });
+      throw new HttpError(403, 'Нельзя управлять чужой сессией');
+    }
+    db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'user_revoked' WHERE id = ? AND user_id = ?", Date.now(), sessId, user.id);
+    if (sessId === auth.sessionId) {
+      return { ok: true, revokedCurrent: true };
+    }
+    return { ok: true };
+  });
+
+  route('POST', '/api/auth/mfa/setup', {}, ({ user }) => setupMfa(db, cfg, user));
+
+  route('POST', '/api/auth/mfa/confirm', {}, ({ user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['code']);
+    return confirmMfa(db, cfg, user, clean.code, ip, userAgent);
+  });
+
+  route('POST', '/api/auth/mfa/disable', {}, async ({ user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['currentPassword', 'code']);
+    await disableMfa(db, cfg, user, clean, ip, userAgent);
+    return { ok: true, mfaEnabled: false };
+  });
+
+  route('POST', '/api/auth/password-reset/request', { public: true }, ({ body, ip }) => {
+    const clean = pickAllowed(body, ['email']);
+    // Never expose reset token in unauthenticated HTTP response (prevents account takeover)
+    createPasswordResetToken(db, { email: clean.email, ip });
+    return { ok: true, message: 'Если аккаунт с таким email активен, обратитесь к администратору/HR или проверьте канал доставки токена.' };
+  });
+
+  route('POST', '/api/auth/password-reset/confirm', { public: true }, async ({ body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['token', 'newPassword']);
+    await consumePasswordResetToken(db, {
+      token: clean.token,
+      newPassword: clean.newPassword,
+      ip,
+      userAgent,
+    });
+    return { ok: true };
+  });
+
+  route('PUT', '/api/me/password', { allowWhenMustChangePassword: true }, async ({ auth, user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['current', 'next']);
+    const row = db.get('SELECT password_hash, email FROM users WHERE id = ?', user.id);
+    const ver = await verifyPassword(String(clean.current || ''), row.password_hash);
+    if (!ver.valid) throw new HttpError(400, 'Текущий пароль указан неверно');
+    const validNext = validatePassword(clean.next, 'Новый пароль', { emailHint: row.email });
+    const nextHash = await hashPassword(validNext);
+    db.tx(() => {
+      db.run(
+        "UPDATE users SET password_hash = ?, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+        nextHash, user.id
+      );
+      db.run(
+        "UPDATE sessions SET revoked_at = ?, revoked_reason = 'password_changed' WHERE user_id = ? AND id <> ? AND revoked_at IS NULL",
+        Date.now(), user.id, auth.sessionId
+      );
+    });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'auth.password_changed',
+      targetType: 'user',
+      targetId: user.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true };
+  });
+
+  /* ==================== Scoped State ==================== */
+  route('GET', '/api/state', {}, ({ auth, user }) => {
+    const fullUsers = ['super_admin', 'admin', 'hr'].includes(user.access);
+    const users = fullUsers
+      ? db.all('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users ORDER BY active DESC, name')
+      : db.all('SELECT id, name, title, CASE WHEN id = ? THEN email ELSE NULL END AS email, access, active FROM users ORDER BY active DESC, name', user.id);
+
+    const allProjects = db.all(`SELECT ${PROJECT_COLS} FROM projects ORDER BY id`);
+    const projects = isAdminOrAbove(user)
+      ? allProjects
+      : allProjects
+          .filter(p => canAccessProject(db, user, p.id))
+          .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
+
+    const accessibleProjectIds = new Set(projects.map(p => p.id));
+    const allTasks = withMembers(db.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`));
+    const tasks = isAdminOrAbove(user)
+      ? allTasks
+      : allTasks.filter(t => accessibleProjectIds.has(t.projectId) || canViewTask(db, user, t));
+
+    return {
+      me: { ...user, csrfToken: auth.csrfCookie || undefined },
+      users,
+      projects,
+      tasks,
+    };
+  });
+
+  /* ==================== Projects ==================== */
+  function validateProjectFields(input) {
+    const p = {
+      name: str(input.name, 'Название', { required: true }),
+      client: str(input.client, 'Клиент'),
+      description: str(input.description, 'Описание', { max: 5000 }),
+      status: oneOf(input.status, PSTATUS, 'planning', 'Статус'),
+      priority: oneOf(input.priority, PRIO, 'medium', 'Приоритет'),
+      start: dateStr(input.start, 'Начало'),
+      deadline: dateStr(input.deadline, 'Дедлайн'),
+      ownerId: refId(db, input.ownerId, 'users', 'Руководитель'),
+      budget: num(input.budget, 'Бюджет'),
+    };
+    if (p.start && p.deadline && p.deadline < p.start) {
+      throw new HttpError(400, 'Дедлайн не может быть раньше даты начала');
+    }
+    return p;
+  }
+
+  route('POST', '/api/projects', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, body, ip, userAgent }) => {
+    const allowed = ['name', 'client', 'description', 'status', 'priority', 'start', 'deadline', 'ownerId', 'budget', 'memberIds'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    const p = validateProjectFields({
+      ...clean,
+      ownerId: isAdminOrAbove(user) ? (clean.ownerId ?? user.id) : user.id,
+    });
+    const memberIds = idList(db, clean.memberIds, 'Участники проекта');
+
+    const dup = db.get(
+      'SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(client)) = lower(trim(?))',
+      p.name, p.client
+    );
+    if (dup) throw new HttpError(409, 'Проект с таким названием и клиентом уже существует');
+
+    const newId = db.tx(() => {
+      const r = db.run(
+        `INSERT INTO projects (name, client, description, status, priority, start_date, deadline, owner_id, budget)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget
+      );
+      const pid = Number(r.lastInsertRowid);
+      if (p.ownerId) {
+        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')", pid, p.ownerId);
+      }
+      for (const uid of memberIds) {
+        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, uid);
+      }
+      return pid;
+    });
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'project.create',
+      targetType: 'project',
+      targetId: newId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return getProjectOrThrow(newId);
+  });
+
+  route('PUT', '/api/projects/:id', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, params, body, ip, userAgent }) => {
+    const cur = getProjectOrThrow(params.id);
+    if (!canEditProject(user, cur)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'project.update_denied',
+        targetType: 'project',
+        targetId: params.id,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+      });
+      throw new HttpError(403, 'Редактировать проект может его руководитель или администратор');
+    }
+
+    const allowed = ['name', 'client', 'description', 'status', 'priority', 'start', 'deadline', 'ownerId', 'budget'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    if (!isAdminOrAbove(user) && clean.ownerId !== undefined && Number(clean.ownerId) !== cur.ownerId) {
+      throw new HttpError(403, 'Только администратор может сменить руководителя проекта');
+    }
+
+    const merged = {
+      name: clean.name !== undefined ? clean.name : cur.name,
+      client: clean.client !== undefined ? clean.client : cur.client,
+      description: clean.description !== undefined ? clean.description : cur.description,
+      status: clean.status !== undefined ? clean.status : cur.status,
+      priority: clean.priority !== undefined ? clean.priority : cur.priority,
+      start: clean.start !== undefined ? clean.start : cur.start,
+      deadline: clean.deadline !== undefined ? clean.deadline : cur.deadline,
+      ownerId: clean.ownerId !== undefined ? clean.ownerId : cur.ownerId,
+      budget: clean.budget !== undefined ? clean.budget : cur.budget,
+    };
+    const p = validateProjectFields(merged);
+
+    const dup = db.get(
+      'SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(client)) = lower(trim(?)) AND id <> ?',
+      p.name, p.client, params.id
+    );
+    if (dup) throw new HttpError(409, 'Проект с таким названием и клиентом уже существует');
+
+    db.run(
+      `UPDATE projects SET name=?, client=?, description=?, status=?, priority=?, start_date=?, deadline=?, owner_id=?, budget=?,
+       updated_at=datetime('now') WHERE id=?`,
+      p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget, params.id
+    );
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'project.update',
+      targetType: 'project',
+      targetId: params.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return getProjectOrThrow(params.id);
+  });
+
+  route('DELETE', '/api/projects/:id', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, params, ip, userAgent }) => {
+    const cur = getProjectOrThrow(params.id);
+    if (!canDeleteProject(user, cur)) {
+      throw new HttpError(403, 'Удалить проект может только его руководитель или администратор');
+    }
+    db.run('DELETE FROM projects WHERE id = ?', params.id);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'project.delete',
+      targetType: 'project',
+      targetId: params.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true };
+  });
+
+  route('GET', '/api/projects/:id/members', {}, ({ user, params }) => {
+    getProjectOrThrow(params.id);
+    if (!canAccessProject(db, user, params.id)) {
+      throw new HttpError(403, 'Нет доступа к проекту');
+    }
+    return db.all(
+      `SELECT pm.user_id AS userId, pm.role, u.name, u.title, u.access
+       FROM project_members pm JOIN users u ON u.id = pm.user_id
+       WHERE pm.project_id = ? ORDER BY u.name`,
+      params.id
+    );
+  });
+
+  route('PUT', '/api/projects/:id/members', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, params, body }) => {
+    const cur = getProjectOrThrow(params.id);
+    if (!canEditProject(user, cur)) throw new HttpError(403, 'Недостаточно прав');
+    const clean = pickAllowed(body, ['memberIds']);
+    const memberIds = idList(db, clean.memberIds, 'Участники проекта');
+    db.tx(() => {
+      db.run("DELETE FROM project_members WHERE project_id = ? AND role <> 'lead'", params.id);
+      for (const uid of memberIds) {
+        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", params.id, uid);
+      }
+    });
+    return { ok: true };
+  });
+
+  /* ==================== Tasks & Comments ==================== */
+  function validateTaskFields(input) {
+    const t = {
+      projectId: refId(db, input.projectId, 'projects', 'Проект', true),
+      title: str(input.title, 'Название', { required: true }),
+      description: str(input.description, 'Описание', { max: 10000 }),
+      status: oneOf(input.status, TSTATUS, 'todo', 'Статус'),
+      priority: oneOf(input.priority, PRIO, 'medium', 'Приоритет'),
+      assigneeId: refId(db, input.assigneeId, 'users', 'Исполнитель'),
+      due: dateStr(input.due, 'Срок'),
+      estimate: num(input.estimate, 'Оценка'),
+      coassignees: idList(db, input.coassignees, 'Соисполнители'),
+      watchers: idList(db, input.watchers, 'Наблюдатели'),
+    };
+    t.coassignees = t.coassignees.filter(id => id !== t.assigneeId);
+    t.watchers = t.watchers.filter(id => id !== t.assigneeId && !t.coassignees.includes(id));
+    return t;
+  }
+
+  route('POST', '/api/tasks', {}, ({ user, body }) => {
+    if (user.access === 'hr') throw new HttpError(403, 'Роль HR не управляет задачами проектов');
+    const allowed = ['projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate', 'coassignees', 'watchers'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    const t = validateTaskFields(clean);
+
+    if (!isAdminOrAbove(user) && !canAccessProject(db, user, t.projectId)) {
+      throw new HttpError(403, 'Нельзя создавать задачи в чужом проекте');
+    }
+
+    const id = db.tx(() => {
+      const r = db.run(
+        `INSERT INTO tasks (project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id
+      );
+      const newId = Number(r.lastInsertRowid);
+      saveTaskMembers(newId, t);
+      return newId;
+    });
+    return getTaskOrThrow(id);
+  });
+
+  route('PUT', '/api/tasks/:id', {}, ({ user, params, body }) => {
+    const cur = getTaskOrThrow(params.id);
+    if (!canEditTask(db, user, cur)) {
+      throw new HttpError(403, 'Изменять задачу могут автор, исполнитель, соисполнители или руководитель проекта');
+    }
+    const allowed = ['projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate', 'coassignees', 'watchers'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+
+    const merged = {
+      projectId: clean.projectId !== undefined ? clean.projectId : cur.projectId,
+      title: clean.title !== undefined ? clean.title : cur.title,
+      description: clean.description !== undefined ? clean.description : cur.description,
+      status: clean.status !== undefined ? clean.status : cur.status,
+      priority: clean.priority !== undefined ? clean.priority : cur.priority,
+      assigneeId: clean.assigneeId !== undefined ? clean.assigneeId : cur.assigneeId,
+      due: clean.due !== undefined ? clean.due : cur.due,
+      estimate: clean.estimate !== undefined ? clean.estimate : cur.estimate,
+      coassignees: clean.coassignees !== undefined ? clean.coassignees : cur.coassignees,
+      watchers: clean.watchers !== undefined ? clean.watchers : cur.watchers,
+    };
+    const t = validateTaskFields(merged);
+    if (t.projectId !== cur.projectId && !isAdminOrAbove(user) && !canAccessProject(db, user, t.projectId)) {
+      throw new HttpError(403, 'Нельзя переносить задачу в недоступный проект');
+    }
+
+    db.tx(() => {
+      db.run(
+        `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
+         updated_at=datetime('now') WHERE id=?`,
+        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, params.id
+      );
+      saveTaskMembers(params.id, t);
+    });
+    return getTaskOrThrow(params.id);
+  });
+
+  route('DELETE', '/api/tasks/:id', {}, ({ user, params }) => {
+    const cur = getTaskOrThrow(params.id);
+    if (!canDeleteTask(db, user, cur)) {
+      throw new HttpError(403, 'Удалять задачу может её автор, руководитель проекта или администратор');
+    }
+    db.run('DELETE FROM tasks WHERE id = ?', params.id);
+    return { ok: true };
+  });
+
+  route('GET', '/api/tasks/:id/comments', {}, ({ user, params, ip, userAgent }) => {
+    const task = getTaskOrThrow(params.id);
+    if (!canViewTask(db, user, task)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'comment.read_idor_denied',
+        targetType: 'task',
+        targetId: params.id,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+      });
+      throw new HttpError(403, 'Нет доступа к комментариям этой задачи');
+    }
+    return db.all(
+      `SELECT c.id, c.user_id AS userId, COALESCE(u.name, 'Удалённый пользователь') AS userName, c.body, c.created_at AS createdAt
+       FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.task_id = ? ORDER BY c.id`,
+      params.id
+    );
+  });
+
+  route('POST', '/api/tasks/:id/comments', {}, ({ user, params, body }) => {
+    const task = getTaskOrThrow(params.id);
+    if (!canViewTask(db, user, task)) {
+      throw new HttpError(403, 'Нет доступа к комментированию этой задачи');
+    }
+    const clean = pickAllowed(body, ['body']);
+    const text = str(clean.body, 'Комментарий', { required: true, max: 5000 });
+    const r = db.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
+    return { id: Number(r.lastInsertRowid), ok: true };
+  });
+
+  route('DELETE', '/api/comments/:id', {}, ({ user, params }) => {
+    const cid = Number(params.id);
+    if (!Number.isInteger(cid) || cid <= 0) throw new HttpError(400, 'Некорректный ID');
+    const c = db.get('SELECT user_id AS userId FROM comments WHERE id = ?', cid);
+    if (!c) throw new HttpError(404, 'Комментарий не найден');
+    if (c.userId !== user.id && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Можно удалять только свои комментарии');
+    }
+    db.run('DELETE FROM comments WHERE id = ?', cid);
+    return { ok: true };
+  });
+
+  /* ==================== Users & RBAC Management ==================== */
+  const activeSuperAdmins = exceptId =>
+    db.get("SELECT COUNT(*) AS n FROM users WHERE access='super_admin' AND active=1 AND id<>?", exceptId).n;
+
+  route('POST', '/api/users', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, body, ip, userAgent }) => {
+    const allowed = ['name', 'title', 'email', 'access', 'password', 'department', 'hireDate'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+
+    const desiredRole = oneOf(clean.access, ROLES, 'employee', 'Права');
+    if (!canActorManageUser(user, null, desiredRole)) {
+      throw new HttpError(403, `Ваша роль (${user.access}) не может создавать пользователей с ролью ${desiredRole}`);
+    }
+
+    const email = emailStr(clean.email);
+    const pw = validatePassword(clean.password, 'Пароль', { emailHint: email });
+    const u = {
+      name: str(clean.name, 'Имя', { required: true }),
+      title: str(clean.title, 'Должность'),
+      email,
+      access: desiredRole,
+      department: str(clean.department, 'Отдел', { max: 120 }),
+      hireDate: dateStr(clean.hireDate, 'Дата найма'),
+    };
+    if (db.get('SELECT id FROM users WHERE email = ?', u.email)) {
+      throw new HttpError(409, 'Сотрудник с таким email уже есть');
+    }
+    const pwHash = await hashPassword(pw);
+
+    const newId = db.tx(() => {
+      const r = db.run(
+        'INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, ?, ?, ?, ?, 1)',
+        u.name, u.title, u.email, pwHash, u.access
+      );
+      const uid = Number(r.lastInsertRowid);
+      db.run(
+        `INSERT INTO employee_profiles (user_id, department, hire_date, employment_status, updated_by)
+         VALUES (?, ?, ?, 'active', ?)`,
+        uid, u.department, u.hireDate, user.id
+      );
+      return uid;
+    });
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'user.create',
+      targetType: 'user',
+      targetId: newId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { role: u.access },
+    });
+
+    return db.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users WHERE id = ?', newId);
+  });
+
+  route('PUT', '/api/users/:id', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, body, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    const cur = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
+    if (!cur) throw new HttpError(404, 'Сотрудник не найден');
+
+    const allowed = ['name', 'title', 'email', 'access', 'active', 'password'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+
+    const nextRole = clean.access !== undefined ? oneOf(clean.access, ROLES, cur.access, 'Права') : cur.access;
+    if (!canActorManageUser(user, cur, nextRole)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'user.update_denied',
+        targetType: 'user',
+        targetId: uid,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { targetRole: cur.access, desiredRole: nextRole },
+      });
+      throw new HttpError(403, 'Недостаточно прав для изменения этой учётной записи или назначения этой роли');
+    }
+
+    const nextEmail = clean.email !== undefined ? emailStr(clean.email) : cur.email;
+    const nextActive = clean.active !== undefined ? (Number(clean.active) ? 1 : 0) : cur.active;
+    const u = {
+      name: clean.name !== undefined ? str(clean.name, 'Имя', { required: true }) : cur.name,
+      title: clean.title !== undefined ? str(clean.title, 'Должность') : cur.title,
+      email: nextEmail,
+      access: nextRole,
+      active: nextActive,
+    };
+
+    if (db.get('SELECT id FROM users WHERE email = ? AND id <> ?', u.email, uid)) {
+      throw new HttpError(409, 'Сотрудник с таким email уже есть');
+    }
+
+    const losesSuperAdmin = cur.access === 'super_admin' && cur.active === 1 && (u.access !== 'super_admin' || !u.active);
+    if (losesSuperAdmin && uid === user.id) {
+      throw new HttpError(400, 'Нельзя снять права Super Admin или отключить самого себя');
+    }
+    if (losesSuperAdmin && !activeSuperAdmins(uid)) {
+      throw new HttpError(400, 'В системе должен остаться хотя бы один активный Super Admin');
+    }
+    if (uid === user.id && !u.active) {
+      throw new HttpError(400, 'Нельзя отключить самого себя');
+    }
+
+    const nextPwHash = clean.password ? await hashPassword(validatePassword(clean.password, 'Пароль', { emailHint: u.email })) : null;
+
+    db.tx(() => {
+      db.run(
+        "UPDATE users SET name=?, title=?, email=?, access=?, active=?, updated_at=datetime('now') WHERE id=?",
+        u.name, u.title, u.email, u.access, u.active, uid
+      );
+      if (nextPwHash) {
+        db.run(
+          "UPDATE users SET password_hash=?, must_change_password=1, password_changed_at=datetime('now') WHERE id=?",
+          nextPwHash, uid
+        );
+        if (uid !== user.id) {
+          db.run("UPDATE sessions SET revoked_at=?, revoked_reason='admin_password_reset' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
+        }
+      }
+      if (!u.active || u.access !== cur.access) {
+        db.run("UPDATE sessions SET revoked_at=?, revoked_reason='account_or_role_changed' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
+      }
+    });
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'user.update',
+      targetType: 'user',
+      targetId: uid,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { oldRole: cur.access, newRole: u.access, active: u.active, passwordReset: Boolean(nextPwHash) },
+    });
+
+    return db.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users WHERE id = ?', uid);
+  });
+
+  route('POST', '/api/users/:id/unlock', { roles: ['super_admin', 'admin', 'hr'] }, ({ user, params, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    const target = db.get('SELECT id, access, email FROM users WHERE id = ?', uid);
+    if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canActorManageUser(user, target)) throw new HttpError(403, 'Недостаточно прав');
+    db.run('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', uid);
+    db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', `email:${target.email.toLowerCase()}`);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'user.unlock',
+      targetType: 'user',
+      targetId: uid,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true };
+  });
+
+  route('POST', '/api/users/:id/revoke-sessions', { roles: ['super_admin', 'admin'] }, ({ user, params, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    const target = db.get('SELECT id, access FROM users WHERE id = ?', uid);
+    if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canActorManageUser(user, target)) throw new HttpError(403, 'Недостаточно прав');
+    const r = db.run(
+      "UPDATE sessions SET revoked_at = ?, revoked_reason = 'admin_revoked' WHERE user_id = ? AND revoked_at IS NULL",
+      Date.now(), uid
+    );
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'user.revoke_sessions',
+      targetType: 'user',
+      targetId: uid,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { count: r.changes },
+    });
+    return { ok: true, revokedCount: r.changes };
+  });
+
+  route('POST', '/api/users/:id/password-reset', { roles: ['super_admin', 'admin', 'hr'] }, ({ user, params, ip }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    const target = db.get('SELECT id, email, access, active FROM users WHERE id = ?', uid);
+    if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canActorManageUser(user, target)) throw new HttpError(403, 'Недостаточно прав');
+    const res = createPasswordResetToken(db, { email: target.email, actorUser: user, ip });
+    return { ok: true, resetToken: res.resetToken, expiresAt: res.expiresAt };
+  });
+
+  /* ==================== Employee Personal & HR Profiles (Encrypted PII) ==================== */
+  route('GET', '/api/employees', { roles: ['super_admin', 'admin', 'hr'] }, ({ user }) => {
+    const rows = db.all(
+      `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
+              ep.department, ep.hire_date, ep.employment_status,
+              ep.phone_enc, ep.address_enc, ep.national_id_enc, ep.emergency_contact_enc,
+              ep.salary_enc, ep.hr_notes_enc, ep.updated_at
+       FROM users u LEFT JOIN employee_profiles ep ON ep.user_id = u.id
+       ORDER BY u.active DESC, u.name`
+    );
+    return rows.map(r => formatEmployeeProfile(r, r, user));
+  });
+
+  route('GET', '/api/employees/me', {}, ({ user }) => {
+    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
+    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
+    return formatEmployeeProfile(u, ep, user);
+  });
+
+  route('PUT', '/api/employees/me', {}, ({ user, body, ip, userAgent }) => {
+    const allowed = ['phone', 'address', 'emergencyContact'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    const key = piiSubkey(cfg);
+    const aad = `emp:${user.id}`;
+    const cur = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
+
+    const phone = clean.phone !== undefined ? str(clean.phone, 'Телефон', { max: 60 }) : decryptField(cur?.phone_enc, key, aad);
+    const address = clean.address !== undefined ? str(clean.address, 'Адрес', { max: 300 }) : decryptField(cur?.address_enc, key, aad);
+    const emergency = clean.emergencyContact !== undefined
+      ? str(clean.emergencyContact, 'Экстренный контакт', { max: 200 })
+      : decryptField(cur?.emergency_contact_enc, key, aad);
+
+    db.run(
+      `INSERT INTO employee_profiles (user_id, phone_enc, address_enc, emergency_contact_enc, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET
+         phone_enc=excluded.phone_enc,
+         address_enc=excluded.address_enc,
+         emergency_contact_enc=excluded.emergency_contact_enc,
+         updated_by=excluded.updated_by,
+         updated_at=datetime('now')`,
+      user.id,
+      encryptField(phone, key, aad),
+      encryptField(address, key, aad),
+      encryptField(emergency, key, aad),
+      user.id
+    );
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'employee.self_update',
+      targetType: 'employee',
+      targetId: user.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
+    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
+    return formatEmployeeProfile(u, ep, user);
+  });
+
+  route('GET', '/api/employees/:id', {}, ({ user, params, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
+    if (!canViewEmployeeProfile(user, uid)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'employee.pii_read_idor_denied',
+        targetType: 'employee',
+        targetId: uid,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+      });
+      throw new HttpError(403, 'Запрещён доступ к личным данным другого сотрудника');
+    }
+    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
+    if (!u) throw new HttpError(404, 'Сотрудник не найден');
+    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'employee.pii_read',
+      targetType: 'employee',
+      targetId: uid,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return formatEmployeeProfile(u, ep, user);
+  });
+
+  route('PUT', '/api/employees/:id', { roles: ['super_admin', 'hr'] }, ({ user, params, body, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
+    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
+    if (!u) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canEditEmployeeHrFields(user)) throw new HttpError(403, 'Только HR или Super Admin могут менять HR-профиль');
+    if (u.access === 'super_admin' && user.access !== 'super_admin') {
+      throw new HttpError(403, 'HR не может редактировать профиль Super Admin');
+    }
+
+    const allowed = ['department', 'hireDate', 'employmentStatus', 'phone', 'address', 'nationalId', 'emergencyContact', 'salary', 'hrNotes'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+
+    const cur = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
+    const key = piiSubkey(cfg);
+    const aad = `emp:${uid}`;
+    const decOr = (incoming, max, label, encVal) =>
+      incoming !== undefined ? str(incoming, label, { max }) : decryptField(encVal, key, aad);
+
+    const next = {
+      department: clean.department !== undefined ? str(clean.department, 'Отдел', { max: 120 }) : (cur?.department || ''),
+      hireDate: clean.hireDate !== undefined ? dateStr(clean.hireDate, 'Дата найма') : (cur?.hire_date || null),
+      employmentStatus: clean.employmentStatus !== undefined
+        ? oneOf(clean.employmentStatus, EMP_STATUS, 'active', 'Статус занятости')
+        : (cur?.employment_status || 'active'),
+      phone: decOr(clean.phone, 60, 'Телефон', cur?.phone_enc),
+      address: decOr(clean.address, 300, 'Адрес', cur?.address_enc),
+      nationalId: decOr(clean.nationalId, 80, 'Паспорт / ID', cur?.national_id_enc),
+      emergencyContact: decOr(clean.emergencyContact, 200, 'Экстренный контакт', cur?.emergency_contact_enc),
+      salary: decOr(clean.salary, 80, 'Оклад', cur?.salary_enc),
+      hrNotes: decOr(clean.hrNotes, 2000, 'HR-заметки', cur?.hr_notes_enc),
+    };
+
+    db.run(
+      `INSERT INTO employee_profiles (
+         user_id, department, hire_date, employment_status,
+         phone_enc, address_enc, national_id_enc, emergency_contact_enc, salary_enc, hr_notes_enc,
+         updated_by, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET
+         department=excluded.department,
+         hire_date=excluded.hire_date,
+         employment_status=excluded.employment_status,
+         phone_enc=excluded.phone_enc,
+         address_enc=excluded.address_enc,
+         national_id_enc=excluded.national_id_enc,
+         emergency_contact_enc=excluded.emergency_contact_enc,
+         salary_enc=excluded.salary_enc,
+         hr_notes_enc=excluded.hr_notes_enc,
+         updated_by=excluded.updated_by,
+         updated_at=datetime('now')`,
+      uid,
+      next.department,
+      next.hireDate,
+      next.employmentStatus,
+      encryptField(next.phone, key, aad),
+      encryptField(next.address, key, aad),
+      encryptField(next.nationalId, key, aad),
+      encryptField(next.emergencyContact, key, aad),
+      encryptField(next.salary, key, aad),
+      encryptField(next.hrNotes, key, aad),
+      user.id
+    );
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'employee.hr_profile_updated',
+      targetType: 'employee',
+      targetId: uid,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
+    return formatEmployeeProfile(u, ep, user);
+  });
+
+  /* ==================== Secure Documents (Upload & Download) ==================== */
+  route('GET', '/api/documents', {}, ({ user, url }) => {
+    const scope = url.searchParams.get('scope');
+    const ownerUserId = url.searchParams.get('ownerUserId') ? Number(url.searchParams.get('ownerUserId')) : null;
+    const projectId = url.searchParams.get('projectId') ? Number(url.searchParams.get('projectId')) : null;
+    const taskId = url.searchParams.get('taskId') ? Number(url.searchParams.get('taskId')) : null;
+
+    let rows = db.all(
+      `SELECT d.id, d.uuid, d.scope, d.owner_user_id AS ownerUserId, d.project_id AS projectId, d.task_id AS taskId,
+              d.uploaded_by AS uploadedBy, d.original_name AS originalName, d.mime_type AS mimeType,
+              d.size_bytes AS sizeBytes, d.sha256, d.created_at AS createdAt
+       FROM documents d ORDER BY d.id DESC`
+    );
+    rows = rows.filter(d => canAccessDocument(db, user, d));
+    if (scope) rows = rows.filter(d => d.scope === scope);
+    if (ownerUserId) rows = rows.filter(d => d.ownerUserId === ownerUserId);
+    if (projectId) rows = rows.filter(d => d.projectId === projectId);
+    if (taskId) rows = rows.filter(d => d.taskId === taskId);
+    return rows;
+  });
+
+  route('POST', '/api/documents', { multipart: true, maxBodyBytes: 15 * 1024 * 1024 }, ({ user, body, multipart, ip, userAgent }) => {
+    let filename;
+    let buffer;
+    let scope;
+    let ownerUserId = null;
+    let projectId = null;
+    let taskId = null;
+
+    if (multipart) {
+      if (!multipart.file) throw new HttpError(400, 'Файл не передан');
+      filename = multipart.file.filename;
+      buffer = multipart.file.buffer;
+      scope = multipart.fields.scope;
+      ownerUserId = multipart.fields.ownerUserId ? Number(multipart.fields.ownerUserId) : null;
+      projectId = multipart.fields.projectId ? Number(multipart.fields.projectId) : null;
+      taskId = multipart.fields.taskId ? Number(multipart.fields.taskId) : null;
+    } else {
+      const clean = pickAllowed(body, ['filename', 'dataBase64', 'scope', 'ownerUserId', 'projectId', 'taskId']);
+      filename = clean.filename;
+      if (typeof clean.dataBase64 !== 'string' || !clean.dataBase64) {
+        throw new HttpError(400, 'Поле dataBase64 обязательно');
+      }
+      buffer = Buffer.from(clean.dataBase64, 'base64');
+      scope = clean.scope;
+      ownerUserId = clean.ownerUserId ? Number(clean.ownerUserId) : null;
+      projectId = clean.projectId ? Number(clean.projectId) : null;
+      taskId = clean.taskId ? Number(clean.taskId) : null;
+    }
+
+    const doc = saveEncryptedDocument(db, cfg, user, {
+      filename,
+      buffer,
+      scope,
+      ownerUserId,
+      projectId,
+      taskId,
+    });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'document.upload',
+      targetType: 'document',
+      targetId: doc.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { scope: doc.scope, sizeBytes: doc.sizeBytes },
+    });
+    return doc;
+  });
+
+  route('GET', '/api/documents/:id/download', {}, ({ user, params, res, ip, userAgent }) => {
+    const docId = Number(params.id);
+    if (!Number.isInteger(docId) || docId <= 0) throw new HttpError(400, 'Некорректный ID документа');
+    const { doc, buffer } = readDecryptedDocument(db, cfg, user, docId);
+    const asciiFallback = doc.originalName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+    const utf8Name = encodeURIComponent(doc.originalName);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'document.download',
+      targetType: 'document',
+      targetId: docId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    res.writeHead(200, {
+      'Content-Type': doc.mimeType,
+      'Content-Length': buffer.length,
+      'Content-Disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Name}`,
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    });
+    res.end(buffer);
+    return RAW_RESPONSE;
+  });
+
+  route('DELETE', '/api/documents/:id', {}, ({ user, params, ip, userAgent }) => {
+    const docId = Number(params.id);
+    if (!Number.isInteger(docId) || docId <= 0) throw new HttpError(400, 'Некорректный ID документа');
+    const doc = deleteStoredDocument(db, cfg, user, docId);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'document.delete',
+      targetType: 'document',
+      targetId: docId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { scope: doc.scope },
+    });
+    return { ok: true };
+  });
+
+  /* ==================== Audit Logs, Backups & System Status ==================== */
+  route('GET', '/api/admin/audit-logs', { roles: ['super_admin', 'admin'] }, ({ url }) => {
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
+    return db.all(
+      `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
+              target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
+       FROM audit_logs ORDER BY id DESC LIMIT ?`,
+      limit
+    );
+  });
+
+  route('GET', '/api/admin/backups', { roles: ['super_admin', 'admin'] }, () => {
+    const history = db.all(
+      `SELECT backup_id AS backupId, kind, sha256, size_bytes AS sizeBytes, encrypted, verified,
+              schema_version AS schemaVersion, created_by AS createdBy, created_at AS createdAt, verified_at AS verifiedAt
+       FROM backup_history ORDER BY id DESC LIMIT 50`
+    );
+    const files = listBackupFiles(cfg).map(({ fileName, backupId, kind, createdAt, schemaVersion, sizeBytes, sha256 }) => ({
+      fileName, backupId, kind, createdAt, schemaVersion, sizeBytes, sha256,
+    }));
+    return { history, files };
+  });
+
+  route('POST', '/api/admin/backups/run', { roles: ['super_admin', 'admin'] }, ({ user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body || {}, ['kind']);
+    const kind = oneOf(clean.kind, ['manual', 'daily'], 'manual', 'Тип резервной копии');
+    const res = createEncryptedBackup(db, cfg, { kind, createdBy: user.id, verifyAfter: true });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'backup.create',
+      targetType: 'backup',
+      targetId: res.backupId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { kind, sizeBytes: res.sizeBytes },
+    });
+    return {
+      ok: true,
+      backupId: res.backupId,
+      kind: res.kind,
+      sha256: res.sha256,
+      sizeBytes: res.sizeBytes,
+      verified: res.verified,
+    };
+  });
+
+  route('POST', '/api/admin/backups/verify', { roles: ['super_admin', 'admin'] }, ({ user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['backupId']);
+    const backupId = str(clean.backupId, 'backupId', { required: true, max: 120 });
+    const match = listBackupFiles(cfg).find(f => f.backupId === backupId);
+    if (!match) throw new HttpError(404, 'Резервная копия не найдена');
+    const result = verifyEncryptedBackup(match.filePath, cfg, db);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'backup.verify',
+      targetType: 'backup',
+      targetId: backupId,
+      status: result.ok ? 'success' : 'failure',
+      ipAddress: ip,
+      userAgent,
+      details: result,
+    });
+    return result;
+  });
+
+  route('POST', '/api/admin/backup', { roles: ['super_admin', 'admin'] }, ({ user, res, ip, userAgent }) => {
+    const bk = createEncryptedBackup(db, cfg, { kind: 'manual', createdBy: user.id, verifyAfter: true });
+    const buf = fs.readFileSync(bk.filePath);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'backup.export_encrypted',
+      targetType: 'backup',
+      targetId: bk.backupId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': buf.length,
+      'Content-Disposition': `attachment; filename="${bk.backupId}.db.gz.enc"`,
+      'X-Backup-Sha256': bk.sha256,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    });
+    res.end(buf);
+    return RAW_RESPONSE;
+  });
+
+  route('GET', '/api/admin/system/status', { roles: ['super_admin'] }, () => {
+    const migrations = db.all('SELECT version, name, applied_at AS appliedAt FROM schema_migrations ORDER BY version');
+    const updates = db.all(
+      'SELECT update_id AS updateId, from_version AS fromVersion, to_version AS toVersion, status, started_at AS startedAt, finished_at AS finishedAt FROM system_updates ORDER BY id DESC LIMIT 20'
+    );
+    const integrity = db.get('PRAGMA quick_check');
+    return {
+      nodeVersion: process.version,
+      storageIsolatedFromAppRoot: !isSubpath(cfg.dbPath, cfg.appRoot),
+      cookieSecure: cfg.cookieSecure,
+      trustProxy: cfg.trustProxy,
+      requireMfaForPrivileged: cfg.requireMfaForPrivileged,
+      sqliteQuickCheck: integrity?.quick_check || 'unknown',
+      migrations,
+      updates,
+      backupsAvailable: listBackupFiles(cfg).length,
+    };
+  });
+
+  return routes;
+}

@@ -1,0 +1,26 @@
+# Smart Tech PM — cPanel / Apache / LiteSpeed Hardening Rules
+# Merge these rules into your cPanel Passenger .htaccess (above or alongside Passenger directives)
+# so static/webserver layers NEVER expose internal files, Git metadata, DB files, backups, or logs.
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Block all dotfiles and dot-directories (.git, .env, .env.production, .htaccess, etc.)
+  RewriteRule "(^|/)\." - [F,L]
+
+  # Block internal application & storage directories
+  RewriteRule "^(data|demo-data|backups|logs|uploads|src|scripts|migrations|tests|deploy)/" - [F,L]
+</IfModule>
+
+# Block sensitive file extensions even if placed anywhere inside webroot
+<FilesMatch "\.(db|db-shm|db-wal|sqlite|sqlite3|sql|env|enc|key|lock|log|bak|mjs|json|md)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>
+
+Options -Indexes -ExecCGI
