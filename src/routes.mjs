@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isSubpath } from './config.mjs';
+import { registerStorageRoutes } from './storage-routes.mjs';
 import {
   attachWebAuthCookies,
   clearWebAuthCookies,
@@ -1395,6 +1396,8 @@ export function createRoutes(db, cfg) {
       backupsAvailable: listBackupFiles(cfg).length,
     };
   });
+
+  registerStorageRoutes(route, db, cfg);
 
   return routes;
 }

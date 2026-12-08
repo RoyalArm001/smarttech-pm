@@ -7,6 +7,14 @@ import manifest from './app.json';
 const sessionKey = 'smarttech.session.v2';
 const statuses = { todo: 'К выполнению', progress: 'В работе', review: 'На проверке', done: 'Готово' };
 
+function fmtBytes(b) {
+  const n = Number(b || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(2)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
 export default function App() {
   const [address, setAddress] = useState(process.env.EXPO_PUBLIC_APP_URL || '');
   const [email, setEmail] = useState('');
@@ -15,6 +23,10 @@ export default function App() {
   const [mfaCode, setMfaCode] = useState('');
   const [session, setSession] = useState(null);
   const [data, setData] = useState(null);
+  const [fileState, setFileState] = useState(null);
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteBody, setNoteBody] = useState('');
+  const [uploadPct, setUploadPct] = useState(null);
   const [policy, setPolicy] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -31,6 +43,7 @@ export default function App() {
     await SecureStore.deleteItemAsync(sessionKey);
     setSession(null);
     setData(null);
+    setFileState(null);
     setMfaChallengeId(null);
     setMfaCode('');
   }
@@ -56,6 +69,34 @@ export default function App() {
     }
   }
 
+  function uploadTextFileWithProgress(s, filename, text) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${s.origin}/api/v1/files/upload`);
+      xhr.setRequestHeader('Authorization', `Bearer ${s.accessToken}`);
+      xhr.setRequestHeader('X-Requested-With', 'fetch');
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-File-Name', encodeURIComponent(filename));
+      xhr.upload.onprogress = ev => {
+        if (ev.lengthComputable) {
+          setUploadPct(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        setUploadPct(null);
+        let parsed = null;
+        try { parsed = JSON.parse(xhr.responseText); } catch { /* ignore */ }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
+        else reject(Object.assign(new Error(parsed?.error || 'Ошибка загрузки'), { status: xhr.status }));
+      };
+      xhr.onerror = () => {
+        setUploadPct(null);
+        reject(new Error('Ошибка сети при передаче файла'));
+      };
+      xhr.send(text);
+    });
+  }
+
   async function act(fn) {
     setBusy(true);
     setError('');
@@ -78,7 +119,12 @@ export default function App() {
   async function refresh(s) {
     const current = await versions(s.origin);
     if (!current.required) {
-      setData(await authedCall(s, 'state'));
+      const [st, fsData] = await Promise.all([
+        authedCall(s, 'state'),
+        authedCall(s, 'files'),
+      ]);
+      setData(st);
+      setFileState(fsData);
     }
   }
 
@@ -173,7 +219,7 @@ export default function App() {
           {data && !policy?.required && (
             <>
               <View style={styles.tabs}>
-                {['Задачи', 'Проекты', 'Команда'].map(name => (
+                {['Задачи', 'Файлы', 'Проекты', 'Команда'].map(name => (
                   <Button key={name} title={name} disabled={name === tab} onPress={() => setTab(name)} />
                 ))}
               </View>
@@ -196,6 +242,45 @@ export default function App() {
                   t.id
                 );
               })}
+              {tab === 'Файлы' && fileState && (
+                <>
+                  <View style={styles.row}>
+                    <Text style={styles.title}>Квота хранилища</Text>
+                    <Text>Использовано: {fmtBytes(fileState.quota.usedBytes)} / {fmtBytes(fileState.quota.maxStorageBytes)} ({fileState.quota.usedPct}%)</Text>
+                    <Text>Свободно: {fmtBytes(fileState.quota.freeBytes)}</Text>
+                  </View>
+                  <View style={styles.row}>
+                    <Text style={styles.title}>Передать текстовый файл</Text>
+                    <TextInput style={styles.input} placeholder="Имя файла (напр. note.txt)" value={noteTitle} onChangeText={setNoteTitle} />
+                    <TextInput style={styles.input} placeholder="Содержимое файла" value={noteBody} onChangeText={setNoteBody} multiline />
+                    {uploadPct !== null && <Text>Загрузка: {uploadPct}%</Text>}
+                    {button('Отправить файл', async () => {
+                      const fname = (noteTitle.trim() || 'mobile-note.txt').replace(/\.txt$/i, '') + '.txt';
+                      await uploadTextFileWithProgress(session, fname, noteBody || 'SmartTech PM Mobile File');
+                      setNoteTitle('');
+                      setNoteBody('');
+                      await refresh(session);
+                    }, 'upload-txt')}
+                  </View>
+                  {fileState.files.map(f => entry(
+                    f.originalName,
+                    `${fmtBytes(f.sizeBytes)} · ${f.createdAt}`,
+                    <View style={styles.tabs}>
+                      {button('В корзину', async () => {
+                        await authedCall(session, 'files/' + f.id, { method: 'DELETE' });
+                        await refresh(session);
+                      }, 'del-' + f.id)}
+                    </View>,
+                    'own-' + f.id
+                  ))}
+                  {fileState.sharedWithMe.map(f => entry(
+                    `[Получен] ${f.originalName}`,
+                    `${fmtBytes(f.sizeBytes)} · от ${f.ownerName}`,
+                    null,
+                    'sh-' + f.id
+                  ))}
+                </>
+              )}
               {tab === 'Проекты' && data.projects.map(p => entry(p.name, [p.client, p.deadline].filter(Boolean).join(' · '), null, p.id))}
               {tab === 'Команда' && data.users.filter(u => u.active).map(u => entry(u.name, [u.title, u.email].filter(Boolean).join(' · '), null, u.id))}
             </>
@@ -217,5 +302,5 @@ const styles = StyleSheet.create({
   row: { borderTopWidth: 1, borderColor: '#bdc7d1', paddingVertical: 12, gap: 5 },
   input: { borderWidth: 1, borderColor: '#8997a5', padding: 10, borderRadius: 5 },
   error: { color: '#a32323' },
-  tabs: { flexDirection: 'row', justifyContent: 'space-between' },
+  tabs: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
 });

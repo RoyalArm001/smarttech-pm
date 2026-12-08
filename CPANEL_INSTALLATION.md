@@ -113,9 +113,10 @@ node /home/mdvovqwqjkwglcdq/repositories/smarttech-pm/scripts/migrate.mjs
 
 ---
 
-## 5. Cron առաջադրանքներ (Auto-Update Worker և Օրական Backup)
+## 5. Cron առաջադրանքներ (Auto-Update Worker, Storage Cleanup և Օրական Backup)
 
 ```cron
 * * * * * SMARTTECH_ROOT=/home/mdvovqwqjkwglcdq/employees-app /bin/bash /home/mdvovqwqjkwglcdq/repositories/smarttech-pm/scripts/cron.sh >> /home/mdvovqwqjkwglcdq/employees-app/shared/logs/cron.log 2>&1
+15 3 * * * SMARTTECH_ROOT=/home/mdvovqwqjkwglcdq/employees-app /bin/bash /home/mdvovqwqjkwglcdq/repositories/smarttech-pm/scripts/cleanup.sh >> /home/mdvovqwqjkwglcdq/employees-app/shared/logs/cleanup.log 2>&1
 30 2 * * * . /home/mdvovqwqjkwglcdq/employees-app/shared/.env && SHARED_DIR=/home/mdvovqwqjkwglcdq/employees-app/shared DB_PATH=/home/mdvovqwqjkwglcdq/employees-app/shared/data/smarttech.db "$(cat /home/mdvovqwqjkwglcdq/employees-app/shared/node.path)" /home/mdvovqwqjkwglcdq/repositories/smarttech-pm/scripts/backup.mjs --kind=daily >> /home/mdvovqwqjkwglcdq/employees-app/shared/logs/backup.log 2>&1
 ```

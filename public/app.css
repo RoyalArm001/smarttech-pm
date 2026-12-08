@@ -161,6 +161,11 @@ textarea{min-height:74px;resize:vertical}
 .w-auto{width:auto}
 .mb-8{margin-bottom:8px}
 .mt-12{margin-top:12px}
+.alert-banner{padding:11px 14px;border-radius:10px;border:1px solid var(--line);margin-bottom:14px;font-weight:500}
+.alert-warn{background:#d98a0018;border-color:#d98a0055;color:var(--warn)}
+.alert-bad{background:#d6424218;border-color:#d6424255;color:var(--bad)}
+.upload-bar{display:flex;align-items:center;gap:10px;margin-top:10px}
+.upload-bar span{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;min-width:44px}
 
 /* ---------- Cards, Panels & Tables ---------- */
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:14px;margin-bottom:18px}

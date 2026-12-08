@@ -304,7 +304,9 @@ export function createRequestHandler({ db, cfg, routes }) {
 
         let body = {};
         let rawPayload = null;
-        if (matched.multipart) {
+        if (matched.streaming) {
+          // Leave req stream untouched for constant-memory streaming handler
+        } else if (matched.multipart) {
           const ct = String(req.headers['content-type'] || '');
           if (ct.includes('multipart/form-data')) {
             rawPayload = await readRawBody(req, matched.maxBodyBytes || 15 * 1024 * 1024);

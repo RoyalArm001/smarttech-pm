@@ -23,6 +23,17 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.g
 const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString('ru-RU', {day:'2-digit', month:'short', year:'numeric'}) : '—';
 const fmtDateTime = s => s ? new Date(String(s).includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleString('ru-RU', {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'}) : '';
 const initials = n => String(n || '?').split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+function fmtBytes(b) {
+  const n = Number(b || 0);
+  if (n < 1024) return `${n} Б`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} КБ`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(2)} МБ`;
+  return `${(n / 1073741824).toFixed(2)} ГБ`;
+}
+function fmtMbGb(b) {
+  const n = Number(b || 0);
+  return `${(n / 1048576).toFixed(1)} МБ (${(n / 1073741824).toFixed(2)} ГБ)`;
+}
 
 function readCookie(name) {
   const hit = document.cookie.split(';').map(s => s.trim()).find(s => s.startsWith(name + '='));
@@ -183,6 +194,7 @@ async function refresh() {
   $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
   $('#systemNav').hidden = !isSuperAdmin();
   $('#backupBtn').hidden = !isAdmin();
+  $('#navStorage').hidden = !isAdmin();
   $('#navSecurity').hidden = !isAdmin();
   render();
   if (S.me.mustChangePassword) {
@@ -205,7 +217,9 @@ function render() {
     projects: renderProjects,
     board: renderBoard,
     mine: renderMine,
+    files: renderFiles,
     team: renderTeam,
+    storage: renderStorage,
     security: renderSecurity,
   }[base] || renderDashboard)();
 }
@@ -532,6 +546,392 @@ async function renderSecurity() {
   }
 }
 
+/* ---------- Файлы сотрудников и обмен ---------- */
+const fileFilter = { folderId: '', status: 'active' };
+
+function uploadFileStream(file, { folderId = null, taskId = null, onProgress } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/v1/files/upload');
+    xhr.withCredentials = true;
+    const token = csrfToken || readCookie('csrf_token');
+    xhr.setRequestHeader('X-Requested-With', 'fetch');
+    if (token) xhr.setRequestHeader('X-CSRF-Token', token);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+    if (folderId) xhr.setRequestHeader('X-Folder-Id', String(folderId));
+    if (taskId) xhr.setRequestHeader('X-Task-Id', String(taskId));
+
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable && onProgress) {
+        onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { /* ignore */ }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress?.(100);
+        resolve(data);
+      } else {
+        reject(new Error(data?.error || `Ошибка загрузки (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new Error('Ошибка сети при передаче файла'));
+    xhr.send(file);
+  });
+}
+
+async function downloadSharedFile(fileId) {
+  try {
+    const token = csrfToken || readCookie('csrf_token');
+    const res = await fetch(`/api/v1/files/${fileId}/download`, {
+      credentials: 'same-origin',
+      headers: token ? { 'X-CSRF-Token': token } : {},
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      throw new Error(d.error || 'Ошибка скачивания');
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('content-disposition') || '';
+    const m = /filename="([^"]+)"/.exec(cd);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : `file-${fileId}`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (err) { toast(err.message, true); }
+}
+
+function openShareModal(fileId, fileName) {
+  const recipients = S.users.filter(u => u.active && u.id !== S.me.id).map(u => ({ value: u.id, label: u.name }));
+  if (!recipients.length) return toast('Нет доступных сотрудников для передачи', true);
+  openForm({
+    title: `Передать файл: ${fileName}`,
+    fields: [
+      { name: 'targetUserId', label: 'Сотрудник', type: 'select', required: true, options: recipients },
+      { name: 'permission', label: 'Доступ', type: 'select', options: [{ value: 'download', label: 'Скачивание' }, { value: 'view', label: 'Только просмотр в списке' }], default: 'download' },
+      { name: 'expiresDays', label: 'Срок доступа (дней, пусто = бессрочно)', type: 'number' },
+      { name: 'note', label: 'Комментарий', type: 'textarea', full: true },
+    ],
+    onSave: d => api('POST', `/api/files/${fileId}/share`, {
+      targetUserId: Number(d.targetUserId),
+      permission: d.permission,
+      expiresDays: d.expiresDays ? Number(d.expiresDays) : null,
+      note: d.note,
+    }),
+  });
+}
+
+async function renderFiles() {
+  setHeader('Файлы и обмен', `<div class="hdr-actions">
+    <button class="btn" id="btnNewFolder">+ Папка</button>
+    <button class="btn ${fileFilter.status === 'trashed' ? 'primary' : ''}" id="btnToggleTrash">${fileFilter.status === 'trashed' ? 'Активные файлы' : 'Корзина'}</button>
+  </div>`);
+  $('#view').innerHTML = '<div class="panel">Загрузка файлов…</div>';
+  try {
+    const q = new URLSearchParams({ status: fileFilter.status });
+    if (fileFilter.folderId) q.set('folderId', fileFilter.folderId);
+    const data = await api('GET', `/api/files?${q.toString()}`);
+    const qt = data.quota;
+    const srv = data.serverStorage;
+    const srvWarn = srv.protectionLevel !== 'ok'
+      ? `<div class="alert-banner ${['upload_blocked', 'critical'].includes(srv.protectionLevel) ? 'alert-bad' : 'alert-warn'}">
+          Состояние диска сервера: ${esc(srv.protectionLevel)} (${esc(srv.usedPct)}%) · Доступно ${esc(fmtMbGb(srv.availableBytes))}
+        </div>`
+      : '';
+
+    const taskOpts = S.tasks.map(t => `<option value="${t.id}">${esc(t.title)} (${esc(project(t.projectId)?.name || '')})</option>`).join('');
+    const folderOpts = data.folders.map(fl => `<option value="${fl.id}" ${String(fileFilter.folderId) === String(fl.id) ? 'selected' : ''}>📁 ${esc(fl.name)}</option>`).join('');
+
+    $('#view').innerHTML = `
+      ${srvWarn}
+      <div class="panel">
+        <h2>Моё дисковое пространство</h2>
+        <div class="cards">
+          <div class="stat"><div class="v">${esc(fmtBytes(qt.usedBytes))}</div><div class="l">Использовано из ${esc(fmtBytes(qt.maxStorageBytes))}</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(qt.freeBytes))}</div><div class="l">Свободно (${esc(qt.usedPct)}%)</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(qt.dailyUploadUsed))}</div><div class="l">Загружено сегодня / ${esc(fmtBytes(qt.dailyUploadBytes))}</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(qt.dailyDownloadUsed))}</div><div class="l">Скачано сегодня / ${esc(fmtBytes(qt.dailyDownloadBytes))}</div></div>
+        </div>
+        ${progBar(Math.min(100, Math.round(qt.usedPct)))}
+        <div class="sub mt-12">Макс. размер файла: ${esc(fmtBytes(qt.maxFileBytes))} · Разрешённые типы: ${esc(qt.allowedExtensions)}</div>
+      </div>
+
+      ${fileFilter.status === 'active' ? `<div class="panel">
+        <h2>Загрузить файл</h2>
+        <div class="filters">
+          <select id="upFolder"><option value="">Корневая папка</option>${folderOpts}</select>
+          <select id="upTask"><option value="">Без привязки к задаче</option>${taskOpts}</select>
+          <input type="file" id="upFileInput">
+          <button class="btn primary" id="upStartBtn" ${qt.canUpload ? '' : 'disabled'}>Загрузить</button>
+        </div>
+        <div id="upProgWrap" class="upload-bar" hidden><progress class="pbar" id="upProgBar" max="100" value="0"></progress><span id="upProgPct">0%</span></div>
+      </div>` : ''}
+
+      <div class="panel">
+        <div class="hdr-actions mb-8">
+          <h2>${fileFilter.status === 'trashed' ? 'Корзина' : 'Мои файлы'} (${data.files.length})</h2>
+          <select id="filterFolder" class="w-auto"><option value="">Все папки</option><option value="root" ${fileFilter.folderId === 'root' ? 'selected' : ''}>Только корень</option>${folderOpts}</select>
+          ${fileFilter.folderId && fileFilter.folderId !== 'root' ? `<button class="btn sm danger" id="btnDelFolder">Удалить выбранную папку</button>` : ''}
+        </div>
+        ${data.files.length ? `<table><tr><th>Файл</th><th>Размер</th><th>Папка / Задача</th><th>Доступ</th><th>Дата</th><th></th></tr>
+        ${data.files.map(f => {
+          const fld = data.folders.find(x => x.id === f.folderId);
+          const tsk = S.tasks.find(x => x.id === f.taskId);
+          return `<tr>
+            <td><b>${esc(f.originalName)}</b><div class="sub">${esc(f.mimeType)}</div></td>
+            <td>${esc(fmtBytes(f.sizeBytes))}</td>
+            <td class="sub">${fld ? '📁 ' + esc(fld.name) : '—'}${tsk ? ' · ✅ ' + esc(tsk.title) : ''}</td>
+            <td>${(f.shares || []).map(s => badge(`${s.sharedWithName} (${s.permission})`)).join(' ') || '<span class="muted">Личный</span>'}</td>
+            <td class="sub">${esc(fmtDateTime(f.createdAt))}</td>
+            <td class="row-actions">
+              <button class="btn sm" data-dl-f="${f.id}">Скачать</button>
+              ${f.status === 'active' ? `<button class="btn sm" data-share-f="${f.id}" data-share-name="${esc(f.originalName)}">Передать</button>` : ''}
+              ${f.status === 'trashed' ? `<button class="btn sm" data-restore-f="${f.id}">Восстановить</button>` : ''}
+              <button class="btn sm danger" data-del-f="${f.id}" data-perm="${f.status === 'trashed' ? '1' : '0'}">${f.status === 'trashed' ? 'Удалить навсегда' : 'В корзину'}</button>
+            </td></tr>`;
+        }).join('')}</table>` : '<div class="empty">Файлов нет</div>'}
+      </div>
+
+      ${fileFilter.status === 'active' ? `<div class="panel">
+        <h2>Переданные мне файлы (${data.sharedWithMe.length})</h2>
+        ${data.sharedWithMe.length ? `<table><tr><th>Файл</th><th>Размер</th><th>Отправитель</th><th>Права</th><th>Комментарий</th><th></th></tr>
+        ${data.sharedWithMe.map(f => `<tr>
+          <td><b>${esc(f.originalName)}</b></td>
+          <td>${esc(fmtBytes(f.sizeBytes))}</td>
+          <td>${esc(f.ownerName)}</td>
+          <td>${badge(f.sharePermission === 'download' ? 'Скачивание' : 'Просмотр')}</td>
+          <td class="sub">${esc(f.shareNote || '—')}</td>
+          <td class="row-actions">${f.sharePermission === 'download' ? `<button class="btn sm" data-dl-f="${f.id}">Скачать</button>` : ''}</td>
+        </tr>`).join('')}</table>` : '<div class="empty">Вам пока не передавали файлы</div>'}
+      </div>` : ''}`;
+
+    $('#btnToggleTrash').onclick = () => { fileFilter.status = fileFilter.status === 'trashed' ? 'active' : 'trashed'; renderFiles(); };
+    $('#filterFolder').onchange = e => { fileFilter.folderId = e.target.value; renderFiles(); };
+    $('#btnNewFolder').onclick = () => openForm({
+      title: 'Новая папка',
+      fields: [
+        { name: 'name', label: 'Название папки', required: true, full: true },
+        { name: 'parentId', label: 'Внутри папки', type: 'select', options: [{ value: '', label: 'Корень' }, ...data.folders.map(x => ({ value: x.id, label: x.name }))] },
+      ],
+      onSave: d => api('POST', '/api/folders', { name: d.name, parentId: d.parentId ? Number(d.parentId) : null }).then(() => renderFiles()),
+    });
+    if ($('#btnDelFolder')) {
+      $('#btnDelFolder').onclick = async () => {
+        if (!confirm('Удалить папку (файлы внутри будут перенесены в корзину)?')) return;
+        try { await api('DELETE', `/api/folders/${fileFilter.folderId}?force=1`); fileFilter.folderId = ''; renderFiles(); toast('Папка удалена'); }
+        catch (err) { toast(err.message, true); }
+      };
+    }
+    if ($('#upStartBtn')) {
+      $('#upStartBtn').onclick = async () => {
+        const file = $('#upFileInput').files?.[0];
+        if (!file) return toast('Выберите файл', true);
+        $('#upStartBtn').disabled = true;
+        $('#upProgWrap').hidden = false;
+        try {
+          const res = await uploadFileStream(file, {
+            folderId: $('#upFolder').value ? Number($('#upFolder').value) : null,
+            taskId: $('#upTask').value ? Number($('#upTask').value) : null,
+            onProgress: pct => { $('#upProgBar').value = pct; $('#upProgPct').textContent = `${pct}%`; },
+          });
+          toast(res.deduplicated ? 'Файл загружен (дедупликация SHA-256)' : 'Файл успешно загружен');
+          renderFiles();
+        } catch (err) { toast(err.message, true); }
+        finally { $('#upStartBtn').disabled = false; $('#upProgWrap').hidden = true; }
+      };
+    }
+    document.querySelectorAll('[data-dl-f]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.dlF)));
+    document.querySelectorAll('[data-share-f]').forEach(b => b.onclick = () => openShareModal(Number(b.dataset.shareF), b.dataset.shareName));
+    document.querySelectorAll('[data-restore-f]').forEach(b => b.onclick = async () => {
+      try { await api('POST', `/api/files/${b.dataset.restoreF}/restore`); toast('Восстановлено'); renderFiles(); }
+      catch (err) { toast(err.message, true); }
+    });
+    document.querySelectorAll('[data-del-f]').forEach(b => b.onclick = async () => {
+      const perm = b.dataset.perm === '1';
+      if (perm && !confirm('Удалить файл навсегда?')) return;
+      try { await api('DELETE', `/api/files/${b.dataset.delF}${perm ? '?permanent=1' : ''}`); toast(perm ? 'Удалено навсегда' : 'Перемещено в корзину'); renderFiles(); }
+      catch (err) { toast(err.message, true); }
+    });
+  } catch (err) {
+    $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+  }
+}
+
+/* ---------- Управление хранилищем и квотами (Admin / Super Admin) ---------- */
+async function renderStorage() {
+  if (!isAdmin()) { go('dashboard'); return; }
+  setHeader('Управление хранилищем', isSuperAdmin() ? `<div class="hdr-actions">
+    <button class="btn" id="btnStorageCleanup">Очистить temp / корзину / логи</button>
+    <button class="btn primary" id="btnStorageSettings">Настройки лимитов</button>
+  </div>` : '');
+  $('#view').innerHTML = '<div class="panel">Загрузка статистики хранилища…</div>';
+  try {
+    const dash = await api('GET', '/api/admin/storage/dashboard');
+    const d = dash.disk;
+    const br = d.breakdown;
+    const tr = dash.transfers;
+    const lvlCls = d.protectionLevel === 'ok' ? 'b-ok' : ['warning', 'admin_notify'].includes(d.protectionLevel) ? 'b-warn' : 'b-bad';
+
+    $('#view').innerHTML = `
+      ${d.protectionLevel !== 'ok' ? `<div class="alert-banner ${['upload_blocked', 'critical'].includes(d.protectionLevel) ? 'alert-bad' : 'alert-warn'}">
+        Уровень защиты диска: <b>${esc(d.protectionLevel)}</b> (${esc(d.usedPct)}%) · Пороги: ${d.thresholds.warnPct}% / ${d.thresholds.notifyPct}% / ${d.thresholds.blockUploadPct}% / ${d.thresholds.criticalPct}%
+      </div>` : ''}
+      <div class="panel">
+        <h2>Состояние диска хостинга (${esc(d.quotaSource)}) ${badge(`${d.protectionLevel} · ${d.usedPct}%`, lvlCls)}</h2>
+        <div class="cards">
+          <div class="stat"><div class="v">${esc(fmtBytes(d.totalBytes))}</div><div class="l">Всего места (${esc(fmtMbGb(d.totalBytes))})</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(d.usedBytes))}</div><div class="l">Занято (${esc(d.usedPct)}%)</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(d.availableBytes))}</div><div class="l">Доступно (${esc((100 - d.usedPct).toFixed(2))}%)</div></div>
+          <div class="stat"><div class="v">${br.totalFilesCount}</div><div class="l">Всего файлов (${br.uniqueBlobsCount} уник. блоков)</div></div>
+        </div>
+        ${progBar(Math.min(100, Math.round(d.usedPct)))}
+        <div class="cards mt-12">
+          <div class="stat"><div class="v">${esc(fmtBytes(br.applicationStorageBytes))}</div><div class="l">Файлы на диске (экономия дедуп.: ${esc(fmtBytes(br.deduplicationSavedBytes))})</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(br.databaseBytes))}</div><div class="l">База данных</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(br.backupBytes))}</div><div class="l">Резервные копии</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(br.logsBytes))}</div><div class="l">Логи</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(br.tempBytes))}</div><div class="l">Временные файлы</div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Объём передачи файлов (Upload + Download)</h2>
+        <div class="cards">
+          <div class="stat"><div class="v">${esc(fmtBytes(tr.daily.totalBytes))}</div><div class="l">За сутки (⬆ ${esc(fmtBytes(tr.daily.uploadBytes))} / ⬇ ${esc(fmtBytes(tr.daily.downloadBytes))})</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(tr.weekly.totalBytes))}</div><div class="l">За неделю (⬆ ${esc(fmtBytes(tr.weekly.uploadBytes))} / ⬇ ${esc(fmtBytes(tr.weekly.downloadBytes))})</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(tr.monthly.totalBytes))}</div><div class="l">За месяц (⬆ ${esc(fmtBytes(tr.monthly.uploadBytes))} / ⬇ ${esc(fmtBytes(tr.monthly.downloadBytes))})</div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Использование пространства по сотрудникам</h2>
+        <table><tr><th>Сотрудник</th><th>Использовано</th><th>Лимит</th><th>Занято %</th><th>За сутки (⬆/⬇)</th><th>Права</th><th></th></tr>
+        ${dash.perUser.map(u => `<tr>
+          <td><b>${esc(u.name)}</b><div class="sub">${esc(u.email)}</div></td>
+          <td>${esc(fmtBytes(u.usedBytes))}</td>
+          <td>${esc(fmtBytes(u.maxStorageBytes))}</td>
+          <td>${progBar(Math.min(100, Math.round(u.usedPct)))}</td>
+          <td class="sub">${esc(fmtBytes(u.dailyUploadUsed))} / ${esc(fmtBytes(u.dailyDownloadUsed))}</td>
+          <td>${u.canUpload ? badge('⬆') : badge('⬆ нет', 'b-bad')} ${u.canDownload ? badge('⬇') : badge('⬇ нет', 'b-bad')}</td>
+          <td class="row-actions">${isSuperAdmin() || u.access !== 'super_admin' ? `<button class="btn sm" data-edit-quota="${u.userId}">Квота</button>` : ''}</td>
+        </tr>`).join('')}</table>
+      </div>
+
+      ${dash.alerts.length ? `<div class="panel"><h2>Предупреждения хранилища</h2><table>
+        <tr><th>Время</th><th>Уровень</th><th>Заполнение</th><th>Сообщение</th></tr>
+        ${dash.alerts.map(a => `<tr><td class="sub">${esc(fmtDateTime(a.createdAt))}</td><td>${badge(a.level, 'b-warn')}</td><td>${esc(a.usedPct)}%</td><td>${esc(a.message)}</td></tr>`).join('')}
+      </table></div>` : ''}`;
+
+    if ($('#btnStorageCleanup')) {
+      $('#btnStorageCleanup').onclick = async () => {
+        try {
+          const r = await api('POST', '/api/admin/storage/cleanup', {});
+          toast(`Очищено: temp=${r.removedTempFiles}, корзина=${r.removedExpiredTrash}, логи=${r.removedOldLogs}`);
+          renderStorage();
+        } catch (err) { toast(err.message, true); }
+      };
+    }
+    if ($('#btnStorageSettings')) {
+      const s = dash.settings;
+      const toMb = b => Math.round(b / 1048576);
+      $('#btnStorageSettings').onclick = () => openForm({
+        title: 'Глобальные настройки и защита диска (Super Admin)',
+        values: {
+          defaultMaxStorageMb: toMb(s.defaultMaxStorageBytes),
+          defaultMaxFileMb: toMb(s.defaultMaxFileBytes),
+          defaultDailyUploadMb: toMb(s.defaultDailyUploadBytes),
+          defaultDailyDownloadMb: toMb(s.defaultDailyDownloadBytes),
+          hostingQuotaGb: s.hostingQuotaBytes ? (s.hostingQuotaBytes / 1073741824).toFixed(2) : '',
+          defaultAllowedExtensions: s.defaultAllowedExtensions,
+          defaultRetentionDays: s.defaultRetentionDays,
+          warnPct: s.warnPct,
+          notifyPct: s.notifyPct,
+          blockUploadPct: s.blockUploadPct,
+          criticalPct: s.criticalPct,
+          maxConcurrentTransfers: s.maxConcurrentTransfers,
+          trashRetentionDays: s.trashRetentionDays,
+          logRetentionDays: s.logRetentionDays,
+        },
+        fields: [
+          { name: 'defaultMaxStorageMb', label: 'Макс. хранилище сотрудника (МБ)', type: 'number', required: true },
+          { name: 'defaultMaxFileMb', label: 'Макс. размер файла (МБ)', type: 'number', required: true },
+          { name: 'defaultDailyUploadMb', label: 'Дневной лимит загрузки (МБ)', type: 'number', required: true },
+          { name: 'defaultDailyDownloadMb', label: 'Дневной лимит скачивания (МБ)', type: 'number', required: true },
+          { name: 'hostingQuotaGb', label: 'Квота хостинга cPanel (ГБ, пусто = авто ОС)', type: 'number' },
+          { name: 'maxConcurrentTransfers', label: 'Одновременных загрузок на юзера', type: 'number', required: true },
+          { name: 'warnPct', label: 'Порог Warning (%)', type: 'number', required: true },
+          { name: 'notifyPct', label: 'Порог Admin Notify (%)', type: 'number', required: true },
+          { name: 'blockUploadPct', label: 'Порог Block Uploads (%)', type: 'number', required: true },
+          { name: 'criticalPct', label: 'Порог Critical Protection (%)', type: 'number', required: true },
+          { name: 'defaultRetentionDays', label: 'Срок хранения файлов (дней, 0=бессрочно)', type: 'number', required: true },
+          { name: 'trashRetentionDays', label: 'Хранение в корзине (дней)', type: 'number', required: true },
+          { name: 'logRetentionDays', label: 'Хранение старых логов (дней)', type: 'number', required: true },
+          { name: 'defaultAllowedExtensions', label: 'Разрешённые расширения', full: true, required: true },
+        ],
+        onSave: d => api('PUT', '/api/admin/storage/settings', {
+          defaultMaxStorageBytes: Number(d.defaultMaxStorageMb) * 1048576,
+          defaultMaxFileBytes: Number(d.defaultMaxFileMb) * 1048576,
+          defaultDailyUploadBytes: Number(d.defaultDailyUploadMb) * 1048576,
+          defaultDailyDownloadBytes: Number(d.defaultDailyDownloadMb) * 1048576,
+          hostingQuotaBytes: d.hostingQuotaGb ? Math.round(Number(d.hostingQuotaGb) * 1073741824) : null,
+          maxConcurrentTransfers: Number(d.maxConcurrentTransfers),
+          warnPct: Number(d.warnPct),
+          notifyPct: Number(d.notifyPct),
+          blockUploadPct: Number(d.blockUploadPct),
+          criticalPct: Number(d.criticalPct),
+          defaultRetentionDays: Number(d.defaultRetentionDays),
+          trashRetentionDays: Number(d.trashRetentionDays),
+          logRetentionDays: Number(d.logRetentionDays),
+          defaultAllowedExtensions: d.defaultAllowedExtensions,
+        }).then(() => renderStorage()),
+      });
+    }
+    document.querySelectorAll('[data-edit-quota]').forEach(btn => {
+      const uid = Number(btn.dataset.editQuota);
+      const u = dash.perUser.find(x => x.userId === uid);
+      if (!u) return;
+      btn.onclick = () => openForm({
+        title: `Квота: ${u.name}`,
+        values: {
+          maxStorageMb: Math.round(u.maxStorageBytes / 1048576),
+          maxFileMb: Math.round(u.maxFileBytes / 1048576),
+          dailyUploadMb: Math.round(u.dailyUploadBytes / 1048576),
+          dailyDownloadMb: Math.round(u.dailyDownloadBytes / 1048576),
+          allowedExtensions: u.allowedExtensions,
+          retentionDays: u.retentionDays,
+          canUpload: u.canUpload ? '1' : '0',
+          canDownload: u.canDownload ? '1' : '0',
+        },
+        fields: [
+          { name: 'maxStorageMb', label: 'Макс. хранилище (МБ)', type: 'number', required: true },
+          { name: 'maxFileMb', label: 'Макс. размер файла (МБ)', type: 'number', required: true },
+          { name: 'dailyUploadMb', label: 'Дневной лимит Upload (МБ)', type: 'number', required: true },
+          { name: 'dailyDownloadMb', label: 'Дневной лимит Download (МБ)', type: 'number', required: true },
+          { name: 'canUpload', label: 'Разрешена загрузка', type: 'select', options: [{ value: '1', label: 'Да' }, { value: '0', label: 'Нет' }] },
+          { name: 'canDownload', label: 'Разрешено скачивание', type: 'select', options: [{ value: '1', label: 'Да' }, { value: '0', label: 'Нет' }] },
+          { name: 'retentionDays', label: 'Срок хранения (дней, 0=бессрочно)', type: 'number', required: true },
+          { name: 'allowedExtensions', label: 'Разрешённые типы файлов', full: true, required: true },
+        ],
+        onSave: d => api('PUT', `/api/admin/storage/quotas/${uid}`, {
+          maxStorageBytes: Number(d.maxStorageMb) * 1048576,
+          maxFileBytes: Number(d.maxFileMb) * 1048576,
+          dailyUploadBytes: Number(d.dailyUploadMb) * 1048576,
+          dailyDownloadBytes: Number(d.dailyDownloadMb) * 1048576,
+          canUpload: d.canUpload === '1',
+          canDownload: d.canDownload === '1',
+          retentionDays: Number(d.retentionDays),
+          allowedExtensions: d.allowedExtensions,
+        }).then(() => renderStorage()),
+      });
+    });
+  } catch (err) {
+    $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+  }
+}
+
 /* ---------- Формы ---------- */
 const opts = obj => Object.entries(obj).map(([value, label]) => ({value, label}));
 function userOpts(currentId) {
@@ -653,11 +1053,42 @@ function editTask(id, preset = {}) {
     onDelete: t && canDeleteTask(t) && (() => api('DELETE', `/api/tasks/${t.id}`)),
     extra: t ? `<div class="comments">
       <div class="sub mb-8">Создал(а): ${esc(author?.name || '—')} · ${esc(fmtDateTime(t.createdAt))}</div>
+      <h3>Файлы задачи</h3><div id="tFiles" class="sub mb-8">Загрузка…</div>
+      <div class="hdr-actions mb-8"><input type="file" id="tFileInp"><button type="button" class="btn sm" id="tFileBtn">Прикрепить файл</button></div>
+      <div id="tUploadProg" class="upload-bar" hidden><progress class="pbar" id="tUploadBar" max="100" value="0"></progress><span id="tUploadPct">0%</span></div>
       <h3>Комментарии</h3><div id="cList" class="sub">Загрузка…</div>
       <div class="c-new"><textarea id="cText" placeholder="Написать комментарий…" maxlength="5000"></textarea>
       <button type="button" class="btn" id="cSend">Отправить</button></div></div>` : '',
     afterOpen: t ? () => {
       loadComments(t.id);
+      const loadTaskFiles = async () => {
+        try {
+          const data = await api('GET', `/api/files?taskId=${t.id}`);
+          const list = [...data.files, ...data.taskFiles];
+          $('#tFiles').className = '';
+          $('#tFiles').innerHTML = list.length ? list.map(f => `<div class="comment"><div class="h"><b>${esc(f.originalName)}</b>
+            <span class="sub">${esc(fmtBytes(f.sizeBytes))} · ${esc(f.ownerName)}</span>
+            <button type="button" class="link" data-dl-file="${f.id}">скачать</button></div></div>`).join('')
+            : '<div class="sub mb-8">Прикреплённых файлов нет</div>';
+          document.querySelectorAll('#tFiles [data-dl-file]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.dlFile)));
+        } catch (err) { $('#tFiles').textContent = err.message; }
+      };
+      loadTaskFiles();
+      $('#tFileBtn').onclick = async () => {
+        const file = $('#tFileInp').files?.[0];
+        if (!file) return toast('Выберите файл', true);
+        $('#tUploadProg').hidden = false;
+        try {
+          await uploadFileStream(file, {
+            taskId: t.id,
+            onProgress: pct => { $('#tUploadBar').value = pct; $('#tUploadPct').textContent = `${pct}%`; },
+          });
+          $('#tFileInp').value = '';
+          toast('Файл прикреплён');
+          await loadTaskFiles();
+        } catch (err) { toast(err.message, true); }
+        finally { $('#tUploadProg').hidden = true; }
+      };
       $('#cSend').onclick = async () => {
         const text = $('#cText').value.trim();
         if (!text) return;

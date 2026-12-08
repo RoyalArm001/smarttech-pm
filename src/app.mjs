@@ -115,8 +115,8 @@ export function createApp(env = process.env, { skipMigrationBackup = false } = {
   const requestHandler = createRequestHandler({ db, cfg, routes });
   const server = http.createServer(requestHandler);
 
-  // Protect against Slowloris / lingering socket DoS
-  server.requestTimeout = 30_000;
+  // Protect against Slowloris header attacks while permitting large streaming file transfers
+  server.requestTimeout = 10 * 60_000;
   server.headersTimeout = 15_000;
   server.keepAliveTimeout = 5_000;
 

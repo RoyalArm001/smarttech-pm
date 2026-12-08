@@ -57,7 +57,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     fs.writeFileSync(path.join(ctx.shared, name, 'example.txt'), 'preserve');
   }
 
-  let release = fixture('1.2.0');
+  let release = fixture('1.3.0');
   let failNext = false;
   const services = {
     latest: async () => ({ version: release.version, digest: release.digest, published: '2026-01-01', notes: 'Test fixture', asset: 42 }),
@@ -115,7 +115,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   assert.equal(bkCheck.ok, true);
   assert.equal(bkCheck.counts.users, 1);
 
-  release = fixture('1.3.0');
+  release = fixture('1.4.0');
   await assert.rejects(runWorker(ctx, services, 'install'), /review/);
   await runWorker(ctx, services, 'check');
   enqueue(db, 'install', '1');
@@ -135,18 +135,18 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   assert.equal(data.prepare('SELECT title FROM users').get().title, 'After update');
   data.close();
 
-  release = fixture('1.3.1');
+  release = fixture('1.4.1');
   await runWorker(ctx, services, 'check');
   failNext = true;
   await assert.rejects(runWorker(ctx, services, 'install'), /previous state restored/);
   assert.equal(pointer().current, original);
 
-  release = fixture('1.4.0', m => { m.schema = { min: 3, max: 4, target: 4 }; });
+  release = fixture('1.5.0', m => { m.schema = { min: 4, max: 5, target: 5 }; });
   await runWorker(ctx, services, 'check');
   await assert.rejects(runWorker(ctx, services, 'install'), /prevent safe rollback/);
   assert.equal(pointer().current, original);
 
-  const bad = fixture('1.5.0');
+  const bad = fixture('1.6.0');
   release = { ...bad, digest: 'sha256:' + '0'.repeat(64) };
   await runWorker(ctx, services, 'check');
   await assert.rejects(runWorker(ctx, services, 'install'), /SHA-256 mismatch/);
@@ -178,7 +178,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
 });
 
 test('rejects malformed deployment packages', () => {
-  const r = fixture('1.2.0');
+  const r = fixture('1.3.0');
   const bundle = JSON.parse(r.bytes);
   bundle.files['../shared/.env'] = 'QQ==';
   const bytes = Buffer.from(JSON.stringify(bundle));

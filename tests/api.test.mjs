@@ -73,7 +73,7 @@ test('web, mobile API v1, 5-role RBAC, encrypted backups and SPA', async t => {
   assert.equal((await (await request('/api/state', 'GET', undefined, cookie)).json()).tasks[0].status, 'done');
 
   for (const platform of ['ios', 'android']) {
-    assert.equal((await call(server.url, 'mobile/version?platform=' + platform + '&version=1.1.0')).updateAvailable, false);
+    assert.equal((await call(server.url, 'mobile/version?platform=' + platform + '&version=1.2.0')).updateAvailable, false);
     const old = await call(server.url, 'mobile/version?platform=' + platform + '&version=0.9.0');
     assert.equal(old.required, true);
     assert.equal(old.updateAvailable, true);

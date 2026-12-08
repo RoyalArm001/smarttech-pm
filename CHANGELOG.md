@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — 2026-12-08
+
+- Added unified Employee File Sharing & Storage Management system (`migrations/004_storage_and_file_sharing.sql`, `src/storage.mjs`, `src/storage-routes.mjs`).
+- Added streaming chunked AES-256-GCM encryption (`STFS1`), SHA-256 blob deduplication with safe reference counting, constant-memory upload/download streams, folder organization, task attachments, and live `%` transfer progress in Web and Mobile.
+- Added configurable per-user & global storage quotas (max storage, max file size, daily upload/download limits, allowed file types, upload/download permissions, retention period) editable in Admin Panel.
+- Added Storage Management Dashboard (hosting total/used/available disk space, DB/backup/logs/temp breakdown, per-employee usage, daily/weekly/monthly transfer volume).
+- Added 70% / 80% / 90% / 95% Automatic Disk Protection with cPanel account quota support, atomic concurrent upload reservations, and scheduled cleanup (`scripts/cleanup.mjs`, `scripts/cleanup.sh`) preserving active employee documents.
+
 ## 1.2.0 — 2026-12-08
 
 - Merged cPanel/Passenger release management (`app.js`, `lib/`, `scripts/`, `mobile/`, CI) with database and API security hardening (`src/`, `migrations/`).

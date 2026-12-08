@@ -80,11 +80,12 @@ Re-run `bash scripts/cpanel-install.sh`, then click **Run NPM Install** / **Rest
 
 ---
 
-## 4. Cron Job (Daily Encrypted Backups & Web Update Queue)
+## 4. Cron Job (Daily Encrypted Backups, Storage Cleanup & Web Update Queue)
 
 In **cPanel → Cron Jobs**:
 ```cron
 * * * * * /bin/bash /home/mdvovqwqjkwglcdq/repositories/smarttech-pm/scripts/cron.sh >> /home/mdvovqwqjkwglcdq/employees-app/shared/logs/cron.log 2>&1
+15 3 * * * /bin/bash /home/mdvovqwqjkwglcdq/repositories/smarttech-pm/scripts/cleanup.sh >> /home/mdvovqwqjkwglcdq/employees-app/shared/logs/cleanup.log 2>&1
 30 2 * * * . /home/mdvovqwqjkwglcdq/employees-app/shared/.env && SMARTTECH_DATA_DIR=/home/mdvovqwqjkwglcdq/employees-app/shared "$(cat /home/mdvovqwqjkwglcdq/employees-app/shared/node.path)" /home/mdvovqwqjkwglcdq/repositories/smarttech-pm/scripts/backup.mjs --kind=daily >> /home/mdvovqwqjkwglcdq/employees-app/shared/logs/backup.log 2>&1
 ```
 
