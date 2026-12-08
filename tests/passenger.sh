@@ -3,7 +3,8 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux ]]
 repo="$PWD"
-fixture="$(mktemp -d)"
+fixture="$(sudo mktemp -d /var/www/smarttech-ci.XXXXXX)"
+sudo chown "$(id -un):$(id -gn)" "$fixture"
 chmod 755 "$fixture"
 root="$fixture/app"
 site="$fixture/docroot"
@@ -54,7 +55,7 @@ url=http://127.0.0.1:18765
 check() {
  local actual
  actual="$(curl --noproxy '*' --max-time 45 --silent --show-error -H "Host: $1" -H 'X-Forwarded-Proto: https' -o "$fixture/response" -w '%{http_code}' "$url$2")"
- [[ "$actual" == "$3" ]] || { echo "FAIL $2 expected $3 received $actual"; exit 1; }
+ [[ "$actual" == "$3" ]] || { echo "FAIL $2 expected $3 received $actual"; sudo tail -40 /var/log/apache2/error.log | grep -E 'AH[0-9]+|Cannot spawn|Missing active|Permission denied|Cannot find module' || true; exit 1; }
  echo "PASS $2 returned $actual"
 }
 check bebest.am /api/v1/health 500
