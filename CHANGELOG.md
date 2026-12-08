@@ -9,7 +9,7 @@
 ## 1.3.5 — 2026-12-08 (Production Domain Migration to https://bebest.am)
 
 - **Production Domain Migration (`https://bebest.am`):**
-  - Migrated `.env.example`, `scripts/cpanel-install.sh`, `public/index.html`, `mobile/App.js`, and deployment/cPanel docs from legacy the former application addresses to `https://bebest.am` (`bebest.am`, base URI `/`, docroot `$HOME/bebest.am`), keeping `smarttechllc.am` completely isolated and untouched.
+  - Migrated `.env.example`, `scripts/cpanel-install.sh`, `public/index.html`, `mobile/App.js`, and deployment/cPanel docs from the former application addresses to `https://bebest.am` (`bebest.am`, base URI `/`, docroot `$HOME/bebest.am`), keeping `smarttechllc.am` completely isolated and untouched.
   - Hardened Host/Origin/CORS handling in `src/config.mjs`, `src/http.mjs`, and `src/auth.mjs`: normalized `CORS_ORIGINS` and `ALLOWED_HOSTS` entries, extracted trusted `getRequestHost(cfg, req)` across `421 MISDIRECTED_REQUEST`, CORS preflight, and Cookie CSRF verification while preserving strict Host Header, HTTPS, CORS, CSRF, and CSP protections.
   - Added regression tests covering `bebest.am` Host/CORS/HTTP->HTTPS `308` redirect, trusted proxy `X-Forwarded-Host`, reset link generation, and `421 MISDIRECTED_REQUEST` rejection of legacy/untrusted hosts.
 

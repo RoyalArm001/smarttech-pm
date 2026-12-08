@@ -10,9 +10,9 @@ export function openDatabase(dbPath) {
   ensurePrivateDir(path.dirname(dbPath));
   const db = new DatabaseSync(dbPath);
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
-    PRAGMA busy_timeout = 5000;
     PRAGMA synchronous = FULL;
     PRAGMA secure_delete = ON;
     PRAGMA trusted_schema = OFF;

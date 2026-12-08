@@ -13,6 +13,7 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   }
   // The account-private file is authoritative for application settings, even if Selector retained old values.
   const config = require('node:util').parseEnv(fs.readFileSync(envFile, 'utf8'));
+  if (config.DB_PATH && !path.isAbsolute(config.DB_PATH)) throw new Error('Use an absolute DB_PATH in shared/.env');
   for (const [key,value] of Object.entries(config)) {
     if (/^(APP_|API_|DB_|SMARTTECH_|BACKUP|UPLOAD|LOGS_|ADMIN_|AUTH_|ACCESS_|SESSION_|JWT_|REFRESH_|DATA_|COOKIE_|TRUST|CORS_|ALLOWED_|HTTPS_|REQUIRE_|SMTP_|UPDATE_|HOSTING_|ANDROID_|IOS_|SUPER_)/.test(key)) process.env[key] = value;
   }

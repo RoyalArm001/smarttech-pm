@@ -7,7 +7,7 @@
 | Hosting | cPanel + CloudLinux (Passenger) |
 | Node.js | `22.23.5` (compatible with `>=22.13` and `24`) |
 | Production Domain | `https://bebest.am` |
-| Application URL (cPanel) | `bebest.am` (Base URI: `/`, **NOT** a legacy host or subpath) |
+| Application URL (cPanel) | `bebest.am` (Base URI: `/`) |
 | Application Root (cPanel "Setup Node.js App") | `/home/CPANEL_USER/employees-app` (release-worker mode) or `/home/CPANEL_USER/repositories/smarttech-pm` (checkout mode) |
 | Startup File | `app.js` |
 | Git Repository Checkout | `/home/CPANEL_USER/repositories/smarttech-pm` |
@@ -183,7 +183,7 @@ This is the current production layout: Passenger runs `app.js` → `server.mjs` 
    node scripts/migrate.mjs
    ```
 6. **Restart:** cPanel → Setup Node.js App → *Restart*, or `mkdir -p tmp && touch tmp/restart.txt`.
-7. **Check:** `curl -s https://bebest.am/api/v1/health` shows `"version":"1.3.5"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
+7. **Check:** `curl -s https://bebest.am/api/v1/health` shows `"version":"1.3.6"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
 8. **Rollback to v1.3.1** (code only — the database stays at schema 5, which v1.3.1 can use; data written after the update is kept):
    ```bash
    node scripts/prepare-rollback.mjs     # revokes restricted 2FA-enrolment sessions; prints the schema

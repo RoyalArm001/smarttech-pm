@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { ensurePrivateDir } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { createEncryptedBackup } from './backup.mjs';
@@ -18,6 +19,10 @@ function acquireLock(lockPath, ttlMs = 10 * 60_000) {
     try {
       const stat = fs.statSync(lockPath);
       if (Date.now() - stat.mtimeMs > ttlMs) {
+        const owner = JSON.parse(fs.readFileSync(lockPath,'utf8'));
+        if (!Number.isSafeInteger(owner.pid) || owner.pid < 1) throw new Error('Unknown migration lock owner');
+        try { process.kill(owner.pid,0); throw new Error('Live migration'); }
+        catch (probe) { if (probe.code !== 'ESRCH') throw probe; }
         fs.rmSync(lockPath, { force: true });
         return acquireLock(lockPath, ttlMs);
       }
@@ -41,9 +46,12 @@ export function getMigrationFiles(migrationsDir) {
 
 export function runMigrations(db, cfg, { skipBackup = false } = {}) {
   const lockPath = path.join(path.dirname(db.dbPath), 'migration.lock');
-  const releaseLock = acquireLock(lockPath);
-
+  // SQLite releases this OS lock on process exit. Keep the sentinel for older release processes.
+  const guard = new DatabaseSync(path.join(path.dirname(db.dbPath),'migration-guard.db'));
+  let releaseLock;
   try {
+    guard.exec('PRAGMA busy_timeout=30000; BEGIN IMMEDIATE');
+    releaseLock = acquireLock(lockPath);
     db.raw.exec(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         version TEXT PRIMARY KEY,
@@ -87,6 +95,8 @@ export function runMigrations(db, cfg, { skipBackup = false } = {}) {
         db.raw.exec('BEGIN IMMEDIATE');
         db.raw.exec(mf.sql);
         db.run('INSERT INTO schema_migrations (version, name, checksum) VALUES (?, ?, ?)', mf.version, mf.name, mf.checksum);
+        if (db.get('PRAGMA foreign_key_check')) throw new Error('Foreign key integrity check failed');
+        db.raw.exec('PRAGMA user_version = ' + Number(mf.version));
         db.raw.exec('COMMIT');
         db.clearStmtCache();
       } catch (err) {
@@ -98,20 +108,11 @@ export function runMigrations(db, cfg, { skipBackup = false } = {}) {
         }
       }
 
-      const fkViolations = db.all('PRAGMA foreign_key_check');
-      if (fkViolations.length > 0) {
-        throw new Error(`Foreign key integrity check failed after ${mf.name}: ${JSON.stringify(fkViolations.slice(0, 5))}`);
-      }
     }
 
     return { appliedCount: pending.length, currentVersion: pending[pending.length - 1].version };
   } finally {
-    try {
-      const maxVer = db.get('SELECT MAX(version) AS v FROM schema_migrations')?.v;
-      if (maxVer && /^\d+$/.test(maxVer)) {
-        db.raw.exec(`PRAGMA user_version = ${Number(maxVer)};`);
-      }
-    } catch { /* ignore if read-only */ }
-    releaseLock();
+    releaseLock?.();
+    guard.close();
   }
 }

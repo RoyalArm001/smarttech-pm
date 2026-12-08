@@ -1,0 +1,73 @@
+import './isolated-env.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {createHash,randomBytes} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {withSnapshot} from '../lib/diagnostics.mjs';
+import {installation,runWorker} from '../lib/deployment.mjs';
+import {openOperations,save} from '../lib/operations.mjs';
+import {pack} from '../lib/release.mjs';
+import {root} from './helpers.mjs';
+const key=()=>randomBytes(32).toString('hex');
+const temp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'sm-recovery-'));
+const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+test('first health failure, idempotent retry, invalid env and authenticated orphan recovery',async t=>{
+  const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
+  const dbPath=path.join(ctx.shared,'data','configured.db');
+  const file=path.join(ctx.shared,'.env');
+  const env=['APP_URL=https://bebest.am','DB_PATH='+dbPath,'ADMIN_EMAIL=qa@example.invalid','ADMIN_PASSWORD='+key(),'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n');
+  fs.writeFileSync(file,env.replace(/DATA_ENCRYPTION_KEY=.+/,'DATA_ENCRYPTION_KEY=EXISTING_'+'x'.repeat(80)));
+  const bytes=pack(root),version=JSON.parse(fs.readFileSync(path.join(root,'version.json'))).version;
+  const release={version,digest:'sha256:'+sha(bytes)};
+  let healthy=false;
+  const service={latest:async()=>release,download:async()=>bytes,byVersion:async v=>{assert.equal(v,version);return release;},health:async()=>{if(!healthy)throw Error('Health failure fixture');}};
+  await assert.rejects(runWorker(ctx,service,'deploy'),/placeholder/);
+  assert.equal(fs.existsSync(dbPath),false);
+  fs.writeFileSync(file,env);
+  await assert.rejects(runWorker(ctx,service,'deploy'),/retained staged pointer/);
+  const pointer=fs.readFileSync(ctx.pointer);
+  const id=JSON.parse(pointer).current;
+  healthy=true;
+  await runWorker(ctx,service,'deploy');
+  assert.deepEqual(fs.readFileSync(ctx.pointer),pointer);
+  assert.equal(fs.readFileSync(file,'utf8'),env);
+  assert.equal(fs.existsSync(ctx.dbPath),false);
+  fs.unlinkSync(ctx.pointer);
+  await assert.rejects(runWorker(ctx,service,'install'),/Missing active pointer/);
+  const asset=path.join(ctx.releases,id,'dist','public','index.html');
+  const original=fs.readFileSync(asset);
+  fs.appendFileSync(asset,'modified');
+  await assert.rejects(runWorker(ctx,service,'recover',id),/modified/);
+  assert.equal(fs.existsSync(ctx.pointer),false);
+  fs.writeFileSync(asset,original);
+  const db=new DatabaseSync(dbPath);
+  db.exec('PRAGMA user_version=99');
+  await assert.rejects(runWorker(ctx,service,'recover',id),/schema/);
+  db.exec('PRAGMA user_version=5');db.close();
+  const ops=openOperations(ctx.shared);save(ops,'release:'+id,null);ops.close(); // simulate pre-1.3.6 release
+  await runWorker(ctx,service,'recover',id);
+  assert.equal(JSON.parse(fs.readFileSync(ctx.pointer)).current,id);
+  await assert.rejects(runWorker(ctx,service,'recover',id),/already exists/);
+});
+test('diagnostics include committed WAL rows without writing the source files',t=>{
+  const dir=temp();t.after(()=>fs.rmSync(dir,{force:true,recursive:true}));
+  const file=path.join(dir,'test.db'),db=new DatabaseSync(file);
+  try{
+    db.exec("PRAGMA journal_mode=WAL; CREATE TABLE probe(id INTEGER); INSERT INTO probe VALUES(41)");
+    const state=()=>Object.fromEntries(fs.readdirSync(dir).map(n=>[n,sha(fs.readFileSync(path.join(dir,n)))]));
+    const before=state();
+    assert.equal(withSnapshot(file,s=>s.prepare('SELECT id FROM probe').get().id),41);
+    assert.deepEqual(state(),before);
+  } finally{db.close();}
+});
+test('installer refuses a lost .env before network or secret generation', {skip:process.platform==='win32'},t=>{
+  const home=temp();t.after(()=>fs.rmSync(home,{force:true,recursive:true}));
+  const data=path.join(home,'employees-app','shared','data');fs.mkdirSync(data,{recursive:true});
+  const file=path.join(data,'smarttech.db');fs.writeFileSync(file,'preserve');
+  assert.throws(()=>execFileSync('bash',[path.join(root,'scripts/cpanel-install.sh')],{env:{HOME:home,PATH:process.env.PATH},stdio:'pipe'}),/Recover the original/);
+  assert.equal(fs.readFileSync(file,'utf8'),'preserve');assert.equal(fs.existsSync(path.join(data,'..','.env')),false);
+});

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { installation, health, runWorker, syncRuntimeBootstrap } from '../lib/deployment.mjs';
+import { installation, health, runWorker } from '../lib/deployment.mjs';
 import { githubSource } from '../lib/release.mjs';
 
 process.umask(0o077);
@@ -11,10 +11,10 @@ if (!['deploy', 'cron', 'check', 'install', 'backup', 'rollback', 'health', 'rec
   throw new Error('Invalid worker arguments');
 }
 const source = fileURLToPath(new URL('../', import.meta.url));
-const ctx = installation(root);
 if (path.resolve(root) === path.resolve(source) || root.startsWith(path.resolve(source) + path.sep)) {
   throw new Error('Use a separate application root');
 }
+const ctx = installation(root);
 const config = parseEnv(fs.readFileSync(path.join(ctx.shared, '.env'), 'utf8'));
 const url = new URL(config.APP_URL);
 if (url.protocol !== 'https:' || url.pathname !== '/' || url.username || url.password || url.hash || url.search) {
@@ -26,9 +26,6 @@ if (action === 'health') {
   const { current } = JSON.parse(fs.readFileSync(ctx.pointer, 'utf8'));
   await check(ctx, current);
 } else {
-  if (action === 'deploy') {
-    syncRuntimeBootstrap(source, ctx, { overwriteAll: false });
-  }
   let github;
   const remote = () => {
     if (!github) {

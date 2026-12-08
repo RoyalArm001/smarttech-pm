@@ -14,7 +14,6 @@ DOC_ROOT="${SMARTTECH_DOCROOT:-$HOME/bebest.am}"
 APP_URL="${APP_URL:-https://bebest.am}"
 ADMIN_EMAIL="${ADMIN_EMAIL:-admin@bebest.am}"
 GITHUB_REPO="${GITHUB_REPOSITORY:-RoyalArm001/smarttech-pm}"
-SSH_HOST_ALIAS="${GITHUB_SSH_ALIAS:-github.com}"
 
 # Resolve directories before writing. Keep application code away from all document roots.
 account="$(realpath -m -- "$HOME")"
@@ -71,6 +70,19 @@ real_node_dir="$(dirname -- "$(readlink -f "$NODE_BIN" 2>/dev/null || echo "$NOD
 export PATH="$(dirname -- "$NODE_BIN"):${real_node_dir}:$PATH"
 echo "Node binary: $NODE_BIN ($("$NODE_BIN" -v))"
 
+# Never initialize secrets on an installation with retained state, even when remote Git is offline.
+if [[ ! -f "$APP_DIR/shared/.env" ]]; then
+  for retained in "$APP_DIR/active.json" "$APP_DIR/shared/operations.db" "$APP_DIR/shared/data/smarttech.db"; do
+    [[ ! -e "$retained" ]] || { echo "Recover the original .env from private backup before continuing." >&2; exit 1; }
+  done
+  for retained in "$APP_DIR/releases" "$APP_DIR/shared"; do
+    if [[ -d "$retained" && -n "$(find "$retained" -type f ! -name node.path ! -name worker.env -print -quit)" ]]; then
+      echo "Retained files found; recover the original .env." >&2; exit 1
+    fi
+  done
+  [[ -z "${DB_PATH:-}" ]] || { echo "Recover environment for the configured DB_PATH." >&2; exit 1; }
+fi
+
 # 2. Verify repository & remote access (supports public HTTPS without mandatory SSH, or SSH Deploy Key)
 if [[ ! -d "$REPO_DIR/.git" ]]; then
   echo "Cloning https://github.com/${GITHUB_REPO}.git into $REPO_DIR..."
@@ -84,35 +96,10 @@ if [[ -z "$ORIGIN_URL" ]]; then
   git -C "$REPO_DIR" remote add origin "$ORIGIN_URL"
 fi
 
-if [[ "$ORIGIN_URL" == https://* || "$ORIGIN_URL" == http://* ]]; then
-  echo "Git remote uses HTTPS; verifying without mandatory SSH..."
-  if ! git -C "$REPO_DIR" ls-remote --heads origin >/dev/null 2>&1; then
-    echo "ERROR: Failed to reach HTTPS git remote origin." >&2
-    echo "Verify network connectivity or configure Git credentials if this repository is private." >&2
-    exit 1
-  fi
-  echo "Git HTTPS remote check: OK"
-else
-  SSH_TARGET_HOST="$SSH_HOST_ALIAS"
-  if [[ "$ORIGIN_URL" =~ ^git@([^:]+): ]]; then
-    SSH_TARGET_HOST="${BASH_REMATCH[1]}"
-  elif [[ "$ORIGIN_URL" =~ ^ssh://([^/@]+@)?([^/:]+) ]]; then
-    SSH_TARGET_HOST="${BASH_REMATCH[2]}"
-  fi
-  echo "Checking SSH key auth against ${SSH_TARGET_HOST}..."
-  ssh_log="$(mktemp)"
-  set +e
-  ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T "git@${SSH_TARGET_HOST}" >"$ssh_log" 2>&1
-  set -e
-  if ! grep -qi "successfully authenticated" "$ssh_log"; then
-    cat "$ssh_log" >&2
-    rm -f "$ssh_log"
-    echo "ERROR: SSH authentication failed. For public repositories you can switch remote to HTTPS:" >&2
-    echo "  git -C \"$REPO_DIR\" remote set-url origin \"https://github.com/${GITHUB_REPO}.git\"" >&2
-    exit 1
-  fi
-  rm -f "$ssh_log"
-  echo "SSH Deploy Key auth: OK"
+# Verify the actual repo and deploy key/HTTPS credentials using Git's configured transport.
+if ! GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" ls-remote --heads origin >/dev/null 2>&1; then
+  echo "Cannot read origin. Check account network, SSH known_hosts/deploy key or HTTPS credentials." >&2
+  exit 1
 fi
 
 # 3. Verify document root safety (never touch sibling websites)
@@ -134,10 +121,6 @@ chmod 600 "$APP_DIR/shared/node.path"
 
 # 5. Initialize shared/.env securely only if missing (generating distinct 256-bit random secrets)
 if [[ ! -f "$APP_DIR/shared/.env" ]]; then
-  if [[ -e "$APP_DIR/active.json" || -L "$APP_DIR/shared/.env" || -n "$(find "$APP_DIR/shared/data" "$APP_DIR/releases" "$APP_DIR/shared/backups" "$APP_DIR/shared/uploads" "$APP_DIR/shared/documents" -mindepth 1 -print -quit)" || -n "$(find "$APP_DIR/shared" -type f ! -name node.path ! -name worker.env -print -quit)" || -n "${DB_PATH:-}" ]]; then
-    echo "Missing .env on an existing installation. Recover original keys from the account backup before continuing." >&2
-    exit 1
-  fi
   DATA_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
   AUTH_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
   BACKUP_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
@@ -173,7 +156,7 @@ fi
 
 # 6. Configure shared/worker.env (optional token for public repos; token supported for private repos)
 if [[ ! -f "$APP_DIR/shared/worker.env" ]]; then
-  cat > "$APP_DIR/shared/worker.env" <<EOF
+  (set -o noclobber; cat > "$APP_DIR/shared/worker.env") <<EOF
 GITHUB_REPOSITORY=${GITHUB_REPO}
 # Optional for public repositories; set a read-only token if private:
 GITHUB_TOKEN=
@@ -182,57 +165,12 @@ EOF
   echo "Created $APP_DIR/shared/worker.env (no token required for public repository)."
 else
   chmod 600 "$APP_DIR/shared/worker.env"
-  if grep -q "REPLACE_WITH_FINE_GRAINED" "$APP_DIR/shared/worker.env"; then
-    pub_status="$("$NODE_BIN" -e "
-      fetch('https://api.github.com/repos/' + process.argv[1] + '/releases/latest', {
-        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'SmartTechPM-Installer' }
-      }).then(r => console.log(r.status)).catch(() => console.log(0));
-    " "$GITHUB_REPO")"
-    if [[ "$pub_status" == "200" ]]; then
-      tmp_wenv="$(mktemp)"
-      sed 's/^GITHUB_TOKEN=REPLACE_WITH.*/GITHUB_TOKEN=/' "$APP_DIR/shared/worker.env" > "$tmp_wenv"
-      mv -f "$tmp_wenv" "$APP_DIR/shared/worker.env"
-      chmod 600 "$APP_DIR/shared/worker.env"
-      echo "Cleared legacy token placeholder in $APP_DIR/shared/worker.env (public repository verified)."
-    else
-      echo "ERROR: $APP_DIR/shared/worker.env contains placeholder token and repository returned HTTP $pub_status." >&2
-      echo "Insert a fine-grained read-only GitHub token (Contents: Read-only) into $APP_DIR/shared/worker.env." >&2
-      exit 1
-    fi
-  fi
+
 fi
 
 "$NODE_BIN" --input-type=module -e "import {pathToFileURL} from 'node:url'; import fs from 'node:fs'; import {parseEnv} from 'node:util'; const [repo,root]=process.argv.slice(1); const {loadConfig}=await import(pathToFileURL(repo+'/src/config.mjs')); loadConfig({...parseEnv(fs.readFileSync(root+'/shared/.env','utf8')),NODE_ENV:'production',SHARED_DIR:root+'/shared'});" "$REPO_DIR" "$APP_DIR"
 
-# 7. Safely back up default cPanel stub files and install genuine SmartTech PM bootstrap
-backup_ts="$(date -u +%Y%m%dT%H%M%SZ)"
-backup_dir="$APP_DIR/shared/backups/bootstrap-$backup_ts"
-for f in app.js package.json package-lock.json; do
-  src_file="$REPO_DIR/$f"
-  dst_file="$APP_DIR/$f"
-  [[ -f "$src_file" ]] || continue
-  if [[ -f "$dst_file" ]] && ! cmp -s "$src_file" "$dst_file"; then
-    mkdir -p "$backup_dir"
-    chmod 700 "$backup_dir"
-    cp "$dst_file" "$backup_dir/$f"
-    chmod 600 "$backup_dir/$f"
-    echo "Backed up existing $dst_file -> $backup_dir/$f"
-  fi
-  tmp_copy="${dst_file}.tmp.$$"
-  cp "$src_file" "$tmp_copy"
-  chmod 644 "$tmp_copy"
-  mv -f "$tmp_copy" "$dst_file"
-done
-
-# Ensure Passenger uses active.json -> releases/<id>/server.mjs rather than any stale stub server.mjs in APP_DIR
-if [[ -f "$APP_DIR/server.mjs" && "$(cd -- "$APP_DIR" && pwd)" != "$(cd -- "$REPO_DIR" && pwd)" ]]; then
-  mkdir -p "$backup_dir"
-  chmod 700 "$backup_dir"
-  mv -f "$APP_DIR/server.mjs" "$backup_dir/server.mjs"
-  chmod 600 "$backup_dir/server.mjs"
-  echo "Moved stray $APP_DIR/server.mjs -> $backup_dir/server.mjs"
-fi
-
+# The locked worker installs bootstrap files during verified activation and retains any cPanel stub.
 echo "Running deployment from verified GitHub Release..."
 SMARTTECH_ROOT="$APP_DIR" bash "$REPO_DIR/scripts/deploy.sh"
 echo "Running HTTPS healthcheck..."

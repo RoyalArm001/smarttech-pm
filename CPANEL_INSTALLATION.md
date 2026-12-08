@@ -87,21 +87,9 @@ Public repository-ի դեպքում `GITHUB_TOKEN` պարտադիր չէ (`share
 
 Տեղադրումից հետո `$HOME/employees-app/app.js`-ը և `package.json`-ը համաժամեցված կլինեն ակտիվ release-ի հետ (իսկ հին cPanel `app.js`-ը պահված կլինի `shared/backups/bootstrap/`-ում), ուստի cPanel-ի **Run NPM Install** կոճակը կլինի ակտիվ։ Առաջին մուտքից հետո մուտք գործեք `https://bebest.am`, փոխեք ժամանակավոր `ADMIN_PASSWORD`-ը և ջնջեք `ADMIN_PASSWORD=` տողը `shared/.env`-ից։
 
-### Գոյություն ունեցող `shared/.env`-ի անվտանգ թարմացում դեպի `https://bebest.am` (առանց գաղտնաբառերի ու բանալիների կորստի)
+### Գործող համակարգի վերականգնում
 
-```bash
-cp -p "$HOME/employees-app/shared/.env" "$HOME/employees-app/shared/backups/env-pre-bebest-$(date -u +%Y%m%dT%H%M%SZ).env" && \
-"$(tr -d '\r' < "$HOME/employees-app/shared/node.path")" -e '
-const fs = require("node:fs");
-const p = process.env.HOME + "/employees-app/shared/.env";
-const updates = { NODE_ENV:"production", APP_URL:"https://bebest.am", API_URL:"https://bebest.am/api/v1", CORS_ORIGINS:"https://bebest.am", COOKIE_SECURE:"1", TRUST_PROXY:"1", TRUSTED_PROXIES:"127.0.0.1,::1" };
-const seen = new Set();
-const lines = fs.readFileSync(p, "utf8").split(/\r?\n/).map(l => { const m = /^([A-Z0-9_]+)=/.exec(l); if (m && Object.hasOwn(updates, m[1])) { seen.add(m[1]); return m[1] + "=" + updates[m[1]]; } return l; });
-for (const [k, v] of Object.entries(updates)) if (!seen.has(k)) lines.push(k + "=" + v);
-fs.writeFileSync(p + ".tmp", lines.filter((l, i, a) => i < a.length - 1 || l !== "").join("\n") + "\n", { mode: 0o600 });
-fs.renameSync(p + ".tmp", p);
-'
-```
+Գործող բազայի և վնասված .env-ի դեպքում նախ կատարեք միայն ախտորոշումը և ստուգեք վերականգնված պատճենը։ [Հրամանները և ստուգման կարգը](PRODUCTION_RECOVERY.md)
 
 ---
 
@@ -152,7 +140,7 @@ node /home/CPANEL_USER/repositories/smarttech-pm/scripts/verify-backup.mjs --lat
 # 2. Նախ թարմացրեք repository checkout-ը (cron worker-ն աշխատում է այստեղից)
 cd /home/CPANEL_USER/repositories/smarttech-pm
 git fetch origin --tags
-git checkout v1.3.5
+git checkout v1.3.6
 
 # 3. Տեղադրում (կամ Super Admin → «Обновления» → ստուգել → տեղադրել)
 SMARTTECH_ROOT=/home/CPANEL_USER/employees-app bash scripts/check.sh
@@ -185,7 +173,7 @@ git status --short --untracked-files=no
 
 # 3. Կոդ, կախվածություններ, frontend build (build-ը պարտադիր է, այլապես կմնա հին UI-ը)
 git fetch origin --tags
-git checkout v1.3.5
+git checkout v1.3.6
 npm ci --omit=dev --ignore-scripts
 npm run build
 
@@ -194,7 +182,7 @@ node scripts/migrate.mjs
 
 # 5. Վերագործարկում (կամ cPanel → Setup Node.js App → Restart)
 mkdir -p tmp && touch tmp/restart.txt
-curl -s https://bebest.am/api/v1/health   # "version":"1.3.5"
+curl -s https://bebest.am/api/v1/health   # "version":"1.3.6"
 ```
 
 Rollback v1.3.1-ի (միայն կոդը. տվյալների բազան մնում է սխեմա 5-ում, որը v1.3.1-ը կարող է օգտագործել, թարմացումից հետո գրված տվյալները պահպանվում են).

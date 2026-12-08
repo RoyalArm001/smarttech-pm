@@ -10,29 +10,32 @@ import { createRoutes } from './routes.mjs';
 
 export function bootstrapInitialData(db, cfg) {
   if (!db.get('SELECT COUNT(*) AS n FROM users').n) {
-    const generated = !cfg.adminPassword;
-    if (cfg.isProduction && generated) throw new Error('ADMIN_PASSWORD required for empty production users table');
-    const pw = cfg.adminPassword || `${crypto.randomBytes(10).toString('base64url')}!A9`;
-    const pwHash = hashPasswordSync(pw);
-    const r = db.run(
-      `INSERT INTO users (name, title, email, password_hash, access, must_change_password)
-       VALUES (?, ?, ?, ?, 'super_admin', ?)`,
-      'Супер Администратор',
-      'Руководитель системы',
-      cfg.adminEmail,
-      pwHash,
-      generated ? 1 : 0
-    );
-    db.run(
-      "INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')",
-      Number(r.lastInsertRowid)
-    );
-    if (!cfg.isTest) {
-      console.log('\n=== Создан Super Admin ===');
-      console.log(`Email:  ${cfg.adminEmail}`);
-      console.log(generated ? `Пароль: ${pw}\n(обязательная смена при первом входе; сохраните пароль безопасно)` : 'Пароль: из переменной ADMIN_PASSWORD');
-      console.log('==========================\n');
-    }
+    db.tx(() => {
+      if (db.get('SELECT 1 FROM users LIMIT 1')) return;
+      const generated = !cfg.adminPassword;
+      if (cfg.isProduction && generated) throw new Error('ADMIN_PASSWORD required for empty production users table');
+      const pw = cfg.adminPassword || `${crypto.randomBytes(10).toString('base64url')}!A9`;
+      const pwHash = hashPasswordSync(pw);
+      const r = db.run(
+        `INSERT INTO users (name, title, email, password_hash, access, must_change_password)
+         VALUES (?, ?, ?, ?, 'super_admin', ?)`,
+        'Супер Администратор',
+        'Руководитель системы',
+        cfg.adminEmail,
+        pwHash,
+        generated ? 1 : 0
+      );
+      db.run(
+        "INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')",
+        Number(r.lastInsertRowid)
+      );
+      if (!cfg.isTest) {
+        console.log('\n=== Создан Super Admin ===');
+        console.log(`Email:  ${cfg.adminEmail}`);
+        console.log(generated ? `Пароль: ${pw}\n(обязательная смена при первом входе; сохраните пароль безопасно)` : 'Пароль: из переменной ADMIN_PASSWORD');
+        console.log('==========================\n');
+      }
+    });
   }
 
   if (!cfg.isProduction && cfg.demoMode && !db.get('SELECT COUNT(*) AS n FROM projects').n) {
