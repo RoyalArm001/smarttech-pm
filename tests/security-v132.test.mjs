@@ -1,3 +1,4 @@
+import './isolated-env.mjs';
 // v1.3.2 Security Hardening regression tests (isolated temporary databases only).
 import test from 'node:test';
 import assert from 'node:assert/strict';

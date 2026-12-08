@@ -1,3 +1,4 @@
+import { HEALTHY_TEST_DISK } from './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -267,7 +268,7 @@ test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR
     assert.equal(blockedByDisk.status, 507);
 
     // Reset simulated disk & verify cleanup leaves active files untouched while removing expired trash/tmp
-    app.cfg.simulatedDiskStats = null;
+    app.cfg.simulatedDiskStats = HEALTHY_TEST_DISK; // back to a healthy simulated disk, never the host disk
     const tmpOld = path.join(app.cfg.uploadsDir, '.tmp', 'stale.part');
     fs.writeFileSync(tmpOld, 'junk');
     const oldTime = new Date(Date.now() - 48 * 3600_000);

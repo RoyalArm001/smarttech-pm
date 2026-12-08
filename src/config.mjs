@@ -232,6 +232,21 @@ export function loadConfig(env = process.env) {
   // variable is an opt-in ("1") for testing.
   const requireMfaForPrivileged = isProduction || env.REQUIRE_MFA_FOR_PRIVILEGED === '1';
 
+  // cPanel account quota (bytes). Read from the env passed to loadConfig, so tests are not affected by the host.
+  const quota = Number(env.HOSTING_DISK_QUOTA_BYTES);
+  const hostingDiskQuotaBytes = Number.isFinite(quota) && quota > 0 ? quota : null;
+
+  // Test-only simulated filesystem (never honoured outside NODE_ENV=test): keeps upload tests independent of the
+  // real disk fill level of the machine running them (a shared hosting partition may be >= 90 % full).
+  let simulatedDiskStats = null;
+  const simulated = env.SMARTTECH_TEST_DISK_STATS ?? (nodeEnv === 'test' ? process.env.SMARTTECH_TEST_DISK_STATS : undefined);
+  if (nodeEnv === 'test' && simulated) {
+    try {
+      const v = JSON.parse(simulated);
+      if (Number(v.totalBytes) > 0 && Number(v.availableBytes) >= 0) simulatedDiskStats = { totalBytes: Number(v.totalBytes), availableBytes: Number(v.availableBytes) };
+    } catch { /* ignore malformed test value */ }
+  }
+
   return {
     nodeEnv,
     isProduction,
@@ -265,6 +280,8 @@ export function loadConfig(env = process.env) {
     restrictedSessionMinutes: 15,
     allowedHosts,
     httpsRedirect: env.HTTPS_REDIRECT !== '0',
+    hostingDiskQuotaBytes,
+    simulatedDiskStats,
     smtp: loadSmtpConfig(env),
     backupRetentionDaily: Math.max(3, Number(env.BACKUP_RETENTION_DAILY) || 14),
     backupRetentionPreUpdate: Math.max(5, Number(env.BACKUP_RETENTION_PRE_UPDATE) || 30),

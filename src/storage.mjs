@@ -221,8 +221,7 @@ export function getDiskAndStorageStats(db, cfg) {
   const logsBytes = dirSizeBytes(cfg.logsDir);
   const tempBytes = dirSizeBytes(path.join(cfg.uploadsDir, '.tmp')) + dirSizeBytes(path.join(cfg.backupsDir, '.tmp'));
 
-  const envQuota = process.env.HOSTING_DISK_QUOTA_BYTES ? Number(process.env.HOSTING_DISK_QUOTA_BYTES) : null;
-  const hostingQuota = s.hosting_quota_bytes || (Number.isFinite(envQuota) && envQuota > 0 ? envQuota : null);
+  const hostingQuota = s.hosting_quota_bytes || cfg.hostingDiskQuotaBytes || null;
   const appFootprint = appStorageBytes + databaseBytes + backupBytes + logsBytes + tempBytes;
 
   let totalBytes = fsTotal;
