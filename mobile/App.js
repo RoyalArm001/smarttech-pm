@@ -28,7 +28,7 @@ function fmtBytes(b) {
 }
 
 export default function App() {
-  const [address, setAddress] = useState(process.env.EXPO_PUBLIC_APP_URL || '');
+  const [address, setAddress] = useState(process.env.EXPO_PUBLIC_APP_URL || 'https://bebest.am');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [mfaChallengeId, setMfaChallengeId] = useState(null);
@@ -223,7 +223,7 @@ export default function App() {
       {!session ? (
         <>
           <Text>HTTPS-адрес организации</Text>
-          <TextInput style={styles.input} autoCapitalize="none" keyboardType="url" value={address} onChangeText={v => { setAddress(v); setPolicy(null); }} />
+          <TextInput style={styles.input} autoCapitalize="none" keyboardType="url" placeholder="https://bebest.am" value={address} onChangeText={v => { setAddress(v); setPolicy(null); }} />
           <Text>Email</Text>
           <TextInput style={styles.input} autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} />
           <Text>Пароль</Text>

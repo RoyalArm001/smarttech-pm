@@ -4,11 +4,12 @@
 
 | Version | Branch | Status |
 |---|---|---|
-| `1.2.0` | `security/database-hardening` | Security, DB, RBAC, 2FA & Encrypted Backup Hardened (ready for release) |
+| `1.3.5` | `main` | Current production domain (`https://bebest.am`), Host/CORS/Proxy hardened, encrypted storage & cPanel release automation |
+| `1.2.0` | `security/database-hardening` | Security, DB, RBAC, 2FA & Encrypted Backup Hardened |
 | `1.1.0` | `main` (`45ba1d4`) | Legacy deployment baseline (lacks RBAC/2FA/PII & backup encryption — upgrade recommended) |
 | `1.0.0` | `v1.0.0` (`3133a30`) | Deprecated initial release |
 
-## Built-In Security Controls (`1.2.0`)
+## Built-In Security Controls (`1.3.5`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account lockout, forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/comment/employee/document anti-IDOR checks.
@@ -20,8 +21,8 @@
 
 1. Keep `shared/.env` and `shared/worker.env` outside `public_html` (`chmod 600`), never commit secrets to Git, and use distinct 256-bit random values for `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, and `BACKUP_ENCRYPTION_KEY`.
 2. Use a read-only GitHub SSH Deploy Key for repository checkout and a fine-grained read-only (`Contents: Read-only`) token in `shared/worker.env`.
-3. Enforce HTTPS (`https://pm.smarttechllc.am`) via cPanel AutoSSL and Force HTTPS Redirect (`TRUST_PROXY=1`, `COOKIE_SECURE=1`).
-4. Apply `deploy/cpanel-security.htaccess` in Apache DocumentRoot (`/home/CPANEL_USER/public_html/pm/.htaccess`) if Apache serves that path directly.
+3. Enforce HTTPS (`https://bebest.am`) via cPanel AutoSSL and Force HTTPS Redirect (`TRUST_PROXY=1`, `COOKIE_SECURE=1`).
+4. Apply `deploy/cpanel-security.htaccess` in Apache DocumentRoot (`/home/CPANEL_USER/bebest.am/.htaccess`) if Apache serves that path directly (do not touch `public_html` of `smarttechllc.am`).
 
 ## Detailed Audits & Contracts
 

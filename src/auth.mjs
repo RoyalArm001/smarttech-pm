@@ -314,18 +314,18 @@ export function authenticateRequest(db, cfg, req) {
   };
 }
 
-export function verifyCookieCsrf(cfg, req, authCtx) {
+export function verifyCookieCsrf(cfg, req, authCtx, effectiveHost = req.headers.host) {
   if (!authCtx || authCtx.authType !== 'cookie') return;
   const headerToken = String(req.headers['x-csrf-token'] || '');
   if (!headerToken || !verifyCsrfToken(headerToken, authCtx.sessionId, cfg.authSecret)) {
     throw new HttpError(403, 'Недействительный CSRF-токен');
   }
-  // Defense-in-depth Origin / Referer check when provided by browser
+  // Defense-in-depth Origin check when provided by browser (supports trusted proxy X-Forwarded-Host)
   const origin = req.headers.origin;
-  const host = req.headers.host;
+  const host = String(effectiveHost || req.headers.host || '').trim().toLowerCase();
   if (origin && host) {
     try {
-      const originHost = new URL(origin).host;
+      const originHost = new URL(origin).host.toLowerCase();
       if (originHost !== host && !cfg.corsOrigins.has(origin)) {
         throw new HttpError(403, 'Несовпадение Origin заголовка');
       }

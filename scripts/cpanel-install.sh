@@ -3,16 +3,16 @@
 # Strictly scoped ONLY to:
 #   APP_DIR:  $HOME/employees-app (or $SMARTTECH_ROOT)
 #   REPO_DIR: $HOME/repositories/smarttech-pm (or $SMARTTECH_REPO)
-#   DOC_ROOT: $HOME/public_html/pm (read-only check; never modifies sibling sites)
+#   DOC_ROOT: $HOME/bebest.am (or $SMARTTECH_DOCROOT; read-only check, never modifies public_html/smarttechllc.am)
 
 set -euo pipefail
 umask 077
 
 APP_DIR="${SMARTTECH_ROOT:-$HOME/employees-app}"
 REPO_DIR="${SMARTTECH_REPO:-$HOME/repositories/smarttech-pm}"
-DOC_ROOT="${SMARTTECH_DOCROOT:-$HOME/public_html/pm}"
-APP_URL="${APP_URL:-https://pm.smarttechllc.am}"
-ADMIN_EMAIL="${ADMIN_EMAIL:-admin@smarttechllc.am}"
+DOC_ROOT="${SMARTTECH_DOCROOT:-$HOME/bebest.am}"
+APP_URL="${APP_URL:-https://bebest.am}"
+ADMIN_EMAIL="${ADMIN_EMAIL:-admin@bebest.am}"
 GITHUB_REPO="${GITHUB_REPOSITORY:-RoyalArm001/smarttech-pm}"
 SSH_HOST_ALIAS="${GITHUB_SSH_ALIAS:-github.com}"
 
@@ -110,7 +110,7 @@ if [[ -d "$DOC_ROOT" ]]; then
   if [[ -n "$non_empty" ]]; then
     echo "WARNING: $DOC_ROOT contains files besides .htaccess/.well-known:"
     echo "$non_empty"
-    echo "Ensure Passenger serves $APP_URL directly and remove unintended static files from pm/ if conflicting."
+    echo "Ensure Passenger serves $APP_URL directly and remove conflicting static files from $DOC_ROOT if unused."
   fi
 fi
 

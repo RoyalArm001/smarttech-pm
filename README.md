@@ -3,8 +3,8 @@
 Веб-приложение для команды: проекты, задачи на канбан-доске, комментарии, файлы, сотрудники с ролями доступа, HR-профили.
 Сервер написан на Node.js **без внешних runtime-зависимостей**, данные хранятся в SQLite (`node:sqlite`). Есть мобильный клиент (Expo, Android/iOS) в `mobile/`.
 
-Текущая версия: **1.3.2** (усиление безопасности, см. [CHANGELOG](CHANGELOG.md) и [SECURITY_AUDIT_v1.3.2.md](SECURITY_AUDIT_v1.3.2.md)).
-Production: выделенный HTTPS-домен, cPanel + Passenger, постоянный каталог данных вне кода. [Установка на cPanel](CPANEL_INSTALLATION.md) · [Обновления и откат](DEPLOYMENT.md) · [Безопасность API](API_SECURITY.md)
+Текущая версия: **1.3.5** (домен production: `https://bebest.am`, см. [CHANGELOG](CHANGELOG.md) и [SECURITY_AUDIT_v1.3.2.md](SECURITY_AUDIT_v1.3.2.md)).
+Production: выделенный HTTPS-домен `https://bebest.am`, cPanel + Passenger, постоянный каталог данных вне кода. [Установка на cPanel](CPANEL_INSTALLATION.md) · [Обновления и откат](DEPLOYMENT.md) · [Безопасность API](API_SECURITY.md)
 
 ## Требования
 
@@ -73,7 +73,7 @@ node server.mjs
 | Переменная | Назначение |
 |---|---|
 | `NODE_ENV=production` | Production-режим: обязательные ключи, HTTPS, обязательная 2FA для привилегированных ролей |
-| `APP_URL` | Публичный адрес (`https://…`). Только этот Host принимается в production |
+| `APP_URL`, `API_URL`, `CORS_ORIGINS` | Публичный адрес (`https://bebest.am`), API (`https://bebest.am/api/v1`) и разрешённый Origin |
 | `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, `BACKUP_ENCRYPTION_KEY` | Три разных ключа по 64 hex-символа |
 | `SMARTTECH_DATA_DIR` / `DB_PATH` | Каталог данных и база — вне каталога с кодом |
 | `TRUST_PROXY`, `TRUSTED_PROXIES` | Доверять `X-Forwarded-*` только от указанных прокси (литеральные IP) |

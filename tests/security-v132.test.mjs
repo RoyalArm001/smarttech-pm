@@ -78,8 +78,13 @@ function rawGet(base, pathname, headers = {}) {
   const u = new URL(base);
   return new Promise((resolve, reject) => {
     const r = http.request({ host: u.hostname, port: u.port, path: pathname, method: 'GET', headers, setHost: !('Host' in headers) }, res => {
-      res.resume();
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* non-JSON response */ }
+        resolve({ status: res.statusCode, headers: res.headers, json });
+      });
     });
     r.on('error', reject);
     r.end();
@@ -479,6 +484,75 @@ test('Proxy headers: X-Forwarded-* trusted only from trusted peers; Host allow-l
     assert.deepEqual(ips, ['127.0.0.1']);
   } finally {
     await rl.close();
+  }
+
+  // Production domain migration (https://bebest.am): rejects legacy/alien hosts (421 MISDIRECTED_REQUEST),
+  // normalizes CORS_ORIGINS / ALLOWED_HOSTS URL entries, supports trusted X-Forwarded-Host, and issues reset links on bebest.am.
+  const domEnv = {
+    NODE_ENV: 'production',
+    APP_URL: 'https://bebest.am',
+    API_URL: 'https://bebest.am/api/v1',
+    CORS_ORIGINS: 'https://bebest.am/',
+    ALLOWED_HOSTS: 'https://www.bebest.am',
+    TRUST_PROXY: '1',
+    TRUSTED_PROXIES: '127.0.0.1,::1',
+    COOKIE_SECURE: '1',
+    REQUIRE_MFA_FOR_PRIVILEGED: '0',
+    SMTP_HOST: '127.0.0.1',
+    SMTP_PORT: '2525',
+    SMTP_SECURE: 'none',
+    SMTP_FROM: 'Smart Tech PM <no-reply@bebest.am>',
+  };
+  const dom = await boot('domain-bebest', domEnv);
+  try {
+    const okHost = await rawGet(dom.base, '/api/v1/health', { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' });
+    assert.equal(okHost.status, 200);
+    assert.equal(okHost.json.ok, true);
+
+    const oldDomain = await rawGet(dom.base, '/api/v1/health', { Host: 'pm.smarttechllc.am', 'X-Forwarded-Proto': 'https' });
+    assert.equal(oldDomain.status, 421);
+    assert.equal(oldDomain.json.code, 'MISDIRECTED_REQUEST');
+
+    const redirHttp = await rawGet(dom.base, '/api/v1/health', { Host: 'bebest.am', 'X-Forwarded-Proto': 'http' });
+    assert.equal(redirHttp.status, 308);
+    assert.equal(redirHttp.headers.location, 'https://bebest.am/api/v1/health');
+
+    const preflight = await rawGet(dom.base, '/api/v1/state', {
+      Host: 'bebest.am',
+      Origin: 'https://bebest.am',
+      'X-Forwarded-Proto': 'https',
+    });
+    assert.equal(preflight.headers['access-control-allow-origin'], 'https://bebest.am');
+
+    const proxiedCorsOk = await rawGet(dom.base, '/api/v1/health', {
+      Host: '127.0.0.1:3000',
+      'X-Forwarded-Host': 'bebest.am',
+      Origin: 'https://bebest.am',
+      'X-Forwarded-Proto': 'https',
+    });
+    assert.equal(proxiedCorsOk.status, 200);
+    assert.equal(proxiedCorsOk.headers['access-control-allow-origin'], 'https://bebest.am');
+
+    const badCors = await rawGet(dom.base, '/api/v1/health', {
+      Host: 'bebest.am',
+      Origin: 'https://evil.test',
+      'X-Forwarded-Proto': 'https',
+    });
+    assert.equal(badCors.status, 403);
+
+    const normalizedAllowed = await rawGet(dom.base, '/api/v1/health', {
+      Host: 'www.bebest.am',
+      'X-Forwarded-Proto': 'https',
+    });
+    assert.equal(normalizedAllowed.status, 200);
+
+    const cfgReset = loadConfig({ ...domEnv, SMARTTECH_DATA_DIR: dom.app.cfg.dataRoot, DATA_ENCRYPTION_KEY: 'a'.repeat(64), AUTH_TOKEN_SECRET: 'b'.repeat(64), BACKUP_ENCRYPTION_KEY: 'c'.repeat(64) });
+    assert.equal(cfgReset.appOrigin, 'https://bebest.am');
+    assert.ok(cfgReset.corsOrigins.has('https://bebest.am'));
+    assert.ok(cfgReset.allowedHosts.has('bebest.am'));
+    assert.ok(cfgReset.allowedHosts.has('www.bebest.am'));
+  } finally {
+    await dom.close();
   }
 });
 

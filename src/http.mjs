@@ -53,10 +53,14 @@ export function isHttpsRequest(cfg, req) {
   return lastHeaderValue(req.headers['x-forwarded-proto']).toLowerCase() === 'https';
 }
 
+export function getRequestHost(cfg, req) {
+  const forwardedHost = isTrustedProxyPeer(cfg, req) ? lastHeaderValue(req.headers['x-forwarded-host']) : '';
+  return String(forwardedHost || req.headers.host || '').trim().toLowerCase();
+}
+
 /** Host header allow-list check (production). Loopback names are allowed for on-server health probes. */
 export function isAllowedHost(cfg, req) {
-  const forwardedHost = isTrustedProxyPeer(cfg, req) ? lastHeaderValue(req.headers['x-forwarded-host']) : '';
-  const hostHeader = String(forwardedHost || req.headers.host || '').trim().toLowerCase();
+  const hostHeader = getRequestHost(cfg, req);
   if (!hostHeader || /[\s/\\@]/.test(hostHeader)) return false;
   let hostname;
   try { hostname = new URL(`http://${hostHeader}`).hostname; } catch { return false; }
@@ -116,8 +120,11 @@ export function applySecurityHeaders(cfg, req, res) {
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader('Vary', 'Origin');
-    } else if (req.headers.host && (() => { try { return new URL(origin).host !== req.headers.host; } catch { return true; } })()) {
-      return false;
+    } else {
+      const reqHost = getRequestHost(cfg, req);
+      if (reqHost && (() => { try { return new URL(origin).host.toLowerCase() !== reqHost; } catch { return true; } })()) {
+        return false;
+      }
     }
   }
   return true;
@@ -335,10 +342,11 @@ export function createRequestHandler({ db, cfg, routes }) {
         }
 
         // Enforce CSRF on cookie-authenticated state-changing requests (including backup export POST/etc.)
+        const reqHost = getRequestHost(cfg, req);
         if (authCtx?.authType === 'cookie' && req.method !== 'GET' && req.method !== 'HEAD') {
-          verifyCookieCsrf(cfg, req, authCtx);
+          verifyCookieCsrf(cfg, req, authCtx, reqHost);
         } else if (matched.csrfForCookie && authCtx?.authType === 'cookie') {
-          verifyCookieCsrf(cfg, req, authCtx);
+          verifyCookieCsrf(cfg, req, authCtx, reqHost);
         }
 
         // Mandatory MFA: a restricted session may only reach the MFA enrolment endpoints (enforced for every

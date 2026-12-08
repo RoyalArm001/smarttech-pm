@@ -203,9 +203,19 @@ export function loadConfig(env = process.env) {
     trustedProxies.push(ip);
   }
 
+  const normalizeOriginEntry = raw => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : s;
+    } catch {
+      return s;
+    }
+  };
   const corsOrigins = (env.CORS_ORIGINS || '')
     .split(',')
-    .map(s => s.trim())
+    .map(normalizeOriginEntry)
     .filter(Boolean);
   let appOrigin = null;
   if (env.APP_URL) {
@@ -218,10 +228,18 @@ export function loadConfig(env = process.env) {
   }
 
   // Host header allow-list (Host Header Injection defence). Loopback names stay allowed for local health probes.
+  const normalizeAllowedHost = raw => {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    if (s.includes('://')) {
+      try { return new URL(s).host.toLowerCase(); } catch { return ''; }
+    }
+    return s.replace(/\/.*$/, '');
+  };
   const allowedHosts = new Set(
     (env.ALLOWED_HOSTS || '')
       .split(',')
-      .map(s => s.trim().toLowerCase())
+      .map(normalizeAllowedHost)
       .filter(Boolean)
   );
   if (appOrigin) allowedHosts.add(new URL(appOrigin).host.toLowerCase());

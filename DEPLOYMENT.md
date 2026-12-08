@@ -6,13 +6,13 @@
 |---|---|
 | Hosting | cPanel + CloudLinux (Passenger) |
 | Node.js | `22.23.5` (compatible with `>=22.13` and `24`) |
-| Production Domain | `https://pm.smarttechllc.am` |
-| Application URL (cPanel) | `pm.smarttechllc.am` (Base URI: `/`, **NOT** `smarttechllc.am/pm`) |
-| Application Root (cPanel "Setup Node.js App") | **`/home/CPANEL_USER/repositories/smarttech-pm`** — the git checkout itself (current production setup, see "Deployment modes") |
+| Production Domain | `https://bebest.am` |
+| Application URL (cPanel) | `bebest.am` (Base URI: `/`, **NOT** `pm.smarttechllc.am` or `smarttechllc.am/pm`) |
+| Application Root (cPanel "Setup Node.js App") | `/home/CPANEL_USER/employees-app` (release-worker mode) or `/home/CPANEL_USER/repositories/smarttech-pm` (checkout mode) |
 | Startup File | `app.js` |
-| Git Repository Checkout | `/home/CPANEL_USER/repositories/smarttech-pm` (same directory) |
-| Data directory (`SMARTTECH_DATA_DIR`) | outside the checkout, e.g. `/home/CPANEL_USER/employees-app/shared` (`data/`, `uploads/`, `backups/`, `logs/`) |
-| Document Root | `/home/CPANEL_USER/public_html/pm` (kept empty / security `.htaccess` only; Passenger routes `/` to Node) |
+| Git Repository Checkout | `/home/CPANEL_USER/repositories/smarttech-pm` |
+| Data directory (`SMARTTECH_DATA_DIR`) | `/home/CPANEL_USER/employees-app/shared` (`data/`, `uploads/`, `backups/`, `logs/`) |
+| Document Root | `/home/CPANEL_USER/bebest.am` (kept isolated from `smarttechllc.am` in `public_html`) |
 | Database Engine | SQLite (`node:sqlite`, WAL mode) at `$SMARTTECH_DATA_DIR/data/smarttech.db` (or `DB_PATH`) |
 
 ### Deployment modes
@@ -61,24 +61,24 @@ In both modes the database, uploads, backups and keys live **outside** the code 
 
 ---
 
-## 2. Subdomain, Application URL & SSL (`pm.smarttechllc.am`)
+## 2. Domain, Application URL & SSL (`bebest.am`)
 
-1. In **cPanel → Domains**, confirm `pm.smarttechllc.am` exists with Document Root `/home/CPANEL_USER/public_html/pm` and **Force HTTPS Redirect** enabled.
-2. In **cPanel → SSL/TLS Status**, run **Run AutoSSL** for `pm.smarttechllc.am` and verify a valid certificate is installed (never disable TLS verification).
+1. In **cPanel → Domains**, confirm `bebest.am` exists with its isolated Document Root `/home/CPANEL_USER/bebest.am` and **Force HTTPS Redirect** enabled (never modify primary `smarttechllc.am`).
+2. In **cPanel → SSL/TLS Status**, run **Run AutoSSL** for `bebest.am` and verify a valid certificate is installed (never disable TLS verification).
 3. In **cPanel → Setup Node.js App** (or Application Manager):
    - **Node.js version:** `22.23.5` (or latest `22.x` available `>=22.13`)
    - **Application mode:** `Production`
-   - **Application root:** `/home/CPANEL_USER/repositories/smarttech-pm` (checkout mode, current production) — or `/home/CPANEL_USER/employees-app` for release-worker mode
-   - **Application URL:** `pm.smarttechllc.am` (base `/`) — change away from `smarttechllc.am/pm`!
+   - **Application root:** `/home/CPANEL_USER/employees-app` (release-worker mode) — or `/home/CPANEL_USER/repositories/smarttech-pm` for checkout mode
+   - **Application URL:** `bebest.am` (base `/`) — change away from `pm.smarttechllc.am` and `smarttechllc.am/pm`!
    - **Application startup file:** `app.js`
-   - **Environment variables** (checkout mode; values only in cPanel, never in Git): `NODE_ENV=production`, `APP_URL=https://pm.smarttechllc.am`, `SMARTTECH_DATA_DIR=/home/CPANEL_USER/employees-app/shared`, `TRUST_PROXY=1`, `TRUSTED_PROXIES=127.0.0.1,::1`, `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, `BACKUP_ENCRYPTION_KEY`, optional `SMTP_*` — the full list with explanations is in `.env.example`
-4. Keep `public_html/pm` clean of conflicting apps; optionally place [deploy/cpanel-security.htaccess](deploy/cpanel-security.htaccess) rules at `/home/CPANEL_USER/public_html/pm/.htaccess` (preserving any cPanel AutoSSL `.well-known` / Passenger directives).
+   - **Environment variables:** `NODE_ENV=production`, `APP_URL=https://bebest.am`, `API_URL=https://bebest.am/api/v1`, `CORS_ORIGINS=https://bebest.am`, `COOKIE_SECURE=1`, `TRUST_PROXY=1`, `TRUSTED_PROXIES=127.0.0.1,::1`, `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, `BACKUP_ENCRYPTION_KEY`, optional `SMTP_*` — full list in `.env.example`
+4. Keep `bebest.am` Document Root clean of conflicting apps; optionally place [deploy/cpanel-security.htaccess](deploy/cpanel-security.htaccess) rules at `/home/CPANEL_USER/bebest.am/.htaccess` (preserving cPanel AutoSSL `.well-known` / Passenger directives).
 
 ---
 
 ## 3. First-Time Automated Install (cPanel Terminal, `$HOME/employees-app`)
 
-Run the scoped installer (it auto-discovers CloudLinux Node.js `22.23.5`, supports HTTPS remotes without SSH, backs up any default cPanel `app.js` under `shared/backups/bootstrap/`, and modifies **only** `employees-app`, `repositories/smarttech-pm`, and read-only checks `public_html/pm`):
+Run the scoped installer (it auto-discovers CloudLinux Node.js `22.23.5`, supports HTTPS remotes without SSH, backs up any default cPanel `app.js` under `shared/backups/bootstrap/`, and modifies **only** `employees-app`, `repositories/smarttech-pm`, and read-only checks `$HOME/bebest.am`):
 
 ```bash
 cd "$HOME/repositories/smarttech-pm"
@@ -87,7 +87,7 @@ git checkout main
 
 SMARTTECH_ROOT="$HOME/employees-app" \
 SMARTTECH_REPO="$HOME/repositories/smarttech-pm" \
-SMARTTECH_DOCROOT="$HOME/public_html/pm" \
+SMARTTECH_DOCROOT="$HOME/bebest.am" \
 bash scripts/cpanel-install.sh
 ```
 
@@ -183,7 +183,7 @@ This is the current production layout: Passenger runs `app.js` → `server.mjs` 
    node scripts/migrate.mjs
    ```
 6. **Restart:** cPanel → Setup Node.js App → *Restart*, or `mkdir -p tmp && touch tmp/restart.txt`.
-7. **Check:** `curl -s https://pm.smarttechllc.am/api/v1/health` shows `"version":"1.3.2"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
+7. **Check:** `curl -s https://bebest.am/api/v1/health` shows `"version":"1.3.5"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
 8. **Rollback to v1.3.1** (code only — the database stays at schema 5, which v1.3.1 can use; data written after the update is kept):
    ```bash
    node scripts/prepare-rollback.mjs     # revokes restricted 2FA-enrolment sessions; prints the schema
