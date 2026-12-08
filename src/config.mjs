@@ -1,7 +1,61 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/** Canonical textual IP: strips IPv4-mapped IPv6 prefix and IPv6 zone/brackets. Returns '' for non-IP input. */
+export function normalizeIp(value) {
+  let s = String(value || '').trim().toLowerCase();
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  const zone = s.indexOf('%');
+  if (zone !== -1) s = s.slice(0, zone);
+  if (s.startsWith('::ffff:') && net.isIPv4(s.slice(7))) s = s.slice(7);
+  return net.isIP(s) ? s : '';
+}
+
+export function isLoopbackHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+function loadSmtpConfig(env) {
+  const host = String(env.SMTP_HOST || '').trim();
+  if (!host) return null;
+  const from = String(env.SMTP_FROM || '').trim();
+  if (!/^[^\s<>@"]+@[^\s<>@"]+$/.test(from.replace(/^.*<([^>]+)>\s*$/, '$1'))) {
+    throw new Error('SMTP_FROM must be set to a valid sender address when SMTP_HOST is configured');
+  }
+  const port = env.SMTP_PORT ? Number(env.SMTP_PORT) : 587;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error(`Invalid SMTP_PORT: ${env.SMTP_PORT}`);
+  const rawSecure = String(env.SMTP_SECURE ?? '').trim().toLowerCase();
+  let security;
+  if (['1', 'true', 'tls', 'ssl'].includes(rawSecure)) security = 'tls';
+  else if (['0', 'false', 'starttls'].includes(rawSecure)) security = 'starttls';
+  else if (rawSecure === 'none') security = 'none';
+  else if (rawSecure === '') security = port === 465 ? 'tls' : 'starttls';
+  else throw new Error(`Invalid SMTP_SECURE: ${env.SMTP_SECURE} (use tls, starttls or none)`);
+  if (security === 'none' && !isLoopbackHost(host)) {
+    throw new Error('SMTP_SECURE=none is only allowed for a local MTA on localhost/127.0.0.1');
+  }
+  const user = String(env.SMTP_USER || '');
+  const password = String(env.SMTP_PASSWORD || '');
+  if (Boolean(user) !== Boolean(password)) throw new Error('SMTP_USER and SMTP_PASSWORD must be set together');
+  let ca = null;
+  if (env.SMTP_CA_FILE) ca = fs.readFileSync(path.resolve(env.SMTP_CA_FILE), 'utf8');
+  const smtp = {
+    host,
+    port,
+    security,
+    user,
+    from,
+    ca,
+    timeoutMs: Math.max(1000, Number(env.SMTP_TIMEOUT_MS) || 15000),
+  };
+  // Non-enumerable: never ends up in JSON.stringify / console.log / status endpoints
+  Object.defineProperty(smtp, 'password', { value: password, enumerable: false });
+  return smtp;
+}
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const APP_ROOT = path.resolve(THIS_DIR, '..');
@@ -142,10 +196,12 @@ export function loadConfig(env = process.env) {
   const host = (env.HOST || '127.0.0.1').trim();
   const cookieSecure = env.COOKIE_SECURE === '1' || (isProduction && env.COOKIE_SECURE !== '0');
   const trustProxy = env.TRUST_PROXY === '1';
-  const trustedProxies = (env.TRUSTED_PROXIES || '127.0.0.1,::1,::ffff:127.0.0.1')
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
+  const trustedProxies = [];
+  for (const raw of (env.TRUSTED_PROXIES || '127.0.0.1,::1').split(',').map(s => s.trim()).filter(Boolean)) {
+    const ip = normalizeIp(raw);
+    if (!ip) throw new Error(`TRUSTED_PROXIES must contain literal IP addresses, got: ${raw}`);
+    trustedProxies.push(ip);
+  }
 
   const corsOrigins = (env.CORS_ORIGINS || '')
     .split(',')
@@ -160,6 +216,21 @@ export function loadConfig(env = process.env) {
     appOrigin = u.origin;
     corsOrigins.push(appOrigin);
   }
+
+  // Host header allow-list (Host Header Injection defence). Loopback names stay allowed for local health probes.
+  const allowedHosts = new Set(
+    (env.ALLOWED_HOSTS || '')
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (appOrigin) allowedHosts.add(new URL(appOrigin).host.toLowerCase());
+
+  // Mandatory MFA for privileged roles is always enforced in production. v1.3.1's .env.example shipped
+  // REQUIRE_MFA_FOR_PRIVILEGED=0, so an old value must not silently keep production unprotected. Users without
+  // MFA are not locked out: they get a restricted session in which they can only enrol. Outside production the
+  // variable is an opt-in ("1") for testing.
+  const requireMfaForPrivileged = isProduction || env.REQUIRE_MFA_FOR_PRIVILEGED === '1';
 
   return {
     nodeEnv,
@@ -189,7 +260,12 @@ export function loadConfig(env = process.env) {
     accessTokenTtlSec: Math.max(60, Number(env.ACCESS_TOKEN_TTL_SEC) || 900),
     refreshTokenDays: Math.max(1, Number(env.REFRESH_TOKEN_DAYS) || 14),
     sessionIdleHours: Math.max(1, Number(env.SESSION_IDLE_HOURS) || 24),
-    requireMfaForPrivileged: env.REQUIRE_MFA_FOR_PRIVILEGED === '1',
+    requireMfaForPrivileged,
+    mfaPrivilegedRoles: new Set(['super_admin', 'admin', 'hr']),
+    restrictedSessionMinutes: 15,
+    allowedHosts,
+    httpsRedirect: env.HTTPS_REDIRECT !== '0',
+    smtp: loadSmtpConfig(env),
     backupRetentionDaily: Math.max(3, Number(env.BACKUP_RETENTION_DAILY) || 14),
     backupRetentionPreUpdate: Math.max(5, Number(env.BACKUP_RETENTION_PRE_UPDATE) || 30),
     backupRetentionManual: Math.max(3, Number(env.BACKUP_RETENTION_MANUAL) || 14),

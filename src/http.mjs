@@ -1,7 +1,7 @@
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { authenticateRequest, verifyCookieCsrf } from './auth.mjs';
+import { isLoopbackHost, normalizeIp } from './config.mjs';
 import { HttpError } from './validation.mjs';
 
 const MIME = {
@@ -15,13 +15,53 @@ const MIME = {
 
 const SENSITIVE_PREFIXES = ['/data', '/backups', '/logs', '/uploads', '/src', '/migrations', '/scripts', '/tests', '/deploy'];
 
+/**
+ * The direct TCP peer is a trusted reverse proxy only when TRUST_PROXY=1 and its address is listed in
+ * TRUSTED_PROXIES (default loopback). Under cPanel/Passenger the app listens on a private Unix socket
+ * owned by Passenger: such a peer has no remoteAddress and is the local Passenger process itself.
+ */
+export function isTrustedProxyPeer(cfg, req) {
+  if (!cfg.trustProxy) return false;
+  const raw = req.socket?.remoteAddress;
+  if (raw === undefined || raw === null || raw === '') return true; // Unix domain socket (Passenger)
+  return cfg.trustedProxies.has(normalizeIp(raw));
+}
+
+/** Last value of a (possibly repeated / comma-joined) forwarding header, as appended by the nearest proxy. */
+function lastHeaderValue(value) {
+  const joined = Array.isArray(value) ? value.join(',') : String(value || '');
+  const parts = joined.split(',').map(s => s.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
 export function getClientIp(cfg, req) {
-  const remote = String(req.socket.remoteAddress || '');
-  if (cfg.trustProxy && cfg.trustedProxies.has(remote) && req.headers['x-forwarded-for']) {
-    const first = String(req.headers['x-forwarded-for']).split(',')[0].trim();
-    if (net.isIP(first)) return first;
+  const remote = normalizeIp(req.socket?.remoteAddress) || (req.socket?.remoteAddress ? String(req.socket.remoteAddress) : 'local');
+  if (!isTrustedProxyPeer(cfg, req) || !req.headers['x-forwarded-for']) return remote;
+  // Walk X-Forwarded-For from the right (closest hop) and skip our own trusted proxies; the first
+  // untrusted hop is the client. Left-most entries are client-controlled and are never trusted blindly.
+  const hops = String(req.headers['x-forwarded-for']).split(',').map(s => normalizeIp(s)).reverse();
+  for (const hop of hops) {
+    if (!hop) return remote; // malformed chain: fall back to the socket peer
+    if (!cfg.trustedProxies.has(hop)) return hop;
   }
-  return remote;
+  return hops[hops.length - 1] || remote;
+}
+
+export function isHttpsRequest(cfg, req) {
+  if (req.socket?.encrypted) return true;
+  if (!isTrustedProxyPeer(cfg, req)) return false;
+  return lastHeaderValue(req.headers['x-forwarded-proto']).toLowerCase() === 'https';
+}
+
+/** Host header allow-list check (production). Loopback names are allowed for on-server health probes. */
+export function isAllowedHost(cfg, req) {
+  const forwardedHost = isTrustedProxyPeer(cfg, req) ? lastHeaderValue(req.headers['x-forwarded-host']) : '';
+  const hostHeader = String(forwardedHost || req.headers.host || '').trim().toLowerCase();
+  if (!hostHeader || /[\s/\\@]/.test(hostHeader)) return false;
+  let hostname;
+  try { hostname = new URL(`http://${hostHeader}`).hostname; } catch { return false; }
+  if (isLoopbackHost(hostname)) return true;
+  return cfg.allowedHosts.has(hostHeader) || cfg.allowedHosts.has(hostname);
 }
 
 class BoundedRateLimiter {
@@ -242,9 +282,17 @@ export function createRequestHandler({ db, cfg, routes }) {
       const url = new URL(req.url || '/', 'http://localhost');
 
       if (cfg.isProduction && cfg.appOrigin) {
-        const isHttps = req.socket.encrypted || (cfg.trustProxy && req.headers['x-forwarded-proto'] === 'https');
-        if (!isHttps) {
-          res.writeHead(308, { Location: cfg.appOrigin + url.pathname + url.search });
+        // Host Header Injection: only the configured origin (plus loopback for on-server probes) is served.
+        if (!isAllowedHost(cfg, req)) {
+          throw new HttpError(421, 'Неизвестный адрес сайта', 'MISDIRECTED_REQUEST');
+        }
+        // HTTPS redirect: X-Forwarded-Proto is honoured only from a trusted proxy peer. The target is always
+        // the configured APP_URL origin (never the Host header), so it cannot become an open redirect.
+        // HTTPS_REDIRECT=0 leaves the redirect to Apache (.htaccess) if the proxy does not forward the scheme.
+        if (cfg.httpsRedirect && !isHttpsRequest(cfg, req)) {
+          const target = new URL(url.pathname + url.search, cfg.appOrigin);
+          if (target.origin !== cfg.appOrigin) throw new HttpError(400, 'Неверный адрес');
+          res.writeHead(308, { Location: target.href });
           return res.end();
         }
       }
@@ -256,7 +304,7 @@ export function createRequestHandler({ db, cfg, routes }) {
           throw new HttpError(403, 'Cross-origin запрос отклонён политикой CORS');
         }
         globalLimiter.check(`g:${ip}`);
-        if (url.pathname.startsWith('/api/login') || url.pathname.startsWith('/api/auth/')) {
+        if (url.pathname.startsWith('/api/login') || url.pathname.startsWith('/api/mobile/login') || url.pathname.startsWith('/api/auth/')) {
           sensitiveLimiter.check(`s:${ip}`);
         }
 
@@ -291,6 +339,12 @@ export function createRequestHandler({ db, cfg, routes }) {
           verifyCookieCsrf(cfg, req, authCtx);
         } else if (matched.csrfForCookie && authCtx?.authType === 'cookie') {
           verifyCookieCsrf(cfg, req, authCtx);
+        }
+
+        // Mandatory MFA: a restricted session may only reach the MFA enrolment endpoints (enforced for every
+        // method, including GET, so no personal data or admin function is reachable before enrolment).
+        if (!matched.public && authCtx?.restricted && !matched.allowRestricted) {
+          throw new HttpError(403, 'Для вашей роли обязательна двухфакторная аутентификация. Завершите настройку 2FA.', 'MFA_SETUP_REQUIRED');
         }
 
         // Force password change enforcement if flagged (except password change & auth endpoints)
@@ -340,6 +394,9 @@ export function createRequestHandler({ db, cfg, routes }) {
       const status = err instanceof HttpError ? err.status : 500;
       if (status === 500) {
         console.error('[SERVER_ERROR]', err);
+      }
+      if (err instanceof HttpError && err.retryAfterSec && !res.headersSent) {
+        res.setHeader('Retry-After', String(err.retryAfterSec));
       }
       sendJson(res, status, {
         error: status === 500 ? 'Внутренняя ошибка сервера' : err.message,
