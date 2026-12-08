@@ -1,9 +1,9 @@
 #!/bin/bash
 # SmartTech PM — Safe cPanel First-Time Verification & Installation Script
 # Strictly scoped ONLY to:
-#   APP_DIR:  /home/mdvovqwqjkwglcdq/employees-app (or $SMARTTECH_ROOT)
-#   REPO_DIR: /home/mdvovqwqjkwglcdq/repositories/smarttech-pm (or $SMARTTECH_REPO)
-#   DOC_ROOT: /home/mdvovqwqjkwglcdq/public_html/pm (read-only / optional .htaccess check)
+#   APP_DIR:  /home/CPANEL_USER/employees-app (or $SMARTTECH_ROOT)
+#   REPO_DIR: /home/CPANEL_USER/repositories/smarttech-pm (or $SMARTTECH_REPO)
+#   DOC_ROOT: /home/CPANEL_USER/public_html/pm (read-only / optional .htaccess check)
 # Never touches any other project directory on the cPanel account.
 
 set -euo pipefail

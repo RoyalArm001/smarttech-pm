@@ -11,7 +11,7 @@
 | # | Խնդիր | Աղբյուր / Վայր | Ազդեցություն | Կարգավիճակ |
 |---|---|---|---|---|
 | 1 | `Publish: Skipped` GitHub Actions-ում | `.github/workflows/ci.yml` (`if: startsWith(github.ref, 'refs/tags/v')`) | Նախատեսված վարքագիծ՝ branch push-ի ժամանակ անստուգ կոդը չի հրապարակվում, release-ը ստեղծվում է միայն `v*` tag push-ից հետո | Ստուգված է և ուժեղացված (`SHA256SUMS.txt` + bundle manifest check + Node `22`) |
-| 2 | Սխալ default Application Root `scripts/dispatch.sh`-ում | `scripts/dispatch.sh` (`$HOME/apps/smarttech-pm`) | Իրական սերվերում root-ը `/home/mdvovqwqjkwglcdq/employees-app` է | Ուղղված է (`$HOME/employees-app` առաջնահերթությամբ + `SMARTTECH_ROOT`) |
+| 2 | Սխալ default Application Root `scripts/dispatch.sh`-ում | `scripts/dispatch.sh` (`$HOME/apps/smarttech-pm`) | Իրական սերվերում root-ը `/home/CPANEL_USER/employees-app` է | Ուղղված է (`$HOME/employees-app` առաջնահերթությամբ + `SMARTTECH_ROOT`) |
 | 3 | Բացակայող `package.json` Application Root-ում | `lib/deployment.mjs`, `scripts/worker.mjs` | CloudLinux cPanel-ի **Run NPM Install** կոճակը անջատված էր | Ուղղված է (`syncRootRuntimeFiles` + `worker.mjs` sync `package.json` & `package-lock.json`) |
 | 4 | `lib/release.mjs`-ը բաց էր թողնում `src/`, `migrations/`, `deploy/` | `lib/release.mjs` (`allowed`, `required`) | Release bundle-ը չէր պարունակի hardened backend-ը | Ուղղված է + ստուգված `ci.yml`-ում |
 | 5 | `lib/deployment.mjs` չգաղտնագրված `.db` backup + v1 schema limit | `lib/deployment.mjs`, `lib/schema.mjs`, `version.json` | Plaintext PII backup-ում և v3 schema migration արգելափակում | Ուղղված է (AES-256-GCM `STBK1` backup + `scripts/migrate.mjs` + `schema: 3`) |
@@ -36,10 +36,10 @@
 
 - **Node.js Version:** `22.23.5`
 - **Application Mode:** `Production`
-- **Application Root:** `/home/mdvovqwqjkwglcdq/employees-app`
+- **Application Root:** `/home/CPANEL_USER/employees-app`
 - **Application URL:** `pm.smarttechllc.am` (Base URI `/`)
 - **Application Startup File:** `app.js`
-- **Document Root:** `/home/mdvovqwqjkwglcdq/public_html/pm`
+- **Document Root:** `/home/CPANEL_USER/public_html/pm`
 - **SSL/TLS:** AutoSSL + Force HTTPS Redirect միացված (`APP_URL=https://pm.smarttechllc.am`, `TRUST_PROXY=1`, `COOKIE_SECURE=1`)
 
 ---
@@ -58,7 +58,7 @@
 | `DATA_ENCRYPTION_KEY` (alias `SESSION_SECRET`) | Այո | 64 hex նիշ՝ աշխատակիցների PII, 2FA գաղտնիքների և ֆայլերի AES-256-GCM բանալի |
 | `AUTH_TOKEN_SECRET` (alias `JWT_SECRET`) | Այո | 64 hex նիշ՝ JWT Access և CSRF HMAC բանալի |
 | `BACKUP_ENCRYPTION_KEY` | Այո | Առանձին 64 hex նիշ՝ գաղտնագրված SQLite backup-ների (`STBK1`) համար |
-| `DB_PATH` / `SMARTTECH_DATA_DIR` | Սահմանվում է | `/home/mdvovqwqjkwglcdq/employees-app/shared/data/smarttech.db` |
+| `DB_PATH` / `SMARTTECH_DATA_DIR` | Սահմանվում է | `/home/CPANEL_USER/employees-app/shared/data/smarttech.db` |
 | `BACKUP_DIR` / `BACKUPS_DIR` | Ոչ | Դեֆոլտ՝ `shared/backups` |
 | `UPLOAD_DIR` / `UPLOADS_DIR` | Ոչ | Դեֆոլտ՝ `shared/uploads` |
 | `LOGS_DIR` | Ոչ | Դեֆոլտ՝ `shared/logs` |

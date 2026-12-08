@@ -21,7 +21,7 @@
 1. Keep `shared/.env` and `shared/worker.env` outside `public_html` (`chmod 600`), never commit secrets to Git, and use distinct 256-bit random values for `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, and `BACKUP_ENCRYPTION_KEY`.
 2. Use a read-only GitHub SSH Deploy Key for repository checkout and a fine-grained read-only (`Contents: Read-only`) token in `shared/worker.env`.
 3. Enforce HTTPS (`https://pm.smarttechllc.am`) via cPanel AutoSSL and Force HTTPS Redirect (`TRUST_PROXY=1`, `COOKIE_SECURE=1`).
-4. Apply `deploy/cpanel-security.htaccess` in Apache DocumentRoot (`/home/mdvovqwqjkwglcdq/public_html/pm/.htaccess`) if Apache serves that path directly.
+4. Apply `deploy/cpanel-security.htaccess` in Apache DocumentRoot (`/home/CPANEL_USER/public_html/pm/.htaccess`) if Apache serves that path directly.
 
 ## Detailed Audits & Contracts
 

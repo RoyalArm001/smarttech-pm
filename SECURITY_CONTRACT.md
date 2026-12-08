@@ -4,6 +4,12 @@
 **Peer Integration Branch:** `release/cpanel-1.1.0` (Codex Deployment & Mobile System, inspected in sibling worktree `../release-1.1`)  
 **Database Engine:** SQLite via Node.js built-in `node:sqlite` (`DatabaseSync`, WAL mode, `foreign_keys = ON`) — preserved without replacement.
 
+> **Status — v1.3.2.** The merge-time notes below about `../release-1.1`, the Codex mobile `{ token }` login and the unencrypted `snapshot()` backups are historical and were implemented in v1.2.0–v1.3.1. The contract still applies with the following v1.3.2 additions:
+> - **Schema:** migrations `001`–`005`. `version.json` schema is `{ target: 5, min: 5, max: 5, upgradeFrom: [0, 1, 3, 4], compatibleDowngrade: [4] }`. Migration 005 is additive only, so a code rollback to v1.3.1 (schema 4) is allowed without restoring the database. Before the old release takes over, the worker revokes the new restricted (`mfa_restricted`) sessions, which v1.3.1 does not know about.
+> - **Release bundle:** `src/mail.mjs` and `migrations/005_security_hardening_v132.sql` are packed by the existing `lib/release.mjs` patterns and checked in CI. They are deliberately **not** in `required`, so the v1.3.2 worker can still validate and restore the v1.3.1 bundle.
+> - **New secrets / settings** (only in `shared/.env`, `0600`): `SMTP_PASSWORD` (secret), `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_FROM`, optional `SMTP_CA_FILE`; `ALLOWED_HOSTS`, `HTTPS_REDIRECT`. `TRUSTED_PROXIES` must contain literal IPs only, and the app refuses to start otherwise. Mandatory 2FA for `super_admin`/`admin`/`hr` is always on in production.
+> - **Mobile:** the app sends and stores a trusted-device `deviceToken` (`expo-secure-store`, kept across logouts). It does not store a session when the login answers `mfaSetupRequired`, which happens for privileged users who must enrol 2FA in the web app first.
+
 ---
 
 ## 1. Directory & Storage Isolation Contract (Production / cPanel)
