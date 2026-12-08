@@ -1,0 +1,18 @@
+{
+  "name": "smarttech-pm-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "postinstall": "node scripts/gradle-toolchain.mjs",
+    "start": "expo start",
+    "build": "expo export --platform android --platform ios",
+    "prebuild:native": "expo prebuild --template expo-template-bare-minimum@56.0.38"
+  },
+  "dependencies": {
+    "expo": "56.0.24",
+    "expo-secure-store": "56.0.4",
+    "react": "19.2.3",
+    "react-native": "0.85.3"
+  }
+}

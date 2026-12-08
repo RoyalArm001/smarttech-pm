@@ -270,6 +270,28 @@ export function createRoutes(db, cfg) {
     };
   });
 
+  route('POST', '/api/mobile/login', { public: true, allowWhenMustChangePassword: true }, async ({ body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['email', 'password']);
+    const result = await loginWithPassword(db, cfg, {
+      email: clean.email,
+      password: clean.password,
+      clientType: 'mobile',
+      ip,
+      userAgent,
+    });
+    if (result.mfaRequired) {
+      return { mfaRequired: true, challengeId: result.challengeId, expiresIn: result.expiresIn };
+    }
+    return {
+      ok: true,
+      user: result.user,
+      token: result.issued.accessToken,
+      accessToken: result.issued.accessToken,
+      refreshToken: result.issued.refreshToken,
+      expiresIn: result.issued.expiresIn,
+    };
+  });
+
   route('POST', '/api/auth/mfa/verify', { public: true }, ({ res, body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['challengeId', 'code', 'recoveryCode']);
     const result = verifyMfaChallenge(db, cfg, { ...clean, ip, userAgent });
@@ -459,7 +481,7 @@ export function createRoutes(db, cfg) {
       : allTasks.filter(t => accessibleProjectIds.has(t.projectId) || canViewTask(db, user, t));
 
     return {
-      me: { ...user, csrfToken: auth.csrfCookie || undefined },
+      me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
       users,
       projects,
       tasks,

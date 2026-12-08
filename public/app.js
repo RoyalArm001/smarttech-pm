@@ -44,7 +44,7 @@ async function api(method, url, body) {
     headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
   }
-  const res = await fetch(url, opt);
+  const res = await fetch(url.replace(/^\/api\//, '/api/v1/'), opt);
   let data = null;
   try { data = await res.json(); } catch { /* пустой ответ */ }
   if (res.status === 401 && url !== '/api/login' && url !== '/api/auth/mfa/verify') {
@@ -181,6 +181,7 @@ async function refresh() {
   if (S.me?.csrfToken) csrfToken = S.me.csrfToken;
   $('#login').hidden = true; $('#app').hidden = false;
   $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
+  $('#systemNav').hidden = !isSuperAdmin();
   $('#backupBtn').hidden = !isAdmin();
   $('#navSecurity').hidden = !isAdmin();
   render();
@@ -197,6 +198,7 @@ function render() {
   if (!S.me) return;
   const [base, arg] = view.split('/');
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === (base === 'project' ? 'projects' : base)));
+  if (base === 'system' && isSuperAdmin()) return renderSystem();
   if (base === 'project') return renderProject(Number(arg));
   ({
     dashboard: renderDashboard,
@@ -208,6 +210,33 @@ function render() {
   }[base] || renderDashboard)();
 }
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions; }
+async function renderSystem() {
+  if (!isSuperAdmin()) { go('dashboard'); return; }
+  setHeader('Обновления системы');
+  try {
+    const info = await api('GET', '/api/system');
+    if (view !== 'system' || !isSuperAdmin()) return;
+    const pending = info.history.find(job => ['queued', 'running'].includes(job.state));
+    const when = stamp => stamp ? esc(new Date(stamp.includes('T') ? stamp : stamp.replace(' ', 'T') + 'Z').toLocaleString('ru-RU')) : '—';
+    const button = (action, label, disabled) => `<button class="btn" data-act="system-action" data-action="${action}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+    const logsOpen = document.getElementById('systemLogs')?.open;
+    $('#view').innerHTML = `<section class="panel"><h2>Версии</h2>
+      <p>Установлена <b>${esc(info.current)}</b> · Последний выпуск <b>${esc(info.latest?.version || 'не проверен')}</b> · ${when(info.latest?.published)}</p>
+      <p>${info.available ? badge('Доступно обновление', 'b-ok') : info.latest ? 'Новых версий нет' : 'Проверьте доступные обновления'}</p>
+      ${info.latest?.notes ? `<pre class="code-box">${esc(info.latest.notes)}</pre>` : ''}
+      <p>Проверенная копия базы: ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.status === 'failed' ? '· Последняя попытка не удалась: ' + when(info.backup.failedAt) : ''}</p>
+      <p>Версия для отката: ${esc(info.previous || '—')}</p>
+      <div class="hdr-actions mt-12">
+        ${button('check', 'Проверить обновления', pending)} ${button('install', 'Установить обновление', pending || !info.available)}
+        ${button('backup', 'Создать копию', pending)} ${button('rollback', 'Откатить версию', pending || !info.previous)} ${button('logs', 'Посмотреть журнал', false)}
+      </div>
+      ${pending ? `<p class="mt-12" role="status"><progress class="pbar" max="100" value="${Number(pending.progress)}"></progress> ${esc(pending.step)}</p>` : ''}</section>
+      <section class="panel"><h2>История</h2><table><tr><th>Дата UTC</th><th>Операция</th><th>Инициатор</th><th>Результат</th></tr>
+      ${info.history.map(j => `<tr><td class="sub">${esc(j.created)}</td><td>${esc(j.action)}</td><td>${esc(j.actor)}</td><td>${esc(j.state)} · ${esc(j.step)}</td></tr>`).join('')}</table></section>
+      <details class="panel" id="systemLogs" ${logsOpen ? 'open' : ''}><summary>Журнал обновлений (UTC)</summary><pre class="code-box">${info.logs.map(e => esc(e.at + ' #' + e.job + ' ' + e.message)).join('\n')}</pre></details>`;
+  } catch (error) { if (view === 'system') $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
+}
+setInterval(() => { if (view === 'system' && isSuperAdmin() && !document.hidden) renderSystem(); }, 5000);
 const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задача</button>`;
 
 /* ---------- Обзор ---------- */
@@ -887,6 +916,15 @@ document.addEventListener('click', async e => {
   if (!el) return;
   const id = el.dataset.id ? Number(el.dataset.id) : undefined;
   switch (el.dataset.act) {
+    case 'system-action': {
+      const action = el.dataset.action;
+      if (action === 'logs') { document.getElementById('systemLogs').open = true; document.getElementById('systemLogs').scrollIntoView(); break; }
+      if (['install','rollback'].includes(action) && !confirm(el.textContent + '?')) break;
+      el.disabled = true;
+      try { await api('POST', '/api/system/' + action, {}); await renderSystem(); }
+      catch (err) { toast(err.message,true); el.disabled = false; }
+      break;
+    }
     case 'nav': go(el.dataset.view); break;
     case 'new-task': editTask(undefined, {projectId: el.dataset.project}); break;
     case 'open-project': go('project/' + id); break;

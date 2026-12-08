@@ -1,0 +1,68 @@
+name: SmartTech PM
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['22.13.0', '22', '24']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --ignore-scripts
+      - run: node -e "require('node:sqlite')"
+      - run: npm run build
+      - run: npm test
+      - run: for script in scripts/*.sh; do bash -n "$script"; done
+      - run: npm run release
+      - name: Verify release bundle contents
+        run: |
+          node -e "
+            const fs = require('node:fs');
+            const b = JSON.parse(fs.readFileSync('dist/smarttech-pm.json', 'utf8'));
+            for (const req of ['app.js','server.mjs','package.json','package-lock.json','version.json','src/app.mjs','src/routes.mjs','migrations/001_initial_schema.sql','migrations/002_security_and_rbac_hardening.sql','migrations/003_pii_documents_mfa_audit.sql','public/logo.svg']) {
+              if (!Object.hasOwn(b.files, req)) throw new Error('Missing in release bundle: ' + req);
+            }
+            console.log('Release bundle verified:', Object.keys(b.files).length, 'files');
+          "
+  mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --prefix mobile
+      - run: npm --prefix mobile run build
+        env:
+          CI: '1'
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [server, mobile]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./version.json').version")"
+          npm ci --ignore-scripts
+          npm run build
+          npm run release
+          (cd dist && sha256sum smarttech-pm.json > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md --latest
+        env:
+          GH_TOKEN: ${{ github.token }}

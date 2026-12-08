@@ -1,0 +1,8 @@
+{
+  "build": {
+    "production": {
+      "distribution": "store",
+      "prebuildCommand": "prebuild --template expo-template-bare-minimum@56.0.38"
+    }
+  }
+}

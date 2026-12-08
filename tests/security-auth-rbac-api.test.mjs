@@ -63,9 +63,10 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
   try {
-    // 1. Check Argon2id password hash on super_admin
+    // 1. Check Argon2id (Node >=24.7) or scrypt2 (Node 22.x) password hash on super_admin
+    const expectedScheme = typeof crypto.argon2 === 'function' ? '$argon2id$' : 'scrypt2$';
     const saRow = app.db.get('SELECT password_hash FROM users WHERE email = ?', 'sa@smarttech.local');
-    assert.ok(saRow.password_hash.startsWith('$argon2id$'), 'Expected native Argon2id hash');
+    assert.ok(saRow.password_hash.startsWith(expectedScheme), `Expected ${expectedScheme} hash, got ${saRow.password_hash.slice(0, 12)}`);
 
     // 2. Super Admin login (Web cookie + CSRF)
     const loginSa = await reqJson(baseUrl, 'POST', '/api/login', {
@@ -436,7 +437,7 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     const legLogin = await mobileLogin('emp2@st.am', legPass);
     assert.ok(legLogin.accessToken);
     const upgradedRow = app.db.get('SELECT password_hash FROM users WHERE id = ?', uEmp2.id);
-    assert.ok(upgradedRow.password_hash.startsWith('$argon2id$'));
+    assert.ok(upgradedRow.password_hash.startsWith(expectedScheme));
 
     // 15c. Session list, anti-IDOR revoke, and logout-all
     const mySess = await reqJson(baseUrl, 'GET', '/api/auth/sessions', { bearer: legLogin.accessToken });

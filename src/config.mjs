@@ -92,8 +92,12 @@ export function loadConfig(env = process.env) {
       : path.join(APP_ROOT, 'data');
 
   const dbPath = env.DB_PATH ? path.resolve(env.DB_PATH) : path.join(dataRoot, 'smarttech.db');
-  const backupsDir = env.BACKUPS_DIR ? path.resolve(env.BACKUPS_DIR) : path.join(dataRoot, 'backups');
-  const uploadsDir = env.UPLOADS_DIR ? path.resolve(env.UPLOADS_DIR) : path.join(dataRoot, 'uploads');
+  const backupsDir = (env.BACKUPS_DIR || env.BACKUP_DIR)
+    ? path.resolve(env.BACKUPS_DIR || env.BACKUP_DIR)
+    : path.join(dataRoot, 'backups');
+  const uploadsDir = (env.UPLOADS_DIR || env.UPLOAD_DIR)
+    ? path.resolve(env.UPLOADS_DIR || env.UPLOAD_DIR)
+    : path.join(dataRoot, 'uploads');
   const logsDir = env.LOGS_DIR ? path.resolve(env.LOGS_DIR) : path.join(dataRoot, 'logs');
   const publicDir = (isProduction && fs.existsSync(DIST_PUBLIC_DIR)) ? DIST_PUBLIC_DIR : PUBLIC_DIR;
 
@@ -112,8 +116,8 @@ export function loadConfig(env = process.env) {
     }
   }
 
-  let dataKey = parseKeyMaterial(env.DATA_ENCRYPTION_KEY, 'DATA_ENCRYPTION_KEY');
-  let authSecret = parseKeyMaterial(env.AUTH_TOKEN_SECRET, 'AUTH_TOKEN_SECRET');
+  let dataKey = parseKeyMaterial(env.DATA_ENCRYPTION_KEY || env.SESSION_SECRET, 'DATA_ENCRYPTION_KEY');
+  let authSecret = parseKeyMaterial(env.AUTH_TOKEN_SECRET || env.JWT_SECRET, 'AUTH_TOKEN_SECRET');
   let backupKey = parseKeyMaterial(env.BACKUP_ENCRYPTION_KEY, 'BACKUP_ENCRYPTION_KEY');
 
   if (isProduction) {

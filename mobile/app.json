@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "Smart Tech PM",
+    "slug": "smarttech-pm",
+    "version": "1.0.0",
+    "platforms": [
+      "android",
+      "ios"
+    ],
+    "android": {
+      "package": "com.royalarm.smarttechpm",
+      "versionCode": 1
+    },
+    "ios": {
+      "bundleIdentifier": "com.royalarm.smarttechpm",
+      "buildNumber": "1"
+    },
+    "plugins": [
+      "expo-secure-store"
+    ]
+  }
+}

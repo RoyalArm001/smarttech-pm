@@ -1,13 +1,17 @@
 {
   "name": "smarttech-pm",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
-  "description": "Smart Tech — система управления проектами (Security & DB Hardened)",
+  "description": "Smart Tech — система управления проектами (Security, DB & cPanel Hardened)",
   "type": "commonjs",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node server.mjs",
     "demo": "node server.mjs --demo",
+    "build": "node scripts/build.mjs",
+    "release": "node scripts/package.mjs",
     "migrate": "node scripts/migrate.mjs",
     "backup": "node scripts/backup.mjs --kind=manual",
     "backup:daily": "node scripts/backup.mjs --kind=daily",

@@ -1,0 +1,31 @@
+import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { manifest } from '../lib/operations.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const json = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
+if ([json('package.json').version, json('package-lock.json').packages[''].version].some(v => v !== manifest.version)) {
+  throw new Error('Version mismatch between package.json, package-lock.json and version.json');
+}
+
+const filesToCheck = [
+  'app.js',
+  'server.mjs',
+  ...['lib', 'scripts', 'src']
+    .flatMap(dir => fs.readdirSync(path.join(root, dir)).filter(f => f.endsWith('.mjs')).map(f => `${dir}/${f}`)),
+  'public/app.js',
+];
+
+for (const name of filesToCheck) {
+  execFileSync(process.execPath, ['--check', path.join(root, name)]);
+}
+
+const dest = path.join(root, 'dist', 'public');
+fs.mkdirSync(dest, { recursive: true });
+fs.cpSync(path.join(root, 'public'), dest, { recursive: true });
+for (const file of ['index.html', 'app.js', 'app.css', 'logo.svg']) {
+  if (!fs.statSync(path.join(dest, file)).size) throw new Error(`Missing web asset: ${file}`);
+}
+console.log('Backend checked and production web assets built.');

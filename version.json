@@ -1,0 +1,20 @@
+{
+  "version": "1.2.0",
+  "api": 1,
+  "schema": {
+    "target": 3,
+    "min": 3,
+    "max": 3,
+    "upgradeFrom": [0, 1]
+  },
+  "mobile": {
+    "android": {
+      "latest": "1.1.0",
+      "minimum": "1.0.0"
+    },
+    "ios": {
+      "latest": "1.1.0",
+      "minimum": "1.0.0"
+    }
+  }
+}

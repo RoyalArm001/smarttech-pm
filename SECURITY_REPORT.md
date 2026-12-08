@@ -96,12 +96,7 @@ The baseline `v1.0.0` codebase had critical and high-severity authorization, aut
 
 ## 4. Open / Unresolved Items Requiring Action Before Production Go-Live
 
-1. **[HIGH — Pending Merge with Codex `release/cpanel-1.1.0`]:** Codex's `../release-1.1` branch currently contains:
-   - `lib/release.mjs` (`allowed()`) omitting `src/*.mjs`, `migrations/*.sql`, and `deploy/`.
-   - `lib/deployment.mjs` & `lib/schema.mjs` writing unencrypted `.db` backups and supporting only `user_version = 1`.
-   - `lib/deployment.mjs` `build()` not yet stripping `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, `BACKUP_ENCRYPTION_KEY`, `UPDATE_HMAC_SECRET`.
-   - `mobile/App.js` calling `/api/v1/mobile/login` expecting a legacy single `{ token }` instead of JWT + rotating Refresh Token + 2FA challenge.
-   All exact merge requirements are specified in `SECURITY_CONTRACT.md`.
+1. **[HIGH — Pending Merge from `security/database-hardening` into `main`]:** Codex's `origin/main` (`45ba1d4`) was merged cleanly into `security/database-hardening` and all integration gaps (`lib/release.mjs`, `lib/deployment.mjs` encrypted backups & schema v3 migrations, `scripts/dispatch.sh` `employees-app` root, `package.json` sync, `mobile/App.js` JWT/2FA/refresh) have been fixed on `security/database-hardening`. Until `security/database-hardening` is merged into `main` and released as `v1.2.0`, `origin/main` (`v1.1.0`) remains unhardened.
 2. **[MEDIUM — Password Reset Delivery Channel]:** Because no SMTP/email server integration exists in the zero-dependency architecture, self-service `POST /api/auth/password-reset/request` generates a token in SQLite without emailing it; admins/HR generate and hand off single-use reset tokens via `POST /api/users/:id/password-reset` until a verified mail transport is integrated.
-3. **[MEDIUM — Production Infrastructure Provisioning]:** TLS certificates, cPanel Passenger `.htaccess` merging (`deploy/cpanel-security.htaccess`), external `shared/` directory ACLs, scheduled daily backup cron (`npm run backup:daily`), and strong random production secrets in `shared/.env` must be configured on the target cPanel server.
+3. **[MEDIUM — Production Infrastructure Provisioning]:** TLS certificates (`pm.smarttechllc.am`), cPanel Application URL update (`smarttechllc.am/pm` → `pm.smarttechllc.am`), SSH Deploy Key (`github-smarttech-pm`), `shared/.env` & `shared/worker.env` secrets, and Cron jobs must be configured on the target cPanel server using `scripts/cpanel-install.sh` and `CPANEL_INSTALLATION.md`.
 4. **[LOW — Mobile Expo Audit]:** 6 transitive vulnerabilities in `mobile/node_modules` (`glob`, `minimatch`, `zod` under `expo` 56) remain open until upstream Expo SDK releases patched transitive versions.
