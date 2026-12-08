@@ -1,0 +1,95 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {parseEnv} from 'node:util';
+import {fileURLToPath} from 'node:url';
+import {loadConfig} from '../src/config.mjs';
+import {githubSource} from '../lib/release.mjs';
+import {releaseId,verifyInstalled} from '../lib/recovery.mjs';
+import {withSnapshot} from '../lib/diagnostics.mjs';
+const root=path.resolve(process.argv[2]), shared=path.join(root,'shared'), releases=path.join(root,'releases');
+const repo=fileURLToPath(new URL('../',import.meta.url));
+const origin='https://bebest.am';
+let failures=0;
+function report(level,title,details) {
+  if (level==='FAIL') failures++;
+  console.log(level+' '+title+' — '+details);
+}
+async function check(title,fn,remedy,level='FAIL') {
+  try { report('PASS',title,await fn()); } catch {report(level,title,remedy);}
+}
+const readEnv=p=>parseEnv(fs.readFileSync(p,'utf8'));
+const readJson=p=>JSON.parse(fs.readFileSync(p,'utf8'));
+await check('Node.js',async()=>{await import('node:sqlite'); return process.version+' '+process.execPath;},'Select Node 22.13+ with node:sqlite.');
+await check('npm',()=>execFileSync('npm',['--version'],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim(),'Activate the Selector environment.','WARN');
+await check('CloudLinux runtime',()=>{fs.accessSync(fs.readFileSync(path.join(shared,'node.path'),'utf8').trim(),fs.constants.X_OK);return 'node.path executable';},'Check Selector Node and shared/node.path.','WARN');
+const docroot=process.env.SMARTTECH_DOCROOT || path.join(os.homedir(),'bebest.am');
+await check('Passenger mapping',()=>{
+  const text=fs.readFileSync(path.join(docroot,'.htaccess'),'utf8');
+  if (!text.includes(root) || /PassengerStartupFile\s+(?!["']?app\.js\b)/i.test(text)) throw Error();
+  return 'application root found in vhost directives; confirm base URI / in Selector';
+},'Verify account vhost/Selector app root, Node binary, URI / and app.js. Directives can be provider-managed.','WARN');
+await check('Startup file',()=>{const file=path.join(root,'app.js');execFileSync(process.execPath,['--check',file],{stdio:'pipe'});if(!fs.readFileSync(file,'utf8').includes('active.json'))throw Error();return 'CommonJS bootstrap and syntax';},'Restore the SmartTech app.js from the reviewed checkout.');
+let config={},cfg;
+await check('ENV',()=>{
+  config=readEnv(path.join(shared,'.env'));
+  const placeholders=Object.keys(config).filter(k=>/^(EXISTING_|REPLACE_|CHANGE_ME)/i.test(config[k]));
+  if(placeholders.length) {report('FAIL','Placeholder settings',placeholders.filter(k=>/^[A-Z_0-9]+$/.test(k)).join(', '));throw Error();}
+  cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:config.DB_PATH || path.join(shared,'data','smarttech.db')});
+  if(cfg.appOrigin!==origin || !cfg.cookieSecure)throw Error();
+  return 'production origin, keys and cookie configuration validated';
+},'Recover original key material, check APP_URL=https://bebest.am and secure cookies. Run env-check.mjs for field names.');
+await check('Permissions',()=>{
+  const env=path.join(shared,'.env');if(process.platform!=='win32' && (fs.statSync(env).mode & 0o077))throw Error();
+  for (const dir of [shared,releases,path.join(root,'tmp'),path.dirname(cfg?.dbPath || path.join(shared,'data','smarttech.db'))]) fs.accessSync(dir,fs.constants.R_OK|fs.constants.W_OK|fs.constants.X_OK);
+  return 'account can access required directories';
+},'Use private .env (0600), check account ownership and write/search permissions.');
+let active;
+await check('Active release',()=>{active=readJson(path.join(root,'active.json')).current;if(!releaseId.test(active))throw Error();return active;},'Verify candidates below before using recover.sh.');
+let schema;
+await check('SQLite/WAL/foreign keys',()=>{
+  const database=config.DB_PATH || path.join(shared,'data','smarttech.db');
+  return withSnapshot(database,db=>{
+    if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok' || db.prepare('PRAGMA foreign_key_check').get())throw Error();
+    schema=db.prepare('PRAGMA user_version').get().user_version;
+    return 'schema '+schema+', mode '+db.prepare('PRAGMA journal_mode').get().journal_mode+', WAL '+fs.existsSync(database+'-wal')+', SHM '+fs.existsSync(database+'-shm');
+  });
+},'Check DB_PATH, free space and stable snapshot; verify backups before repairs.');
+const settings=new Map();
+await check('Deployment history',()=>withSnapshot(path.join(shared,'operations.db'),db=>{
+  for(const row of db.prepare("SELECT key,value FROM settings WHERE key LIKE 'release:%'").all()) settings.set(row.key,JSON.parse(row.value));
+  return db.prepare('SELECT id,state FROM jobs ORDER BY id DESC LIMIT 5').all().map(j=>j.id+' '+(['running','queued','failed','done'].includes(j.state)?j.state:'unknown')).join(', ') || 'empty';
+}),'Inspect the account deployment journal.','WARN');
+const receiptDb={prepare:()=>({get:key=>settings.has(key)?{value:JSON.stringify(settings.get(key))}:undefined})};
+const workerFile=path.join(shared,'worker.env');
+let worker={};
+await check('Release source',()=>{if(fs.existsSync(workerFile))worker=readEnv(workerFile);return 'worker configuration read';},'Check worker.env permissions.');
+const source=githubSource(worker.GITHUB_REPOSITORY || 'RoyalArm001/smarttech-pm',worker.GITHUB_TOKEN);
+let candidates=[];
+try {candidates=fs.readdirSync(releases).filter(id=>releaseId.test(id));} catch {}
+if(!candidates.includes(active))report('FAIL','Installed active release','No matching release directory; use a verified candidate.');
+for(const id of candidates) await check('Release '+id,async()=>{
+  const m=await verifyInstalled({shared,releases},id,source,receiptDb);
+  if(!(schema>=m.schema.min && schema<=m.schema.max)) throw Error();
+  return 'v'+m.version+' SHA-256, exact source/build files and schema verified';
+},'Check release asset access, retained files and schema before recovery.');
+await check('Git',()=>{const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8',stdio:'pipe'}).trim();return (git('branch','--show-current') || 'detached tag/commit')+' '+git('rev-parse','--short','HEAD');},'Check the repository checkout.','WARN');
+await check('Disk',()=>{const s=fs.statfsSync(root);if(s.bavail===0)throw Error();return Math.floor(s.bavail*s.bsize/1048576)+' MiB available (check hosting account quota separately)';},'Free space or increase quota.');
+await check('Backups',()=>{const n=fs.readdirSync(cfg?.backupsDir || path.join(shared,'backups')).filter(f=>f.endsWith('.db.gz.enc')).length;if(!n)throw Error();return n+' encrypted backup(s); verify with the original key';},'Locate an off-host verified backup.','WARN');
+const logs=[path.join(root,'stderr.log'),path.join(docroot,'error_log'),path.join(root,'logs','error.log'),path.join(shared,'logs','passenger.log')];
+await check('Startup errors / Passenger logs',()=>{
+  const p=logs.find(f=>fs.statSync(f,{throwIfNoEntry:false})?.isFile());if(!p)throw Error();
+  const fd=fs.openSync(p,'r');const buf=Buffer.alloc(65536);
+  try{fs.readSync(fd,buf,0,buf.length,Math.max(0,fs.fstatSync(fd).size-buf.length));}finally{fs.closeSync(fd);}
+  if(/could not be started|missing active.json|ENOENT|must be at least 32 bytes/i.test(buf.toString()))report('WARN','Startup error signature','Check the latest event time in the private Passenger log.');
+  return 'readable '+path.basename(p)+'; raw log content suppressed';
+},'Use cPanel Metrics > Errors or request the Passenger app startup error from the host.','WARN');
+for(const route of ['/','/api/v1/health']) await check('TLS / HTTP '+route,async()=>{
+  const response=await fetch(origin+route,{redirect:'error',signal:AbortSignal.timeout(12000)});
+  if(response.status!==200){report('FAIL','HTTP '+route,'status '+response.status);throw Error();}
+  if(route==='/api/v1/health'){const body=await response.json();if(!active || !body.ok || body.instance!==active) throw Error();}
+  else await response.body?.cancel();
+  return 'trusted TLS, HTTP 200';
+},'Verify AutoSSL, vhost, proxy headers and the Passenger process.');
+process.exitCode=failures?1:0;

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Disposable GitHub runner only. This configures its local Apache, never the hosting account.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux ]]
+repo="$PWD"
+fixture="$(mktemp -d)"
+chmod 755 "$fixture"
+root="$fixture/app"
+site="$fixture/docroot"
+id="$(node -p 'crypto.randomUUID()')"
+mkdir -p "$root/shared/data" "$root/tmp" "$root/releases/$id" "$site"
+cp app.js "$root/"
+node --input-type=module - "$root" "$id" <<'JS'
+import fs from 'node:fs';
+import path from 'node:path';
+import {randomBytes} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {pack} from './lib/release.mjs';
+const [root,id]=process.argv.slice(2);
+for(const [name,data] of Object.entries(JSON.parse(pack(process.cwd())).files)){
+ const f=path.join(root,'releases',id,name);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,Buffer.from(data,'base64'));
+}
+const keys=['DATA_ENCRYPTION_KEY','AUTH_TOKEN_SECRET','BACKUP_ENCRYPTION_KEY','ADMIN_PASSWORD'].map(k=>k+'='+randomBytes(32).toString('hex'));
+fs.writeFileSync(path.join(root,'shared/.env'),['APP_URL=https://bebest.am','TRUST_PROXY=1',...keys].join('\n'),{mode:0o600});
+new DatabaseSync(path.join(root,'shared/data/smarttech.db')).close();
+JS
+(cd "$root/releases/$id" && node scripts/build.mjs)
+sudo apt-get update -qq
+sudo apt-get install -y apache2 libapache2-mod-passenger
+sudo a2enmod passenger
+sudo tee /etc/apache2/sites-available/smarttech-ci.conf >/dev/null <<CONF
+Listen 127.0.0.1:18765
+<VirtualHost 127.0.0.1:18765>
+ServerName bebest.am
+DocumentRoot "$site"
+PassengerEnabled on
+PassengerAppRoot "$root"
+PassengerAppType node
+PassengerStartupFile app.js
+PassengerNodejs "$(command -v node)"
+PassengerUser $(id -un)
+PassengerGroup $(id -gn)
+PassengerAppEnv production
+<Directory "$site">
+Require all granted
+Options -MultiViews
+</Directory>
+</VirtualHost>
+CONF
+sudo a2ensite smarttech-ci
+sudo apachectl configtest
+sudo systemctl restart apache2
+url=http://127.0.0.1:18765
+check() {
+ local actual
+ actual="$(curl --noproxy '*' --max-time 45 --silent --show-error -H "Host: $1" -H 'X-Forwarded-Proto: https' -o "$fixture/response" -w '%{http_code}' "$url$2")"
+ [[ "$actual" == "$3" ]] || { echo "FAIL $2 expected $3 received $actual"; exit 1; }
+ echo "PASS $2 returned $actual"
+}
+check bebest.am /api/v1/health 500
+printf '{"current":"%s","previous":null}\n' "$id" > "$root/active.json"
+sudo systemctl restart apache2
+check bebest.am /api/v1/health 200
+node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1]));if(!r.ok||r.instance!==process.argv[2])process.exit(1)" "$fixture/response" "$id"
+check bebest.am / 200
+check wrong.example.invalid /api/v1/health 421

@@ -509,7 +509,7 @@ test('Proxy headers: X-Forwarded-* trusted only from trusted peers; Host allow-l
     assert.equal(okHost.status, 200);
     assert.equal(okHost.json.ok, true);
 
-    const oldDomain = await rawGet(dom.base, '/api/v1/health', { Host: 'pm.smarttechllc.am', 'X-Forwarded-Proto': 'https' });
+    const oldDomain = await rawGet(dom.base, '/api/v1/health', { Host: 'retired.example.invalid', 'X-Forwarded-Proto': 'https' });
     assert.equal(oldDomain.status, 421);
     assert.equal(oldDomain.json.code, 'MISDIRECTED_REQUEST');
 

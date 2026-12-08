@@ -1,7 +1,7 @@
 # SmartTech PM `1.2.0` — Production Deployment & Audit Report
 
 **Repository:** https://github.com/RoyalArm001/smarttech-pm  
-**Target Domain:** https://pm.smarttechllc.am  
+**Target Domain:** https://bebest.am
 **Integrated Branch:** `security/database-hardening` (merged `origin/main` @ `45ba1d4` + security/DB hardening + cPanel production fixes)
 
 ---
@@ -15,7 +15,7 @@
 | 3 | Բացակայող `package.json` Application Root-ում | `lib/deployment.mjs`, `scripts/worker.mjs` | CloudLinux cPanel-ի **Run NPM Install** կոճակը անջատված էր | Ուղղված է (`syncRootRuntimeFiles` + `worker.mjs` sync `package.json` & `package-lock.json`) |
 | 4 | `lib/release.mjs`-ը բաց էր թողնում `src/`, `migrations/`, `deploy/` | `lib/release.mjs` (`allowed`, `required`) | Release bundle-ը չէր պարունակի hardened backend-ը | Ուղղված է + ստուգված `ci.yml`-ում |
 | 5 | `lib/deployment.mjs` չգաղտնագրված `.db` backup + v1 schema limit | `lib/deployment.mjs`, `lib/schema.mjs`, `version.json` | Plaintext PII backup-ում և v3 schema migration արգելափակում | Ուղղված է (AES-256-GCM `STBK1` backup + `scripts/migrate.mjs` + `schema: 3`) |
-| 6 | Application URL `smarttechllc.am/pm` + `Permission denied (publickey)` | cPanel կարգավորում / SSH deploy key | Սխալ subdomain routing և Git checkout-ի մերժում | Հստակ հրահանգներ և `scripts/cpanel-install.sh` (`github-smarttech-pm` alias) |
+| 6 | Application URL `the former subpath` + `Permission denied (publickey)` | cPanel կարգավորում / SSH deploy key | Սխալ subdomain routing և Git checkout-ի մերժում | Հստակ հրահանգներ և `scripts/cpanel-install.sh` (`github-smarttech-pm` alias) |
 | 7 | Node.js `22.23.5` համատեղելիություն | `tests/security-auth-rbac-api.test.mjs` | Node 22-ում `crypto.argon2` բացակայում է (fallback `scrypt2$`) | Ուղղված է (ավտոմատ `Argon2id` Node 24-ում և ուժեղացված `scrypt2$` Node 22-ում) |
 | 8 | MySQL vs SQLite անհամապատասխանություն պահանջի և կոդի միջև | Իրական կոդը օգտագործում է `node:sqlite`, ոչ MySQL | `DB_HOST`/`DB_USER` կոդում չեն օգտագործվում | Բացահայտ զեկուցված է, առանց թույլտվության DB շարժիչը չի փոխվել |
 | 9 | `mobile/App.js` հին `/api/v1/mobile/login` և միայնակ token | `mobile/App.js` | Չէր աջակցում 2FA և rotating refresh token-ներ | Ուղղված է (`mobile/App.js` թարմացված + `expo export` անցած) |
@@ -32,15 +32,15 @@
 
 ---
 
-## 3. cPanel-ի ճշգրիտ կարգավորումները (`pm.smarttechllc.am`)
+## 3. cPanel-ի ճշգրիտ կարգավորումները (`bebest.am`)
 
 - **Node.js Version:** `22.23.5`
 - **Application Mode:** `Production`
 - **Application Root:** `/home/CPANEL_USER/employees-app`
-- **Application URL:** `pm.smarttechllc.am` (Base URI `/`)
+- **Application URL:** `bebest.am` (Base URI `/`)
 - **Application Startup File:** `app.js`
 - **Document Root:** `/home/CPANEL_USER/public_html/pm`
-- **SSL/TLS:** AutoSSL + Force HTTPS Redirect միացված (`APP_URL=https://pm.smarttechllc.am`, `TRUST_PROXY=1`, `COOKIE_SECURE=1`)
+- **SSL/TLS:** AutoSSL + Force HTTPS Redirect միացված (`APP_URL=https://bebest.am`, `TRUST_PROXY=1`, `COOKIE_SECURE=1`)
 
 ---
 
@@ -50,11 +50,11 @@
 | Փոփոխական | Պարտադիր | Նշանակություն |
 |---|---|---|
 | `NODE_ENV` | Այո | `production` (`app.js`-ը նույնպես սահմանում է) |
-| `APP_URL` | Այո | `https://pm.smarttechllc.am` (HTTPS redirect, healthcheck, CORS) |
-| `API_URL` | Ոչ | `https://pm.smarttechllc.am/api/v1` (փաստաթղթավորված API endpoint) |
+| `APP_URL` | Այո | `https://bebest.am` (HTTPS redirect, healthcheck, CORS) |
+| `API_URL` | Ոչ | `https://bebest.am/api/v1` (փաստաթղթավորված API endpoint) |
 | `TRUST_PROXY` / `TRUSTED_PROXIES` | Այո | `1` և `127.0.0.1,::1` (Passenger/reverse proxy IP/HTTPS) |
 | `COOKIE_SECURE` | Այո | `1` (HTTPS `Secure` cookie + HSTS) |
-| `CORS_ORIGINS` | Այո | `https://pm.smarttechllc.am` |
+| `CORS_ORIGINS` | Այո | `https://bebest.am` |
 | `DATA_ENCRYPTION_KEY` (alias `SESSION_SECRET`) | Այո | 64 hex նիշ՝ աշխատակիցների PII, 2FA գաղտնիքների և ֆայլերի AES-256-GCM բանալի |
 | `AUTH_TOKEN_SECRET` (alias `JWT_SECRET`) | Այո | 64 hex նիշ՝ JWT Access և CSRF HMAC բանալի |
 | `BACKUP_ENCRYPTION_KEY` | Այո | Առանձին 64 hex նիշ՝ գաղտնագրված SQLite backup-ների (`STBK1`) համար |
@@ -93,7 +93,7 @@
 
 ## 6. Չլուծված / Արտաքին կախվածությամբ կետեր (Թափանցիկ զեկուցում)
 
-1. **Կենդանի cPanel սերվերի վրա գործարկումը (SSH, AutoSSL, Application URL `pm.smarttechllc.am`, Cron, `worker.env`)** չի կարող կատարվել տեղային Windows մեքենայից և պետք է կատարվի cPanel Terminal-ում/UI-ում [CPANEL_INSTALLATION.md](CPANEL_INSTALLATION.md)-ի քայլերով։
+1. **Կենդանի cPanel սերվերի վրա գործարկումը (SSH, AutoSSL, Application URL `bebest.am`, Cron, `worker.env`)** չի կարող կատարվել տեղային Windows մեքենայից և պետք է կատարվի cPanel Terminal-ում/UI-ում [CPANEL_INSTALLATION.md](CPANEL_INSTALLATION.md)-ի քայլերով։
 2. **`main` branch-ում merge և `v1.2.0` GitHub Release ստեղծումը.** փոփոխությունները push են արվում `security/database-hardening` branch-ում (առանց `main` կամ force push վերագրելու)։ `main` merge-ից և `v1.2.0` tag push-ից հետո GitHub Actions `publish` job-ը ավտոմատ կհրապարակի `v1.2.0` Release-ը (կամ `gh` CLI-ով համապատասխան token-ով)։
 3. **Database շարժիչ.** համակարգը մնացել է SQLite-ում (`node:sqlite`), քանի որ MySQL/MariaDB տեղափոխումը պահանջում է բացահայտ հաստատում և driver-ի ավելացում։
 4. **Mobile Expo dependencies (`npm audit --prefix mobile`).** 6 տրանզիտիվ խոցելիություն (`3 moderate`, `3 high`՝ `glob`, `minimatch`, `zod` build tooling-ի ներսում) մնում են բաց upstream Expo SDK 56-ի մեջ։

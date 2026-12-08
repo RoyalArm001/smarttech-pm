@@ -6,8 +6,8 @@ import { installation, health, runWorker, syncRuntimeBootstrap } from '../lib/de
 import { githubSource } from '../lib/release.mjs';
 
 process.umask(0o077);
-const [action, root] = process.argv.slice(2);
-if (!['deploy', 'cron', 'check', 'install', 'backup', 'rollback', 'health'].includes(action) || !root) {
+const [action, root, candidate] = process.argv.slice(2);
+if (!['deploy', 'cron', 'check', 'install', 'backup', 'rollback', 'health', 'recover'].includes(action) || !root) {
   throw new Error('Invalid worker arguments');
 }
 const source = fileURLToPath(new URL('../', import.meta.url));
@@ -39,6 +39,6 @@ if (action === 'health') {
     }
     return github;
   };
-  const services = { health: check, latest: () => remote().latest(), download: r => remote().download(r) };
-  await runWorker(ctx, services, action === 'cron' ? undefined : action === 'deploy' ? 'deploy' : action);
+  const services = { health: check, latest: () => remote().latest(), download: r => remote().download(r), byVersion: v => remote().byVersion(v) };
+  await runWorker(ctx, services, action === 'cron' ? undefined : action === 'deploy' ? 'deploy' : action, candidate);
 }

@@ -66,6 +66,7 @@ export const MIGRATIONS_DIR = path.join(APP_ROOT, 'migrations');
 function parseKeyMaterial(raw, name) {
   const s = String(raw || '').trim();
   if (!s) return null;
+  if (/^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(s)) throw new Error(name + ' contains a placeholder; restore the original secret');
   if (/^[0-9a-fA-F]{64,}$/.test(s) && s.length % 2 === 0) {
     return Buffer.from(s, 'hex');
   }
@@ -139,6 +140,7 @@ export function loadConfig(env = process.env) {
   const isProduction = nodeEnv === 'production';
   const isTest = nodeEnv === 'test';
 
+  if (isProduction && env.ADMIN_PASSWORD && /^(EXISTING_|REPLACE_|CHANGE_ME)/i.test(env.ADMIN_PASSWORD)) throw new Error('ADMIN_PASSWORD contains a placeholder');
   const dataRoot = env.SMARTTECH_DATA_DIR
     ? path.resolve(env.SMARTTECH_DATA_DIR)
     : env.SHARED_DIR
@@ -178,6 +180,7 @@ export function loadConfig(env = process.env) {
     if (!dataKey) throw new Error('Production security violation: DATA_ENCRYPTION_KEY is required');
     if (!authSecret) throw new Error('Production security violation: AUTH_TOKEN_SECRET is required');
     if (!backupKey) throw new Error('Production security violation: BACKUP_ENCRYPTION_KEY is required');
+    if (authSecret.equals(dataKey) || authSecret.equals(backupKey)) throw new Error('AUTH_TOKEN_SECRET must be distinct from encryption keys');
     if (Buffer.compare(dataKey, backupKey) === 0) {
       throw new Error('Production security violation: BACKUP_ENCRYPTION_KEY must be distinct from DATA_ENCRYPTION_KEY');
     }

@@ -16,6 +16,18 @@ ADMIN_EMAIL="${ADMIN_EMAIL:-admin@bebest.am}"
 GITHUB_REPO="${GITHUB_REPOSITORY:-RoyalArm001/smarttech-pm}"
 SSH_HOST_ALIAS="${GITHUB_SSH_ALIAS:-github.com}"
 
+# Resolve directories before writing. Keep application code away from all document roots.
+account="$(realpath -m -- "$HOME")"
+APP_DIR="$(realpath -m -- "$APP_DIR")"
+REPO_DIR="$(realpath -m -- "$REPO_DIR")"
+DOC_ROOT="$(realpath -m -- "$DOC_ROOT")"
+for location in "$APP_DIR" "$REPO_DIR"; do
+  case "$location/" in "$account/public_html/"*|"$account/smarttechllc.am/"*|"$DOC_ROOT/"*) echo "Refusing web document root" >&2; exit 1;; "$account/"?*) ;; *) echo "Expected a directory below account home" >&2; exit 1;; esac
+done
+if [[ "$APP_DIR/" == "$REPO_DIR/"* || "$REPO_DIR/" == "$APP_DIR/"* || "$DOC_ROOT/" == "$APP_DIR/"* ]]; then echo "Use separate paths" >&2; exit 1; fi
+for child in shared shared/data shared/backups shared/logs shared/documents shared/uploads shared/.env shared/worker.env releases tmp; do
+  if [[ -L "$APP_DIR/$child" ]]; then echo "Review symbolic link inside application root before installation" >&2; exit 1; fi
+done
 echo "=== SmartTech PM cPanel Pre-Flight Check ==="
 echo "HOME:     $HOME"
 echo "APP_DIR:  $APP_DIR"
@@ -73,9 +85,9 @@ if [[ -z "$ORIGIN_URL" ]]; then
 fi
 
 if [[ "$ORIGIN_URL" == https://* || "$ORIGIN_URL" == http://* ]]; then
-  echo "Git remote uses HTTPS ($ORIGIN_URL); verifying without mandatory SSH..."
+  echo "Git remote uses HTTPS; verifying without mandatory SSH..."
   if ! git -C "$REPO_DIR" ls-remote --heads origin >/dev/null 2>&1; then
-    echo "ERROR: Failed to reach HTTPS git remote $ORIGIN_URL." >&2
+    echo "ERROR: Failed to reach HTTPS git remote origin." >&2
     echo "Verify network connectivity or configure Git credentials if this repository is private." >&2
     exit 1
   fi
@@ -122,11 +134,15 @@ chmod 600 "$APP_DIR/shared/node.path"
 
 # 5. Initialize shared/.env securely only if missing (generating distinct 256-bit random secrets)
 if [[ ! -f "$APP_DIR/shared/.env" ]]; then
+  if [[ -e "$APP_DIR/active.json" || -L "$APP_DIR/shared/.env" || -n "$(find "$APP_DIR/shared/data" "$APP_DIR/releases" "$APP_DIR/shared/backups" "$APP_DIR/shared/uploads" "$APP_DIR/shared/documents" -mindepth 1 -print -quit)" || -n "$(find "$APP_DIR/shared" -type f ! -name node.path ! -name worker.env -print -quit)" || -n "${DB_PATH:-}" ]]; then
+    echo "Missing .env on an existing installation. Recover original keys from the account backup before continuing." >&2
+    exit 1
+  fi
   DATA_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
   AUTH_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
   BACKUP_KEY="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")"
   INIT_PASS="$("$NODE_BIN" -e "console.log(require('node:crypto').randomBytes(12).toString('base64url') + '!A9')")"
-  cat > "$APP_DIR/shared/.env" <<EOF
+  (set -o noclobber; cat > "$APP_DIR/shared/.env") <<EOF
 NODE_ENV=production
 APP_URL=${APP_URL}
 API_URL=${APP_URL}/api/v1
@@ -185,6 +201,8 @@ else
     fi
   fi
 fi
+
+"$NODE_BIN" --input-type=module -e "import {pathToFileURL} from 'node:url'; import fs from 'node:fs'; import {parseEnv} from 'node:util'; const [repo,root]=process.argv.slice(1); const {loadConfig}=await import(pathToFileURL(repo+'/src/config.mjs')); loadConfig({...parseEnv(fs.readFileSync(root+'/shared/.env','utf8')),NODE_ENV:'production',SHARED_DIR:root+'/shared'});" "$REPO_DIR" "$APP_DIR"
 
 # 7. Safely back up default cPanel stub files and install genuine SmartTech PM bootstrap
 backup_ts="$(date -u +%Y%m%dT%H%M%SZ)"

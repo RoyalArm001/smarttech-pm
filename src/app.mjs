@@ -11,6 +11,7 @@ import { createRoutes } from './routes.mjs';
 export function bootstrapInitialData(db, cfg) {
   if (!db.get('SELECT COUNT(*) AS n FROM users').n) {
     const generated = !cfg.adminPassword;
+    if (cfg.isProduction && generated) throw new Error('ADMIN_PASSWORD required for empty production users table');
     const pw = cfg.adminPassword || `${crypto.randomBytes(10).toString('base64url')}!A9`;
     const pwHash = hashPasswordSync(pw);
     const r = db.run(
@@ -34,7 +35,7 @@ export function bootstrapInitialData(db, cfg) {
     }
   }
 
-  if (cfg.demoMode && !db.get('SELECT COUNT(*) AS n FROM projects').n) {
+  if (!cfg.isProduction && cfg.demoMode && !db.get('SELECT COUNT(*) AS n FROM projects').n) {
     const demoPw = `${crypto.randomBytes(8).toString('base64url')}!A9`;
     const demoHash = hashPasswordSync(demoPw);
     const day = n => {
@@ -107,6 +108,7 @@ export function bootstrapInitialData(db, cfg) {
 
 export function createApp(env = process.env, { skipMigrationBackup = false } = {}) {
   const cfg = loadConfig(env);
+  if (cfg.isProduction && !cfg.appOrigin) throw new Error('APP_URL is required for the production HTTP server');
   const db = openDatabase(cfg.dbPath);
   const migrationStatus = runMigrations(db, cfg, { skipBackup: skipMigrationBackup });
   bootstrapInitialData(db, cfg);

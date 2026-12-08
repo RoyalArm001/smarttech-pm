@@ -62,7 +62,7 @@ git clone git@github-smarttech-pm:RoyalArm001/smarttech-pm.git /home/CPANEL_USER
    - **Node.js version:** `22.23.5`
    - **Application mode:** `Production`
    - **Application root:** `/home/CPANEL_USER/employees-app` (կամ `/home/CPANEL_USER/repositories/smarttech-pm` checkout mode-ի համար)
-   - **Application URL:** **`bebest.am`** (և Application URI՝ `/`) — հեռացրեք հին `pm.smarttechllc.am` / `smarttechllc.am/pm` արժեքները
+   - **Application URL:** **`bebest.am`** (և Application URI՝ `/`) — հեռացրեք հին the former application addresses արժեքները
    - **Application startup file:** `app.js`
    - Սեղմեք **Save**։
 

@@ -4,14 +4,19 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 let entry = path.join(__dirname, 'server.mjs');
-if (!fs.existsSync(entry)) {
+if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   const root = __dirname;
   const shared = path.join(root, 'shared');
   const envFile = path.join(shared, '.env');
   if (!fs.existsSync(envFile)) {
     throw new Error(`Missing shared environment file: ${envFile}`);
   }
-  process.loadEnvFile(envFile);
+  // The account-private file is authoritative for application settings, even if Selector retained old values.
+  const config = require('node:util').parseEnv(fs.readFileSync(envFile, 'utf8'));
+  for (const [key,value] of Object.entries(config)) {
+    if (/^(APP_|API_|DB_|SMARTTECH_|BACKUP|UPLOAD|LOGS_|ADMIN_|AUTH_|ACCESS_|SESSION_|JWT_|REFRESH_|DATA_|COOKIE_|TRUST|CORS_|ALLOWED_|HTTPS_|REQUIRE_|SMTP_|UPDATE_|HOSTING_|ANDROID_|IOS_|SUPER_)/.test(key)) process.env[key] = value;
+  }
+  if (!fs.existsSync(path.join(root,'active.json'))) throw new Error('Missing active.json; run doctor.sh and recover an authenticated release');
   const active = JSON.parse(fs.readFileSync(path.join(root, 'active.json'), 'utf8'));
   if (!/^[a-f0-9-]{36}$/.test(active.current)) {
     throw new Error('Invalid active release pointer');
@@ -20,9 +25,10 @@ if (!fs.existsSync(entry)) {
     NODE_ENV: 'production',
     APP_ROOT: root,
     SHARED_DIR: shared,
-    DB_PATH: process.env.DB_PATH || path.join(shared, 'data', 'smarttech.db'),
+    DB_PATH: config.DB_PATH || path.join(shared, 'data', 'smarttech.db'),
     RELEASE_INSTANCE: active.current,
   });
+  if (!fs.existsSync(process.env.DB_PATH)) throw new Error('Configured production database is missing; verify DB_PATH before restart');
   entry = path.join(root, 'releases', active.current, 'server.mjs');
 }
 if (typeof PhusionPassenger !== 'undefined') PhusionPassenger.configure({ autoInstall: false });

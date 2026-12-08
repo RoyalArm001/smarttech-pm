@@ -4,7 +4,7 @@ umask 077
 
 action="${1:-}"
 case "$action" in
-  deploy|cron|check|install|backup|rollback|health) ;;
+  deploy|cron|check|install|backup|rollback|health|doctor|recover) ;;
   *)
     echo "Usage: $(basename -- "$0") {deploy|cron|check|install|backup|rollback|health}" >&2
     exit 1
@@ -65,7 +65,7 @@ node_bin="$(find_node_bin)" || {
   exit 1
 }
 
-if [[ ! -f "$app_root/shared/node.path" ]]; then
+if [[ "$action" != doctor && ! -f "$app_root/shared/node.path" ]]; then
   mkdir -p "$app_root/shared"
   chmod 700 "$app_root/shared"
   printf '%s\n' "$node_bin" > "$app_root/shared/node.path"
@@ -77,4 +77,5 @@ real_node="$(readlink -f "$node_bin" 2>/dev/null || echo "$node_bin")"
 real_dir="$(dirname -- "$real_node")"
 export PATH="${node_dir}:${real_dir}:$PATH"
 
-exec "$node_bin" "$script_dir/worker.mjs" "$action" "$app_root"
+if [[ "$action" == doctor ]]; then exec "$node_bin" "$script_dir/doctor.mjs" "$app_root"; fi
+exec "$node_bin" "$script_dir/worker.mjs" "$action" "$app_root" "${2:-}"
