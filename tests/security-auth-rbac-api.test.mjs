@@ -333,7 +333,10 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     assert.equal(mpDl.status, 200);
     assert.ok(Buffer.from(await mpDl.arrayBuffer()).equals(pngBytes));
 
-    // 11. Path Traversal & Sensitive File Exposure Checks
+    // 11. Path Traversal & Sensitive File Exposure Checks + Static Logo Asset
+    const logoRes = await fetch(`${baseUrl}/logo.svg`);
+    assert.equal(logoRes.status, 200);
+    assert.ok(logoRes.headers.get('content-type').includes('image/svg+xml'));
     for (const p of ['/.env', '/.git/config', '/../package.json', '/data/smarttech.db', '/%2e%2e/server.mjs']) {
       const r = await fetch(`${baseUrl}${p}`);
       assert.ok(r.status === 403 || r.status === 404, `Path ${p} returned unexpected status ${r.status}`);

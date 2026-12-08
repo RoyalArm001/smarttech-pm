@@ -4,28 +4,66 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Smart Tech — Управление проектами</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <section id="login" hidden>
+  <div class="login-ambient" aria-hidden="true"></div>
   <form id="loginForm" class="login-card">
-    <div class="brand">Smart Tech<small>Управление проектами</small></div>
-    <label>Email<input type="email" name="email" autocomplete="username" required></label>
-    <label>Пароль<input type="password" name="password" autocomplete="current-password" required></label>
-    <div id="mfaStep" hidden>
-      <label>Код 2FA (TOTP или код восстановления)<input type="text" name="mfaCode" autocomplete="one-time-code" placeholder="123456"></label>
+    <div class="brand brand-login">
+      <div class="logo-wrap" aria-hidden="true">
+        <svg class="brand-logo" viewBox="0 0 48 48" fill="none">
+          <defs>
+            <linearGradient id="stGradLogin" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#3b82f6"/>
+              <stop offset="55%" stop-color="#2563eb"/>
+              <stop offset="100%" stop-color="#1d4ed8"/>
+            </linearGradient>
+          </defs>
+          <rect class="logo-bg" x="3" y="3" width="42" height="42" rx="13" fill="url(#stGradLogin)"/>
+          <path class="logo-shield" d="M24 11L35 16.2V24.6C35 30.8 30.2 35.7 24 37.5C17.8 35.7 13 30.8 13 24.6V16.2L24 11Z"/>
+          <path class="logo-check" d="M18.5 24.2L22.2 27.9L30 19.8"/>
+          <circle class="logo-dot" cx="35" cy="16.2" r="2.2"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <span>Smart Tech</span>
+        <small>Управление проектами и командой</small>
+      </div>
+    </div>
+    <label>Email
+      <input type="email" name="email" autocomplete="username" placeholder="name@smarttech.local" required>
+    </label>
+    <label>Пароль
+      <div class="pw-wrap">
+        <input type="password" name="password" id="loginPassword" autocomplete="current-password" placeholder="••••••••••" required>
+        <button type="button" class="pw-toggle" id="togglePwBtn" aria-label="Показать пароль" title="Показать / скрыть пароль">👁</button>
+      </div>
+    </label>
+    <div id="mfaStep" class="mfa-box" hidden>
+      <label>Код 2FA (TOTP или резервный код)
+        <input type="text" name="mfaCode" autocomplete="one-time-code" placeholder="123456">
+      </label>
     </div>
     <div class="form-error" id="loginError"></div>
-    <button class="btn primary" type="submit">Войти</button>
+    <button class="btn primary btn-login" type="submit">Войти в систему</button>
     <div class="login-links">
       <button type="button" class="link" id="openResetBtn">У меня есть токен сброса пароля</button>
     </div>
+    <div class="login-trust">Защищённый контур · Argon2id · CSRF · 2FA</div>
   </form>
 </section>
 
 <div id="app" hidden>
   <aside>
-    <div class="brand">Smart Tech<small>Управление проектами</small></div>
+    <div class="brand brand-side">
+      <img src="/logo.svg" alt="Smart Tech" class="brand-logo-sm">
+      <div class="brand-text">
+        <span>Smart Tech</span>
+        <small>Управление проектами</small>
+      </div>
+    </div>
     <nav id="nav">
       <button data-act="nav" data-view="dashboard">📊 Обзор</button>
       <button data-act="nav" data-view="projects">📁 Проекты</button>
@@ -39,7 +77,7 @@
       <button class="btn sm" data-act="profile">Профиль и 2FA</button>
       <button class="btn sm" data-act="password">Сменить пароль</button>
       <button class="btn sm" id="backupBtn" data-act="download-backup" hidden>⬇ Зашифр. резервная копия</button>
-      <button class="btn sm" data-act="logout">Выйти</button>
+      <button class="btn sm danger-ghost" data-act="logout">Выйти</button>
     </div>
   </aside>
   <main>

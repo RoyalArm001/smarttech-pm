@@ -111,10 +111,20 @@ function showLogin() {
   pendingChallengeId = null;
   $('#mfaStep').hidden = true;
   $('#loginForm [name=mfaCode]').value = '';
+  const pwInput = $('#loginPassword');
+  if (pwInput) pwInput.type = 'password';
   $('#app').hidden = true; $('#login').hidden = false;
   if ($('#dlg').open) $('#dlg').close();
   $('#loginForm [name=email]').focus();
 }
+
+$('#togglePwBtn')?.addEventListener('click', () => {
+  const pwInput = $('#loginPassword');
+  if (!pwInput) return;
+  const show = pwInput.type === 'password';
+  pwInput.type = show ? 'text' : 'password';
+  $('#togglePwBtn').setAttribute('aria-pressed', String(show));
+});
 
 $('#loginForm').addEventListener('submit', async e => {
   e.preventDefault();

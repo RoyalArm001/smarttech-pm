@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <defs>
+    <linearGradient id="stGrad" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="55%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="stShine" x1="10" y1="6" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="42" height="42" rx="13" fill="url(#stGrad)"/>
+  <rect x="3.75" y="3.75" width="40.5" height="40.5" rx="12.25" stroke="url(#stShine)" stroke-width="1.5"/>
+  <path d="M24 11L35 16.2V24.6C35 30.8 30.2 35.7 24 37.5C17.8 35.7 13 30.8 13 24.6V16.2L24 11Z" fill="#ffffff" fill-opacity="0.14" stroke="#ffffff" stroke-opacity="0.88" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M18.5 24.2L22.2 27.9L30 19.8" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="35" cy="16.2" r="2.2" fill="#93c5fd"/>
+</svg>
