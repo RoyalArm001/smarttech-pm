@@ -1,0 +1,220 @@
+// Minimal dependency-free SMTP client for security mail (password reset, suspicious login notices).
+// Works with the cPanel/Exim submission service: implicit TLS (465) or mandatory STARTTLS (587).
+// Certificate verification is always on; plaintext is allowed only to a local MTA on loopback.
+import crypto from 'node:crypto';
+import net from 'node:net';
+import os from 'node:os';
+import tls from 'node:tls';
+
+export class MailNotConfiguredError extends Error {
+  constructor() {
+    super('SMTP is not configured');
+    this.code = 'SMTP_NOT_CONFIGURED';
+  }
+}
+
+export function isMailConfigured(cfg) {
+  return Boolean(cfg?.smtp?.host);
+}
+
+export function extractAddress(from) {
+  const m = /<([^>]+)>\s*$/.exec(String(from || ''));
+  return (m ? m[1] : String(from || '')).trim();
+}
+
+const ADDRESS_RE = /^[^\s<>@"(),;:\\[\]]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
+function encodeHeaderWord(value) {
+  const s = String(value).replace(/[\r\n]+/g, ' ');
+  return /[^\x20-\x7e]/.test(s) ? `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=` : s;
+}
+
+function formatFrom(from) {
+  const addr = extractAddress(from);
+  const m = /^(.*)<[^>]+>\s*$/.exec(String(from));
+  const name = m ? m[1].trim().replace(/^"|"$/g, '') : '';
+  return name ? `${encodeHeaderWord(name)} <${addr}>` : `<${addr}>`;
+}
+
+export function buildMessage({ from, to, subject, text, date = new Date() }) {
+  const domain = extractAddress(from).split('@')[1] || 'localhost';
+  const body = Buffer.from(String(text).replace(/\r?\n/g, '\r\n'), 'utf8').toString('base64').replace(/.{1,76}/g, '$&\r\n');
+  return [
+    `From: ${formatFrom(from)}`,
+    `To: <${to}>`,
+    `Subject: ${encodeHeaderWord(subject)}`,
+    `Date: ${date.toUTCString()}`,
+    `Message-ID: <${crypto.randomUUID()}@${domain}>`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    'Auto-Submitted: auto-generated',
+    '',
+    body,
+  ].join('\r\n');
+}
+
+/** TLS options used for both implicit TLS and STARTTLS. Exported for regression tests. */
+export function tlsOptionsFor(smtp, socket = undefined) {
+  const opts = {
+    host: smtp.host,
+    port: smtp.port,
+    minVersion: 'TLSv1.2',
+    rejectUnauthorized: true,
+  };
+  if (!net.isIP(smtp.host)) opts.servername = smtp.host;
+  if (smtp.ca) opts.ca = [...tls.rootCertificates, smtp.ca];
+  if (socket) opts.socket = socket;
+  return opts;
+}
+
+class SmtpConnection {
+  constructor(smtp) {
+    this.smtp = smtp;
+    this.socket = null;
+    this.buffer = '';
+    this.waiter = null;
+    this.failure = null;
+  }
+
+  attach(socket) {
+    this.socket = socket;
+    socket.setEncoding('utf8');
+    socket.setTimeout(this.smtp.timeoutMs, () => socket.destroy(new Error('SMTP timeout')));
+    socket.on('data', chunk => {
+      this.buffer += chunk;
+      if (this.buffer.length > 64 * 1024) socket.destroy(new Error('SMTP reply too large'));
+      this.flush();
+    });
+    socket.on('error', err => this.fail(err));
+    socket.on('close', () => this.fail(new Error('SMTP connection closed')));
+  }
+
+  fail(err) {
+    if (!this.failure) this.failure = err;
+    if (this.waiter) {
+      const w = this.waiter;
+      this.waiter = null;
+      w.reject(this.failure);
+    }
+  }
+
+  flush() {
+    if (!this.waiter) return;
+    const lines = this.buffer.split('\r\n');
+    for (let i = 0; i < lines.length - 1; i++) {
+      if (/^\d{3} /.test(lines[i]) || /^\d{3}$/.test(lines[i])) {
+        const replyLines = lines.slice(0, i + 1);
+        this.buffer = lines.slice(i + 1).join('\r\n');
+        const w = this.waiter;
+        this.waiter = null;
+        w.resolve({ code: Number(replyLines[i].slice(0, 3)), text: replyLines.join('\n') });
+        return;
+      }
+    }
+  }
+
+  read() {
+    if (this.failure) return Promise.reject(this.failure);
+    return new Promise((resolve, reject) => {
+      this.waiter = { resolve, reject };
+      this.flush();
+    });
+  }
+
+  async expect(codes, label) {
+    const reply = await this.read();
+    const ok = Array.isArray(codes) ? codes.includes(reply.code) : reply.code === codes;
+    if (!ok) {
+      const err = new Error(`SMTP ${label} rejected: ${reply.code} ${reply.text.split('\n').pop().slice(4, 160)}`);
+      err.smtpCode = reply.code;
+      throw err;
+    }
+    return reply;
+  }
+
+  async cmd(line, codes, label = line.split(' ')[0]) {
+    this.socket.write(line + '\r\n');
+    return this.expect(codes, label);
+  }
+
+  open() {
+    return new Promise((resolve, reject) => {
+      const onError = err => reject(err);
+      const sock = this.smtp.security === 'tls'
+        ? tls.connect(tlsOptionsFor(this.smtp), () => { sock.off('error', onError); resolve(); })
+        : net.connect({ host: this.smtp.host, port: this.smtp.port }, () => { sock.off('error', onError); resolve(); });
+      sock.once('error', onError);
+      this.attach(sock);
+    });
+  }
+
+  upgrade() {
+    return new Promise((resolve, reject) => {
+      const plain = this.socket;
+      plain.removeAllListeners('data');
+      plain.removeAllListeners('close');
+      plain.removeAllListeners('error');
+      plain.setTimeout(0);
+      this.buffer = '';
+      const secure = tls.connect(tlsOptionsFor(this.smtp, plain), () => { secure.off('error', onError); resolve(); });
+      const onError = err => reject(err);
+      secure.once('error', onError);
+      this.attach(secure);
+    });
+  }
+
+  close() {
+    try { this.socket?.end(); } catch { /* ignore */ }
+    try { this.socket?.destroy(); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * Sends one plain-text message. Resolves on "250 queued", rejects with an Error otherwise.
+ * Never logs or returns credentials or message bodies.
+ */
+export async function sendMail(cfg, { to, subject, text }) {
+  const smtp = cfg?.smtp;
+  if (!smtp?.host) throw new MailNotConfiguredError();
+  const rcpt = String(to || '').trim();
+  if (!ADDRESS_RE.test(rcpt)) throw new Error('Invalid recipient address');
+  const sender = extractAddress(smtp.from);
+  const helo = (os.hostname() || 'localhost').replace(/[^A-Za-z0-9.-]/g, '') || 'localhost';
+
+  const conn = new SmtpConnection(smtp);
+  try {
+    await conn.open();
+    await conn.expect(220, 'greeting');
+    let ehlo = await conn.cmd(`EHLO ${helo}`, 250, 'EHLO');
+    if (smtp.security === 'starttls') {
+      if (!/[\s-]STARTTLS\b/i.test(ehlo.text)) throw new Error('SMTP server does not offer STARTTLS; refusing to send credentials or mail in plaintext');
+      await conn.cmd('STARTTLS', 220, 'STARTTLS');
+      await conn.upgrade();
+      ehlo = await conn.cmd(`EHLO ${helo}`, 250, 'EHLO');
+    }
+    if (smtp.user) {
+      const authLine = (/^250[\s-]AUTH[ =](.*)$/im.exec(ehlo.text)?.[1] || '').toUpperCase();
+      if (/\bPLAIN\b/.test(authLine)) {
+        const token = Buffer.from(`\0${smtp.user}\0${smtp.password}`, 'utf8').toString('base64');
+        await conn.cmd(`AUTH PLAIN ${token}`, 235, 'AUTH');
+      } else if (/\bLOGIN\b/.test(authLine)) {
+        await conn.cmd('AUTH LOGIN', 334, 'AUTH');
+        await conn.cmd(Buffer.from(smtp.user, 'utf8').toString('base64'), 334, 'AUTH');
+        await conn.cmd(Buffer.from(smtp.password, 'utf8').toString('base64'), 235, 'AUTH');
+      } else {
+        throw new Error('SMTP server offers no supported AUTH mechanism (PLAIN/LOGIN)');
+      }
+    }
+    await conn.cmd(`MAIL FROM:<${sender}>`, 250, 'MAIL FROM');
+    await conn.cmd(`RCPT TO:<${rcpt}>`, [250, 251], 'RCPT TO');
+    await conn.cmd('DATA', 354, 'DATA');
+    const msg = buildMessage({ from: smtp.from, to: rcpt, subject, text });
+    // Base64 bodies never contain a line consisting of a single dot; headers are CRLF-sanitised.
+    await conn.cmd(`${msg}\r\n.`, 250, 'message');
+    try { conn.socket.write('QUIT\r\n'); } catch { /* ignore */ }
+    return { ok: true };
+  } finally {
+    conn.close();
+  }
+}

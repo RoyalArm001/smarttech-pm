@@ -4,18 +4,26 @@ import { pathToFileURL } from 'node:url';
 import { isSubpath } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
 import {
+  attachDeviceCookie,
   attachWebAuthCookies,
+  clearLoginProtection,
   clearWebAuthCookies,
   confirmMfa,
   consumePasswordResetToken,
-  createPasswordResetToken,
   disableMfa,
+  issueFullSessionAfterEnrollment,
   loginWithPassword,
+  needsMfaEnrollment,
   piiSubkey,
+  readDeviceToken,
+  requestPasswordResetByEmail,
+  resetUserMfa,
   rotateRefreshToken,
+  sendAdminPasswordReset,
   setupMfa,
   verifyMfaChallenge,
 } from './auth.mjs';
+import { isMailConfigured } from './mail.mjs';
 import { createEncryptedBackup, listBackupFiles, verifyEncryptedBackup } from './backup.mjs';
 import { decryptField, encryptField, hashPassword, verifyPassword } from './crypto.mjs';
 import {
@@ -26,8 +34,11 @@ import {
 } from './files.mjs';
 import { RAW_RESPONSE } from './http.mjs';
 import {
+  accessibleProjectIds,
   canAccessProject,
+  canActorManageSecurity,
   canActorManageUser,
+  canActorRevokeSessions,
   canDeleteProject,
   canDeleteTask,
   canEditEmployeeHrFields,
@@ -74,7 +85,10 @@ export function createRoutes(db, cfg) {
     if (!tasks.length) return tasks;
     const rows = tasks.length === 1
       ? db.all('SELECT task_id AS t, user_id AS u, role FROM task_members WHERE task_id = ? ORDER BY rowid', tasks[0].id)
-      : db.all('SELECT task_id AS t, user_id AS u, role FROM task_members ORDER BY rowid');
+      : db.all(
+        'SELECT task_id AS t, user_id AS u, role FROM task_members WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY rowid',
+        JSON.stringify(tasks.map(t => t.id))
+      );
     const byId = new Map(tasks.map(t => [t.id, Object.assign(t, { coassignees: [], watchers: [] })]));
     for (const r of rows) {
       const t = byId.get(r.t);
@@ -246,84 +260,83 @@ export function createRoutes(db, cfg) {
     });
   }
 
-  route('POST', '/api/login', { public: true, allowWhenMustChangePassword: true }, async ({ res, body, ip, userAgent }) => {
-    const clean = pickAllowed(body, ['email', 'password', 'clientType']);
+  /**
+   * Shapes a login result for web (cookies) or mobile (tokens). A restricted (MFA enrolment) session never
+   * receives a refresh token and its access token lives at most cfg.restrictedSessionMinutes.
+   */
+  function loginResponse(res, clientType, user, issued, deviceToken, { mobileAlias = false } = {}) {
+    const base = { ok: true, user, mfaSetupRequired: Boolean(issued.restricted) };
+    if (clientType === 'web') {
+      attachWebAuthCookies(res, cfg, issued);
+      attachDeviceCookie(res, cfg, deviceToken);
+      return { ...base, csrfToken: issued.csrfToken };
+    }
+    return {
+      ...base,
+      ...(mobileAlias ? { token: issued.accessToken } : {}),
+      accessToken: issued.accessToken,
+      ...(issued.refreshToken ? { refreshToken: issued.refreshToken } : {}),
+      expiresIn: issued.expiresIn,
+      ...(deviceToken ? { deviceToken } : {}),
+    };
+  }
+
+  route('POST', '/api/login', { public: true, allowWhenMustChangePassword: true }, async ({ req, res, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['email', 'password', 'clientType', 'deviceToken']);
+    const clientType = clean.clientType || 'web';
     const result = await loginWithPassword(db, cfg, {
       email: clean.email,
       password: clean.password,
-      clientType: clean.clientType || 'web',
+      clientType,
       ip,
       userAgent,
+      deviceToken: readDeviceToken(req, clean),
     });
     if (result.mfaRequired) {
       return { mfaRequired: true, challengeId: result.challengeId, expiresIn: result.expiresIn };
     }
-    if ((clean.clientType || 'web') === 'web') {
-      attachWebAuthCookies(res, cfg, result.issued);
-      return { ok: true, user: result.user, csrfToken: result.issued.csrfToken };
-    }
-    return {
-      ok: true,
-      user: result.user,
-      accessToken: result.issued.accessToken,
-      refreshToken: result.issued.refreshToken,
-      expiresIn: result.issued.expiresIn,
-    };
+    return loginResponse(res, clientType, result.user, result.issued, result.deviceToken);
   });
 
-  route('POST', '/api/mobile/login', { public: true, allowWhenMustChangePassword: true }, async ({ body, ip, userAgent }) => {
-    const clean = pickAllowed(body, ['email', 'password']);
+  route('POST', '/api/mobile/login', { public: true, allowWhenMustChangePassword: true }, async ({ req, res, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['email', 'password', 'deviceToken']);
     const result = await loginWithPassword(db, cfg, {
       email: clean.email,
       password: clean.password,
       clientType: 'mobile',
       ip,
       userAgent,
+      deviceToken: readDeviceToken(req, clean),
     });
     if (result.mfaRequired) {
       return { mfaRequired: true, challengeId: result.challengeId, expiresIn: result.expiresIn };
     }
-    return {
-      ok: true,
-      user: result.user,
-      token: result.issued.accessToken,
-      accessToken: result.issued.accessToken,
-      refreshToken: result.issued.refreshToken,
-      expiresIn: result.issued.expiresIn,
-    };
+    return loginResponse(res, 'mobile', result.user, result.issued, result.deviceToken, { mobileAlias: true });
   });
 
-  route('POST', '/api/auth/mfa/verify', { public: true }, ({ res, body, ip, userAgent }) => {
-    const clean = pickAllowed(body, ['challengeId', 'code', 'recoveryCode']);
-    const result = verifyMfaChallenge(db, cfg, { ...clean, ip, userAgent });
-    if (result.clientType === 'web') {
-      attachWebAuthCookies(res, cfg, result.issued);
-      return {
-        ok: true,
-        user: {
-          id: result.user.id,
-          name: result.user.name,
-          access: result.user.access,
-          mustChangePassword: Boolean(result.user.must_change_password),
-          mfaEnabled: true,
-        },
-        csrfToken: result.issued.csrfToken,
-      };
-    }
-    return {
-      ok: true,
-      user: {
-        id: result.user.id,
-        name: result.user.name,
-        access: result.user.access,
-        mustChangePassword: Boolean(result.user.must_change_password),
-        mfaEnabled: true,
-      },
-      accessToken: result.issued.accessToken,
-      refreshToken: result.issued.refreshToken,
-      expiresIn: result.issued.expiresIn,
+  route('POST', '/api/auth/mfa/verify', { public: true }, ({ req, res, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['challengeId', 'code', 'recoveryCode', 'deviceToken']);
+    const result = verifyMfaChallenge(db, cfg, { ...clean, ip, userAgent, deviceToken: readDeviceToken(req, clean) });
+    const user = {
+      id: result.user.id,
+      name: result.user.name,
+      access: result.user.access,
+      mustChangePassword: Boolean(result.user.must_change_password),
+      mfaEnabled: true,
     };
+    return loginResponse(res, result.clientType, user, result.issued, result.deviceToken);
   });
+
+  // Minimal identity endpoint that also works inside a restricted (MFA enrolment) session.
+  route('GET', '/api/auth/me', { allowRestricted: true, allowWhenMustChangePassword: true }, ({ auth, user }) => ({
+    id: user.id,
+    name: user.name,
+    access: user.access,
+    mfaEnabled: user.mfaEnabled,
+    mustChangePassword: user.mustChangePassword,
+    mfaSetupRequired: Boolean(auth.restricted),
+    csrfToken: auth.csrfCookie || undefined,
+  }));
 
   route('POST', '/api/auth/refresh', { public: true }, ({ body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['refreshToken']);
@@ -348,7 +361,7 @@ export function createRoutes(db, cfg) {
     return { ok: true };
   });
 
-  route('POST', '/api/auth/logout-all', { allowWhenMustChangePassword: true }, ({ res, user, ip, userAgent }) => {
+  route('POST', '/api/auth/logout-all', { allowWhenMustChangePassword: true, allowRestricted: true }, ({ res, user, ip, userAgent }) => {
     db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout_all' WHERE user_id = ? AND revoked_at IS NULL", Date.now(), user.id);
     clearWebAuthCookies(res, cfg);
     db.appendAuditLog({
@@ -400,38 +413,57 @@ export function createRoutes(db, cfg) {
     return { ok: true };
   });
 
-  route('POST', '/api/auth/mfa/setup', {}, ({ user }) => setupMfa(db, cfg, user));
+  const mfaOpts = { allowRestricted: true, allowWhenMustChangePassword: true };
 
-  route('POST', '/api/auth/mfa/confirm', {}, ({ user, body, ip, userAgent }) => {
-    const clean = pickAllowed(body, ['code']);
-    return confirmMfa(db, cfg, user, clean.code, ip, userAgent);
+  // Step 1: requires the current password; replacing an active MFA also requires a valid current TOTP code.
+  route('POST', '/api/auth/mfa/setup', mfaOpts, async ({ user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['currentPassword', 'code']);
+    return setupMfa(db, cfg, user, clean, ip, userAgent);
   });
 
-  route('POST', '/api/auth/mfa/disable', {}, async ({ user, body, ip, userAgent }) => {
+  // Step 2: confirms the staged secret. A restricted enrolment session is replaced by a full session.
+  route('POST', '/api/auth/mfa/confirm', mfaOpts, ({ req, res, auth, user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['code', 'deviceToken']);
+    const result = confirmMfa(db, cfg, auth, clean.code, ip, userAgent);
+    const out = { mfaEnabled: true, recoveryCodes: result.recoveryCodes };
+    if (!result.sessionReplaced) return out;
+    const clientType = auth.authType === 'cookie' ? 'web' : 'mobile';
+    const next = issueFullSessionAfterEnrollment(db, cfg, auth, clientType, ip, userAgent, readDeviceToken(req, clean));
+    return { ...out, ...loginResponse(res, clientType, { id: user.id, name: user.name, access: user.access, mfaEnabled: true, mustChangePassword: user.mustChangePassword }, next.issued, next.deviceToken) };
+  });
+
+  route('POST', '/api/auth/mfa/disable', {}, async ({ auth, body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['currentPassword', 'code']);
-    await disableMfa(db, cfg, user, clean, ip, userAgent);
+    await disableMfa(db, cfg, auth, clean, ip, userAgent);
     return { ok: true, mfaEnabled: false };
   });
 
-  route('POST', '/api/auth/password-reset/request', { public: true }, ({ body, ip }) => {
+  route('GET', '/api/auth/password-reset/status', { public: true }, () => ({ emailDelivery: isMailConfigured(cfg) }));
+
+  route('POST', '/api/auth/password-reset/request', { public: true }, ({ body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['email']);
-    // Never expose reset token in unauthenticated HTTP response (prevents account takeover)
-    createPasswordResetToken(db, { email: clean.email, ip });
-    return { ok: true, message: 'Если аккаунт с таким email активен, обратитесь к администратору/HR или проверьте канал доставки токена.' };
+    if (!isMailConfigured(cfg)) {
+      // Do not pretend that an e-mail was sent. This answer does not depend on the address (no enumeration).
+      throw new HttpError(503, 'Восстановление пароля по email не настроено. Обратитесь к администратору или HR.', 'SMTP_NOT_CONFIGURED');
+    }
+    requestPasswordResetByEmail(db, cfg, { email: clean.email, ip, userAgent });
+    return { ok: true, message: 'Если этот адрес зарегистрирован и активен, на него отправлено письмо со ссылкой для сброса пароля.' };
   });
 
-  route('POST', '/api/auth/password-reset/confirm', { public: true }, async ({ body, ip, userAgent }) => {
-    const clean = pickAllowed(body, ['token', 'newPassword']);
-    await consumePasswordResetToken(db, {
+  route('POST', '/api/auth/password-reset/confirm', { public: true }, async ({ req, res, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['token', 'newPassword', 'deviceToken']);
+    const result = await consumePasswordResetToken(db, {
       token: clean.token,
       newPassword: clean.newPassword,
       ip,
       userAgent,
+      deviceToken: readDeviceToken(req, clean),
     });
-    return { ok: true };
+    attachDeviceCookie(res, cfg, result.deviceToken);
+    return { ok: true, deviceToken: result.deviceToken };
   });
 
-  route('PUT', '/api/me/password', { allowWhenMustChangePassword: true }, async ({ auth, user, body, ip, userAgent }) => {
+  route('PUT', '/api/me/password', { allowWhenMustChangePassword: true, allowRestricted: true }, async ({ auth, user, body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['current', 'next']);
     const row = db.get('SELECT password_hash, email FROM users WHERE id = ?', user.id);
     const ver = await verifyPassword(String(clean.current || ''), row.password_hash);
@@ -468,18 +500,27 @@ export function createRoutes(db, cfg) {
       ? db.all('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users ORDER BY active DESC, name')
       : db.all('SELECT id, name, title, CASE WHEN id = ? THEN email ELSE NULL END AS email, access, active FROM users ORDER BY active DESC, name', user.id);
 
-    const allProjects = db.all(`SELECT ${PROJECT_COLS} FROM projects ORDER BY id`);
-    const projects = isAdminOrAbove(user)
-      ? allProjects
-      : allProjects
-          .filter(p => canAccessProject(db, user, p.id))
-          .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
-
-    const accessibleProjectIds = new Set(projects.map(p => p.id));
-    const allTasks = withMembers(db.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`));
-    const tasks = isAdminOrAbove(user)
-      ? allTasks
-      : allTasks.filter(t => accessibleProjectIds.has(t.projectId) || canViewTask(db, user, t));
+    // Constant number of SQL queries regardless of project/task count (was 1 query per project and per task).
+    // Visibility rules are identical to canAccessProject / canViewTask, evaluated with EXISTS + indexes.
+    const visible = accessibleProjectIds(db, user); // null => everything (admin / super_admin)
+    let projects;
+    let tasks;
+    if (visible === null) {
+      projects = db.all(`SELECT ${PROJECT_COLS} FROM projects ORDER BY id`);
+      tasks = withMembers(db.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`));
+    } else {
+      const idsJson = JSON.stringify([...visible]);
+      projects = db.all(`SELECT ${PROJECT_COLS} FROM projects WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`, idsJson)
+        .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
+      tasks = withMembers(db.all(
+        `SELECT ${TASK_COLS} FROM tasks t
+         WHERE t.project_id IN (SELECT value FROM json_each(?))
+            OR t.assignee_id = ? OR t.created_by = ?
+            OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
+         ORDER BY t.id`,
+        idsJson, user.id, user.id, user.id
+      ));
+    }
 
     return {
       me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
@@ -797,6 +838,21 @@ export function createRoutes(db, cfg) {
   const activeSuperAdmins = exceptId =>
     db.get("SELECT COUNT(*) AS n FROM users WHERE access='super_admin' AND active=1 AND id<>?", exceptId).n;
 
+  function deny(actor, action, target, ip, userAgent) {
+    db.appendAuditLog({
+      actorUserId: actor.id,
+      actorRole: actor.access,
+      action,
+      targetType: 'user',
+      targetId: target.id,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { targetRole: target.access },
+    });
+    return new HttpError(403, 'Недостаточно прав для этой операции с учётной записью равной или более высокой роли');
+  }
+
   route('POST', '/api/users', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, body, ip, userAgent }) => {
     const allowed = ['name', 'title', 'email', 'access', 'password', 'department', 'hireDate'];
     rejectUnknownFields(body, allowed);
@@ -879,6 +935,28 @@ export function createRoutes(db, cfg) {
 
     const nextEmail = clean.email !== undefined ? emailStr(clean.email) : cur.email;
     const nextActive = clean.active !== undefined ? (Number(clean.active) ? 1 : 0) : cur.active;
+
+    // Credential changes (e-mail = login / reset channel, password) are takeover vectors: they need the
+    // stricter security permission (strictly lower rank, never a peer). Own password: /api/me/password.
+    const emailChanged = nextEmail !== String(cur.email).toLowerCase();
+    if (clean.password && uid === user.id) {
+      throw new HttpError(400, 'Свой пароль меняйте через «Сменить пароль» (нужен текущий пароль)');
+    }
+    const selfEmailBySuperAdmin = uid === user.id && user.access === 'super_admin' && !clean.password;
+    if ((emailChanged || clean.password) && !selfEmailBySuperAdmin && !canActorManageSecurity(user, cur)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'user.credentials_change_denied',
+        targetType: 'user',
+        targetId: uid,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { targetRole: cur.access, emailChanged, passwordChange: Boolean(clean.password) },
+      });
+      throw new HttpError(403, 'Недостаточно прав для смены email или пароля этой учётной записи');
+    }
     const u = {
       name: clean.name !== undefined ? str(clean.name, 'Имя', { required: true }) : cur.name,
       title: clean.title !== undefined ? str(clean.title, 'Должность') : cur.title,
@@ -918,8 +996,12 @@ export function createRoutes(db, cfg) {
           db.run("UPDATE sessions SET revoked_at=?, revoked_reason='admin_password_reset' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
         }
       }
-      if (!u.active || u.access !== cur.access) {
+      if (!u.active || u.access !== cur.access || (emailChanged && uid !== user.id)) {
         db.run("UPDATE sessions SET revoked_at=?, revoked_reason='account_or_role_changed' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
+      }
+      if (emailChanged) {
+        // Outstanding reset links were sent to the old mailbox: invalidate them.
+        db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', Date.now(), uid);
       }
     });
 
@@ -932,7 +1014,7 @@ export function createRoutes(db, cfg) {
       status: 'success',
       ipAddress: ip,
       userAgent,
-      details: { oldRole: cur.access, newRole: u.access, active: u.active, passwordReset: Boolean(nextPwHash) },
+      details: { oldRole: cur.access, newRole: u.access, active: u.active, passwordReset: Boolean(nextPwHash), emailChanged },
     });
 
     return db.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users WHERE id = ?', uid);
@@ -943,9 +1025,8 @@ export function createRoutes(db, cfg) {
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
     const target = db.get('SELECT id, access, email FROM users WHERE id = ?', uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
-    if (!canActorManageUser(user, target)) throw new HttpError(403, 'Недостаточно прав');
-    db.run('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', uid);
-    db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', `email:${target.email.toLowerCase()}`);
+    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.unlock_denied', target, ip, userAgent);
+    clearLoginProtection(db, target.email);
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -964,7 +1045,7 @@ export function createRoutes(db, cfg) {
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
     const target = db.get('SELECT id, access FROM users WHERE id = ?', uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
-    if (!canActorManageUser(user, target)) throw new HttpError(403, 'Недостаточно прав');
+    if (!canActorRevokeSessions(user, target)) throw deny(user, 'user.revoke_sessions_denied', target, ip, userAgent);
     const r = db.run(
       "UPDATE sessions SET revoked_at = ?, revoked_reason = 'admin_revoked' WHERE user_id = ? AND revoked_at IS NULL",
       Date.now(), uid
@@ -983,14 +1064,26 @@ export function createRoutes(db, cfg) {
     return { ok: true, revokedCount: r.changes };
   });
 
-  route('POST', '/api/users/:id/password-reset', { roles: ['super_admin', 'admin', 'hr'] }, ({ user, params, ip }) => {
+  // The reset link is e-mailed to the employee only. The token is NEVER part of any API response.
+  route('POST', '/api/users/:id/password-reset', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const target = db.get('SELECT id, email, access, active FROM users WHERE id = ?', uid);
+    const target = db.get('SELECT id, name, email, access, active FROM users WHERE id = ?', uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
-    if (!canActorManageUser(user, target)) throw new HttpError(403, 'Недостаточно прав');
-    const res = createPasswordResetToken(db, { email: target.email, actorUser: user, ip });
-    return { ok: true, resetToken: res.resetToken, expiresAt: res.expiresAt };
+    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.password_reset_denied', target, ip, userAgent);
+    const res = await sendAdminPasswordReset(db, cfg, { target, actorUser: user, ip, userAgent });
+    return { ok: true, delivered: res.delivered, expiresAt: res.expiresAt };
+  });
+
+  // Lost authenticator: an administrator of a strictly higher rank removes MFA; the user re-enrols at next login.
+  route('POST', '/api/users/:id/mfa-reset', { roles: ['super_admin', 'admin'] }, ({ user, params, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    const target = db.get('SELECT id, access FROM users WHERE id = ?', uid);
+    if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.mfa_reset_denied', target, ip, userAgent);
+    resetUserMfa(db, user, uid, ip, userAgent);
+    return { ok: true, mfaEnabled: false, reenrollmentRequired: needsMfaEnrollment(cfg, { access: target.access, mfa_enabled: 0 }) };
   });
 
   /* ==================== Employee Personal & HR Profiles (Encrypted PII) ==================== */
@@ -1390,6 +1483,11 @@ export function createRoutes(db, cfg) {
       cookieSecure: cfg.cookieSecure,
       trustProxy: cfg.trustProxy,
       requireMfaForPrivileged: cfg.requireMfaForPrivileged,
+      privilegedUsersWithoutMfa: db.get(
+        "SELECT COUNT(*) AS n FROM users WHERE active = 1 AND mfa_enabled = 0 AND access IN ('super_admin', 'admin', 'hr')"
+      ).n,
+      smtpConfigured: isMailConfigured(cfg),
+      httpsRedirect: cfg.httpsRedirect,
       sqliteQuickCheck: integrity?.quick_check || 'unknown',
       migrations,
       updates,

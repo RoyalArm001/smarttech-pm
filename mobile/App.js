@@ -5,6 +5,18 @@ import { organization, call } from './api.mjs';
 import manifest from './app.json';
 
 const sessionKey = 'smarttech.session.v2';
+// Trusted-device token: kept across logouts so that a brute-force attack on the account cannot lock this device out.
+const deviceKey = 'smarttech.device.v1';
+const MFA_SETUP_MESSAGE = 'Для вашей роли обязательна двухфакторная аутентификация. Настройте 2FA в веб-версии системы, затем войдите в приложение снова.';
+const secureOpts = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+
+async function loadDeviceToken() {
+  try { return (await SecureStore.getItemAsync(deviceKey)) || undefined; } catch { return undefined; }
+}
+
+async function storeDeviceToken(token) {
+  if (typeof token === 'string' && token) await SecureStore.setItemAsync(deviceKey, token, secureOpts);
+}
 const statuses = { todo: 'К выполнению', progress: 'В работе', review: 'На проверке', done: 'Готово' };
 
 function fmtBytes(b) {
@@ -103,6 +115,11 @@ export default function App() {
     try {
       await fn();
     } catch (e) {
+      if (e.code === 'MFA_SETUP_REQUIRED') {
+        setError(MFA_SETUP_MESSAGE);
+        await clear();
+        return;
+      }
       setError(e.message);
       if (e.status === 401) await clear();
     } finally {
@@ -147,34 +164,41 @@ export default function App() {
     return () => sub.remove();
   }, [session]);
 
+  async function finishLogin(origin, res) {
+    setPassword('');
+    await storeDeviceToken(res.deviceToken);
+    if (res.mfaSetupRequired || !res.refreshToken) {
+      // A restricted (MFA enrolment) session is not stored: the app has no enrolment screen and the session cannot be refreshed.
+      throw Object.assign(new Error(MFA_SETUP_MESSAGE), { code: 'MFA_SETUP_REQUIRED' });
+    }
+    const s = { origin, accessToken: res.accessToken, refreshToken: res.refreshToken };
+    await saveSession(s);
+    await refresh(s);
+  }
+
   async function login() {
     const origin = organization(address);
     if ((await versions(origin)).required) return;
+    const deviceToken = await loadDeviceToken();
 
     if (mfaChallengeId) {
       const clean = mfaCode.trim();
       const body = /^\d{6}$/.test(clean)
-        ? { challengeId: mfaChallengeId, code: clean }
-        : { challengeId: mfaChallengeId, recoveryCode: clean };
+        ? { challengeId: mfaChallengeId, code: clean, deviceToken }
+        : { challengeId: mfaChallengeId, recoveryCode: clean, deviceToken };
       const res = await call(origin, 'auth/mfa/verify', { method: 'POST', body });
-      setPassword('');
       setMfaChallengeId(null);
       setMfaCode('');
-      const s = { origin, accessToken: res.accessToken, refreshToken: res.refreshToken };
-      await saveSession(s);
-      await refresh(s);
+      await finishLogin(origin, res);
       return;
     }
 
-    const res = await call(origin, 'login', { method: 'POST', body: { email, password, clientType: 'mobile' } });
+    const res = await call(origin, 'login', { method: 'POST', body: { email, password, clientType: 'mobile', deviceToken } });
     if (res.mfaRequired) {
       setMfaChallengeId(res.challengeId);
       return;
     }
-    setPassword('');
-    const s = { origin, accessToken: res.accessToken, refreshToken: res.refreshToken };
-    await saveSession(s);
-    await refresh(s);
+    await finishLogin(origin, res);
   }
 
   const button = (label, fn, key = label) => <Button key={key} title={label} disabled={busy} onPress={() => act(fn)} />;

@@ -7,6 +7,7 @@ import {
   encryptField,
   generateTotpSecret,
   hashPassword,
+  matchTotpStep,
   randomToken,
   randomUuid,
   sha256Hex,
@@ -14,16 +15,30 @@ import {
   verifyCsrfToken,
   verifyJwt,
   verifyPassword,
-  verifyTotpCode,
 } from './crypto.mjs';
+import { isMailConfigured, sendMail } from './mail.mjs';
 import { HttpError, validatePassword } from './validation.mjs';
 
+/* ================= Login protection parameters ================= */
 const RATE_WINDOW_MS = 15 * 60_000;
-const MAX_IP_FAILS = 15;
-const MAX_EMAIL_FAILS = 5;
-const ACCOUNT_LOCK_MS = 15 * 60_000;
+const MAX_IP_FAILS = 30; // failed logins from one source IP (any account) per window
+const IP_BLOCK_MS = 15 * 60_000;
+const MAX_PAIR_FAILS = 5; // failed logins for one (IP, account) pair per window
+const PAIR_BLOCK_MS = 15 * 60_000;
+const PAIR_FREE_FAILS = 2; // progressive delay starts after this many failures
+const PAIR_MAX_DELAY_MS = 30_000;
+const ACCOUNT_WINDOW_MS = 60 * 60_000;
+const ACCOUNT_ATTACK_THRESHOLD = 20; // failures per hour across ALL IPs => distributed attack suspected
+const TRUSTED_DEVICE_DAYS = 90;
+const SUSPICIOUS_NOTICE_INTERVAL_MS = 6 * 3600_000;
+
 const MFA_CHALLENGE_TTL_MS = 5 * 60_000;
+const MFA_PENDING_TTL_MS = 10 * 60_000;
 const PASSWORD_RESET_TTL_MS = 30 * 60_000;
+const RESET_PER_ACCOUNT_PER_HOUR = 3;
+const RESET_PER_IP_PER_HOUR = 10;
+
+export const DEVICE_COOKIE = 'dt';
 
 export function mfaSubkey(cfg) {
   return deriveSubkey(cfg.dataKey, 'mfa-totp-secret-v1');
@@ -54,44 +69,72 @@ export function buildCookieHeaders(cfg, sidValue, csrfValue, maxAgeSec) {
   ];
 }
 
-/* ================= Persistent Login Rate Limiting & Account Lockout ================= */
-function checkRateBucket(db, key, maxAttempts) {
-  const now = Date.now();
-  const row = db.get('SELECT attempts, first_attempt_at, blocked_until FROM login_rate_limits WHERE bucket_key = ?', key);
-  if (!row) return;
-  if (row.blocked_until && row.blocked_until > now) {
-    throw new HttpError(429, 'Слишком много неудачных попыток входа. Попробуйте позже.');
-  }
-  if (now - row.first_attempt_at < RATE_WINDOW_MS && row.attempts >= maxAttempts) {
-    throw new HttpError(429, 'Превышен лимит попыток входа. Попробуйте через 15 минут.');
-  }
+function deviceCookieHeader(cfg, value, maxAgeSec) {
+  const sec = cfg.cookieSecure ? '; Secure' : '';
+  return `${DEVICE_COOKIE}=${value}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSec}${sec}`;
 }
 
-function recordFailedBucket(db, key, maxAttempts) {
-  const now = Date.now();
-  const row = db.get('SELECT attempts, first_attempt_at FROM login_rate_limits WHERE bucket_key = ?', key);
-  if (!row || now - row.first_attempt_at > RATE_WINDOW_MS) {
+function appendSetCookie(res, values) {
+  const prev = res.getHeader('Set-Cookie');
+  const list = prev ? (Array.isArray(prev) ? prev : [String(prev)]) : [];
+  res.setHeader('Set-Cookie', [...list, ...values]);
+}
+
+/** Roles that must use MFA when REQUIRE_MFA_FOR_PRIVILEGED is in force. */
+export function needsMfaEnrollment(cfg, user) {
+  const enabled = user?.mfa_enabled ?? user?.mfaEnabled;
+  return Boolean(cfg.requireMfaForPrivileged && cfg.mfaPrivilegedRoles.has(user?.access) && !enabled);
+}
+
+/* ================= Persistent rate-limit buckets ================= */
+function getBucket(db, key) {
+  return db.get('SELECT attempts, first_attempt_at, blocked_until FROM login_rate_limits WHERE bucket_key = ?', key);
+}
+
+function bumpBucket(db, key, windowMs, now = Date.now()) {
+  const row = getBucket(db, key);
+  if (!row || now - row.first_attempt_at > windowMs) {
     db.run(
       `INSERT INTO login_rate_limits (bucket_key, attempts, first_attempt_at, blocked_until, updated_at)
        VALUES (?, 1, ?, NULL, ?)
-       ON CONFLICT(bucket_key) DO UPDATE SET attempts=1, first_attempt_at=excluded.first_attempt_at, blocked_until=NULL, updated_at=excluded.updated_at`,
+       ON CONFLICT(bucket_key) DO UPDATE SET attempts = 1, first_attempt_at = excluded.first_attempt_at,
+         blocked_until = NULL, updated_at = excluded.updated_at`,
       key, now, now
     );
     return 1;
   }
-  const nextAttempts = row.attempts + 1;
-  const blockedUntil = nextAttempts >= maxAttempts ? now + ACCOUNT_LOCK_MS : null;
-  db.run(
-    'UPDATE login_rate_limits SET attempts = ?, blocked_until = ?, updated_at = ? WHERE bucket_key = ?',
-    nextAttempts, blockedUntil, now, key
-  );
-  return nextAttempts;
+  db.run('UPDATE login_rate_limits SET attempts = attempts + 1, updated_at = ? WHERE bucket_key = ?', now, key);
+  return row.attempts + 1;
 }
 
-function clearRateBuckets(db, keys) {
-  for (const k of keys) {
-    db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', k);
+function blockBucket(db, key, untilMs) {
+  db.run('UPDATE login_rate_limits SET blocked_until = ?, updated_at = ? WHERE bucket_key = ?', untilMs, Date.now(), key);
+}
+
+function tooMany(message, retryAfterMs, code = 'RATE_LIMIT') {
+  const err = new HttpError(429, message, code);
+  err.retryAfterSec = Math.max(1, Math.ceil(retryAfterMs / 1000));
+  return err;
+}
+
+function assertNotBlocked(db, key, message, now = Date.now()) {
+  const row = getBucket(db, key);
+  if (row?.blocked_until && row.blocked_until > now) {
+    throw tooMany(message, row.blocked_until - now);
   }
+}
+
+function accountUnderAttack(db, email, now = Date.now()) {
+  const row = getBucket(db, `acct:${email}`);
+  return Boolean(row && now - row.first_attempt_at <= ACCOUNT_WINDOW_MS && row.attempts >= ACCOUNT_ATTACK_THRESHOLD);
+}
+
+/** Clears every login-protection bucket for an account (admin unlock / successful password reset). */
+export function clearLoginProtection(db, email) {
+  const e = String(email || '').trim().toLowerCase();
+  if (!e) return;
+  db.run('DELETE FROM login_rate_limits WHERE bucket_key = ? OR bucket_key = ? OR bucket_key LIKE ?', `acct:${e}`, `email:${e}`, `pair:%|${e}`);
+  db.run('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE email = ?', e);
 }
 
 export function cleanupExpiredAuthState(db) {
@@ -100,34 +143,74 @@ export function cleanupExpiredAuthState(db) {
   db.run('DELETE FROM mfa_challenges WHERE expires_at < ?', now);
   db.run('DELETE FROM password_resets WHERE expires_at < ?', now);
   db.run('DELETE FROM login_rate_limits WHERE updated_at < ?', now - 24 * 3600_000);
+  db.run('DELETE FROM trusted_devices WHERE expires_at < ?', now);
+  db.run('UPDATE users SET mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL WHERE mfa_pending_expires_at < ?', now);
+}
+
+/* ================= Trusted devices (anti-lockout) ================= */
+function findTrustedDevice(db, rawToken, userId) {
+  if (typeof rawToken !== 'string' || rawToken.length < 20 || rawToken.length > 200) return null;
+  return db.get(
+    'SELECT id FROM trusted_devices WHERE token_hash = ? AND user_id = ? AND expires_at > ?',
+    sha256Hex(rawToken), userId, Date.now()
+  );
+}
+
+function rememberDevice(db, userId, presentedToken) {
+  const now = Date.now();
+  const existing = presentedToken ? findTrustedDevice(db, presentedToken, userId) : null;
+  if (existing) {
+    db.run('UPDATE trusted_devices SET last_used_at = ? WHERE id = ?', now, existing.id);
+    return presentedToken;
+  }
+  const raw = randomToken(32);
+  db.run(
+    'INSERT INTO trusted_devices (user_id, token_hash, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+    userId, sha256Hex(raw), now, now, now + TRUSTED_DEVICE_DAYS * 86_400_000
+  );
+  return raw;
+}
+
+export function readDeviceToken(req, body) {
+  const fromBody = typeof body?.deviceToken === 'string' ? body.deviceToken : '';
+  return fromBody || parseCookies(req?.headers?.cookie)[DEVICE_COOKIE] || '';
+}
+
+export function attachDeviceCookie(res, cfg, deviceToken) {
+  if (!deviceToken) return;
+  appendSetCookie(res, [deviceCookieHeader(cfg, deviceToken, TRUSTED_DEVICE_DAYS * 86400)]);
 }
 
 /* ================= Session Creation & Token Issuance ================= */
-function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, family = null }) {
+function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restricted = false }) {
   const now = Date.now();
   const sessionId = randomUuid();
-  const tokenFamily = family || randomUuid();
-  const accessToken = signJwt({ sub: user.id, sid: sessionId, role: user.access }, cfg.authSecret, cfg.accessTokenTtlSec);
+  const tokenFamily = randomUuid();
+  const restrictedTtlMs = cfg.restrictedSessionMinutes * 60_000;
+  const accessTtlSec = restricted ? Math.min(cfg.accessTokenTtlSec, cfg.restrictedSessionMinutes * 60) : cfg.accessTokenTtlSec;
+  const accessToken = signJwt({ sub: user.id, sid: sessionId, role: user.access }, cfg.authSecret, accessTtlSec);
   const rawSessionSecret = randomToken(32);
-  const rawRefresh = randomToken(36);
-  const webExpiresAt = now + cfg.sessionIdleHours * 3600_000;
-  const refreshExpiresAt = now + cfg.refreshTokenDays * 86_400_000;
+  const rawRefresh = restricted ? null : randomToken(36);
+  const webExpiresAt = now + (restricted ? restrictedTtlMs : cfg.sessionIdleHours * 3600_000);
+  const refreshExpiresAt = restricted ? null : now + cfg.refreshTokenDays * 86_400_000;
 
   db.run(
-    `INSERT INTO sessions (id, token_hash, token_family, refresh_token_hash, user_id, client_type, ip_address, user_agent, created_at, last_used_at, expires_at, refresh_expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (id, token_hash, token_family, refresh_token_hash, user_id, client_type, ip_address, user_agent,
+                           created_at, last_used_at, expires_at, refresh_expires_at, mfa_restricted)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     sessionId,
     sha256Hex(rawSessionSecret),
     tokenFamily,
-    sha256Hex(rawRefresh),
+    rawRefresh ? sha256Hex(rawRefresh) : null,
     user.id,
     clientType,
     String(ip || '').slice(0, 100),
     String(userAgent || '').slice(0, 250),
     now,
     now,
-    clientType === 'web' ? webExpiresAt : refreshExpiresAt,
-    refreshExpiresAt
+    restricted ? webExpiresAt : (clientType === 'web' ? webExpiresAt : refreshExpiresAt),
+    refreshExpiresAt,
+    restricted ? 1 : 0
   );
 
   return {
@@ -135,22 +218,35 @@ function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, family =
     rawSessionSecret,
     accessToken,
     refreshToken: rawRefresh,
-    expiresIn: cfg.accessTokenTtlSec,
+    expiresIn: accessTtlSec,
     refreshExpiresAt,
+    restricted,
     csrfToken: createCsrfToken(sessionId, cfg.authSecret),
   };
 }
 
 export function attachWebAuthCookies(res, cfg, issued) {
-  const maxAge = cfg.refreshTokenDays * 86400;
-  res.setHeader('Set-Cookie', buildCookieHeaders(cfg, issued.rawSessionSecret, issued.csrfToken, maxAge));
+  const maxAge = issued.restricted ? cfg.restrictedSessionMinutes * 60 : cfg.refreshTokenDays * 86400;
+  appendSetCookie(res, buildCookieHeaders(cfg, issued.rawSessionSecret, issued.csrfToken, maxAge));
 }
 
 export function clearWebAuthCookies(res, cfg) {
-  res.setHeader('Set-Cookie', buildCookieHeaders(cfg, '', '', 0));
+  appendSetCookie(res, buildCookieHeaders(cfg, '', '', 0));
 }
 
 /* ================= Authenticate Request (Cookie + CSRF or Bearer JWT) ================= */
+function toAuthUser(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    title: row.title,
+    email: row.email,
+    access: row.access,
+    mfaEnabled: Boolean(row.mfaEnabled),
+    mustChangePassword: Boolean(row.mustChangePassword),
+  };
+}
+
 export function authenticateRequest(db, cfg, req) {
   const authHeader = String(req.headers.authorization || '');
   const now = Date.now();
@@ -161,6 +257,7 @@ export function authenticateRequest(db, cfg, req) {
     if (!claims || !claims.sid || !claims.sub) return null;
     const row = db.get(
       `SELECT s.id AS sid, s.revoked_at AS revokedAt, s.expires_at AS exp, s.client_type AS clientType,
+              s.mfa_restricted AS mfaRestricted,
               u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
               u.must_change_password AS mustChangePassword
        FROM sessions s JOIN users u ON u.id = s.user_id
@@ -169,18 +266,13 @@ export function authenticateRequest(db, cfg, req) {
     );
     if (!row || row.revokedAt || row.exp < now || !row.active) return null;
     db.run('UPDATE sessions SET last_used_at = ? WHERE id = ?', now, row.sid);
+    const user = toAuthUser(row);
     return {
       authType: 'bearer',
       sessionId: row.sid,
-      user: {
-        id: row.id,
-        name: row.name,
-        title: row.title,
-        email: row.email,
-        access: row.access,
-        mfaEnabled: Boolean(row.mfaEnabled),
-        mustChangePassword: Boolean(row.mustChangePassword),
-      },
+      sessionRestricted: Boolean(row.mfaRestricted),
+      restricted: Boolean(row.mfaRestricted) || needsMfaEnrollment(cfg, user),
+      user,
     };
   }
 
@@ -190,6 +282,7 @@ export function authenticateRequest(db, cfg, req) {
 
   const row = db.get(
     `SELECT s.id AS sid, s.revoked_at AS revokedAt, s.expires_at AS exp, s.last_used_at AS lastUsedAt,
+            s.mfa_restricted AS mfaRestricted,
             u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
             u.must_change_password AS mustChangePassword
      FROM sessions s JOIN users u ON u.id = s.user_id
@@ -204,20 +297,20 @@ export function authenticateRequest(db, cfg, req) {
     return null;
   }
 
-  db.run('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?', now, now + cfg.sessionIdleHours * 3600_000, row.sid);
+  // Restricted (MFA enrolment) sessions have a fixed short lifetime and are never extended.
+  if (row.mfaRestricted) {
+    db.run('UPDATE sessions SET last_used_at = ? WHERE id = ?', now, row.sid);
+  } else {
+    db.run('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?', now, now + cfg.sessionIdleHours * 3600_000, row.sid);
+  }
+  const user = toAuthUser(row);
   return {
     authType: 'cookie',
     sessionId: row.sid,
     csrfCookie: cookies.csrf_token || '',
-    user: {
-      id: row.id,
-      name: row.name,
-      title: row.title,
-      email: row.email,
-      access: row.access,
-      mfaEnabled: Boolean(row.mfaEnabled),
-      mustChangePassword: Boolean(row.mustChangePassword),
-    },
+    sessionRestricted: Boolean(row.mfaRestricted),
+    restricted: Boolean(row.mfaRestricted) || needsMfaEnrollment(cfg, user),
+    user,
   };
 }
 
@@ -243,39 +336,102 @@ export function verifyCookieCsrf(cfg, req, authCtx) {
   }
 }
 
-/* ================= Login, MFA, Refresh, Logout, Password Reset ================= */
-export async function loginWithPassword(db, cfg, { email, password, clientType = 'web', ip = '', userAgent = '' }) {
+/* ================= Security notifications ================= */
+function shouldNotify(db, userId, kind, intervalMs) {
+  const now = Date.now();
+  const row = db.get('SELECT last_sent_at FROM security_notifications WHERE user_id = ? AND kind = ?', userId, kind);
+  if (row && now - row.last_sent_at < intervalMs) return false;
+  db.run(
+    `INSERT INTO security_notifications (user_id, kind, last_sent_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, kind) DO UPDATE SET last_sent_at = excluded.last_sent_at`,
+    userId, kind, now
+  );
+  return true;
+}
+
+function deliverInBackground(db, cfg, { userId, to, subject, text, auditAction }) {
+  if (!isMailConfigured(cfg)) {
+    db.appendAuditLog({ action: auditAction, targetType: 'user', targetId: userId, status: 'failure', details: { reason: 'smtp_not_configured' } });
+    return;
+  }
+  sendMail(cfg, { to, subject, text }).then(
+    () => db.appendAuditLog({ action: auditAction, targetType: 'user', targetId: userId, status: 'success' }),
+    err => {
+      try {
+        db.appendAuditLog({ action: auditAction, targetType: 'user', targetId: userId, status: 'failure', details: { error: String(err.message).slice(0, 160) } });
+      } catch { /* database may be closing */ }
+    }
+  );
+}
+
+function reportSuspiciousActivity(db, cfg, user, ip, userAgent) {
+  db.appendAuditLog({
+    actorUserId: null,
+    action: 'auth.suspicious_activity',
+    targetType: 'user',
+    targetId: user.id,
+    status: 'denied',
+    ipAddress: ip,
+    userAgent,
+    details: { reason: 'distributed_failed_logins', threshold: ACCOUNT_ATTACK_THRESHOLD },
+  });
+  if (!shouldNotify(db, user.id, 'suspicious_login', SUSPICIOUS_NOTICE_INTERVAL_MS)) return;
+  deliverInBackground(db, cfg, {
+    userId: user.id,
+    to: user.email,
+    subject: 'Smart Tech PM: подозрительные попытки входа',
+    text: [
+      `Здравствуйте, ${user.name}!`,
+      '',
+      'Зафиксировано много неудачных попыток входа в вашу учётную запись Smart Tech PM.',
+      'Вход с новых устройств временно ограничен. С устройств, с которых вы уже входили, вход работает как обычно.',
+      '',
+      'Если это были не вы, ничего делать не нужно, но рекомендуем включить двухфакторную аутентификацию.',
+      'Если вы не можете войти, воспользуйтесь восстановлением пароля на странице входа.',
+    ].join('\n'),
+    auditAction: 'auth.suspicious_login_notice',
+  });
+}
+
+/* ================= Login ================= */
+export async function loginWithPassword(db, cfg, { email, password, clientType = 'web', ip = '', userAgent = '', deviceToken = '' }) {
   if (!['web', 'mobile'].includes(clientType)) throw new HttpError(400, 'Недопустимый тип клиента');
-  const normEmail = String(email || '').trim().toLowerCase();
+  const normEmail = String(email || '').trim().toLowerCase().slice(0, 254);
   const pw = typeof password === 'string' ? password : '';
   const ipKey = `ip:${ip || 'unknown'}`;
-  const emailKey = `email:${normEmail || 'empty'}`;
+  const pairKey = `pair:${ip || 'unknown'}|${normEmail || 'empty'}`;
+  const acctKey = `acct:${normEmail || 'empty'}`;
+  const now = Date.now();
 
-  checkRateBucket(db, ipKey, MAX_IP_FAILS);
-  checkRateBucket(db, emailKey, MAX_EMAIL_FAILS);
+  assertNotBlocked(db, ipKey, 'Слишком много неудачных попыток входа с вашего адреса. Попробуйте позже.', now);
+  assertNotBlocked(db, pairKey, 'Слишком много неудачных попыток. Повторите позже.', now);
 
   const user = db.get(
-    `SELECT id, name, title, email, password_hash, access, active, failed_login_attempts,
-            locked_until, must_change_password, mfa_enabled, mfa_secret_enc
+    `SELECT id, name, title, email, password_hash, access, active, must_change_password, mfa_enabled
      FROM users WHERE email = ?`,
     normEmail
   );
+  const trusted = user ? Boolean(findTrustedDevice(db, deviceToken, user.id)) : false;
 
-  const now = Date.now();
-  if (user && user.locked_until && user.locked_until > now) {
+  // Distributed attack on this account: only devices that already logged in successfully may try.
+  // The attacker cannot lock out the owner (trusted devices and e-mail recovery keep working).
+  if (!trusted && accountUnderAttack(db, normEmail, now)) {
     await verifyPassword(pw, DUMMY_PASSWORD_HASH);
     db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
+      actorUserId: null,
       action: 'auth.login_blocked',
       targetType: 'user',
-      targetId: user.id,
+      targetId: user?.id ?? normEmail,
       status: 'denied',
       ipAddress: ip,
       userAgent,
-      details: { reason: 'account_locked' },
+      details: { reason: 'account_protection_untrusted_device' },
     });
-    throw new HttpError(429, 'Аккаунт временно заблокирован из-за неудачных попыток входа.');
+    throw tooMany(
+      'Вход с нового устройства временно ограничен из-за подозрительной активности. Войдите с устройства, которым уже пользовались, или восстановите пароль по email.',
+      ACCOUNT_WINDOW_MS,
+      'ACCOUNT_PROTECTED'
+    );
   }
 
   const verifyRes = user
@@ -283,26 +439,29 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
     : (await verifyPassword(pw, DUMMY_PASSWORD_HASH), { valid: false, needsRehash: false });
 
   if (!user || !verifyRes.valid || !user.active) {
-    recordFailedBucket(db, ipKey, MAX_IP_FAILS);
-    recordFailedBucket(db, emailKey, MAX_EMAIL_FAILS);
-    if (user) {
-      const nextFails = user.failed_login_attempts + 1;
-      const lockUntil = nextFails >= MAX_EMAIL_FAILS ? now + ACCOUNT_LOCK_MS : null;
-      db.run(
-        'UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?',
-        nextFails, lockUntil, user.id
-      );
+    const ipFails = bumpBucket(db, ipKey, RATE_WINDOW_MS, now);
+    if (ipFails >= MAX_IP_FAILS) blockBucket(db, ipKey, now + IP_BLOCK_MS);
+    const pairFails = bumpBucket(db, pairKey, RATE_WINDOW_MS, now);
+    if (pairFails >= MAX_PAIR_FAILS) {
+      blockBucket(db, pairKey, now + PAIR_BLOCK_MS);
+    } else if (pairFails > PAIR_FREE_FAILS) {
+      // Progressive delay: 2 s, 4 s, 8 s ... (capped) before the next attempt is accepted
+      blockBucket(db, pairKey, now + Math.min(PAIR_MAX_DELAY_MS, 1000 * 2 ** (pairFails - PAIR_FREE_FAILS)));
+    }
+    if (!trusted) {
+      const acctFails = bumpBucket(db, acctKey, ACCOUNT_WINDOW_MS, now);
+      if (user && acctFails === ACCOUNT_ATTACK_THRESHOLD) reportSuspiciousActivity(db, cfg, user, ip, userAgent);
     }
     db.appendAuditLog({
       actorUserId: user?.id || null,
       actorRole: user?.access || null,
       action: 'auth.login_failed',
       targetType: 'user',
-      targetId: normEmail,
+      targetId: user?.id ?? normEmail,
       status: 'failure',
       ipAddress: ip,
       userAgent,
-      details: { active: user ? Boolean(user.active) : false },
+      details: { active: user ? Boolean(user.active) : false, trustedDevice: trusted },
     });
     throw new HttpError(401, 'Неверный email или пароль');
   }
@@ -313,8 +472,7 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
     db.run('UPDATE users SET password_hash = ?, updated_at = datetime(\'now\') WHERE id = ?', upgraded, user.id);
   }
 
-  clearRateBuckets(db, [ipKey, emailKey]);
-  db.run('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', user.id);
+  db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', pairKey);
 
   // If 2FA enabled, issue short-lived MFA challenge instead of full session
   if (user.mfa_enabled) {
@@ -337,21 +495,25 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
     return { mfaRequired: true, challengeId, expiresIn: Math.floor(MFA_CHALLENGE_TTL_MS / 1000) };
   }
 
-  const issued = issueSessionTokens(db, cfg, { user, clientType, ip, userAgent });
+  // Mandatory MFA for privileged roles: restricted session that can only complete MFA enrolment
+  const restricted = needsMfaEnrollment(cfg, user);
+  const issued = issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restricted });
+  const newDeviceToken = restricted ? null : rememberDevice(db, user.id, deviceToken);
   db.appendAuditLog({
     actorUserId: user.id,
     actorRole: user.access,
-    action: 'auth.login',
+    action: restricted ? 'auth.login_restricted_mfa_setup' : 'auth.login',
     targetType: 'session',
     targetId: issued.sessionId,
     status: 'success',
     ipAddress: ip,
     userAgent,
-    details: { clientType },
+    details: { clientType, trustedDevice: trusted },
   });
 
   return {
     mfaRequired: false,
+    mfaSetupRequired: restricted,
     user: {
       id: user.id,
       name: user.name,
@@ -360,13 +522,38 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
       mfaEnabled: Boolean(user.mfa_enabled),
     },
     issued,
+    deviceToken: newDeviceToken,
   };
 }
 
-export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, ip = '', userAgent = '' }) {
+/* ================= TOTP with replay protection ================= */
+function consumeTotp(db, userId, secret, code) {
+  const step = matchTotpStep(secret, code);
+  if (step === null) return false;
+  // Atomic compare-and-set: a step can be used exactly once per account (also across parallel requests)
+  const r = db.run(
+    'UPDATE users SET mfa_last_used_step = ? WHERE id = ? AND (mfa_last_used_step IS NULL OR mfa_last_used_step < ?)',
+    step, userId, step
+  );
+  return r.changes === 1;
+}
+
+function newRecoveryCodes() {
+  return Array.from({ length: 8 }, () => randomToken(8).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10));
+}
+
+function storeRecoveryCodes(db, userId, codes) {
+  const now = Date.now();
+  db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', userId);
+  for (const rc of codes) {
+    db.run('INSERT INTO mfa_recovery_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)', userId, sha256Hex(rc), now);
+  }
+}
+
+export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, ip = '', userAgent = '', deviceToken = '' }) {
   const ch = db.get(
     `SELECT c.challenge_id, c.user_id, c.client_type, c.attempts, c.expires_at, c.consumed_at,
-            u.id, u.name, u.access, u.active, u.mfa_enabled, u.mfa_secret_enc, u.must_change_password
+            u.id, u.name, u.email, u.access, u.active, u.mfa_enabled, u.mfa_secret_enc, u.must_change_password
      FROM mfa_challenges c JOIN users u ON u.id = c.user_id
      WHERE c.challenge_id = ?`,
     String(challengeId || '')
@@ -381,19 +568,18 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
   }
 
   let verified = false;
+  let method = 'totp';
   if (code) {
     const secret = decryptField(ch.mfa_secret_enc, mfaSubkey(cfg), `user:${ch.user_id}`);
-    verified = verifyTotpCode(secret, String(code));
+    verified = consumeTotp(db, ch.user_id, secret, String(code));
   } else if (recoveryCode) {
+    method = 'recovery_code';
     const rcHash = sha256Hex(String(recoveryCode).trim().toUpperCase());
-    const row = db.get(
-      'SELECT id FROM mfa_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL',
-      ch.user_id, rcHash
+    const r = db.run(
+      'UPDATE mfa_recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL',
+      now, ch.user_id, rcHash
     );
-    if (row) {
-      db.run('UPDATE mfa_recovery_codes SET used_at = ? WHERE id = ?', now, row.id);
-      verified = true;
-    }
+    verified = r.changes === 1;
   }
 
   if (!verified) {
@@ -407,12 +593,15 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
       status: 'failure',
       ipAddress: ip,
       userAgent,
+      details: { method },
     });
-    throw new HttpError(401, 'Неверный код 2FA');
+    throw new HttpError(401, 'Неверный или уже использованный код 2FA');
   }
 
-  db.run('UPDATE mfa_challenges SET consumed_at = ? WHERE challenge_id = ?', now, ch.challenge_id);
+  const consumed = db.run('UPDATE mfa_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL', now, ch.challenge_id);
+  if (consumed.changes !== 1) throw new HttpError(401, 'Код подтверждения уже использован');
   const issued = issueSessionTokens(db, cfg, { user: ch, clientType: ch.client_type, ip, userAgent });
+  const newDeviceToken = rememberDevice(db, ch.user_id, deviceToken);
   db.appendAuditLog({
     actorUserId: ch.user_id,
     actorRole: ch.access,
@@ -422,72 +611,157 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
     status: 'success',
     ipAddress: ip,
     userAgent,
+    details: { method },
   });
-  return { user: ch, clientType: ch.client_type, issued };
+  return { user: ch, clientType: ch.client_type, issued, deviceToken: newDeviceToken };
 }
 
-export function setupMfa(db, cfg, user) {
+/* ================= MFA enrolment / replacement / removal ================= */
+async function requireCurrentPassword(db, user, currentPassword, action, ip, userAgent) {
+  const row = db.get('SELECT password_hash FROM users WHERE id = ?', user.id);
+  const res = await verifyPassword(String(currentPassword || ''), row?.password_hash || DUMMY_PASSWORD_HASH);
+  if (!res.valid) {
+    db.appendAuditLog({
+      actorUserId: user.id, actorRole: user.access, action, targetType: 'user', targetId: user.id,
+      status: 'denied', ipAddress: ip, userAgent, details: { reason: 'bad_password' },
+    });
+    throw new HttpError(400, 'Неверный текущий пароль');
+  }
+}
+
+/**
+ * Starts MFA enrolment or replacement. The new secret is staged in mfa_pending_secret_enc (10 min TTL);
+ * an already active MFA secret stays in force until the new one is confirmed. Replacing an active MFA
+ * requires the current password AND a valid (not yet used) code from the current authenticator.
+ */
+export async function setupMfa(db, cfg, user, { currentPassword, code } = {}, ip = '', userAgent = '') {
+  await requireCurrentPassword(db, user, currentPassword, 'auth.mfa_setup_denied', ip, userAgent);
+  const row = db.get('SELECT email, mfa_enabled, mfa_secret_enc FROM users WHERE id = ?', user.id);
+  if (row.mfa_enabled) {
+    const current = decryptField(row.mfa_secret_enc, mfaSubkey(cfg), `user:${user.id}`);
+    if (!consumeTotp(db, user.id, current, String(code || ''))) {
+      db.appendAuditLog({
+        actorUserId: user.id, actorRole: user.access, action: 'auth.mfa_setup_denied', targetType: 'user',
+        targetId: user.id, status: 'denied', ipAddress: ip, userAgent, details: { reason: 'bad_current_totp' },
+      });
+      throw new HttpError(400, 'Для замены 2FA введите действующий код из текущего приложения-аутентификатора');
+    }
+  }
   const secret = generateTotpSecret();
-  const enc = encryptField(secret, mfaSubkey(cfg), `user:${user.id}`);
-  db.run('UPDATE users SET mfa_secret_enc = ?, mfa_enabled = 0 WHERE id = ?', enc, user.id);
+  const expiresAt = Date.now() + MFA_PENDING_TTL_MS;
+  db.run(
+    'UPDATE users SET mfa_pending_secret_enc = ?, mfa_pending_expires_at = ? WHERE id = ?',
+    encryptField(secret, mfaSubkey(cfg), `user:${user.id}:pending`), expiresAt, user.id
+  );
+  db.appendAuditLog({
+    actorUserId: user.id, actorRole: user.access, action: 'auth.mfa_setup_started', targetType: 'user',
+    targetId: user.id, status: 'success', ipAddress: ip, userAgent, details: { replacing: Boolean(row.mfa_enabled) },
+  });
   return {
     secret,
-    otpauthUri: buildOtpAuthUri(user.email, secret),
+    otpauthUri: buildOtpAuthUri(row.email, secret),
+    expiresAt: new Date(expiresAt).toISOString(),
+    replacing: Boolean(row.mfa_enabled),
   };
 }
 
-export function confirmMfa(db, cfg, user, code, ip = '', userAgent = '') {
-  const row = db.get('SELECT mfa_secret_enc FROM users WHERE id = ?', user.id);
-  if (!row?.mfa_secret_enc) throw new HttpError(400, 'Сначала запустите настройку 2FA');
-  const secret = decryptField(row.mfa_secret_enc, mfaSubkey(cfg), `user:${user.id}`);
-  if (!verifyTotpCode(secret, String(code || ''))) {
+/** Confirms the staged secret, activates it, rotates recovery codes and revokes all other sessions. */
+export function confirmMfa(db, cfg, auth, code, ip = '', userAgent = '') {
+  const user = auth.user;
+  const row = db.get('SELECT mfa_enabled, mfa_pending_secret_enc, mfa_pending_expires_at FROM users WHERE id = ?', user.id);
+  if (!row?.mfa_pending_secret_enc) throw new HttpError(400, 'Сначала запустите настройку 2FA');
+  if (!row.mfa_pending_expires_at || row.mfa_pending_expires_at < Date.now()) {
+    db.run('UPDATE users SET mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL WHERE id = ?', user.id);
+    throw new HttpError(400, 'Время настройки 2FA истекло. Начните настройку заново.');
+  }
+  const secret = decryptField(row.mfa_pending_secret_enc, mfaSubkey(cfg), `user:${user.id}:pending`);
+  if (!consumeTotp(db, user.id, secret, String(code || ''))) {
+    db.appendAuditLog({
+      actorUserId: user.id, actorRole: user.access, action: 'auth.mfa_confirm_failed', targetType: 'user',
+      targetId: user.id, status: 'failure', ipAddress: ip, userAgent,
+    });
     throw new HttpError(400, 'Неверный TOTP-код подтверждения');
   }
 
-  const recoveryCodes = Array.from({ length: 8 }, () => randomToken(5).toUpperCase().slice(0, 8));
+  const recoveryCodes = newRecoveryCodes();
   const now = Date.now();
   db.tx(() => {
-    db.run('UPDATE users SET mfa_enabled = 1, updated_at = datetime(\'now\') WHERE id = ?', user.id);
-    db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', user.id);
-    for (const rc of recoveryCodes) {
-      db.run('INSERT INTO mfa_recovery_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)', user.id, sha256Hex(rc), now);
-    }
+    db.run(
+      `UPDATE users SET mfa_secret_enc = ?, mfa_enabled = 1, mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL,
+              updated_at = datetime('now') WHERE id = ?`,
+      encryptField(secret, mfaSubkey(cfg), `user:${user.id}`), user.id
+    );
+    storeRecoveryCodes(db, user.id, recoveryCodes);
+    // Old sessions (possibly opened with the previous factor or before MFA existed) are terminated.
+    db.run(
+      "UPDATE sessions SET revoked_at = ?, revoked_reason = 'mfa_changed' WHERE user_id = ? AND revoked_at IS NULL AND (id <> ? OR mfa_restricted = 1)",
+      now, user.id, auth.sessionId
+    );
   });
   db.appendAuditLog({
-    actorUserId: user.id,
-    actorRole: user.access,
-    action: 'auth.mfa_enabled',
-    targetType: 'user',
-    targetId: user.id,
-    status: 'success',
-    ipAddress: ip,
-    userAgent,
+    actorUserId: user.id, actorRole: user.access,
+    action: row.mfa_enabled ? 'auth.mfa_replaced' : 'auth.mfa_enabled',
+    targetType: 'user', targetId: user.id, status: 'success', ipAddress: ip, userAgent,
   });
-  return { mfaEnabled: true, recoveryCodes };
+  return { mfaEnabled: true, recoveryCodes, sessionReplaced: Boolean(auth.sessionRestricted) };
 }
 
-export async function disableMfa(db, cfg, user, { currentPassword, code }, ip = '', userAgent = '') {
-  const row = db.get('SELECT password_hash, mfa_enabled, mfa_secret_enc FROM users WHERE id = ?', user.id);
-  const pwOk = await verifyPassword(String(currentPassword || ''), row?.password_hash || '');
-  if (!pwOk.valid) throw new HttpError(400, 'Неверный текущий пароль');
+/** Issues a fresh full session after a restricted session completed MFA enrolment. */
+export function issueFullSessionAfterEnrollment(db, cfg, auth, clientType, ip, userAgent, deviceToken) {
+  const user = db.get('SELECT id, access FROM users WHERE id = ?', auth.user.id);
+  const issued = issueSessionTokens(db, cfg, { user, clientType, ip, userAgent });
+  return { issued, deviceToken: rememberDevice(db, user.id, deviceToken) };
+}
+
+export async function disableMfa(db, cfg, auth, { currentPassword, code }, ip = '', userAgent = '') {
+  const user = auth.user;
+  if (cfg.requireMfaForPrivileged && cfg.mfaPrivilegedRoles.has(user.access)) {
+    throw new HttpError(403, 'Для вашей роли двухфакторная аутентификация обязательна. Используйте замену 2FA.');
+  }
+  await requireCurrentPassword(db, user, currentPassword, 'auth.mfa_disable_denied', ip, userAgent);
+  const row = db.get('SELECT mfa_enabled, mfa_secret_enc FROM users WHERE id = ?', user.id);
   if (!row?.mfa_enabled) throw new HttpError(400, '2FA не включена');
   const secret = decryptField(row.mfa_secret_enc, mfaSubkey(cfg), `user:${user.id}`);
-  if (!verifyTotpCode(secret, String(code || ''))) {
-    throw new HttpError(400, 'Неверный TOTP-код');
+  if (!consumeTotp(db, user.id, secret, String(code || ''))) {
+    db.appendAuditLog({
+      actorUserId: user.id, actorRole: user.access, action: 'auth.mfa_disable_denied', targetType: 'user',
+      targetId: user.id, status: 'denied', ipAddress: ip, userAgent, details: { reason: 'bad_totp' },
+    });
+    throw new HttpError(400, 'Неверный или уже использованный TOTP-код');
   }
   db.tx(() => {
-    db.run('UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL, updated_at = datetime(\'now\') WHERE id = ?', user.id);
+    db.run(
+      `UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL,
+              updated_at = datetime('now') WHERE id = ?`,
+      user.id
+    );
     db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', user.id);
+    db.run(
+      "UPDATE sessions SET revoked_at = ?, revoked_reason = 'mfa_changed' WHERE user_id = ? AND id <> ? AND revoked_at IS NULL",
+      Date.now(), user.id, auth.sessionId
+    );
   });
   db.appendAuditLog({
-    actorUserId: user.id,
-    actorRole: user.access,
-    action: 'auth.mfa_disabled',
-    targetType: 'user',
-    targetId: user.id,
-    status: 'success',
-    ipAddress: ip,
-    userAgent,
+    actorUserId: user.id, actorRole: user.access, action: 'auth.mfa_disabled', targetType: 'user',
+    targetId: user.id, status: 'success', ipAddress: ip, userAgent,
+  });
+}
+
+/** Administrative MFA reset (lost authenticator). Hierarchy is checked by the caller. */
+export function resetUserMfa(db, actor, targetId, ip = '', userAgent = '') {
+  db.tx(() => {
+    db.run(
+      `UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, mfa_pending_expires_at = NULL,
+              mfa_last_used_step = NULL, updated_at = datetime('now') WHERE id = ?`,
+      targetId
+    );
+    db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', targetId);
+    db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'mfa_reset_by_admin' WHERE user_id = ? AND revoked_at IS NULL", Date.now(), targetId);
+    db.run('DELETE FROM trusted_devices WHERE user_id = ?', targetId);
+  });
+  db.appendAuditLog({
+    actorUserId: actor?.id ?? null, actorRole: actor?.access ?? 'cli', action: 'user.mfa_reset', targetType: 'user',
+    targetId, status: 'success', ipAddress: ip, userAgent,
   });
 }
 
@@ -519,8 +793,8 @@ export function rotateRefreshToken(db, cfg, rawRefreshToken, ip = '', userAgent 
   }
 
   const sess = db.get(
-    `SELECT s.id, s.token_family, s.user_id, s.client_type, s.refresh_expires_at, s.revoked_at,
-            u.access, u.active
+    `SELECT s.id, s.token_family, s.user_id, s.client_type, s.refresh_expires_at, s.revoked_at, s.mfa_restricted,
+            u.access, u.active, u.mfa_enabled
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.refresh_token_hash = ?`,
     hash
@@ -528,17 +802,21 @@ export function rotateRefreshToken(db, cfg, rawRefreshToken, ip = '', userAgent 
   if (!sess || sess.revoked_at || !sess.active || !sess.refresh_expires_at || sess.refresh_expires_at < now) {
     throw new HttpError(401, 'Refresh-токен истёк или отозван');
   }
+  if (sess.mfa_restricted || needsMfaEnrollment(cfg, sess)) {
+    throw new HttpError(403, 'Для продолжения настройте двухфакторную аутентификацию', 'MFA_SETUP_REQUIRED');
+  }
 
   const nextRefresh = randomToken(36);
   const nextAccess = signJwt({ sub: sess.user_id, sid: sess.id, role: sess.access }, cfg.authSecret, cfg.accessTokenTtlSec);
   const nextRefreshExp = now + cfg.refreshTokenDays * 86_400_000;
 
-  db.run(
+  const upd = db.run(
     `UPDATE sessions
      SET prev_refresh_hash = ?, refresh_token_hash = ?, refresh_expires_at = ?, expires_at = ?, last_used_at = ?
-     WHERE id = ?`,
-    hash, sha256Hex(nextRefresh), nextRefreshExp, nextRefreshExp, now, sess.id
+     WHERE id = ? AND refresh_token_hash = ?`,
+    hash, sha256Hex(nextRefresh), nextRefreshExp, nextRefreshExp, now, sess.id, hash
   );
+  if (upd.changes !== 1) throw new HttpError(401, 'Refresh-токен уже использован');
 
   return {
     accessToken: nextAccess,
@@ -548,41 +826,101 @@ export function rotateRefreshToken(db, cfg, rawRefreshToken, ip = '', userAgent 
   };
 }
 
-/* ================= Secure Password Reset Tokens ================= */
-export function createPasswordResetToken(db, { email, actorUser = null, ip = '' }) {
-  const normEmail = String(email || '').trim().toLowerCase();
-  const user = db.get('SELECT id, email, active FROM users WHERE email = ?', normEmail);
-  if (!user || !user.active) {
-    return { issued: false };
-  }
+/* ================= Password reset by e-mail ================= */
+function resetLink(cfg, rawToken) {
+  const base = cfg.appOrigin || `http://${cfg.host === '0.0.0.0' ? 'localhost' : cfg.host}:${cfg.port}`;
+  return `${base}/#reset-token=${encodeURIComponent(rawToken)}`;
+}
+
+function resetMailText(user, link) {
+  return [
+    `Здравствуйте, ${user.name}!`,
+    '',
+    'Для вашей учётной записи Smart Tech PM запрошено восстановление пароля.',
+    'Чтобы задать новый пароль, откройте ссылку (действует 30 минут, один раз):',
+    link,
+    '',
+    'Двухфакторная аутентификация после смены пароля останется включённой.',
+    'Если вы не запрашивали восстановление, просто проигнорируйте это письмо: пароль не изменится.',
+  ].join('\n');
+}
+
+function withinHourlyLimit(db, key, limit) {
+  const n = bumpBucket(db, key, 3600_000);
+  return n <= limit;
+}
+
+function createResetToken(db, user, { actorUser = null, ip = '' }) {
   const rawToken = randomToken(32);
   const now = Date.now();
   db.tx(() => {
-    db.run('DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL', user.id);
+    db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', now, user.id);
     db.run(
       `INSERT INTO password_resets (user_id, token_hash, requested_by_ip, requested_by_user_id, expires_at, created_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
       user.id, sha256Hex(rawToken), String(ip || '').slice(0, 100), actorUser?.id || null, now + PASSWORD_RESET_TTL_MS, now
     );
   });
-  db.appendAuditLog({
-    actorUserId: actorUser?.id || user.id,
-    actorRole: actorUser?.access || null,
-    action: 'auth.password_reset_requested',
-    targetType: 'user',
-    targetId: user.id,
-    status: 'success',
-    ipAddress: ip,
-  });
-  return {
-    issued: true,
-    userId: user.id,
-    resetToken: rawToken,
-    expiresAt: new Date(now + PASSWORD_RESET_TTL_MS).toISOString(),
-  };
+  return rawToken;
 }
 
-export async function consumePasswordResetToken(db, { token, newPassword, ip = '', userAgent = '' }) {
+/**
+ * Public "forgot password". Always answers the same way for existing and unknown e-mails; the mail is
+ * sent in the background so response timing does not reveal whether the account exists.
+ * Callers must check isMailConfigured() first and never claim delivery when SMTP is not configured.
+ */
+export function requestPasswordResetByEmail(db, cfg, { email, ip = '', userAgent = '' }) {
+  const normEmail = String(email || '').trim().toLowerCase().slice(0, 254);
+  const ipOk = withinHourlyLimit(db, `resetip:${ip || 'unknown'}`, RESET_PER_IP_PER_HOUR);
+  const acctOk = withinHourlyLimit(db, `reset:${normEmail || 'empty'}`, RESET_PER_ACCOUNT_PER_HOUR);
+  const user = db.get('SELECT id, name, email, active FROM users WHERE email = ?', normEmail);
+  if (!ipOk || !acctOk || !user || !user.active) {
+    db.appendAuditLog({
+      action: 'auth.password_reset_requested', targetType: 'user', targetId: user?.id ?? normEmail,
+      status: 'denied', ipAddress: ip, userAgent,
+      details: { reason: !ipOk || !acctOk ? 'rate_limited' : 'unknown_or_inactive' },
+    });
+    return;
+  }
+  const raw = createResetToken(db, user, { ip });
+  db.appendAuditLog({
+    actorUserId: user.id, action: 'auth.password_reset_requested', targetType: 'user', targetId: user.id,
+    status: 'success', ipAddress: ip, userAgent, details: { channel: 'email' },
+  });
+  deliverInBackground(db, cfg, {
+    userId: user.id,
+    to: user.email,
+    subject: 'Smart Tech PM: восстановление пароля',
+    text: resetMailText(user, resetLink(cfg, raw)),
+    auditAction: 'auth.password_reset_mail',
+  });
+}
+
+/** Administrator/HR initiated reset: the link goes ONLY to the employee's mailbox, never to the actor. */
+export async function sendAdminPasswordReset(db, cfg, { target, actorUser, ip = '', userAgent = '' }) {
+  if (!isMailConfigured(cfg)) {
+    throw new HttpError(503, 'Отправка писем не настроена (SMTP). Задайте временный пароль сотруднику или настройте SMTP.', 'SMTP_NOT_CONFIGURED');
+  }
+  if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
+  if (!withinHourlyLimit(db, `reset:${target.email}`, RESET_PER_ACCOUNT_PER_HOUR)) {
+    throw tooMany('Слишком много запросов сброса для этого сотрудника. Повторите позже.', 3600_000);
+  }
+  const raw = createResetToken(db, target, { actorUser, ip });
+  const base = {
+    actorUserId: actorUser.id, actorRole: actorUser.access, targetType: 'user', targetId: target.id, ipAddress: ip, userAgent,
+  };
+  try {
+    await sendMail(cfg, { to: target.email, subject: 'Smart Tech PM: восстановление пароля', text: resetMailText(target, resetLink(cfg, raw)) });
+  } catch (err) {
+    db.run('UPDATE password_resets SET used_at = ? WHERE token_hash = ?', Date.now(), sha256Hex(raw));
+    db.appendAuditLog({ ...base, action: 'auth.password_reset_mail', status: 'failure', details: { error: String(err.message).slice(0, 160) } });
+    throw new HttpError(502, 'Не удалось отправить письмо. Проверьте настройки SMTP и журнал аудита.', 'SMTP_DELIVERY_FAILED');
+  }
+  db.appendAuditLog({ ...base, action: 'auth.password_reset_mail', status: 'success', details: { initiatedBy: 'admin' } });
+  return { delivered: true, expiresAt: new Date(Date.now() + PASSWORD_RESET_TTL_MS).toISOString() };
+}
+
+export async function consumePasswordResetToken(db, { token, newPassword, ip = '', userAgent = '', deviceToken = '' }) {
   const hash = sha256Hex(String(token || ''));
   const now = Date.now();
   const row = db.get(
@@ -592,19 +930,22 @@ export async function consumePasswordResetToken(db, { token, newPassword, ip = '
     hash
   );
   if (!row || row.used_at || row.expires_at < now || !row.active) {
-    throw new HttpError(400, 'Токен сброса пароля недействителен или истёк');
+    throw new HttpError(400, 'Ссылка или токен сброса пароля недействительны или истекли');
   }
   const validPw = validatePassword(newPassword, 'Новый пароль', { emailHint: row.email });
   const newHash = await hashPassword(validPw);
   db.tx(() => {
-    db.run('UPDATE password_resets SET used_at = ? WHERE id = ?', now, row.id);
+    const used = db.run('UPDATE password_resets SET used_at = ? WHERE id = ? AND used_at IS NULL', now, row.id);
+    if (used.changes !== 1) throw new HttpError(400, 'Ссылка сброса уже использована');
+    db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', now, row.user_id);
+    // MFA settings are intentionally left untouched: a reset never weakens the second factor.
     db.run(
-      "UPDATE users SET password_hash = ?, must_change_password = 0, failed_login_attempts = 0, locked_until = NULL, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+      "UPDATE users SET password_hash = ?, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
       newHash, row.user_id
     );
-    // Revoke ALL active sessions upon password reset
     db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'password_reset' WHERE user_id = ? AND revoked_at IS NULL", now, row.user_id);
   });
+  clearLoginProtection(db, row.email);
   db.appendAuditLog({
     actorUserId: row.user_id,
     action: 'auth.password_reset_completed',
@@ -614,4 +955,6 @@ export async function consumePasswordResetToken(db, { token, newPassword, ip = '
     ipAddress: ip,
     userAgent,
   });
+  // The device that proved mailbox ownership becomes trusted, so it can log in even during an ongoing attack.
+  return { userId: row.user_id, deviceToken: rememberDevice(db, row.user_id, deviceToken) };
 }

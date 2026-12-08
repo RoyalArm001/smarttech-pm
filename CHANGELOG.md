@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.3.2 — 2026-12-08 (security hardening)
+
+Upgrade notes: update the repository checkout to `v1.3.2` **before** installing (see `DEPLOYMENT.md` → "Updating to v1.3.2"). Privileged accounts without 2FA will have to enrol it at their next sign-in. Details, test results and remaining risks: `SECURITY_AUDIT_v1.3.2.md`.
+
+- **Critical — MFA setup bypass fixed.** Setting up or replacing 2FA now requires the current password, plus a current TOTP code when 2FA is already active. The new secret is staged with a 10-minute TTL, and the old one stays active until the new one is confirmed. TOTP codes cannot be replayed. Confirmation rotates the recovery codes and revokes other sessions. Every step is audited.
+- **Critical — strict RBAC hierarchy.** Super Admin > Admin > HR > Manager > Employee:
+  - except for Super Admin, accounts can be managed only by a strictly higher rank, and nobody can raise their own role;
+  - peers cannot take over each other's credentials, and the last active Super Admin is protected;
+  - the new admin action `POST /api/users/:id/mfa-reset`;
+  - no API response contains a password-reset token.
+- **High — lockout DoS fixed.** Failed logins no longer lock the account:
+  - per-IP and per-email+IP limits with a progressive delay and `Retry-After`;
+  - under an account-level attack, only devices that have signed in before (trusted-device cookie/token) can sign in;
+  - an e-mail notice goes to the account owner.
+- **High — mandatory 2FA for Super Admin, Admin and HR**, always enforced in production (the old `REQUIRE_MFA_FOR_PRIVILEGED=0` no longer turns it off):
+  - without 2FA these roles get only a 15-minute restricted session with no refresh token, in which they can set up 2FA;
+  - existing sessions are restricted immediately.
+- **High — trusted proxy headers.**
+  - `X-Forwarded-For/-Proto/-Host` are honoured only from `TRUSTED_PROXIES`, which must be literal IPs;
+  - unknown `Host` values get 421;
+  - the HTTPS redirect always targets `APP_URL` (no open redirect, no loops);
+  - new settings `ALLOWED_HOSTS` and `HTTPS_REDIRECT`.
+- **Password recovery by e-mail** (`src/mail.mjs`, zero dependencies):
+  - SMTP over implicit TLS or mandatory STARTTLS with certificate verification;
+  - one-time hashed tokens valid for 30 minutes, rate-limited, with no account enumeration;
+  - a reset keeps 2FA and revokes all sessions;
+  - the UI says plainly when SMTP is not configured.
+- **Performance:** `/api/state` no longer makes per-project/per-task queries (N+1). For an employee with 10,000 tasks in the system it went from 8,455 queries / 879 ms to 6 queries / 21 ms.
+- **Fixed:** `/api/state` returned 500 for non-admin users on Node.js 22.13 (numbered SQL parameters).
+- **Fixed:** the TLS health test no longer depends on a hard-coded Windows OpenSSL path.
+- **Web and mobile:**
+  - 2FA enrolment screen for restricted sessions;
+  - "Forgot password" by e-mail, and reset links that prefill the form;
+  - admin buttons "Send reset e-mail" and "Reset 2FA";
+  - the mobile app keeps a trusted-device token.
+- **Migration `005_security_hardening_v132.sql`:** additive only. Rolling back to v1.3.1 keeps all data (`compatibleDowngrade`), and restricted sessions are revoked first.
+- **Docs:**
+  - removed the real hosting username from public files (placeholder `CPANEL_USER`);
+  - rewrote the README (`npm ci`, no `smarttech-pm-server` folder);
+  - updated `API_SECURITY.md`, `SECURITY_REPORT.md`, `SECURITY_CONTRACT.md`, `CPANEL_INSTALLATION.md`, `DEPLOYMENT.md` and `.env.example`.
+- **CI:** Node 22.23.5 added to the test matrix; the release bundle check covers `src/mail.mjs` and migration 005.
+
 ## 1.3.1 — 2026-12-08
 
 - Fixed legacy `scrypt$` password hash auto-upgrade on Node.js 22 (`cPanel 22.23.5` and CI `22.13.0`/`22`): `verifyPassword` now flags `scrypt$` for immediate upgrade to hardened `scrypt2$` (`N=32768`) when `crypto.argon2` is unavailable, and to `$argon2id$` on Node 24+.

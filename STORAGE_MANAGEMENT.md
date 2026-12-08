@@ -6,7 +6,7 @@
 
 ## 1. Architecture Overview & Database Engine Note
 
-- **Physical Storage Location:** All uploaded files are stored outside `public_html` and outside the Node.js release code directory under `UPLOADS_DIR/blobs/<sha256>.stfs` (`/home/mdvovqwqjkwglcdq/employees-app/shared/uploads/blobs/...` in cPanel production). Temporary chunks stream through `UPLOADS_DIR/.tmp/`.
+- **Physical Storage Location:** All uploaded files are stored outside `public_html` and outside the Node.js release code directory under `UPLOADS_DIR/blobs/<sha256>.stfs` (`/home/CPANEL_USER/employees-app/shared/uploads/blobs/...` in cPanel production). Temporary chunks stream through `UPLOADS_DIR/.tmp/`.
 - **Git / Update / Rollback Safety:** Because `UPLOADS_DIR` lives inside `SHARED_DIR` (`employees-app/shared/uploads`), GitHub deployments, code upgrades, and rollbacks (`active.json` pointer switches) never touch, overwrite, or delete employee files.
 - **Database Engine Transparency (SQLite vs MySQL/MariaDB):**
   - The current SmartTech PM codebase stores metadata, ownership, quotas, shares, transfer logs, and alerts in **SQLite** (`node:sqlite`, zero external dependencies) via `migrations/004_storage_and_file_sharing.sql` so existing production/v1.0/v1.1/v1.2 data upgrades seamlessly without loss.

@@ -4,6 +4,8 @@
 **Target Branch:** `security/database-hardening` (compared against `main` @ `3133a30` and parallel Codex branch `release/cpanel-1.1.0` in `../release-1.1`)  
 **Audit Frameworks:** OWASP Top 10 (2021), OWASP API Security Top 10 (2023)
 
+> **Status update — v1.3.2.** This report documents the v1.2.0 hardening and is kept for history. The `security/database-hardening` branch was merged long ago, and the current code lives in the repository root (there is no `smarttech-pm-server/` folder). Item 2 of section 4 (password-reset delivery) is **resolved in v1.3.2** by SMTP delivery. The v1.3.2 audit found and fixed new Critical/High issues: MFA setup bypass, RBAC peer escalation, lockout DoS, unenforced mandatory MFA, and trusted-proxy header handling. Those findings, the regression tests and the remaining risks are in **[SECURITY_AUDIT_v1.3.2.md](SECURITY_AUDIT_v1.3.2.md)**, which supersedes the status statements below.
+
 ---
 
 ## 1. Executive Summary
@@ -84,7 +86,7 @@ The baseline `v1.0.0` codebase had critical and high-severity authorization, aut
 ## 3. Dependency, Secret & Static Scan Verification
 
 - **Server Dependencies (`package.json`):** Zero third-party dependencies (`node_modules` not used by server) → **0 known third-party server CVEs**.
-- **Mobile Dependencies (`mobile/package.json`, audited via `npm audit --prefix smarttech-pm-server/mobile`):** **6 vulnerabilities (3 moderate, 3 high)** reported in Expo CLI/tooling transitive packages:
+- **Mobile Dependencies (`mobile/package.json`, audited via `npm audit --prefix mobile`):** **6 vulnerabilities (3 moderate, 3 high)** reported in Expo CLI/tooling transitive packages:
   - `glob <=14.0.5` (moderate)
   - `minimatch 7.0.0 - 11.0.7` (moderate, via `@expo/fingerprint` → `expo`)
   - `zod <4.6.6` (high, via `@expo/cli` → `expo`)
@@ -97,6 +99,6 @@ The baseline `v1.0.0` codebase had critical and high-severity authorization, aut
 ## 4. Open / Unresolved Items Requiring Action Before Production Go-Live
 
 1. **[HIGH — Pending Merge from `security/database-hardening` into `main`]:** Codex's `origin/main` (`45ba1d4`) was merged cleanly into `security/database-hardening` and all integration gaps (`lib/release.mjs`, `lib/deployment.mjs` encrypted backups & schema v3 migrations, `scripts/dispatch.sh` `employees-app` root, `package.json` sync, `mobile/App.js` JWT/2FA/refresh) have been fixed on `security/database-hardening`. Until `security/database-hardening` is merged into `main` and released as `v1.2.0`, `origin/main` (`v1.1.0`) remains unhardened.
-2. **[MEDIUM — Password Reset Delivery Channel]:** Because no SMTP/email server integration exists in the zero-dependency architecture, self-service `POST /api/auth/password-reset/request` generates a token in SQLite without emailing it; admins/HR generate and hand off single-use reset tokens via `POST /api/users/:id/password-reset` until a verified mail transport is integrated.
+2. **[RESOLVED in v1.3.2 — Password Reset Delivery Channel]:** `src/mail.mjs` now delivers reset links by SMTP with verified TLS. No endpoint returns reset tokens any more. Historical text: because no SMTP/email server integration exists in the zero-dependency architecture, self-service `POST /api/auth/password-reset/request` generates a token in SQLite without emailing it; admins/HR generate and hand off single-use reset tokens via `POST /api/users/:id/password-reset` until a verified mail transport is integrated.
 3. **[MEDIUM — Production Infrastructure Provisioning]:** TLS certificates (`pm.smarttechllc.am`), cPanel Application URL update (`smarttechllc.am/pm` → `pm.smarttechllc.am`), SSH Deploy Key (`github-smarttech-pm`), `shared/.env` & `shared/worker.env` secrets, and Cron jobs must be configured on the target cPanel server using `scripts/cpanel-install.sh` and `CPANEL_INSTALLATION.md`.
 4. **[LOW — Mobile Expo Audit]:** 6 transitive vulnerabilities in `mobile/node_modules` (`glob`, `minimatch`, `zod` under `expo` 56) remain open until upstream Expo SDK releases patched transitive versions.

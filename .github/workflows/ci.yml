@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node: ['22.13.0', '22', '24']
+        node: ['22.13.0', '22.23.5', '22', '24']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,7 +28,7 @@ jobs:
           node -e "
             const fs = require('node:fs');
             const b = JSON.parse(fs.readFileSync('dist/smarttech-pm.json', 'utf8'));
-            for (const req of ['app.js','server.mjs','package.json','package-lock.json','version.json','src/app.mjs','src/routes.mjs','src/storage.mjs','src/storage-routes.mjs','scripts/cleanup.mjs','migrations/001_initial_schema.sql','migrations/002_security_and_rbac_hardening.sql','migrations/003_pii_documents_mfa_audit.sql','migrations/004_storage_and_file_sharing.sql','public/logo.svg']) {
+            for (const req of ['app.js','server.mjs','package.json','package-lock.json','version.json','src/app.mjs','src/routes.mjs','src/storage.mjs','src/storage-routes.mjs','scripts/cleanup.mjs','migrations/001_initial_schema.sql','migrations/002_security_and_rbac_hardening.sql','migrations/003_pii_documents_mfa_audit.sql','migrations/004_storage_and_file_sharing.sql','migrations/005_security_hardening_v132.sql','src/mail.mjs','public/logo.svg']) {
               if (!Object.hasOwn(b.files, req)) throw new Error('Missing in release bundle: ' + req);
             }
             console.log('Release bundle verified:', Object.keys(b.files).length, 'files');

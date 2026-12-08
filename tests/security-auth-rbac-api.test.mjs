@@ -1,3 +1,4 @@
+import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -344,7 +345,9 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     }
 
     // 12. 2FA Setup, Challenge Login, Recovery Code
-    const mfaSetup = await reqJson(baseUrl, 'POST', '/api/auth/mfa/setup', { bearer: tokEmp1.accessToken });
+    const mfaSetupNoPw = await reqJson(baseUrl, 'POST', '/api/auth/mfa/setup', { bearer: tokEmp1.accessToken, body: {} });
+    assert.equal(mfaSetupNoPw.status, 400, 'MFA setup must require the current password');
+    const mfaSetup = await reqJson(baseUrl, 'POST', '/api/auth/mfa/setup', { bearer: tokEmp1.accessToken, body: { currentPassword: changedPw } });
     assert.equal(mfaSetup.status, 200);
     const code1 = generateTotpCode(mfaSetup.data.secret);
     const mfaConfirm = await reqJson(baseUrl, 'POST', '/api/auth/mfa/confirm', {
@@ -385,12 +388,21 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     const revokedMfaAccess = await reqJson(baseUrl, 'GET', '/api/state', { bearer: mfaVerifyOk.data.accessToken });
     assert.equal(revokedMfaAccess.status, 401);
 
-    // 14. Brute-Force Lockout & Admin Unlock
+    // 14. Brute-Force protection (per IP+account, progressive delay) & Admin Unlock
     for (let i = 0; i < 5; i++) {
       const bad = await reqJson(baseUrl, 'POST', '/api/login', {
         body: { email: 'emp2@st.am', password: 'WrongPassword!123', clientType: 'mobile' },
       });
       assert.equal(bad.status, 401);
+      if (i >= 2 && i < 4) {
+        const early = await reqJson(baseUrl, 'POST', '/api/login', {
+          body: { email: 'emp2@st.am', password: 'WrongPassword!123', clientType: 'mobile' },
+        });
+        assert.equal(early.status, 429, 'Progressive delay must reject attempts that come too early');
+        assert.ok(Number(early.headers.get('retry-after')) >= 1);
+        // Simulate the delay elapsing
+        app.db.run("UPDATE login_rate_limits SET blocked_until = NULL WHERE bucket_key LIKE 'pair:%'");
+      }
     }
     const lockedRes = await reqJson(baseUrl, 'POST', '/api/login', {
       body: { email: 'emp2@st.am', password: userPw, clientType: 'mobile' },
@@ -406,24 +418,39 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     const anonResetReq = await reqJson(baseUrl, 'POST', '/api/auth/password-reset/request', {
       body: { email: 'emp2@st.am' },
     });
-    assert.equal(anonResetReq.status, 200);
+    // SMTP is not configured in this test: the API must not claim that an e-mail was sent
+    assert.equal(anonResetReq.status, 503);
+    assert.equal(anonResetReq.data.code, 'SMTP_NOT_CONFIGURED');
     assert.equal(anonResetReq.data.resetToken, undefined, 'Anonymous request must never leak reset token');
 
     const hrResetIssue = await reqJson(baseUrl, 'POST', `/api/users/${uEmp2.id}/password-reset`, {
       bearer: tokHr.accessToken,
     });
-    assert.equal(hrResetIssue.status, 200);
+    assert.equal(hrResetIssue.status, 503);
+    assert.equal(hrResetIssue.data.resetToken, undefined, 'Reset token must never be returned to administrators');
+    assert.equal(app.db.get('SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND used_at IS NULL', uEmp2.id).n, 0);
+
+    // Token delivered out-of-band (simulated: only its hash is stored server-side)
+    const rawReset = crypto.randomBytes(32).toString('base64url');
+    app.db.run(
+      'INSERT INTO password_resets (user_id, token_hash, requested_by_ip, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
+      uEmp2.id, crypto.createHash('sha256').update(rawReset).digest('hex'), '127.0.0.1', Date.now() + 600_000, Date.now()
+    );
 
     // Reject weak password containing email local part
     const badReset = await reqJson(baseUrl, 'POST', '/api/auth/password-reset/confirm', {
-      body: { token: hrResetIssue.data.resetToken, newPassword: 'Emp2Reset#2026!' },
+      body: { token: rawReset, newPassword: 'Emp2Reset#2026!' },
     });
     assert.equal(badReset.status, 400);
 
     const resetConfirm = await reqJson(baseUrl, 'POST', '/api/auth/password-reset/confirm', {
-      body: { token: hrResetIssue.data.resetToken, newPassword: 'RotatedStrong#2026!' },
+      body: { token: rawReset, newPassword: 'RotatedStrong#2026!' },
     });
     assert.equal(resetConfirm.status, 200);
+    const resetReplay = await reqJson(baseUrl, 'POST', '/api/auth/password-reset/confirm', {
+      body: { token: rawReset, newPassword: 'AnotherStrong#2026!' },
+    });
+    assert.equal(resetReplay.status, 400, 'Reset tokens are single-use');
 
     // Old token for emp2 must be revoked immediately!
     const oldTokenCheck = await reqJson(baseUrl, 'GET', '/api/state', { bearer: afterUnlock.accessToken });
