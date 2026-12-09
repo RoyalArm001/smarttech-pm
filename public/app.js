@@ -160,6 +160,20 @@ const progBar = v => `<div class="prog"><progress class="pbar" value="${Number(v
 const dueCell = t => isOverdue(t) ? badge('⚠ ' + fmtDate(t.due), 'b-bad') : esc(fmtDate(t.due));
 const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < today() ? badge('⚠ ' + fmtDate(p.deadline), 'b-bad') : esc(fmtDate(p.deadline));
 
+let deferredInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
+let lastSeenNotifId = Number(localStorage.getItem('smarttech-last-notif-id') || 0);
+let lastOfferCheckMs = 0;
+let dismissedUpdateKey = localStorage.getItem('smarttech-dismissed-update') || '';
+
 /* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
   S.me = null;
@@ -190,6 +204,8 @@ function showLogin() {
     }
   }
   $('#app').hidden = true; $('#login').hidden = false;
+  if ($('#updateOfferBanner')) $('#updateOfferBanner').hidden = true;
+  if ($('#notifBellBtn')) $('#notifBellBtn').hidden = true;
   if ($('#dlg').open) $('#dlg').close();
   if (!bootstrapNeeded) $('#loginForm [name=email]').focus();
 }
@@ -445,9 +461,267 @@ async function refresh() {
     view = 'setup';
   }
   $('#backupBtn').hidden = inSetup || !isAdmin();
+  if (!inSetup) {
+    syncNotifications({ notify: lastSeenNotifId > 0 }).catch(() => {});
+    if (isSuperAdmin() && !wsDown && Date.now() - lastOfferCheckMs > 5 * 60_000) {
+      lastOfferCheckMs = Date.now();
+      checkUpdateOffer().catch(() => {});
+    }
+  } else {
+    if ($('#updateOfferBanner')) $('#updateOfferBanner').hidden = true;
+    if ($('#notifBellBtn')) $('#notifBellBtn').hidden = true;
+  }
   render();
   if (!inSetup && S.me.mustChangePassword) {
     changePassword(true);
+  }
+}
+
+async function showBrowserNotification(title, body) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration?.();
+    if (reg?.showNotification) {
+      await reg.showNotification(title, { body: body || '', icon: '/logo.svg', data: { url: '/#board' } });
+      return;
+    }
+  } catch { /* fallback below */ }
+  try { new Notification(title, { body: body || '', icon: '/logo.svg' }); } catch { /* ignore */ }
+}
+
+async function syncNotifications({ notify = false } = {}) {
+  if (!S.me || S.setupMode) return;
+  try {
+    const res = await api('GET', '/api/notifications?limit=30');
+    notifState = res;
+    const bell = $('#notifBellBtn');
+    const bad = $('#notifBadge');
+    if (bell) bell.hidden = false;
+    if (bad) {
+      bad.hidden = !res.unreadCount;
+      bad.textContent = String(res.unreadCount || 0);
+    }
+    const list = res.notifications || [];
+    const maxId = list.reduce((mx, n) => Math.max(mx, Number(n.id || 0)), 0);
+    if (notify && res.preferences?.enabled && lastSeenNotifId > 0) {
+      const fresh = list.find(n => !n.readAt && Number(n.id) > lastSeenNotifId);
+      if (fresh) {
+        toast(fresh.title);
+        showBrowserNotification(AppI18n.translate(fresh.title), fresh.body);
+      }
+    }
+    if (maxId > lastSeenNotifId) {
+      lastSeenNotifId = maxId;
+      localStorage.setItem('smarttech-last-notif-id', String(maxId));
+    }
+  } catch { /* ignore when workspace temporarily unavailable */ }
+}
+
+async function checkUpdateOffer({ force = false } = {}) {
+  const banner = $('#updateOfferBanner');
+  if (!banner || !isSuperAdmin() || S.setupMode) return;
+  try {
+    const offer = await api('GET', force ? '/api/system/offer?force=1' : '/api/system/offer');
+    const hasUpdate = Boolean(offer.available || offer.git?.updateAvailable);
+    const verKey = offer.latest?.version || offer.git?.remoteSha || '';
+    if (!hasUpdate || !verKey || verKey === dismissedUpdateKey) {
+      banner.hidden = true;
+      return;
+    }
+    const label = offer.available ? `v${offer.latest.version}` : `+${offer.git.commitsAhead}`;
+    banner.innerHTML = `
+      <div>
+        <b>${esc(AppI18n.translate('Доступно новое обновление'))}: ${esc(label)}</b>
+        <span class="sub">(${esc(AppI18n.translate('Текущая'))}: v${esc(offer.current)}) · ${esc(AppI18n.translate('Перед установкой создаётся зашифрованный backup.'))}</span>
+      </div>
+      <div class="hdr-actions">
+        <button type="button" class="btn sm primary" id="btnOfferUpdateNow">Обновить сейчас</button>
+        ${offer.autoUpdate?.autoInstall ? '' : '<button type="button" class="btn sm" id="btnOfferAutoEnable">Включить автообновление</button>'}
+        <button type="button" class="btn sm" id="btnOfferDismiss">Позже</button>
+      </div>`;
+    banner.hidden = false;
+    $('#btnOfferDismiss').onclick = () => {
+      dismissedUpdateKey = verKey;
+      localStorage.setItem('smarttech-dismissed-update', verKey);
+      banner.hidden = true;
+    };
+    $('#btnOfferUpdateNow').onclick = async () => {
+      const action = offer.git?.available ? 'sync' : 'install';
+      try {
+        await api('POST', `/api/system/${action}`, {});
+        banner.hidden = true;
+        toast('Обновление запущено');
+        go('system');
+      } catch (err) {
+        toast(err.message, true);
+        go('system');
+      }
+    };
+    if ($('#btnOfferAutoEnable')) {
+      $('#btnOfferAutoEnable').onclick = async () => {
+        try {
+          await api('PUT', '/api/system/settings', {
+            enabled: true,
+            autoInstall: true,
+            syncGit: true,
+            selfHeal: true,
+            preferredHourLocal: null,
+            timezoneOffsetMin: -new Date().getTimezoneOffset(),
+          });
+          toast('Автообновление включено');
+          if (offer.canWorkerUpdate) {
+            const action = offer.git?.available ? 'sync' : 'install';
+            await api('POST', `/api/system/${action}`, {}).catch(() => {});
+          }
+          banner.hidden = true;
+          go('system');
+        } catch (err) { toast(err.message, true); }
+      };
+    }
+  } catch { banner.hidden = true; }
+}
+
+function openNotificationsModal() {
+  const f = $('#dlgForm');
+  const draw = () => {
+    const enabled = Boolean(notifState.preferences?.enabled);
+    const list = notifState.notifications || [];
+    const browserPerm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+    f.innerHTML = `
+      <h2>Уведомления о задачах</h2>
+      <div class="card">
+        <div class="notif-head">
+          <div>
+            <b>Статус уведомлений:</b> ${enabled ? badge('Включены', 'b-ok') : badge('Выключены', 'b-mute')}
+            <div class="sub mt-4">${browserPerm === 'granted' ? 'Уведомления браузера разрешены' : browserPerm === 'denied' ? 'Уведомления заблокированы в настройках браузера' : 'Включите уведомления, чтобы сразу получать назначенные задачи'}</div>
+          </div>
+          <div class="hdr-actions">
+            <button type="button" class="btn sm ${enabled ? '' : 'primary'}" id="btnToggleNotifPref">${enabled ? 'Выключить уведомления' : '🔔 Включить уведомления'}</button>
+            ${notifState.unreadCount ? '<button type="button" class="btn sm" id="btnReadAllNotif">Прочитать все</button>' : ''}
+          </div>
+        </div>
+      </div>
+      <div class="notif-list">
+        ${list.length ? list.map(n => `
+          <div class="notif-item ${n.readAt ? '' : 'unread'}">
+            <div class="notif-head">
+              <b>${n.readAt ? '' : '● '}${esc(n.title)}</b>
+              <span class="sub">${esc(fmtDateTime(n.createdAt))}</span>
+            </div>
+            ${n.body ? `<div class="sub">${esc(n.body)}</div>` : ''}
+            <div class="hdr-actions mt-4">
+              ${n.taskId ? `<button type="button" class="btn sm" data-open-ntask="${n.taskId}" data-nid="${n.id}">Открыть задачу</button>` : ''}
+              ${n.readAt ? '' : `<button type="button" class="btn sm" data-read-nid="${n.id}">Прочитано</button>`}
+            </div>
+          </div>
+        `).join('') : '<div class="empty">Пока нет новых уведомлений о задачах</div>'}
+      </div>
+      <div class="actions mt-12"><button type="button" class="btn" id="notifCloseBtn">Закрыть</button></div>`;
+    $('#notifCloseBtn').onclick = () => $('#dlg').close();
+    $('#btnToggleNotifPref').onclick = async () => {
+      const next = !enabled;
+      try {
+        if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          await Notification.requestPermission().catch(() => {});
+        }
+        const res = await api('PUT', '/api/notifications/preferences', { enabled: next, notifyAssigned: true, notifyUpdated: true, mobilePlatform: 'web' });
+        notifState.preferences = res.preferences;
+        toast(next ? 'Уведомления о задачах включены' : 'Уведомления отключены');
+        draw();
+      } catch (err) { toast(err.message, true); }
+    };
+    if ($('#btnReadAllNotif')) {
+      $('#btnReadAllNotif').onclick = async () => {
+        try {
+          await api('POST', '/api/notifications/read-all', {});
+          await syncNotifications();
+          draw();
+        } catch (err) { toast(err.message, true); }
+      };
+    }
+    f.querySelectorAll('[data-read-nid]').forEach(btn => btn.onclick = async () => {
+      try {
+        await api('POST', '/api/notifications/read', { id: Number(btn.dataset.readNid) });
+        await syncNotifications();
+        draw();
+      } catch (err) { toast(err.message, true); }
+    });
+    f.querySelectorAll('[data-open-ntask]').forEach(btn => btn.onclick = async () => {
+      const nid = Number(btn.dataset.nid);
+      const tid = Number(btn.dataset.openNtask);
+      await api('POST', '/api/notifications/read', { id: nid }).catch(() => {});
+      await syncNotifications().catch(() => {});
+      $('#dlg').close();
+      editTask(tid);
+    });
+  };
+  draw();
+  $('#dlg').showModal();
+  syncNotifications().then(draw).catch(() => {});
+}
+
+async function openMobileAppModal() {
+  const f = $('#dlgForm');
+  f.innerHTML = '<h2>Мобильное приложение и уведомления</h2><div class="empty">Загрузка…</div><div class="actions"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>';
+  $('#mobCloseBtn').onclick = () => $('#dlg').close();
+  $('#dlg').showModal();
+  try {
+    const [info] = await Promise.all([
+      api('GET', '/api/mobile/info'),
+      syncNotifications().catch(() => {}),
+    ]);
+    const originUrl = info.appUrl || location.origin;
+    const qrSvg = window.SmartTechQR?.renderSvg ? window.SmartTechQR.renderSvg(originUrl, 'QR-код мобильного приложения') : '';
+    const enabled = Boolean(notifState.preferences?.enabled);
+    const androidHref = info.android?.downloadUrl || info.android?.storeUrl;
+    const iosHref = info.ios?.downloadUrl || info.ios?.storeUrl;
+    f.innerHTML = `
+      <h2>Мобильное приложение и уведомления о задачах</h2>
+      <div class="mobile-qr-card">
+        ${qrSvg ? `<div class="mfa-qr-wrap">${qrSvg}</div>` : ''}
+        <div>
+          <div class="title"><b>Шаг 1. Скачайте или установите приложение на телефон</b></div>
+          <p class="sub mt-4">Отсканируйте QR-код камерой телефона или откройте: <code>${esc(originUrl)}</code></p>
+          <div class="hdr-actions mt-8">
+            <button type="button" class="btn sm primary" id="btnPwaInstall">📲 Установить приложение на телефон</button>
+            ${androidHref ? `<a class="btn sm" href="${esc(androidHref)}" target="_blank" rel="noopener">⬇ Скачать Android APK</a>` : ''}
+            ${iosHref ? `<a class="btn sm" href="${esc(iosHref)}" target="_blank" rel="noopener">⬇ iOS App</a>` : ''}
+          </div>
+          <p class="sub mt-8" id="pwaInstallHint">Android Chrome: меню ⋮ → «Установить приложение» · iPhone Safari: «Поделиться» → «На экран Домой».</p>
+        </div>
+      </div>
+      <div class="card mt-12">
+        <b>Шаг 2. Включите уведомления, чтобы сразу получать задачи</b>
+        <p class="sub mt-4">После входа в приложение включите уведомления, и все новые назначенные задачи будут приходить сразу на устройство.</p>
+        <div class="hdr-actions mt-8">
+          <button type="button" class="btn sm ${enabled ? '' : 'primary'}" id="btnMobEnableNotif">${enabled ? '✅ Уведомления включены' : '🔔 Включить уведомления о задачах'}</button>
+        </div>
+      </div>
+      <div class="actions mt-12"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>`;
+    $('#mobCloseBtn').onclick = () => $('#dlg').close();
+    $('#btnPwaInstall').onclick = async () => {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice.catch(() => {});
+        deferredInstallPrompt = null;
+      } else {
+        toast('Откройте сайт на телефоне и нажмите «Установить приложение» в меню браузера');
+      }
+    };
+    $('#btnMobEnableNotif').onclick = async () => {
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          await Notification.requestPermission().catch(() => {});
+        }
+        const res = await api('PUT', '/api/notifications/preferences', { enabled: true, notifyAssigned: true, notifyUpdated: true, mobilePlatform: 'web' });
+        notifState.preferences = res.preferences;
+        toast('Уведомления о задачах включены');
+        openMobileAppModal();
+      } catch (err) { toast(err.message, true); }
+    };
+  } catch (err) {
+    f.innerHTML = `<h2>Мобильное приложение</h2><div class="form-error">${esc(err.message)}</div><div class="actions"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>`;
+    $('#mobCloseBtn').onclick = () => $('#dlg').close();
   }
 }
 
@@ -2203,6 +2477,8 @@ document.addEventListener('click', async e => {
     case 'edit-user': editUser(id); break;
     case 'hr-profile': openHrProfile(id); break;
     case 'profile': openMyProfile(); break;
+    case 'mobile-app': openMobileAppModal(); break;
+    case 'notifications': openNotificationsModal(); break;
     case 'password': changePassword(); break;
     case 'download-backup': downloadEncryptedBackup(); break;
     case 'del-comment':

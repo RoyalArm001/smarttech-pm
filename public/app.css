@@ -583,3 +583,43 @@ label.chk input{width:auto;margin:0}
 }
 .share-chip button:hover{opacity:1;color:var(--bad)}
 .mb-sub{font-size:11.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+
+/* ---------- Auto-Update Offer Banner, Notifications & Mobile App Modal ---------- */
+.update-offer-banner{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  margin-bottom:16px;
+}
+.update-offer-banner .hdr-actions{margin-left:auto}
+.notif-bell{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  white-space:nowrap;
+}
+.notif-list{display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow-y:auto;margin-top:10px}
+.notif-item{
+  background:var(--panel-alt);
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.notif-item.unread{border-color:var(--accent);background:var(--accent-weak)}
+.notif-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.mobile-qr-card{
+  display:flex;
+  flex-wrap:wrap;
+  gap:16px;
+  align-items:center;
+  padding:12px;
+  background:var(--panel-alt);
+  border:1px solid var(--line);
+  border-radius:12px;
+  margin-top:8px;
+}

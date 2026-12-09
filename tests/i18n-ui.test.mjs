@@ -52,21 +52,33 @@ test('EN/AM/RU i18n dictionary has zero duplicate keys and translates UI & dynam
   }
 });
 
-test('Matrix animation and easy file transfer assets exist cleanly without inline scripts or styles', () => {
+test('Matrix animation, PWA manifest/SW, update offer, notifications and easy file transfer assets exist cleanly without inline scripts or styles', () => {
   const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const matrix = fs.readFileSync(new URL('../public/matrix.js', import.meta.url), 'utf8');
+  const sw = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
   const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const css = fs.readFileSync(new URL('../public/app.css', import.meta.url), 'utf8');
 
   assert.match(html, /<canvas id="loginMatrix"[^>]*><\/canvas>/);
   assert.match(html, /<script src="\/matrix\.js" defer><\/script>/);
+  assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
+  assert.match(html, /id="updateOfferBanner"/);
+  assert.match(html, /id="notifBellBtn"/);
+  assert.match(html, /id="mobileAppBtn"/);
   assert.doesNotMatch(html, /style="/);
+  assert.equal(manifest.display, 'standalone');
+  assert.match(sw, /notificationclick/);
   assert.match(matrix, /requestAnimationFrame/);
   assert.match(matrix, /prefers-reduced-motion/);
   assert.match(appJs, /#upDropZone/);
   assert.match(appJs, /#upShareTo/);
   assert.match(appJs, /data-preset-field/);
+  assert.match(appJs, /openMobileAppModal/);
+  assert.match(appJs, /openNotificationsModal/);
+  assert.match(appJs, /checkUpdateOffer/);
   assert.match(css, /#loginMatrix/);
   assert.match(css, /\.dropzone/);
   assert.match(css, /\.share-chip/);
+  assert.match(css, /\.update-offer-banner/);
 });

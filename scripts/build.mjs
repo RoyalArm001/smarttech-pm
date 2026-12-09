@@ -18,6 +18,7 @@ const filesToCheck = [
   'public/i18n.js',
   'public/matrix.js',
   'public/qr.js',
+  'public/sw.js',
   'public/app.js',
 ];
 
@@ -28,7 +29,7 @@ for (const name of filesToCheck) {
 const dest = path.join(root, 'dist', 'public');
 fs.mkdirSync(dest, { recursive: true });
 fs.cpSync(path.join(root, 'public'), dest, { recursive: true });
-for (const file of ['index.html', 'i18n.js', 'matrix.js', 'qr.js', 'app.js', 'app.css', 'logo.svg']) {
+for (const file of ['index.html', 'i18n.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest', 'app.js', 'app.css', 'logo.svg']) {
   if (!fs.statSync(path.join(dest, file)).size) throw new Error(`Missing web asset: ${file}`);
 }
 console.log('Backend checked and production web assets built.');

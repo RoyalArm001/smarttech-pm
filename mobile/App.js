@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AppState, Button, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { AppState, Button, Linking, Platform, ScrollView, StyleSheet, Text, TextInput, Vibration, View } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { organization, call } from './api.mjs';
 import manifest from './app.json';
@@ -36,6 +36,9 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [data, setData] = useState(null);
   const [fileState, setFileState] = useState(null);
+  const [notifData, setNotifData] = useState({ notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } });
+  const [lastSeenNotifId, setLastSeenNotifId] = useState(0);
+  const [liveNotifAlert, setLiveNotifAlert] = useState(null);
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
   const [uploadPct, setUploadPct] = useState(null);
@@ -56,6 +59,8 @@ export default function App() {
     setSession(null);
     setData(null);
     setFileState(null);
+    setNotifData({ notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } });
+    setLiveNotifAlert(null);
     setMfaChallengeId(null);
     setMfaCode('');
   }
@@ -133,15 +138,29 @@ export default function App() {
     return result;
   }
 
-  async function refresh(s) {
+  async function refresh(s, { silent = false } = {}) {
     const current = await versions(s.origin);
     if (!current.required) {
-      const [st, fsData] = await Promise.all([
+      const [st, fsData, nfData] = await Promise.all([
         authedCall(s, 'state'),
         authedCall(s, 'files'),
+        authedCall(s, 'notifications?limit=30').catch(() => null),
       ]);
       setData(st);
       setFileState(fsData);
+      if (nfData) {
+        const list = nfData.notifications || [];
+        const maxId = list.reduce((mx, n) => Math.max(mx, Number(n.id || 0)), 0);
+        if (silent && nfData.preferences?.enabled && lastSeenNotifId > 0) {
+          const fresh = list.find(n => !n.readAt && Number(n.id) > lastSeenNotifId);
+          if (fresh) {
+            Vibration.vibrate([0, 220, 100, 220]);
+            setLiveNotifAlert(fresh);
+          }
+        }
+        if (maxId > lastSeenNotifId) setLastSeenNotifId(maxId);
+        setNotifData(nfData);
+      }
     }
   }
 
@@ -159,10 +178,31 @@ export default function App() {
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', state => {
-      if (state === 'active' && session) act(() => refresh(session));
+      if (state === 'active' && session) act(() => refresh(session, { silent: true }));
     });
-    return () => sub.remove();
-  }, [session]);
+    const timer = session
+      ? setInterval(() => {
+          authedCall(session, 'notifications?limit=30').then(nfData => {
+            if (!nfData) return;
+            const list = nfData.notifications || [];
+            const maxId = list.reduce((mx, n) => Math.max(mx, Number(n.id || 0)), 0);
+            if (nfData.preferences?.enabled && lastSeenNotifId > 0) {
+              const fresh = list.find(n => !n.readAt && Number(n.id) > lastSeenNotifId);
+              if (fresh) {
+                Vibration.vibrate([0, 220, 100, 220]);
+                setLiveNotifAlert(fresh);
+              }
+            }
+            if (maxId > lastSeenNotifId) setLastSeenNotifId(maxId);
+            setNotifData(nfData);
+          }).catch(() => {});
+        }, 15000)
+      : null;
+    return () => {
+      sub.remove();
+      if (timer) clearInterval(timer);
+    };
+  }, [session, lastSeenNotifId]);
 
   async function finishLogin(origin, res) {
     setPassword('');
@@ -217,7 +257,7 @@ export default function App() {
       {policy?.updateAvailable && (
         <View style={styles.row}>
           <Text>{policy.required ? 'Для продолжения обновите приложение' : 'Доступна новая версия'} · {policy.latest}</Text>
-          {policy.storeUrl ? button('Открыть магазин', () => Linking.openURL(policy.storeUrl)) : <Text>Ссылка на магазин пока не опубликована.</Text>}
+          {(policy.storeUrl || policy.downloadUrl) ? button('Скачать обновление', () => Linking.openURL(policy.storeUrl || (policy.downloadUrl.startsWith('/') ? `${organization(address)}${policy.downloadUrl}` : policy.downloadUrl))) : <Text>Ссылка на магазин пока не опубликована.</Text>}
         </View>
       )}
       {!session ? (
@@ -240,11 +280,50 @@ export default function App() {
         <>
           <Text>{data?.me.name}</Text>
           {button('Обновить', () => refresh(session))}
+          {!!liveNotifAlert && (
+            <View style={[styles.row, styles.alertBox]}>
+              <Text style={styles.title}>🔔 {liveNotifAlert.title}</Text>
+              {!!liveNotifAlert.body && <Text>{liveNotifAlert.body}</Text>}
+              <View style={styles.tabs}>
+                {button('К задачам', async () => {
+                  await authedCall(session, 'notifications/read', { method: 'POST', body: { id: liveNotifAlert.id } }).catch(() => {});
+                  setLiveNotifAlert(null);
+                  setTab('Задачи');
+                  await refresh(session);
+                }, 'alert-open')}
+                {button('ОК', () => setLiveNotifAlert(null), 'alert-dismiss')}
+              </View>
+            </View>
+          )}
           {data && !policy?.required && (
             <>
+              <View style={styles.row}>
+                <Text style={styles.title}>Уведомления о задачах: {notifData.preferences?.enabled ? 'Включены' : 'Выключены'}</Text>
+                <Text>Непрочитанных уведомлений: {Number(notifData.unreadCount || 0)}</Text>
+                <View style={styles.tabs}>
+                  {button(
+                    notifData.preferences?.enabled ? 'Выключить уведомления' : '🔔 Включить уведомления о задачах',
+                    async () => {
+                      const nextEnabled = !notifData.preferences?.enabled;
+                      const res = await authedCall(session, 'notifications/preferences', {
+                        method: 'PUT',
+                        body: { enabled: nextEnabled, notifyAssigned: true, notifyUpdated: true, mobilePlatform: Platform.OS },
+                      });
+                      setNotifData(prev => ({ ...prev, preferences: res.preferences }));
+                      if (nextEnabled) await refresh(session);
+                    },
+                    'toggle-notif'
+                  )}
+                </View>
+              </View>
               <View style={styles.tabs}>
-                {['Задачи', 'Файлы', 'Проекты', 'Команда'].map(name => (
-                  <Button key={name} title={name} disabled={name === tab} onPress={() => setTab(name)} />
+                {['Задачи', 'Уведомления', 'Файлы', 'Проекты', 'Команда'].map(name => (
+                  <Button
+                    key={name}
+                    title={name === 'Уведомления' && notifData.unreadCount ? `Уведомления (${notifData.unreadCount})` : name}
+                    disabled={name === tab}
+                    onPress={() => setTab(name)}
+                  />
                 ))}
               </View>
               {tab === 'Задачи' && data.tasks.map(t => {
@@ -305,6 +384,30 @@ export default function App() {
                   ))}
                 </>
               )}
+              {tab === 'Уведомления' && (
+                <>
+                  <View style={styles.tabs}>
+                    {button('Отметить все прочитанными', async () => {
+                      await authedCall(session, 'notifications/read-all', { method: 'POST', body: {} });
+                      await refresh(session);
+                    }, 'read-all-notif')}
+                  </View>
+                  {(notifData.notifications || []).length
+                    ? notifData.notifications.map(n => entry(
+                        `${n.readAt ? '' : '● '}${n.title}`,
+                        [n.body, n.createdAt].filter(Boolean).join(' · '),
+                        <View style={styles.tabs}>
+                          {!n.readAt && button('Прочитано', async () => {
+                            await authedCall(session, 'notifications/read', { method: 'POST', body: { id: n.id } });
+                            await refresh(session);
+                          }, 'read-' + n.id)}
+                          {!!n.taskId && button('Открыть задачи', () => setTab('Задачи'), 'open-t-' + n.id)}
+                        </View>,
+                        'nf-' + n.id
+                      ))
+                    : <Text>Пока нет новых уведомлений о задачах</Text>}
+                </>
+              )}
               {tab === 'Проекты' && data.projects.map(p => entry(p.name, [p.client, p.deadline].filter(Boolean).join(' · '), null, p.id))}
               {tab === 'Команда' && data.users.filter(u => u.active).map(u => entry(u.name, [u.title, u.email].filter(Boolean).join(' · '), null, u.id))}
             </>
@@ -326,5 +429,6 @@ const styles = StyleSheet.create({
   row: { borderTopWidth: 1, borderColor: '#bdc7d1', paddingVertical: 12, gap: 5 },
   input: { borderWidth: 1, borderColor: '#8997a5', padding: 10, borderRadius: 5 },
   error: { color: '#a32323' },
+  alertBox: { backgroundColor: '#eaf1ff', borderColor: '#2563eb', borderWidth: 1, paddingHorizontal: 10, borderRadius: 8 },
   tabs: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
 });

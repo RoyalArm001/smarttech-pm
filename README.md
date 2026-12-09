@@ -3,7 +3,7 @@
 Веб-приложение для команды: проекты, задачи на канбан-доске, комментарии, файлы, сотрудники с ролями доступа, HR-профили.
 Сервер написан на Node.js **без внешних runtime-зависимостей**, данные хранятся в SQLite (`node:sqlite`). Есть мобильный клиент (Expo, Android/iOS) в `mobile/`.
 
-Текущая версия: **1.4.3** (домен production: `https://bebest.am`, см. [CHANGELOG](CHANGELOG.md) и [аудит безопасности](docs/security/SECURITY_AUDIT_v1.3.2.md)).
+Текущая версия: **1.4.4** (домен production: `https://bebest.am`, см. [CHANGELOG](CHANGELOG.md) и [аудит безопасности](docs/security/SECURITY_AUDIT_v1.3.2.md)).
 Production: выделенный HTTPS-домен `https://bebest.am`, cPanel + Passenger, постоянный каталог данных вне кода. [Установка на cPanel](docs/deployment/CPANEL_INSTALLATION.md) · [Обновления и откат](docs/deployment/DEPLOYMENT.md) · [Безопасность API](docs/security/API_SECURITY.md) · [Хранилище](docs/deployment/STORAGE_MANAGEMENT.md)
 
 ## Требования

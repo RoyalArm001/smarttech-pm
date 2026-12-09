@@ -3,7 +3,7 @@ import { createEncryptedBackup } from './backup.mjs';
 import { utcNowSql } from './db.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_WORKSPACE_SCHEMA_VERSION = '007';
+export const MYSQL_WORKSPACE_SCHEMA_VERSION = '008';
 
 /**
  * DDL statements compatible with BOTH MySQL 8.x/9.x and MariaDB 10.2+/11.x (cPanel standard).
@@ -360,6 +360,41 @@ const WORKSPACE_TABLES_DDL = [
       PRIMARY KEY (id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   },
+  {
+    name: 'notification_preferences',
+    sql: `CREATE TABLE IF NOT EXISTS notification_preferences (
+      user_id BIGINT NOT NULL,
+      enabled TINYINT NOT NULL DEFAULT 1,
+      notify_assigned TINYINT NOT NULL DEFAULT 1,
+      notify_updated TINYINT NOT NULL DEFAULT 1,
+      mobile_push_token VARCHAR(255) DEFAULT NULL,
+      mobile_platform VARCHAR(32) DEFAULT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id),
+      CONSTRAINT fk_np_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'notifications',
+    sql: `CREATE TABLE IF NOT EXISTS notifications (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      user_id BIGINT NOT NULL,
+      type VARCHAR(48) NOT NULL,
+      title VARCHAR(191) NOT NULL,
+      body TEXT NOT NULL,
+      task_id BIGINT DEFAULT NULL,
+      project_id BIGINT DEFAULT NULL,
+      actor_user_id BIGINT DEFAULT NULL,
+      read_at DATETIME DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_notifications_user_unread (user_id, read_at, id),
+      CONSTRAINT fk_notif_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_notif_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+      CONSTRAINT fk_notif_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      CONSTRAINT fk_notif_actor FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
 ];
 
 export function initializeMysqlWorkspace(wdb, databaseName = '') {
@@ -502,6 +537,17 @@ const MIGRATION_SPECS = [
     pk: ['id'],
     autoInc: true,
     cols: ['id', 'level', 'used_pct', 'message', 'acknowledged', 'created_at'],
+  },
+  {
+    table: 'notification_preferences',
+    pk: ['user_id'],
+    cols: ['user_id', 'enabled', 'notify_assigned', 'notify_updated', 'mobile_push_token', 'mobile_platform', 'updated_at'],
+  },
+  {
+    table: 'notifications',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'user_id', 'type', 'title', 'body', 'task_id', 'project_id', 'actor_user_id', 'read_at', 'created_at'],
   },
 ];
 

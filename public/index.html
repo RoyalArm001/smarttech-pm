@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Smart Tech — Управление проектами</title>
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#2563eb">
 <script src="/i18n.js"></script>
 <script src="/qr.js"></script>
 <script src="/matrix.js" defer></script>
@@ -141,13 +143,15 @@
     <div class="side-foot">
       <div class="me" id="me"></div>
       <button class="btn sm" data-act="profile">Профиль и 2FA</button>
+      <button class="btn sm" id="mobileAppBtn" data-act="mobile-app">📱 Мобильное приложение</button>
       <button class="btn sm" data-act="password">Сменить пароль</button>
       <button class="btn sm" id="backupBtn" data-act="download-backup" hidden>⬇ Зашифр. резервная копия</button>
       <button class="btn sm danger-ghost" data-act="logout">Выйти</button>
     </div>
   </aside>
   <main>
-    <header class="top"><h1 id="title"></h1><div id="topActions"></div></header>
+    <header class="top"><h1 id="title"></h1><button type="button" class="btn sm notif-bell" id="notifBellBtn" data-act="notifications" hidden>🔔 <span id="notifBadge" class="badge b-warn" hidden>0</span></button><div id="topActions"></div></header>
+    <div id="updateOfferBanner" class="alert-banner alert-warn update-offer-banner" hidden></div>
     <div id="view"></div>
   </main>
 </div>

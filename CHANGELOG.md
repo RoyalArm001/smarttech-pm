@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.4 — 2026-12-09
+
+- **Automatic Update Offers & One-Click/Auto-Install (`lib/operations.mjs`, `src/routes.mjs`, `public/app.js`, `public/index.html`):**
+  - Enabled automatic update checking (`DEFAULT_AUTO_UPDATE.enabled = true`) out of the box and added `GET /api/v1/system/offer` checking GitHub Releases & Git status automatically.
+  - Added prominent `#updateOfferBanner` prompt in the Web UI whenever a new release or commit is detected, with one-click **«Обновить сейчас»** and **«Включить автообновление»** (`autoInstall: true`).
+- **Mobile App Installation (PWA + Download Links + QR) & Task Notifications (`migrations/008_notifications.sql`, `src/mysql-schema.mjs`, `src/routes.mjs`, `public/manifest.webmanifest`, `public/sw.js`, `public/app.js`, `mobile/App.js`):**
+  - Added persistent `notification_preferences` and `notifications` tables (SQLite migration `008_notifications.sql` + MySQL `008` sync) triggered automatically on task assignment, participant updates, and task comments with strict Anti-IDOR scoping (`user_id = currentUser`).
+  - Added `GET /api/v1/mobile/info` (supporting `ANDROID_DOWNLOAD_URL`, `IOS_DOWNLOAD_URL`, Store links, `/downloads/smarttech-pm.apk`, and installable Web/Mobile PWA `manifest.webmanifest` + `sw.js`).
+  - Added Web **«📱 Мобильное приложение»** modal with QR code, download/PWA install, and notification activation + top header Notification Bell (`#notifBellBtn`) with browser OS push notifications.
+  - Updated **Smart Tech PM Mobile (`mobile/App.js`, v1.2.0)** with **«🔔 Уведомления о задачах»** toggle, `Уведомления` inbox tab, live polling, vibration alerts, and mark-read actions.
+
 ## 1.4.3 — 2026-12-09
 
 - **Complete EN / AM / RU UI Localization (`public/i18n.js`, `public/app.js`, `tests/i18n-ui.test.mjs`):**

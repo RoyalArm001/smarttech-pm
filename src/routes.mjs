@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isSubpath } from './config.mjs';
+import { parseEnv } from 'node:util';
+import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
 import {
   attachDeviceCookie,
@@ -210,6 +211,56 @@ export function createRoutes(db, cfg, dualDb = null) {
     const gitFile = path.join(cfg.appRoot, 'lib', 'git.mjs');
     if (!fs.existsSync(gitFile)) return null;
     return import(pathToFileURL(gitFile).href);
+  }
+
+  async function loadReleaseModule() {
+    const relFile = path.join(cfg.appRoot, 'lib', 'release.mjs');
+    if (!fs.existsSync(relFile)) return null;
+    return import(pathToFileURL(relFile).href);
+  }
+
+  function validateHttpsUrl(raw, allowedHost = null) {
+    if (!raw) return null;
+    const u = new URL(String(raw).trim());
+    if (u.protocol !== 'https:' || u.username || u.password) {
+      throw new Error('URL must be HTTPS without credentials');
+    }
+    if (allowedHost && u.hostname !== allowedHost) {
+      throw new Error(`Invalid URL host (expected ${allowedHost})`);
+    }
+    return u.href;
+  }
+
+  function localApkDownloadPath() {
+    for (const dir of [PUBLIC_DIR, DIST_PUBLIC_DIR]) {
+      const candidate = path.join(dir, 'downloads', 'smarttech-pm.apk');
+      if (fs.existsSync(candidate)) return '/downloads/smarttech-pm.apk';
+    }
+    return null;
+  }
+
+  function resolveMobileConfig() {
+    const meta = readAppVersionInfo();
+    const androidPolicy = meta.mobile?.android || { latest: '1.0.0', minimum: '1.0.0' };
+    const iosPolicy = meta.mobile?.ios || { latest: '1.0.0', minimum: '1.0.0' };
+    let androidStoreUrl = null;
+    let iosStoreUrl = null;
+    let androidDownloadUrl = null;
+    let iosDownloadUrl = null;
+    try {
+      androidStoreUrl = validateHttpsUrl(process.env.ANDROID_STORE_URL, 'play.google.com');
+      iosStoreUrl = validateHttpsUrl(process.env.IOS_STORE_URL, 'apps.apple.com');
+      androidDownloadUrl = validateHttpsUrl(process.env.ANDROID_DOWNLOAD_URL) || localApkDownloadPath();
+      iosDownloadUrl = validateHttpsUrl(process.env.IOS_DOWNLOAD_URL);
+    } catch {
+      throw new HttpError(500, 'Invalid store URL configuration');
+    }
+    return {
+      appUrl: cfg.appOrigin || '',
+      pwaEnabled: true,
+      android: { ...androidPolicy, storeUrl: androidStoreUrl, downloadUrl: androidDownloadUrl },
+      ios: { ...iosPolicy, storeUrl: iosStoreUrl, downloadUrl: iosDownloadUrl },
+    };
   }
 
   /* ==================== Health, Setup & Auth ==================== */
@@ -426,24 +477,17 @@ export function createRoutes(db, cfg, dualDb = null) {
     if (!['android', 'ios'].includes(platform) || !SEMVER_RE.test(installed || '')) {
       throw new HttpError(400, 'Invalid platform or version');
     }
-    const meta = readAppVersionInfo();
-    const policy = meta.mobile?.[platform] || { latest: '1.0.0', minimum: '1.0.0' };
-    const rawStore = process.env[platform.toUpperCase() + '_STORE_URL'];
-    const allowedHost = platform === 'android' ? 'play.google.com' : 'apps.apple.com';
-    let storeUrl = null;
-    if (rawStore) {
-      const u = new URL(rawStore);
-      if (u.protocol !== 'https:' || u.hostname !== allowedHost || u.username || u.password) {
-        throw new HttpError(500, 'Invalid store URL configuration');
-      }
-      storeUrl = u.href;
-    }
+    const mobileInfo = resolveMobileConfig();
+    const policy = mobileInfo[platform];
     return {
       ...policy,
-      storeUrl,
       updateAvailable: compareSemver(policy.latest, installed) > 0,
       required: compareSemver(policy.minimum, installed) > 0,
     };
+  });
+
+  route('GET', '/api/mobile/info', { public: true }, () => {
+    return resolveMobileConfig();
   });
 
   function triggerDeploymentWorker(mode = 'cron') {
@@ -487,6 +531,61 @@ export function createRoutes(db, cfg, dualDb = null) {
         }
       }
       return status;
+    } finally { opsDb.close(); }
+  });
+
+  route('GET', '/api/system/offer', { roles: ['super_admin'] }, async ({ url }) => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const opsDb = opsMod.openOperations(sharedDir);
+    try {
+      let status = opsMod.statusOf(opsDb);
+      const force = url.searchParams.get('force') === '1';
+      const intervalMs = (status.autoUpdate?.intervalMinutes || 60) * 60_000;
+      const lastMs = status.checkedAt ? Date.parse(status.checkedAt) : 0;
+      const checkDue = !lastMs || Number.isNaN(lastMs) || (Date.now() - lastMs) >= intervalMs;
+      const busy = status.history.some(j => ['queued', 'running'].includes(j.state));
+
+      if (!busy && !cfg.isTest && process.env.SMARTTECH_DISABLE_AUTO_WORKER !== '1' && (force || (status.autoUpdate?.enabled && checkDue))) {
+        if (cfg.repoRoot) {
+          const gitMod = await loadGitModule().catch(() => null);
+          if (gitMod?.inspectGitRepository) {
+            const gitInfo = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: true }).catch(() => null);
+            if (gitInfo) opsMod.save(opsDb, 'git', gitInfo);
+          }
+        }
+        const relMod = await loadReleaseModule().catch(() => null);
+        if (relMod?.githubSource) {
+          const wPath = path.join(sharedDir, 'worker.env');
+          const wEnv = fs.existsSync(wPath) ? parseEnv(fs.readFileSync(wPath, 'utf8')) : {};
+          const repo = wEnv.GITHUB_REPOSITORY || process.env.GITHUB_REPOSITORY || 'RoyalArm001/smarttech-pm';
+          const token = wEnv.GITHUB_TOKEN || '';
+          try {
+            const latest = await relMod.githubSource(repo, token).latest();
+            const nowIso = new Date().toISOString();
+            opsMod.save(opsDb, 'latest', { ...latest, checkedAt: nowIso });
+            opsMod.save(opsDb, 'checkedAt', nowIso);
+            opsMod.saveAutoUpdateSettings(opsDb, { lastCheckAt: nowIso });
+          } catch { /* preserve existing cached offer cleanly when offline */ }
+        }
+        status = opsMod.statusOf(opsDb);
+      } else if (!status.git && cfg.repoRoot) {
+        const gitMod = await loadGitModule().catch(() => null);
+        if (gitMod?.inspectGitRepository) {
+          status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false }).catch(() => null);
+        }
+      }
+      return {
+        current: status.current,
+        available: status.available,
+        latest: status.latest,
+        checkedAt: status.checkedAt,
+        git: status.git,
+        autoUpdate: status.autoUpdate,
+        previous: status.previous,
+        canWorkerUpdate: Boolean(cfg.deploymentRoot),
+      };
     } finally { opsDb.close(); }
   });
 
@@ -1156,6 +1255,123 @@ export function createRoutes(db, cfg, dualDb = null) {
     return t;
   }
 
+  function getNotifPrefs(userId) {
+    try {
+      const r = workDb.get(
+        `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
+                mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
+         FROM notification_preferences WHERE user_id = ?`,
+        userId
+      );
+      if (!r) {
+        return {
+          userId,
+          enabled: true,
+          notifyAssigned: true,
+          notifyUpdated: true,
+          mobilePushToken: null,
+          mobilePlatform: null,
+          updatedAt: null,
+        };
+      }
+      return {
+        userId: r.userId,
+        enabled: Boolean(r.enabled),
+        notifyAssigned: Boolean(r.notifyAssigned),
+        notifyUpdated: Boolean(r.notifyUpdated),
+        mobilePushToken: r.mobilePushToken || null,
+        mobilePlatform: r.mobilePlatform || null,
+        updatedAt: r.updatedAt || null,
+      };
+    } catch {
+      return { userId, enabled: true, notifyAssigned: true, notifyUpdated: true, mobilePushToken: null, mobilePlatform: null, updatedAt: null };
+    }
+  }
+
+  function upsertNotifPrefs(userId, patch = {}) {
+    const cur = getNotifPrefs(userId);
+    const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (cur.enabled ? 1 : 0);
+    const notifyAssigned = patch.notifyAssigned !== undefined ? (patch.notifyAssigned ? 1 : 0) : (cur.notifyAssigned ? 1 : 0);
+    const notifyUpdated = patch.notifyUpdated !== undefined ? (patch.notifyUpdated ? 1 : 0) : (cur.notifyUpdated ? 1 : 0);
+    const mobilePushToken = patch.mobilePushToken !== undefined
+      ? (patch.mobilePushToken ? str(patch.mobilePushToken, 'Push Token', { max: 255 }) : null)
+      : cur.mobilePushToken;
+    let mobilePlatform = cur.mobilePlatform;
+    if (patch.mobilePlatform !== undefined) {
+      const plat = patch.mobilePlatform ? String(patch.mobilePlatform).trim().toLowerCase() : null;
+      if (plat && !['web', 'android', 'ios'].includes(plat)) {
+        throw new HttpError(400, 'Недопустимая платформа уведомлений');
+      }
+      mobilePlatform = plat || null;
+    }
+    const nowSql = utcNowSql();
+    workDb.tx(() => {
+      const existing = workDb.get('SELECT user_id FROM notification_preferences WHERE user_id = ?', userId);
+      if (existing) {
+        workDb.run(
+          `UPDATE notification_preferences
+           SET enabled = ?, notify_assigned = ?, notify_updated = ?, mobile_push_token = ?, mobile_platform = ?, updated_at = ?
+           WHERE user_id = ?`,
+          enabled, notifyAssigned, notifyUpdated, mobilePushToken, mobilePlatform, nowSql, userId
+        );
+      } else {
+        workDb.run(
+          `INSERT INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, mobile_push_token, mobile_platform, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          userId, enabled, notifyAssigned, notifyUpdated, mobilePushToken, mobilePlatform, nowSql
+        );
+      }
+    });
+    return getNotifPrefs(userId);
+  }
+
+  function sendTaskNotifications({ recipientIds = [], type = 'task_assigned', title, body = '', taskId = null, projectId = null, actorUserId = null }) {
+    const ids = [...new Set(recipientIds.map(Number).filter(id => Number.isInteger(id) && id > 0 && id !== actorUserId))];
+    if (!ids.length) return;
+    try {
+      const ph = inPlaceholders(ids);
+      const rows = workDb.all(
+        `SELECT u.id, np.enabled, np.notify_assigned AS notifyAssigned, np.notify_updated AS notifyUpdated,
+                np.mobile_push_token AS mobilePushToken
+         FROM users u
+         LEFT JOIN notification_preferences np ON np.user_id = u.id
+         WHERE u.active = 1 AND u.id IN (${ph})`,
+        ...ids
+      );
+      const nowSql = utcNowSql();
+      const pushBatch = [];
+      for (const r of rows) {
+        const isEnabled = r.enabled === null || r.enabled === undefined ? true : Boolean(r.enabled);
+        const typeAllowed = type === 'task_assigned'
+          ? (r.notifyAssigned === null || r.notifyAssigned === undefined ? true : Boolean(r.notifyAssigned))
+          : (r.notifyUpdated === null || r.notifyUpdated === undefined ? true : Boolean(r.notifyUpdated));
+        if (!isEnabled || !typeAllowed) continue;
+        workDb.run(
+          `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, actor_user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          r.id, type, String(title || '').slice(0, 190), String(body || '').slice(0, 1000), taskId, projectId, actorUserId, nowSql
+        );
+        if (!cfg.isTest && r.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(r.mobilePushToken)) {
+          pushBatch.push({
+            to: r.mobilePushToken,
+            sound: 'default',
+            title: String(title || '').slice(0, 120),
+            body: String(body || '').slice(0, 240),
+            data: { taskId, projectId, type },
+          });
+        }
+      }
+      if (pushBatch.length && typeof fetch === 'function') {
+        fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(pushBatch),
+          signal: AbortSignal.timeout(5000),
+        }).catch(() => {});
+      }
+    } catch { /* preserve non-fatal task flow if schema predates 008 */ }
+  }
+
   route('POST', '/api/tasks', {}, ({ user, body }) => {
     if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
     if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
@@ -1177,6 +1393,16 @@ export function createRoutes(db, cfg, dualDb = null) {
       const newId = Number(r.lastInsertRowid);
       saveTaskMembers(newId, t);
       return newId;
+    });
+    const proj = workDb.get('SELECT name FROM projects WHERE id = ?', t.projectId);
+    sendTaskNotifications({
+      recipientIds: [t.assigneeId, ...t.coassignees, ...t.watchers],
+      type: 'task_assigned',
+      title: `Назначена задача: ${t.title}`,
+      body: `${proj?.name || ''} · ${user.name}`.trim(),
+      taskId: id,
+      projectId: t.projectId,
+      actorUserId: user.id,
     });
     return getTaskOrThrow(id);
   });
@@ -1215,6 +1441,33 @@ export function createRoutes(db, cfg, dualDb = null) {
       );
       saveTaskMembers(params.id, t);
     });
+    const prevMembers = new Set([cur.assigneeId, ...(cur.coassignees || []), ...(cur.watchers || [])].filter(Boolean));
+    const newlyAdded = [t.assigneeId, ...t.coassignees, ...t.watchers].filter(id => id && !prevMembers.has(id));
+    const proj = workDb.get('SELECT name FROM projects WHERE id = ?', t.projectId);
+    if (newlyAdded.length) {
+      sendTaskNotifications({
+        recipientIds: newlyAdded,
+        type: 'task_assigned',
+        title: `Назначена задача: ${t.title}`,
+        body: `${proj?.name || ''} · ${user.name}`.trim(),
+        taskId: cur.id,
+        projectId: t.projectId,
+        actorUserId: user.id,
+      });
+    }
+    if (t.status !== cur.status || t.due !== cur.due || t.priority !== cur.priority) {
+      const addedSet = new Set(newlyAdded);
+      const existingParticipants = [t.assigneeId, ...t.coassignees, ...t.watchers].filter(id => id && !addedSet.has(id));
+      sendTaskNotifications({
+        recipientIds: existingParticipants,
+        type: 'task_updated',
+        title: `Обновлена задача: ${t.title}`,
+        body: `${proj?.name || ''} · ${t.status} · ${user.name}`.trim(),
+        taskId: cur.id,
+        projectId: t.projectId,
+        actorUserId: user.id,
+      });
+    }
     return getTaskOrThrow(params.id);
   });
 
@@ -1257,7 +1510,76 @@ export function createRoutes(db, cfg, dualDb = null) {
     const clean = pickAllowed(body, ['body']);
     const text = str(clean.body, 'Комментарий', { required: true, max: 5000 });
     const r = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
+    sendTaskNotifications({
+      recipientIds: [task.assigneeId, ...(task.coassignees || []), ...(task.watchers || []), task.createdBy],
+      type: 'task_comment',
+      title: `Новый комментарий: ${task.title}`,
+      body: `${user.name}: ${text.slice(0, 140)}`,
+      taskId: task.id,
+      projectId: task.projectId,
+      actorUserId: user.id,
+    });
     return { id: Number(r.lastInsertRowid), ok: true };
+  });
+
+  route('GET', '/api/notifications', { allowDuringSetup: true }, ({ user, url }) => {
+    const dualStatus = dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only', configured: false, connected: false };
+    if (cfg.setupMode || (dualStatus.mode === 'dual_mysql' && !dualStatus.connected)) {
+      return { notifications: [], unreadCount: 0, preferences: getNotifPrefs(user.id) };
+    }
+    const afterId = Number(url.searchParams.get('afterId') || 0);
+    const unreadOnly = url.searchParams.get('unread') === '1';
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 40)));
+    const where = ['n.user_id = ?'];
+    const args = [user.id];
+    if (Number.isInteger(afterId) && afterId > 0) {
+      where.push('n.id > ?');
+      args.push(afterId);
+    }
+    if (unreadOnly) where.push('n.read_at IS NULL');
+    const notifications = workDb.all(
+      `SELECT n.id, n.type, n.title, n.body, n.task_id AS taskId, n.project_id AS projectId,
+              n.actor_user_id AS actorUserId, n.read_at AS readAt, n.created_at AS createdAt
+       FROM notifications n
+       WHERE ${where.join(' AND ')}
+       ORDER BY n.id DESC LIMIT ${limit}`,
+      ...args
+    );
+    const unreadCount = workDb.get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL', user.id)?.n || 0;
+    return {
+      notifications,
+      unreadCount,
+      preferences: getNotifPrefs(user.id),
+    };
+  });
+
+  route('PUT', '/api/notifications/preferences', {}, ({ user, body }) => {
+    const allowed = ['enabled', 'notifyAssigned', 'notifyUpdated', 'mobilePushToken', 'mobilePlatform'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    const preferences = upsertNotifPrefs(user.id, clean);
+    return { ok: true, preferences };
+  });
+
+  route('POST', '/api/notifications/read', {}, ({ user, body }) => {
+    const allowed = ['id', 'ids'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    const rawIds = Array.isArray(clean.ids) ? clean.ids : (clean.id !== undefined ? [clean.id] : []);
+    const ids = [...new Set(rawIds.map(Number).filter(n => Number.isInteger(n) && n > 0))];
+    if (!ids.length) throw new HttpError(400, 'Укажите ID уведомления');
+    const ph = inPlaceholders(ids);
+    workDb.run(
+      `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (${ph})`,
+      utcNowSql(), user.id, ...ids
+    );
+    const unreadCount = workDb.get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL', user.id)?.n || 0;
+    return { ok: true, unreadCount };
+  });
+
+  route('POST', '/api/notifications/read-all', {}, ({ user }) => {
+    workDb.run('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL', utcNowSql(), user.id);
+    return { ok: true, unreadCount: 0 };
   });
 
   route('DELETE', '/api/comments/:id', {}, ({ user, params }) => {
