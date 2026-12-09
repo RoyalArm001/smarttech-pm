@@ -39,6 +39,8 @@ test('EN/AM/RU i18n dictionary has zero duplicate keys and translates UI & dynam
 
   for (const [sample, expectEn, expectAm] of [
     ['Роль', 'Role', 'Դեր'],
+    ['⚙ Админ-панель', '⚙ Admin panel', '⚙ Ադմին վահանակ'],
+    ['👥 Сотрудники и доступ', '👥 People and access', '👥 Աշխատակիցներ և հասանելիություն'],
     ['Права', 'Permission', 'Թույլտվություն'],
     ['Быстрая загрузка и передача файлов', 'Fast upload and file transfer', 'Ֆայլերի արագ վերբեռնում և փոխանցում'],
     ['12.5 ч', '12.5 h', '12.5 ժ'],
@@ -65,7 +67,12 @@ test('Matrix animation, PWA manifest/SW, update offer, notifications and easy fi
   assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
   assert.match(html, /id="updateOfferBanner"/);
   assert.match(html, /id="notifBellBtn"/);
+  assert.match(html, /id="quickDownloadBtn"/);
+  assert.match(html, /id="quickNotifBtn"/);
   assert.match(html, /id="mobileAppBtn"/);
+  assert.match(html, /id="mobileDock"/);
+  assert.match(html, /id="mobileSheet"/);
+  assert.match(html, /id="offlineBanner"/);
   assert.doesNotMatch(html, /style="/);
   assert.equal(manifest.display, 'standalone');
   assert.match(sw, /notificationclick/);
@@ -76,9 +83,15 @@ test('Matrix animation, PWA manifest/SW, update offer, notifications and easy fi
   assert.match(appJs, /data-preset-field/);
   assert.match(appJs, /openMobileAppModal/);
   assert.match(appJs, /openNotificationsModal/);
+  assert.match(appJs, /updateQuickActionIcons/);
+  assert.match(appJs, /renderMobileNavigation/);
+  assert.match(appJs, /openMobileSheet/);
   assert.match(appJs, /checkUpdateOffer/);
   assert.match(css, /#loginMatrix/);
   assert.match(css, /\.dropzone/);
   assert.match(css, /\.share-chip/);
   assert.match(css, /\.update-offer-banner/);
+  assert.match(css, /\.icon-btn/);
+  assert.match(css, /\.mobile-dock/);
+  assert.match(css, /\.mobile-sheet/);
 });

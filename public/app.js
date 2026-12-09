@@ -43,6 +43,13 @@ function readCookie(name) {
 let csrfToken = '';
 let pendingChallengeId = null;
 let setupStatus = null;
+let renderRevision = 0;
+
+// A late response must never replace a newer page or a signed-out session.
+function beginPageLoad(name) {
+  const revision = ++renderRevision;
+  return () => Boolean(S.me) && view === name && renderRevision === revision;
+}
 
 /* ---------- API ---------- */
 async function api(method, url, body) {
@@ -86,6 +93,10 @@ function toast(msg, isErr = false) {
 /* ---------- Состояние ---------- */
 let S = {me:null, users:[], projects:[], tasks:[]};
 let view = location.hash.slice(1) || 'dashboard';
+let lastWorkspaceView = 'dashboard';
+let lastAdminView = 'admin';
+const adminViews = new Set(['admin', 'users', 'storage', 'security', 'setup', 'system']);
+const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
 const boardFilter = {project:'', assignee:'', q:''};
 const projFilter = {status:'', q:''};
 
@@ -122,12 +133,6 @@ const ROLE_DEFAULT_PERMS = {
   employee: { dashboard: true, projects: true, board: true, worklogs: true, files: true, team: true, projects_manage: false, tasks_manage: true, storage_view: false, security_view: false },
 };
 const hasPerm = k => isSuperAdmin() || Boolean(S.me?.permissions?.[k]);
-function firstAllowedView() {
-  for (const [v, p] of [['dashboard', 'dashboard'], ['mine', 'board'], ['board', 'board'], ['worklogs', 'worklogs'], ['files', 'files'], ['projects', 'projects'], ['team', 'team'], ['storage', 'storage_view'], ['security', 'security_view']]) {
-    if (hasPerm(p)) return v;
-  }
-  return 'dashboard';
-}
 const canManageUsers = () => ['super_admin', 'admin', 'hr'].includes(S.me?.access);
 const isMgr = () => ['super_admin', 'admin', 'manager'].includes(S.me?.access) || hasPerm('projects_manage');
 const canEditTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.assigneeId === S.me.id || t.createdBy === S.me.id || (t.coassignees || []).includes(S.me.id);
@@ -162,8 +167,15 @@ const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < toda
 
 let deferredInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', e => {
+  if (isAppDownloaded()) return;
   e.preventDefault();
   deferredInstallPrompt = e;
+  updateQuickActionIcons();
+});
+window.addEventListener('appinstalled', () => {
+  localStorage.setItem('smarttech-app-downloaded', '1');
+  deferredInstallPrompt = null;
+  updateQuickActionIcons();
 });
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
@@ -174,8 +186,41 @@ let lastSeenNotifId = Number(localStorage.getItem('smarttech-last-notif-id') || 
 let lastOfferCheckMs = 0;
 let dismissedUpdateKey = localStorage.getItem('smarttech-dismissed-update') || '';
 
+const isStandaloneApp = () => (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+const isAppDownloaded = () => isStandaloneApp() || localStorage.getItem('smarttech-app-downloaded') === '1';
+const isNotifActivated = () => Boolean(
+  S.me?.id
+  && localStorage.getItem(`smarttech-notif-activated-${S.me.id}`) === '1'
+  && notifState.preferences?.enabled
+  && (typeof Notification === 'undefined' || Notification.permission !== 'default')
+);
+
+function updateQuickActionIcons() {
+  const activeSession = Boolean(S.me && !S.setupMode);
+  const dlDone = isAppDownloaded();
+  const nfDone = isNotifActivated();
+  if ($('#quickDownloadBtn')) $('#quickDownloadBtn').hidden = !activeSession || dlDone;
+  if ($('#quickNotifBtn')) $('#quickNotifBtn').hidden = !activeSession || nfDone;
+  if ($('#mobileAppBtn')) $('#mobileAppBtn').hidden = !activeSession || dlDone;
+  if ($('#notifBellBtn')) $('#notifBellBtn').hidden = !activeSession || !notifState.unreadCount;
+  if ($('#mobileDock')) $('#mobileDock').hidden = !S.me;
+  if (!S.me) closeMobileSheet();
+}
+
+function syncOnlineStatus() {
+  const banner = $('#offlineBanner');
+  if (banner) banner.hidden = navigator.onLine !== false;
+}
+window.addEventListener('offline', syncOnlineStatus);
+window.addEventListener('online', () => {
+  syncOnlineStatus();
+  if (S.me) refresh().catch(() => {});
+});
+syncOnlineStatus();
+
 /* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
+  renderRevision++;
   S.me = null;
   csrfToken = '';
   pendingChallengeId = null;
@@ -205,7 +250,7 @@ function showLogin() {
   }
   $('#app').hidden = true; $('#login').hidden = false;
   if ($('#updateOfferBanner')) $('#updateOfferBanner').hidden = true;
-  if ($('#notifBellBtn')) $('#notifBellBtn').hidden = true;
+  updateQuickActionIcons();
   if ($('#dlg').open) $('#dlg').close();
   if (!bootstrapNeeded) $('#loginForm [name=email]').focus();
 }
@@ -424,43 +469,7 @@ async function refresh() {
   $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
   const inSetup = Boolean(S.setupMode);
   const wsDown = Boolean(S.workspaceUnavailable);
-  const viewPermMap = {
-    dashboard: 'dashboard',
-    projects: 'projects',
-    board: 'board',
-    mine: 'board',
-    worklogs: 'worklogs',
-    files: 'files',
-    team: 'team',
-    storage: 'storage_view',
-    security: 'security_view',
-  };
-  document.querySelectorAll('#nav button[data-view]').forEach(b => {
-    const v = b.dataset.view;
-    if (inSetup) b.hidden = v !== 'setup';
-    else if (wsDown) b.hidden = !['setup', 'system', 'security'].includes(v);
-    else if (v === 'system' || v === 'setup') b.hidden = !isSuperAdmin();
-    else if (v === 'storage') b.hidden = !(isAdmin() || hasPerm('storage_view'));
-    else if (v === 'security') b.hidden = !(isAdmin() || hasPerm('security_view'));
-    else b.hidden = viewPermMap[v] ? !hasPerm(viewPermMap[v]) : false;
-  });
-  if (!inSetup) {
-    $('#systemNav').hidden = !isSuperAdmin();
-    $('#navSetup').hidden = !isSuperAdmin();
-    $('#navStorage').hidden = wsDown || !(isAdmin() || hasPerm('storage_view'));
-    $('#navSecurity').hidden = !(isAdmin() || hasPerm('security_view'));
-    if (wsDown && isSuperAdmin() && !['setup', 'system', 'security'].includes(view)) {
-      view = 'setup';
-    } else if (!wsDown) {
-      const [curBase] = view.split('/');
-      const reqPerm = curBase === 'project' ? 'projects' : viewPermMap[curBase];
-      if (reqPerm && !hasPerm(reqPerm)) view = firstAllowedView();
-    }
-  } else {
-    $('#navSetup').hidden = !isSuperAdmin();
-    view = 'setup';
-  }
-  $('#backupBtn').hidden = inSetup || !isAdmin();
+  updateQuickActionIcons();
   if (!inSetup) {
     syncNotifications({ notify: lastSeenNotifId > 0 }).catch(() => {});
     if (isSuperAdmin() && !wsDown && Date.now() - lastOfferCheckMs > 5 * 60_000) {
@@ -469,7 +478,7 @@ async function refresh() {
     }
   } else {
     if ($('#updateOfferBanner')) $('#updateOfferBanner').hidden = true;
-    if ($('#notifBellBtn')) $('#notifBellBtn').hidden = true;
+    updateQuickActionIcons();
   }
   render();
   if (!inSetup && S.me.mustChangePassword) {
@@ -489,18 +498,53 @@ async function showBrowserNotification(title, body) {
   try { new Notification(title, { body: body || '', icon: '/logo.svg' }); } catch { /* ignore */ }
 }
 
+async function activateTaskNotifications() {
+  if (!S.me) return;
+  if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    await Notification.requestPermission().catch(() => {});
+  }
+  const res = await api('PUT', '/api/notifications/preferences', {
+    enabled: true,
+    notifyAssigned: true,
+    notifyUpdated: true,
+    mobilePlatform: 'web',
+  });
+  notifState.preferences = res.preferences;
+  localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
+  updateQuickActionIcons();
+  toast('Уведомления о задачах включены');
+}
+
+$('#quickDownloadBtn')?.addEventListener('click', async () => {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice.catch(() => null);
+    deferredInstallPrompt = null;
+    if (choice?.outcome === 'accepted') {
+      localStorage.setItem('smarttech-app-downloaded', '1');
+      updateQuickActionIcons();
+      return;
+    }
+  }
+  openMobileAppModal();
+});
+
+$('#quickNotifBtn')?.addEventListener('click', async () => {
+  try { await activateTaskNotifications(); }
+  catch (err) { toast(err.message, true); }
+});
+
 async function syncNotifications({ notify = false } = {}) {
   if (!S.me || S.setupMode) return;
   try {
     const res = await api('GET', '/api/notifications?limit=30');
     notifState = res;
-    const bell = $('#notifBellBtn');
     const bad = $('#notifBadge');
-    if (bell) bell.hidden = false;
     if (bad) {
       bad.hidden = !res.unreadCount;
       bad.textContent = String(res.unreadCount || 0);
     }
+    updateQuickActionIcons();
     const list = res.notifications || [];
     const maxId = list.reduce((mx, n) => Math.max(mx, Number(n.id || 0)), 0);
     if (notify && res.preferences?.enabled && lastSeenNotifId > 0) {
@@ -626,6 +670,11 @@ function openNotificationsModal() {
         }
         const res = await api('PUT', '/api/notifications/preferences', { enabled: next, notifyAssigned: true, notifyUpdated: true, mobilePlatform: 'web' });
         notifState.preferences = res.preferences;
+        if (S.me?.id) {
+          if (next) localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
+          else localStorage.removeItem(`smarttech-notif-activated-${S.me.id}`);
+        }
+        updateQuickActionIcons();
         toast(next ? 'Уведомления о задачах включены' : 'Уведомления отключены');
         draw();
       } catch (err) { toast(err.message, true); }
@@ -684,8 +733,8 @@ async function openMobileAppModal() {
           <p class="sub mt-4">Отсканируйте QR-код камерой телефона или откройте: <code>${esc(originUrl)}</code></p>
           <div class="hdr-actions mt-8">
             <button type="button" class="btn sm primary" id="btnPwaInstall">📲 Установить приложение на телефон</button>
-            ${androidHref ? `<a class="btn sm" href="${esc(androidHref)}" target="_blank" rel="noopener">⬇ Скачать Android APK</a>` : ''}
-            ${iosHref ? `<a class="btn sm" href="${esc(iosHref)}" target="_blank" rel="noopener">⬇ iOS App</a>` : ''}
+            ${androidHref ? `<a class="btn sm" id="btnApkDl" href="${esc(androidHref)}" target="_blank" rel="noopener">⬇ Скачать Android APK</a>` : ''}
+            ${iosHref ? `<a class="btn sm" id="btnIosDl" href="${esc(iosHref)}" target="_blank" rel="noopener">⬇ iOS App</a>` : ''}
           </div>
           <p class="sub mt-8" id="pwaInstallHint">Android Chrome: меню ⋮ → «Установить приложение» · iPhone Safari: «Поделиться» → «На экран Домой».</p>
         </div>
@@ -699,7 +748,14 @@ async function openMobileAppModal() {
       </div>
       <div class="actions mt-12"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>`;
     $('#mobCloseBtn').onclick = () => $('#dlg').close();
+    const markDownloaded = () => {
+      localStorage.setItem('smarttech-app-downloaded', '1');
+      updateQuickActionIcons();
+    };
+    $('#btnApkDl')?.addEventListener('click', markDownloaded);
+    $('#btnIosDl')?.addEventListener('click', markDownloaded);
     $('#btnPwaInstall').onclick = async () => {
+      markDownloaded();
       if (deferredInstallPrompt) {
         deferredInstallPrompt.prompt();
         await deferredInstallPrompt.userChoice.catch(() => {});
@@ -707,15 +763,11 @@ async function openMobileAppModal() {
       } else {
         toast('Откройте сайт на телефоне и нажмите «Установить приложение» в меню браузера');
       }
+      openMobileAppModal();
     };
     $('#btnMobEnableNotif').onclick = async () => {
       try {
-        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-          await Notification.requestPermission().catch(() => {});
-        }
-        const res = await api('PUT', '/api/notifications/preferences', { enabled: true, notifyAssigned: true, notifyUpdated: true, mobilePlatform: 'web' });
-        notifState.preferences = res.preferences;
-        toast('Уведомления о задачах включены');
+        await activateTaskNotifications();
         openMobileAppModal();
       } catch (err) { toast(err.message, true); }
     };
@@ -725,56 +777,175 @@ async function openMobileAppModal() {
   }
 }
 
+function dockSvg(inner) {
+  return `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+const DOCK_ICONS = {
+  dashboard: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  projects: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  board: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M15 4v16"/>',
+  mine: '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  worklogs: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>',
+  files: '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/>',
+  team: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  menu: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
+};
+
+function closeMobileSheet() {
+  if ($('#mobileSheet')) $('#mobileSheet').hidden = true;
+  if ($('#mobileSheetBackdrop')) $('#mobileSheetBackdrop').hidden = true;
+}
+
+function renderMobileNavigation() {
+  const dock = $('#mobileDock');
+  if (!dock || !S.me) return;
+  const [base] = view.split('/');
+  const curBase = base === 'project' ? 'projects' : base;
+  const visibleBtns = [...document.querySelectorAll('#nav button[data-view]')].filter(b => !b.hidden && !b.closest('.nav-group')?.hidden);
+  const preferredOrder = ['dashboard', 'mine', 'files', 'team', 'projects', 'board'];
+  const picked = [];
+  for (const key of preferredOrder) {
+    const found = visibleBtns.find(b => b.dataset.view === key);
+    if (found && picked.length < 4) picked.push(found);
+  }
+  for (const b of visibleBtns) {
+    if (picked.length < 4 && !picked.includes(b)) picked.push(b);
+  }
+  const shortLabel = txt => AppI18n.translate(txt.replace(/^[^\p{L}\p{N}]+/u, '').trim());
+  const dockHtml = picked.map(b => {
+    const v = b.dataset.view;
+    const lbl = v === 'mine' ? AppI18n.translate('Задачи') : shortLabel(b.textContent);
+    const active = curBase === v ? 'active' : '';
+    return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}<span>${esc(lbl)}</span></button>`;
+  }).join('') + `<button type="button" id="mobileMenuBtn" data-act="mobile-menu">${dockSvg(DOCK_ICONS.menu)}<span>${esc(AppI18n.translate('Меню'))}</span></button>`;
+  dock.innerHTML = dockHtml;
+  dock.hidden = false;
+}
+
+function openMobileSheet() {
+  const sheet = $('#mobileSheet');
+  const backdrop = $('#mobileSheetBackdrop');
+  if (!sheet || !backdrop || !S.me) return;
+  const [base] = view.split('/');
+  const curBase = base === 'project' ? 'projects' : base;
+  const visibleBtns = [...document.querySelectorAll('#nav button[data-view]')].filter(b => !b.hidden && !b.closest('.nav-group')?.hidden);
+  sheet.innerHTML = `
+    <div class="sheet-handle"></div>
+    <div class="sheet-user">
+      <span class="who">
+        <span class="avatar">${esc(initials(S.me.name))}</span>
+        <span><b>${esc(S.me.name)}</b><div class="sub">${esc(ACCESS[S.me.access] || S.me.access)}</div></span>
+      </span>
+      <button type="button" class="btn sm" id="mobileSheetClose">✕</button>
+    </div>
+    ${!$('#areaSwitcher').hidden ? `<div class="sheet-area-switch"><button class="btn" data-act="switch-area" data-area="${adminViews.has(base) ? 'workspace' : 'admin'}" ${S.setupMode || S.workspaceUnavailable ? 'disabled' : ''}>${esc(AppI18n.translate(adminViews.has(base) ? 'Рабочее пространство' : 'Админ-панель'))}</button></div>` : ''}
+    <div class="sheet-grid">
+      ${visibleBtns.map(b => {
+        const v = b.dataset.view;
+        const label = b.textContent.trim();
+        return `<button type="button" class="btn sm ${curBase === v ? 'active' : ''}" data-act="nav" data-view="${esc(v)}">${esc(label)}</button>`;
+      }).join('')}
+    </div>
+    <div class="sheet-actions">
+      <button type="button" class="btn sm" data-act="profile">${esc(AppI18n.translate('Профиль и 2FA'))}</button>
+      <button type="button" class="btn sm" data-act="notifications">${esc(AppI18n.translate('Уведомления о задачах'))}${notifState.unreadCount ? ` (${notifState.unreadCount})` : ''}</button>
+      <button type="button" class="btn sm" data-act="password">${esc(AppI18n.translate('Сменить пароль'))}</button>
+      ${!S.setupMode && isAdmin() ? `<button type="button" class="btn sm" data-act="download-backup">${esc(AppI18n.translate('⬇ Зашифр. резервная копия'))}</button>` : ''}
+      ${!S.setupMode && !isAppDownloaded() ? `<button type="button" class="btn sm" data-act="mobile-app">${esc(AppI18n.translate('📱 Мобильное приложение'))}</button>` : ''}
+      <button type="button" class="btn sm danger full" data-act="logout">${esc(AppI18n.translate('Выйти'))}</button>
+    </div>`;
+  backdrop.hidden = false;
+  sheet.hidden = false;
+  backdrop.onclick = closeMobileSheet;
+  $('#mobileSheetClose').onclick = closeMobileSheet;
+}
+
 /* ---------- Навигация ---------- */
-function go(v) { view = v; if (location.hash.slice(1) !== v) location.hash = v; render(); }
-window.addEventListener('hashchange', () => { const v = location.hash.slice(1); if (v && v !== view) { view = v; render(); } });
+function canOpenView(name) {
+  const base = name.split('/')[0];
+  if (base === 'unavailable') return true;
+  if (S.setupMode) return base === 'setup' && isSuperAdmin();
+  if (S.workspaceUnavailable && !['admin', 'setup', 'system', 'security'].includes(base)) return false;
+  if (['setup', 'system'].includes(base)) return isSuperAdmin();
+  if (base === 'admin') return ['users', 'storage', 'security', 'setup', 'system'].some(canOpenView);
+  if (base === 'users') return canManageUsers() && hasPerm('team');
+  if (base === 'storage') return isAdmin() || hasPerm('storage_view');
+  if (base === 'security') return isAdmin() || hasPerm('security_view');
+  return Boolean(viewPermissions[base] && hasPerm(viewPermissions[base]));
+}
+function navigationFallback() {
+  if (S.setupMode && isSuperAdmin()) return 'setup';
+  if (S.workspaceUnavailable) return canOpenView('admin') ? 'admin' : 'unavailable';
+  return ['dashboard', 'mine', 'projects', 'board', 'worklogs', 'files', 'team', 'admin'].find(canOpenView) || 'unavailable';
+}
+function syncNavigation() {
+  if (!canOpenView(view)) view = navigationFallback();
+  const base = view.split('/')[0], admin = adminViews.has(base);
+  if (admin) lastAdminView = view; else if (base !== 'unavailable') lastWorkspaceView = view;
+  if (location.hash.slice(1) !== view) history.replaceState(null, '', location.pathname + location.search + '#' + view);
+  $('#app').dataset.area = admin ? 'admin' : 'workspace';
+  $('#areaSwitcher').hidden = !(canOpenView('admin') || S.setupMode && isSuperAdmin());
+  $('#areaSwitcher').querySelectorAll('button').forEach(button => {
+    button.setAttribute('aria-pressed', String((button.dataset.area === 'admin') === admin));
+    button.disabled = button.dataset.area === 'workspace' && Boolean(S.setupMode || S.workspaceUnavailable);
+  });
+  $('#workspaceNav').hidden = admin;
+  $('#adminNav').hidden = !admin;
+  const label = admin ? 'Админ-панель' : 'Рабочее пространство';
+  $('#areaName').textContent = AppI18n.translate(label);
+  $('#areaContext').textContent = AppI18n.translate(label);
+  $('#nav').setAttribute('aria-label', AppI18n.translate(label));
+  document.querySelectorAll('#nav button[data-view]').forEach(button => {
+    button.hidden = !canOpenView(button.dataset.view);
+    const selected = button.dataset.view === (base === 'project' ? 'projects' : base);
+    button.classList.toggle('active', selected);
+    if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+  });
+  $('#backupBtn').hidden = !admin || Boolean(S.setupMode) || !isAdmin();
+}
+function go(v) { closeMobileSheet(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); }
+window.addEventListener('hashchange', () => { const next = location.hash.slice(1) || navigationFallback(); if (next !== view) { view = next; closeMobileSheet(); render(); } });
 
 function render() {
   if (!S.me) return;
+  renderRevision++;
+  syncNavigation();
   const [base, arg] = view.split('/');
-  document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === (base === 'project' ? 'projects' : base)));
-  if (base === 'system' && isSuperAdmin()) return renderSystem();
-  if (base === 'setup' && isSuperAdmin()) return renderSetup();
-  if (S.setupMode && isSuperAdmin()) { view = 'setup'; return renderSetup(); }
-  if (S.workspaceUnavailable && isSuperAdmin()) { view = 'setup'; return renderSetup(); }
-  const permNeeded = {
-    dashboard: 'dashboard',
-    projects: 'projects',
-    project: 'projects',
-    board: 'board',
-    mine: 'board',
-    worklogs: 'worklogs',
-    files: 'files',
-    team: 'team',
-    storage: 'storage_view',
-    security: 'security_view',
-  }[base];
-  if (permNeeded && !hasPerm(permNeeded)) {
-    const fallback = firstAllowedView();
-    if (fallback !== base) { view = fallback; return render(); }
-    $('#view').innerHTML = '<div class="panel empty">Нет доступных разделов для вашей учётной записи. Обратитесь к администратору.</div>';
+  renderMobileNavigation();
+  if (base === 'admin') return renderAdmin();
+  if (base === 'unavailable') {
+    setHeader('Рабочее пространство');
+    $('#view').innerHTML = '<section class="panel"><p>' + esc(AppI18n.translate(S.workspaceUnavailable ? 'Рабочая база данных недоступна. Обратитесь к администратору.' : 'Нет доступных разделов. Обратитесь к администратору.')) + '</p></section>';
     return;
   }
+  if (base === 'system') return renderSystem();
+  if (base === 'setup') return renderSetup();
   if (base === 'project') return renderProject(Number(arg));
-  ({
-    dashboard: renderDashboard,
-    projects: renderProjects,
-    board: renderBoard,
-    mine: renderMine,
-    worklogs: renderWorkLogs,
-    files: renderFiles,
-    team: renderTeam,
-    storage: renderStorage,
-    security: renderSecurity,
-  }[base] || renderDashboard)();
+  ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage, security:renderSecurity}[base] || renderDashboard)();
+}
+function renderAdmin() {
+  setHeader('Админ-панель');
+  const cards = [
+    ['users', '👥', 'Сотрудники и доступ', 'Учётные записи, роли и HR-профили'],
+    ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
+    ['security', '🛡', 'Безопасность', 'Журнал действий и резервные копии'],
+    ['setup', '⚙', 'Настройка системы', 'Подключение базы данных и параметры приложения'],
+    ['system', '↻', 'Обновления', 'Версии приложения и история обновлений'],
+  ].filter(([name]) => canOpenView(name));
+  const tr = text => esc(AppI18n.translate(text));
+  $('#view').innerHTML = `<section class="admin-intro"><h2>${tr('Управление системой')}</h2><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
+    ${S.workspaceUnavailable ? `<div class="alert-banner alert-warn">${tr('Рабочая база данных недоступна. Обратитесь к администратору.')}</div>` : ''}
+    <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${icon}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span aria-hidden="true">→</span></button>`).join('')}</div>`;
 }
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions; }
 async function renderSystem() {
+  if (view !== 'system') return;
+  const isCurrent = beginPageLoad('system');
   if (!isSuperAdmin()) { go('dashboard'); return; }
   setHeader('Обновления системы · Git · cPanel');
   try {
     const info = await api('GET', '/api/system');
-    if (view !== 'system' || !isSuperAdmin()) return;
+    if (!isCurrent() || !isSuperAdmin()) return;
     const pending = info.history.find(job => ['queued', 'running'].includes(job.state));
     const parseStamp = stamp => {
       if (!stamp) return null;
@@ -877,15 +1048,18 @@ async function renderSystem() {
     if (pending) {
       window.__sysPollTimer = setTimeout(() => { if (view === 'system' && isSuperAdmin()) renderSystem(); }, 1800);
     }
-  } catch (error) { if (view === 'system') $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
+  } catch (error) { if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
 }
 
 async function renderSetup() {
+  if (view !== 'setup') return;
+  const isCurrent = beginPageLoad('setup');
   if (!isSuperAdmin()) { go('dashboard'); return; }
   setHeader('Dual Database Architecture · Настройка ENV / SQLite / MySQL');
   $('#view').innerHTML = '<div class="panel">Загрузка параметров системы и баз данных…</div>';
   try {
     const info = await api('GET', '/api/setup/config');
+    if (!isCurrent()) return;
     setupStatus = info;
     const d = info.defaults || {};
     const dual = info.dualDb || {};
@@ -1006,6 +1180,7 @@ async function renderSetup() {
     });
 
     const showBox = (ok, msg) => {
+      if (!isCurrent()) return;
       const box = $('#setupTestResult');
       box.hidden = false;
       box.className = `full alert-banner ${ok ? 'alert-ok' : 'alert-bad'}`;
@@ -1013,6 +1188,7 @@ async function renderSetup() {
     };
 
     const setBusy = busy => {
+      if (!isCurrent()) return;
       for (const id of ['#btnTestDbConn', '#btnSaveSetup', '#btnInitMysql', '#btnMigrateMysql']) {
         if ($(id)) $(id).disabled = busy;
       }
@@ -1088,7 +1264,7 @@ async function renderSetup() {
       }
     };
   } catch (err) {
-    if (view === 'setup') $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+    if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
   }
 }
 
@@ -1374,13 +1550,14 @@ function renderMine() {
 
 /* ---------- Команда ---------- */
 function renderTeam() {
-  setHeader('Команда', canManageUsers() ? `<button class="btn primary" data-act="new-user">+ Сотрудник</button>` : '');
+  const managing = view === 'users' && canManageUsers();
+  setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing ? `<button class="btn primary" data-act="new-user">+ Сотрудник</button>` : '');
   const showEmails = canManageUsers();
   $('#view').innerHTML = `<div class="panel"><table>
     <tr><th>Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Роль</th><th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
     ${S.users.map(u => {
       const ts = S.tasks.filter(t => t.assigneeId === u.id);
-      const canManageThis = canManageUsers() && (isSuperAdmin() || (u.access !== 'super_admin' && !(S.me.access === 'hr' && u.access === 'admin')));
+      const canManageThis = managing && (isSuperAdmin() || (u.access !== 'super_admin' && !(S.me.access === 'hr' && u.access === 'admin')));
       return `<tr class="${u.active ? '' : 'inactive'}">
       <td>${who(u.id)}${u.active ? '' : ' <span class="sub">(отключён)</span>'}</td><td>${esc(u.title)}</td>
       ${showEmails ? `<td>${u.email ? `<a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : '—'}</td>` : ''}
@@ -1389,7 +1566,7 @@ function renderTeam() {
       <td><button class="link" data-act="user-tasks" data-id="${u.id}">${ts.filter(t => t.status !== 'done').length}</button></td>
       <td>${ts.filter(t => t.status === 'done').length}</td>
       <td class="row-actions">
-        ${isHr() && (isSuperAdmin() || u.access !== 'super_admin') ? `<button class="btn sm" data-act="hr-profile" data-id="${u.id}">HR-профиль</button>` : ''}
+        ${managing && isHr() && (isSuperAdmin() || u.access !== 'super_admin') ? `<button class="btn sm" data-act="hr-profile" data-id="${u.id}">HR-профиль</button>` : ''}
         ${canManageThis ? `<button class="btn sm" data-act="edit-user" data-id="${u.id}">Изменить</button>` : ''}
       </td></tr>`;
     }).join('')}
@@ -1398,6 +1575,8 @@ function renderTeam() {
 
 /* ---------- Безопасность, Аудит и Резервные копии (Admin / Super Admin) ---------- */
 async function renderSecurity() {
+  if (view !== 'security') return;
+  const isCurrent = beginPageLoad('security');
   if (!isAdmin() && !hasPerm('security_view')) { go('dashboard'); return; }
   setHeader('Безопасность и резервные копии', isAdmin() ? `
     <div class="hdr-actions">
@@ -1411,6 +1590,7 @@ async function renderSecurity() {
       api('GET', '/api/admin/backups'),
       isSuperAdmin() ? api('GET', '/api/admin/system/status') : Promise.resolve(null),
     ]);
+    if (!isCurrent()) return;
     $('#view').innerHTML = `
       ${sys ? `<div class="panel"><h2>Состояние системы (Super Admin)</h2>
         <div class="proj-info">
@@ -1452,7 +1632,7 @@ async function renderSecurity() {
       } catch (err) { toast(err.message, true); }
     });
   } catch (err) {
-    $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+    if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
   }
 }
 
@@ -1537,6 +1717,8 @@ function openShareModal(fileId, fileName) {
 }
 
 async function renderFiles() {
+  if (view !== 'files') return;
+  const isCurrent = beginPageLoad('files');
   setHeader('Файлы и обмен', `<div class="hdr-actions">
     <button class="btn" id="btnNewFolder">+ Папка</button>
     <button class="btn ${fileFilter.status === 'trashed' ? 'primary' : ''}" id="btnToggleTrash">${fileFilter.status === 'trashed' ? 'Активные файлы' : 'Корзина'}</button>
@@ -1546,6 +1728,7 @@ async function renderFiles() {
     const q = new URLSearchParams({ status: fileFilter.status });
     if (fileFilter.folderId) q.set('folderId', fileFilter.folderId);
     const data = await api('GET', `/api/files?${q.toString()}`);
+    if (!isCurrent()) return;
     const qt = data.quota;
     const srv = data.serverStorage;
     const srvWarn = srv.protectionLevel !== 'ok'
@@ -1761,12 +1944,14 @@ async function renderFiles() {
       catch (err) { toast(err.message, true); }
     });
   } catch (err) {
-    $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+    if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
   }
 }
 
 /* ---------- Управление хранилищем и квотами (Admin / Super Admin) ---------- */
 async function renderStorage() {
+  if (view !== 'storage') return;
+  const isCurrent = beginPageLoad('storage');
   if (!isAdmin() && !hasPerm('storage_view')) { go('dashboard'); return; }
   setHeader('Управление хранилищем', isSuperAdmin() ? `<div class="hdr-actions">
     <button class="btn" id="btnStorageCleanup">Очистить temp / корзину / логи</button>
@@ -1775,6 +1960,7 @@ async function renderStorage() {
   $('#view').innerHTML = '<div class="panel">Загрузка статистики хранилища…</div>';
   try {
     const dash = await api('GET', '/api/admin/storage/dashboard');
+    if (!isCurrent()) return;
     const d = dash.disk;
     const br = d.breakdown;
     const tr = dash.transfers;
@@ -1953,7 +2139,7 @@ async function renderStorage() {
       });
     });
   } catch (err) {
-    $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+    if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
   }
 }
 
@@ -2342,6 +2528,13 @@ async function openMyProfile() {
       onSave: d => api('PUT', '/api/employees/me', d),
       extra: `
         <div class="sec-block">
+          <h3>Мобильное приложение и уведомления</h3>
+          <div class="hdr-actions">
+            <button type="button" class="btn sm" id="btnProfMobApp">📱 Мобильное приложение</button>
+            <button type="button" class="btn sm" id="btnProfNotifs">🔔 Уведомления о задачах</button>
+          </div>
+        </div>
+        <div class="sec-block">
           <h3>Двухфакторная аутентификация (2FA / TOTP): ${S.me.mfaEnabled ? badge('Включена', 'b-ok') : badge('Выключена', 'b-mute')}</h3>
           <div class="hdr-actions">
             ${S.me.mfaEnabled
@@ -2361,6 +2554,8 @@ async function openMyProfile() {
           <button type="button" class="btn sm danger mt-12" id="btnLogoutAll">Выйти со всех устройств</button>
         </div>`,
       afterOpen: () => {
+        if ($('#btnProfMobApp')) $('#btnProfMobApp').onclick = () => openMobileAppModal();
+        if ($('#btnProfNotifs')) $('#btnProfNotifs').onclick = () => openNotificationsModal();
         if ($('#btnMfaSetup')) $('#btnMfaSetup').onclick = () => renderMfaSetup($('#mfaBox'));
         if ($('#btnMfaReplace')) $('#btnMfaReplace').onclick = () => renderMfaSetup($('#mfaBox'), {replacing: true});
         if ($('#btnMfaDisable')) {
@@ -2453,6 +2648,12 @@ function changePassword(forced = false) {
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
+  if (el.dataset.act === 'mobile-menu') {
+    if ($('#mobileSheet')?.hidden) openMobileSheet();
+    else closeMobileSheet();
+    return;
+  }
+  closeMobileSheet();
   const id = el.dataset.id ? Number(el.dataset.id) : undefined;
   switch (el.dataset.act) {
     case 'system-action': {
@@ -2465,6 +2666,11 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'nav': go(el.dataset.view); break;
+    case 'switch-area':
+      go(el.dataset.area === 'admin'
+        ? (canOpenView(lastAdminView) ? lastAdminView : 'admin')
+        : (canOpenView(lastWorkspaceView) ? lastWorkspaceView : navigationFallback()));
+      break;
     case 'new-task': editTask(undefined, {projectId: el.dataset.project}); break;
     case 'open-project': go('project/' + id); break;
     case 'mine-role': mineFilter.role = el.dataset.role; renderMine(); break;

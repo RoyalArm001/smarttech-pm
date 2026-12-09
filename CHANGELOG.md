@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.6 — 2026-12-09
+
+- Separated the workspace from the Admin Panel, with an administration overview and a dedicated employee/access editor. The workspace team page is a directory.
+- Unified navigation permissions, active menu state, hash history and fallback pages for Setup Mode, unavailable workspace databases and accounts without permitted sections.
+- Fixed stale asynchronous page responses and errors replacing a newer page after navigation or logout.
+- Made the desktop sidebar independently scrollable, wrapped long labels and header actions, and fixed sidebar CSS leaking into the mobile navigation dock.
+- Added mobile section switching, quick install/notification controls and an offline indicator, with Armenian, English and Russian labels.
+- Added an opt-in browser navigation regression script and an independent QA handoff in `docs/qa/CLAUDE_QA_PROMPT.txt`.
+- This release does not include the separate uncommitted native-mobile, MySQL, Setup persistence or hosting-quota changes in the development workspace. Production deployment and production health are not verified by this release.
+
 ## 1.4.5 — 2026-12-09
 
 - **Legacy cPanel Release Upgrade Fix (`lib/release.mjs`, `lib/recovery.mjs`, `tests/deployment.test.mjs`):**
