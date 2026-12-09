@@ -151,6 +151,19 @@ try {
     const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
     const page = await context.newPage();
     page.on('pageerror', e => errors.push('QA-14: ' + e.message));
+    // Render every optional block of the Updates page (Git checkout, recovery, failed backup),
+    // whatever this machine's checkout looks like: production and CI show them.
+    await page.route('**/api/v1/system', async route => {
+      const response = await route.fetch();
+      const info = await response.json();
+      await route.fulfill({ response, json: {
+        ...info,
+        latest: { version: '9.9.9', published: '2026-12-09T08:00:00Z', notes: 'notes' }, available: true, checkedAt: '2026-12-09T09:00:00Z',
+        git: { available: true, branch: 'main', detached: true, headSha: 'abc1234', remoteSha: 'def5678', latestTag: 'v1.4.7', commitsAhead: 2, remoteHeadAt: '2026-12-09T09:00:00Z', remoteHeadMessage: 'Release', updateAvailable: true, dirty: true, fetchError: '' },
+        backup: { at: '2026-12-09T09:00:00Z', encrypted: true, filename: 'b.enc', status: 'failed', failedAt: '2026-12-09T10:00:00Z' },
+        previous: 'r-1', recovery: { at: '2026-12-09T09:00:00Z', ok: true, kind: 'restart', reason: 'health' },
+      } });
+    });
     await page.goto(origin);
     await login(page, 'super_admin');
     for (const language of ['en', 'am']) {

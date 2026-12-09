@@ -1029,9 +1029,9 @@ async function renderSystem() {
           <div class="card">
             <div class="sub">cPanel Git-репозиторий</div>
             ${git?.available ? `
-              <p class="mt-4">Ветка <b>${esc(git.branch)}</b>${git.detached ? ' ' + badge('Detached HEAD', 'b-warn') : ''} · Коммит <code>${esc(git.headSha || '—')}</code> → <code>${esc(git.remoteSha || '—')}</code></p>
-              <p class="sub">Тег: <b>${esc(git.latestTag || '—')}</b> · Коммитов впереди: <b>${Number(git.commitsAhead || 0)}</b> · Время: ${when(git.remoteHeadAt)}</p>
-              ${git.remoteHeadMessage ? `<p class="sub">Коммит: ${esc(git.remoteHeadMessage)}</p>` : ''}
+              <p class="mt-4"><span>Ветка</span> <b>${esc(git.branch)}</b>${git.detached ? ' ' + badge('Detached HEAD', 'b-warn') : ''} · <span>Коммит</span> <code>${esc(git.headSha || '—')}</code> → <code>${esc(git.remoteSha || '—')}</code></p>
+              <p class="sub"><span>Тег:</span> <b>${esc(git.latestTag || '—')}</b> · <span>Коммитов впереди:</span> <b>${Number(git.commitsAhead || 0)}</b> · <span>Время:</span> ${when(git.remoteHeadAt)}</p>
+              ${git.remoteHeadMessage ? `<p class="sub"><span>Коммит:</span> ${esc(git.remoteHeadMessage)}</p>` : ''}
               <p class="mt-4">${git.updateAvailable ? badge('Git имеет обновления (+' + Number(git.commitsAhead) + ')', 'b-warn') : badge('Git синхронизирован', 'b-ok')} ${git.dirty ? badge('Есть незафиксированные правки', 'b-bad') : ''}</p>
               ${git.fetchError ? `<p class="sub mt-4">Fetch: ${esc(git.fetchError)}</p>` : ''}
             ` : `<p class="sub mt-4">${esc(git?.reason || 'Нажмите «Проверить Git и релизы» для опроса cPanel Git')}</p>`}
@@ -1040,7 +1040,7 @@ async function renderSystem() {
         ${info.latest?.notes ? `<pre class="code-box mt-8">${esc(info.latest.notes)}</pre>` : ''}
         <p class="mt-8"><span>Проверенная копия базы:</span> ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.filename ? `<code>${esc(info.backup.filename)}</code>` : ''} ${info.backup?.status === 'failed' ? '· <span>' + esc(AppI18n.translate('Последняя попытка не удалась:')) + '</span> ' + when(info.backup.failedAt) : ''}</p>
         <p>Версия для отката: <code>${esc(info.previous || '—')}</code></p>
-        ${rec ? `<p class="mt-4">Самовосстановление (${when(rec.at)}): ${rec.ok ? badge(esc(rec.kind || 'Восстановлено'), 'b-ok') : badge('Ошибка восстановления', 'b-bad')} · ${esc(rec.reason || '')}</p>` : ''}
+        ${rec ? `<p class="mt-4"><span>Самовосстановление</span> (${when(rec.at)}): ${rec.ok ? badge(esc(rec.kind || 'Восстановлено'), 'b-ok') : badge('Ошибка восстановления', 'b-bad')} · ${esc(rec.reason || '')}</p>` : ''}
         <div class="hdr-actions mt-12">
           ${button('check', 'Проверить Git и релизы', pending)}
           ${button('sync', 'Обновить через cPanel (Git + Релиз)', pending, 'primary')}
