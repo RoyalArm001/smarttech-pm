@@ -4,8 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {loadSharedEnv} from '../lib/deployment.mjs';
-import {releaseId} from '../lib/recovery.mjs';
+import {installation, loadSharedEnv, readPointerMirror, readValidPointer} from '../lib/deployment.mjs';
 
 process.umask(0o077);
 const [action, root] = process.argv.slice(2);
@@ -14,8 +13,12 @@ if (!['daily-backup', 'cleanup'].includes(action) || !root || !path.isAbsolute(r
 }
 const shared = path.join(root, 'shared');
 if (!fs.existsSync(path.join(shared, '.env'))) throw new Error('Missing shared/.env; restore original configuration');
-const {current} = JSON.parse(fs.readFileSync(path.join(root, 'active.json'), 'utf8'));
-if (!releaseId.test(current)) throw new Error('Invalid active release pointer');
+const ctx = installation(root);
+const pointer = readValidPointer(ctx) || readPointerMirror(ctx);
+if (!pointer || !fs.existsSync(path.join(ctx.releases, pointer.current, 'scripts'))) {
+  throw new Error('Invalid or missing active release pointer; run scripts/recover.sh');
+}
+const current = pointer.current;
 const release = path.join(root, 'releases', current);
 const env = loadSharedEnv({shared, dbPath: path.join(shared, 'data', 'smarttech.db')});
 Object.assign(env, {APP_ROOT: root, RELEASE_INSTANCE: current});

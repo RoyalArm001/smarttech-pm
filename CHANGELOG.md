@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.10 — 2026-12-09
+
+- Harden sibling startup and recovery edge cases around `active.json`:
+  - `app.js`, `scripts/maintenance.mjs` (`daily-backup`/`cleanup`), and `scripts/worker.mjs` (`health`) now survive not only a missing `active.json`, but also a 0-byte, corrupted JSON, or dangling-UUID `active.json` by falling back to `shared/active.json` and auto-recreating missing `tmp/` and `shared/*` subdirectories.
+  - `recover.sh` and `deploy.sh`/`update.sh` archive any corrupted `active.json` under `shared/backups/bootstrap/`, reconcile orphaned `running`/`queued` jobs in `operations.db` while holding the exclusive worker lock, and fall back to verified `stagedOnly` releases when no previously-activated release directory remains.
+  - Improve `scripts/worker.mjs` diagnostic messages when `shared/.env` or `APP_URL` is missing or malformed.
+
 ## 1.3.9 — 2026-12-09
 
 - **Missing `active.json` (production HTTP 500) — root cause fixed:** releases up to 1.3.5 deleted `active.json` when the first activation failed its health check (`switchTo(null)` → `rmSync`). The pointer is now never deleted, and:

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { installation, health, runWorker } from '../lib/deployment.mjs';
+import { installation, health, readPointerMirror, readValidPointer, runWorker } from '../lib/deployment.mjs';
 import { githubSource } from '../lib/release.mjs';
 
 process.umask(0o077);
@@ -15,16 +15,21 @@ if (path.resolve(root) === path.resolve(source) || root.startsWith(path.resolve(
   throw new Error('Use a separate application root');
 }
 const ctx = installation(root);
-const config = parseEnv(fs.readFileSync(path.join(ctx.shared, '.env'), 'utf8'));
-const url = new URL(config.APP_URL);
+const envPath = path.join(ctx.shared, '.env');
+if (!fs.existsSync(envPath)) throw new Error(`Missing shared environment file: ${envPath}`);
+const config = parseEnv(fs.readFileSync(envPath, 'utf8'));
+if (!config.APP_URL) throw new Error('Missing APP_URL in shared/.env; configure APP_URL=https://bebest.am');
+let url;
+try { url = new URL(config.APP_URL); } catch { throw new Error(`Invalid APP_URL in shared/.env: ${config.APP_URL}`); }
 if (url.protocol !== 'https:' || url.pathname !== '/' || url.username || url.password || url.hash || url.search) {
-  throw new Error('Configure a dedicated HTTPS origin in shared/.env');
+  throw new Error('Configure a dedicated HTTPS origin in shared/.env (e.g. APP_URL=https://bebest.am)');
 }
 const check = (ctxArg, id) => health(ctxArg, id, url);
 
 if (action === 'health') {
-  const { current } = JSON.parse(fs.readFileSync(ctx.pointer, 'utf8'));
-  await check(ctx, current);
+  const pointer = readValidPointer(ctx) || readPointerMirror(ctx);
+  if (!pointer) throw new Error('Missing or invalid active.json; run scripts/doctor.sh and scripts/recover.sh');
+  await check(ctx, pointer.current);
 } else {
   let github;
   const remote = () => {

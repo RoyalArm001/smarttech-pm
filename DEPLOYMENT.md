@@ -183,7 +183,7 @@ This is the current production layout: Passenger runs `app.js` → `server.mjs` 
    node scripts/migrate.mjs
    ```
 6. **Restart:** cPanel → Setup Node.js App → *Restart*, or `mkdir -p tmp && touch tmp/restart.txt`.
-7. **Check:** `curl -s https://bebest.am/api/v1/health` shows `"version":"1.3.9"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
+7. **Check:** `curl -s https://bebest.am/api/v1/health` shows `"version":"1.3.10"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
 8. **Rollback to v1.3.1** (code only — the database stays at schema 5, which v1.3.1 can use; data written after the update is kept):
    ```bash
    node scripts/prepare-rollback.mjs     # revokes restricted 2FA-enrolment sessions; prints the schema

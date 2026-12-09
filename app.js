@@ -23,21 +23,37 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   for (const [key,value] of Object.entries(config)) {
     if (envKeyPattern.test(key)) process.env[key] = value;
   }
+  for (const dir of [path.join(root, 'tmp'), ...['data', 'backups', 'uploads', 'documents', 'logs'].map(d => path.join(shared, d))]) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
   // active.json is written only by the verified deployment worker. shared/active.json records the last
-  // pointer that passed the HTTPS health check, so a lost root pointer does not take the site down.
-  let pointerFile = path.join(root, 'active.json');
-  if (!fs.existsSync(pointerFile)) {
-    const mirror = path.join(shared, 'active.json');
-    if (!fs.existsSync(mirror)) throw new Error('Missing active.json; run scripts/doctor.sh, then scripts/recover.sh to restore a verified release');
-    console.error('WARNING: Missing active.json; starting the last healthy release from shared/active.json. Run scripts/recover.sh to restore the pointer.');
-    pointerFile = mirror;
-  }
-  const active = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
-  if (!/^[a-f0-9-]{36}$/.test(active.current)) {
-    throw new Error('Invalid active release pointer');
-  }
-  if (!fs.existsSync(path.join(root, 'releases', active.current, 'server.mjs'))) {
-    throw new Error('Active release files are missing; run scripts/doctor.sh and scripts/recover.sh');
+  // pointer that passed the HTTPS health check, so a lost or corrupted root pointer does not take the site down.
+  const loadValidPointer = file => {
+    if (!fs.existsSync(file)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!parsed || !/^[a-f0-9-]{36}$/.test(parsed.current)) return { invalid: true };
+      if (!fs.existsSync(path.join(root, 'releases', parsed.current, 'server.mjs'))) return { missingFiles: true, current: parsed.current };
+      return parsed;
+    } catch {
+      return { invalid: true };
+    }
+  };
+  const rootPointerPath = path.join(root, 'active.json');
+  const mirrorPointerPath = path.join(shared, 'active.json');
+  let active = loadValidPointer(rootPointerPath);
+  if (!active || active.invalid || active.missingFiles) {
+    const mirror = loadValidPointer(mirrorPointerPath);
+    if (mirror && !mirror.invalid && !mirror.missingFiles) {
+      console.error('WARNING: Missing or damaged active.json; starting the last healthy release from shared/active.json. Run scripts/recover.sh to restore the pointer.');
+      active = mirror;
+    } else if (!active) {
+      throw new Error('Missing active.json; run scripts/doctor.sh, then scripts/recover.sh to restore a verified release');
+    } else if (active.missingFiles) {
+      throw new Error('Active release files are missing; run scripts/doctor.sh and scripts/recover.sh');
+    } else {
+      throw new Error('Invalid active release pointer; run scripts/doctor.sh and scripts/recover.sh');
+    }
   }
   Object.assign(process.env, {
     NODE_ENV: 'production',

@@ -46,7 +46,13 @@ await check('Permissions',()=>{
   return 'account can access required directories';
 },'Use private .env (0600), check account ownership and write/search permissions.');
 let active;
-await check('Active release',()=>{active=readJson(path.join(root,'active.json')).current;if(!releaseId.test(active))throw Error();return active;},'Missing or invalid active.json. Run: SMARTTECH_ROOT='+root+' bash scripts/recover.sh (auto-selects a verified, schema-compatible release).');
+await check('Active release',()=>{
+  const parsed=readJson(path.join(root,'active.json'));
+  if(!parsed || !releaseId.test(parsed.current))throw Error();
+  if(!fs.existsSync(path.join(releases,parsed.current,'server.mjs')))throw Error();
+  active=parsed.current;
+  return active;
+},'Missing, corrupted, or dangling active.json. Run: SMARTTECH_ROOT='+root+' bash scripts/recover.sh (auto-selects a verified, schema-compatible release).');
 await check('Last healthy pointer',()=>{const m=readJson(path.join(shared,'active.json'));if(!releaseId.test(m.current))throw Error();if(active && m.current!==active)report('WARN','Pointer mismatch','active.json differs from the last healthy release '+m.current);return 'v'+m.version+' '+m.current+' healthy at '+m.healthyAt;},'shared/active.json is created after the next successful health check (v1.3.9+).','WARN');
 let schema;
 await check('SQLite/WAL/foreign keys',()=>{

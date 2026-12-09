@@ -102,15 +102,37 @@ test('lost active.json: app.js serves last healthy release, deploy/update restor
   assert.equal(mirror().current,first);
   assert.equal(mirror().version,base);
 
-  // 2. Reproduce the production incident: active.json removed. app.js still starts the last healthy release.
-  fs.unlinkSync(ctx.pointer);
-  server=await start(path.join(ctx.root,'app.js'),{});
-  const live=await fetch(server.url+'/api/v1/health',{headers:{'X-Forwarded-Proto':'https'}});
-  assert.equal(live.status,200);
-  assert.equal((await live.json()).instance,first);
-  await server.stop();server=undefined;
+  // 2. Reproduce the production incident & similar failures: missing, 0-byte/corrupt, or dangling active.json
+  //    (plus missing tmp/logs dirs). app.js still starts the last healthy release from shared/active.json,
+  //    and maintenance.mjs (daily-backup / cleanup) also keeps working via shared/active.json.
+  for (const badState of ['missing', '', '{broken-json', JSON.stringify({current:'99999999-9999-4999-8999-999999999999'})]) {
+    if (badState === 'missing') fs.rmSync(ctx.pointer,{force:true});
+    else fs.writeFileSync(ctx.pointer,badState);
+    fs.rmSync(path.join(ctx.root,'tmp'),{recursive:true,force:true});
+    fs.rmSync(path.join(ctx.shared,'logs'),{recursive:true,force:true});
+    server=await start(path.join(ctx.root,'app.js'),{});
+    const live=await fetch(server.url+'/api/v1/health',{headers:{'X-Forwarded-Proto':'https'}});
+    assert.equal(live.status,200);
+    assert.equal((await live.json()).instance,first);
+    await server.stop();server=undefined;
+  }
+  const maintRes=spawnSync(process.execPath,[path.join(root,'scripts/maintenance.mjs'),'cleanup',ctx.root],{encoding:'utf8'});
+  assert.equal(maintRes.status,0,maintRes.stderr);
+
+  // 2b. recover reconciles stale running/queued jobs, archives corrupt active.json, and recovers staged-only verified releases.
+  fs.writeFileSync(ctx.pointer,'{corrupt');
+  fs.rmSync(path.join(ctx.shared,'active.json'),{force:true});
+  const opsStale=openOperations(ctx.shared);
+  opsStale.prepare("INSERT INTO jobs(action,actor,state,step) VALUES ('install','crashed-worker','running','Interrupted')").run();
+  save(opsStale,'stagedOnly:'+first,true);
+  opsStale.close();
+  await runWorker(ctx,service,'recover');
+  assert.equal(pointer().current,first);
+  assert.equal(mirror().current,first);
+  assert.ok(fs.readdirSync(path.join(ctx.shared,'backups','bootstrap')).length>=1);
 
   // 3. deploy.sh restores active.json from the verified release (no manual UUID needed).
+  fs.unlinkSync(ctx.pointer);
   await runWorker(ctx,service,'deploy');
   assert.equal(pointer().current,first);
   assert.ok(events().some(m=>m.startsWith('Restored active.json to v'+base)));
