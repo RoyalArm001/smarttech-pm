@@ -10,6 +10,9 @@ root="$fixture/app"
 site="$fixture/docroot"
 id="$(node -p 'crypto.randomUUID()')"
 mkdir -p "$root/shared/data" "$root/tmp" "$root/releases/$id" "$site"
+mkdir -p "$site/.well-known/acme-challenge"
+printf 'challenge-fixture' > "$site/.well-known/acme-challenge/test-token"
+cp deploy/cpanel-security.htaccess "$site/.htaccess"
 cp app.js "$root/"
 node --input-type=module - "$root" "$id" <<'JS'
 import fs from 'node:fs';
@@ -29,6 +32,7 @@ JS
 sudo apt-get update -qq
 sudo apt-get install -y apache2 libapache2-mod-passenger
 sudo a2enmod passenger
+sudo a2enmod rewrite
 sudo tee /etc/apache2/sites-available/smarttech-ci.conf >/dev/null <<CONF
 Listen 127.0.0.1:18765
 <VirtualHost 127.0.0.1:18765>
@@ -44,6 +48,7 @@ PassengerGroup $(id -gn)
 PassengerAppEnv production
 <Directory "$site">
 Require all granted
+AllowOverride All
 Options -MultiViews
 </Directory>
 </VirtualHost>
@@ -64,4 +69,6 @@ sudo systemctl restart apache2
 check bebest.am /api/v1/health 200
 node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1]));if(!r.ok||r.instance!==process.argv[2])process.exit(1)" "$fixture/response" "$id"
 check bebest.am / 200
+check bebest.am /.well-known/acme-challenge/test-token 200
+check bebest.am /.env 403
 check wrong.example.invalid /api/v1/health 421

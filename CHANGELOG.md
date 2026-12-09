@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.8 — 2026-12-09
+
+- Clear stale CloudLinux Node.js Selector variables in `app.js` when omitted from `shared/.env` (`ADMIN_*`, `ALLOWED_HOSTS`, `CORS_ORIGINS`, etc.), preventing leftover `EXISTING_*` or stale host settings from breaking startup after `.env` repair.
+- Allow `/.well-known/acme-challenge/*` in `deploy/cpanel-security.htaccess` while keeping `.env` and other dotfiles blocked (verified under Apache/Passenger in `tests/passenger.sh`).
+- Add `scripts/daily-backup.sh` and `scripts/maintenance.mjs` (`daily-backup` and `cleanup` via `scripts/dispatch.sh`) using `shared/.env` and `active.json`, plus `tests/environment-parity.test.mjs` covering clean `npm ci` + `npm start` parity across development and managed production layouts.
+- Set `0755` executable mode on `scripts/cleanup.sh`, `scripts/cpanel-install.sh`, and `scripts/daily-backup.sh`, and clean up `DEPLOYMENT.md` wording for `https://bebest.am`.
+
 ## 1.3.7 — 2026-12-09
 
 - Confirm Apache/Passenger startup, HTTP 500 recovery and Host 421 checks on Node 22.23.5.

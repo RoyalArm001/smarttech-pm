@@ -4,9 +4,9 @@ umask 077
 
 action="${1:-}"
 case "$action" in
-  deploy|cron|check|install|backup|rollback|health|doctor|recover) ;;
+  deploy|cron|check|install|backup|rollback|health|doctor|recover|daily-backup|cleanup) ;;
   *)
-    echo "Usage: $(basename -- "$0") {deploy|cron|check|install|backup|rollback|health}" >&2
+    echo "Usage: $(basename -- "$0") {deploy|cron|check|install|backup|rollback|health|doctor|recover|daily-backup|cleanup}" >&2
     exit 1
     ;;
 esac
@@ -65,7 +65,7 @@ node_bin="$(find_node_bin)" || {
   exit 1
 }
 
-if [[ "$action" != doctor && ! -f "$app_root/shared/node.path" ]]; then
+if [[ "$action" != doctor && "$action" != daily-backup && "$action" != cleanup && ! -f "$app_root/shared/node.path" ]]; then
   mkdir -p "$app_root/shared"
   chmod 700 "$app_root/shared"
   printf '%s\n' "$node_bin" > "$app_root/shared/node.path"
@@ -78,4 +78,5 @@ real_dir="$(dirname -- "$real_node")"
 export PATH="${node_dir}:${real_dir}:$PATH"
 
 if [[ "$action" == doctor ]]; then exec "$node_bin" "$script_dir/doctor.mjs" "$app_root"; fi
+if [[ "$action" == daily-backup || "$action" == cleanup ]]; then exec "$node_bin" "$script_dir/maintenance.mjs" "$action" "$app_root"; fi
 exec "$node_bin" "$script_dir/worker.mjs" "$action" "$app_root" "${2:-}"

@@ -102,6 +102,15 @@ test('app.js fails closed with clear Passenger diagnostics when active.json, DB_
   const resMissingDb=spawnSync(process.execPath,[path.join(ctx.root,'app.js')],{encoding:'utf8'});
   assert.notEqual(resMissingDb.status,0);
   assert.match(resMissingDb.stderr,/Configured production database is missing/);
+
+  fs.writeFileSync(ctx.dbPath,'');
+  fs.writeFileSync(path.join(relDir,'server.mjs'),'console.log(JSON.stringify({admin:process.env.ADMIN_PASSWORD??null,hosts:process.env.ALLOWED_HOSTS??null,url:process.env.APP_URL}));');
+  const resStaleSelector=spawnSync(process.execPath,[path.join(ctx.root,'app.js')],{
+    encoding:'utf8',
+    env:{...process.env,ADMIN_PASSWORD:'EXISTING_stale_selector',ALLOWED_HOSTS:'retired.example.invalid',APP_URL:'https://stale.example.invalid'}
+  });
+  assert.equal(resStaleSelector.status,0,resStaleSelector.stderr);
+  assert.deepEqual(JSON.parse(resStaleSelector.stdout.trim()),{admin:null,hosts:null,url:'https://bebest.am'});
 });
 test('env-check.mjs proves keys offline without leaking secrets and rejects EXISTING_ placeholders',t=>{
   const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));

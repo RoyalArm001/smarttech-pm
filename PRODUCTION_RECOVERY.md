@@ -10,10 +10,10 @@
 source "$HOME/nodevenv/employees-app/22/bin/activate"
 repo="$HOME/repositories/smarttech-pm"
 app="$HOME/employees-app"
-audit="$HOME/repositories/smarttech-recovery-1.3.7"
-git -C "$repo" fetch origin tag v1.3.7
+audit="$HOME/repositories/smarttech-recovery-1.3.8"
+git -C "$repo" fetch origin tag v1.3.8
 # Один раз, если каталог audit ещё не создан
-git -C "$repo" worktree add --detach "$audit" v1.3.7
+git -C "$repo" worktree add --detach "$audit" v1.3.8
 cd "$audit"
 SMARTTECH_ROOT="$app" bash scripts/doctor.sh
 ```
