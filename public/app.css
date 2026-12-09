@@ -332,7 +332,7 @@ label>input,label>select,label>textarea,label>.pw-wrap{margin-top:5px}
 .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:6px}
 .actions .left{margin-right:auto}
 
-.avatar{display:inline-grid;place-items:center;width:23px;height:23px;border-radius:50%;background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;font-size:10px;font-weight:700;flex-shrink:0}
+.avatar{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;font-size:9px;font-weight:700;letter-spacing:-.04em;line-height:1;overflow:hidden;white-space:nowrap;flex-shrink:0}
 .who{display:inline-flex;align-items:center;gap:7px}
 .link{cursor:pointer;color:var(--accent);background:none;border:none;padding:0;font:inherit;text-align:left}
 .link:hover{text-decoration:underline}
@@ -799,4 +799,38 @@ header.top h1{min-width:0;overflow-wrap:anywhere}
 @media(min-width:761px) and (max-width:1100px){
   #app>aside{flex-basis:232px;width:232px;padding:16px 10px}
   #app>main{width:calc(100% - 232px);padding-left:20px;padding-right:20px}
+}
+
+/* ---------- v1.4.9: mobile layout, safe areas, touch input ---------- */
+/* viewport-fit=cover: keep fixed controls and content clear of the notch / home indicator. */
+#preferences{top:calc(10px + env(safe-area-inset-top));right:calc(12px + env(safe-area-inset-right))}
+main{padding-top:calc(68px + env(safe-area-inset-top))}
+@media (max-width:760px){
+  main{padding:calc(64px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) calc(86px + env(safe-area-inset-bottom)) calc(14px + env(safe-area-inset-left))}
+  /* Stat tiles: two per row instead of one screen-high tile each. */
+  .cards{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .stat{padding:12px 13px}
+  .stat .v{font-size:21px;overflow-wrap:anywhere}
+  .stat .l{overflow-wrap:anywhere}
+  /* Filters and panel toolbars: full-width controls in one aligned column. */
+  .filters>select,.filters>input,.panel .hdr-actions>input,.panel .hdr-actions>select{flex:1 1 100%;width:100%;min-width:0}
+  .panel .hdr-actions>h2{flex:1 1 100%;margin-bottom:0}
+  /* Tables keep readable columns and scroll inside their panel instead of squeezing words letter by letter. */
+  .panel table{width:max-content;min-width:100%}
+  .panel th{white-space:nowrap}
+  .panel td{max-width:210px;overflow-wrap:anywhere}
+  td .link,td a.link{display:inline-block;padding:4px 0;min-width:24px;min-height:24px}
+  /* Kanban: one column per screen, swipe between them. */
+  .board{grid-template-columns:repeat(4,minmax(min(82vw,320px),1fr));scroll-snap-type:x mandatory;overscroll-behavior-x:contain}
+  .col{scroll-snap-align:start}
+}
+@media (max-width:480px){
+  #preferences{top:calc(8px + env(safe-area-inset-top));right:calc(8px + env(safe-area-inset-right))}
+  #login{padding:calc(64px + env(safe-area-inset-top)) 14px calc(18px + env(safe-area-inset-bottom))}
+  .login-card .link{padding:6px 2px}
+}
+/* iOS Safari zooms the page when a focused field uses a font smaller than 16px. */
+@media (max-width:760px),(pointer:coarse){
+  input:not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px}
+  input[type=checkbox],input[type=radio],label.chk input[type=checkbox],label.chk input[type=radio]{width:20px;height:20px;flex-shrink:0}
 }

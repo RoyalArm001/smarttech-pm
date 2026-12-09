@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.9 — 2026-12-10
+
+UI/UX and functional audit on phones (iPhone 13, Pixel 7, 360 px), tablet and desktop (1280, 1366, 1920) for all roles, every section, dialogs and the mobile menu, in real Chromium. No redesign, schema or API changes; data and keys are kept. Regression test: `tests/browser-mobile-ui.mjs` (runs in CI job `browser`; every check fails on v1.4.8).
+
+- **PWA installation (Android, iOS):** the manifest had only an SVG icon with the combined purpose `any maskable`, and iOS had no `apple-touch-icon` (Safari cannot use SVG), so the home-screen icon was a page screenshot. Added PNG icons 192/512, a separate maskable 512 icon, `apple-touch-icon` 180 and the iOS web-app meta tags; `viewport-fit=cover` with safe-area insets keeps the toolbar, content and dock clear of the notch and home indicator.
+- **Install hint on iPhone:** iOS has no install prompt, but the button said to use the browser menu. It now explains Safari → Share → Add to Home Screen (Android and desktop texts kept; EN/AM translations added).
+- **Mobile login:** fields used 12–13 px text, so iOS Safari zoomed the page on focus; inputs are 16 px on phones and touch screens. E-mail field: no auto-capitalisation/autocorrect; 2FA code opens the numeric keypad.
+- **Session on phones:** state, notifications and session validity are refreshed as soon as the app returns to the foreground (also after a back/forward-cache restore); background timers are suspended on phones, so data could stay stale for long and an expired session showed only on the next action.
+- **Stale page content:** while a section loaded, the previous section's content stayed under the new header (e.g. the setup form under "Updates"); a loading state is shown instead.
+- **Read-only task card:** opened scrolled to the comment box (first enabled field), hiding the title; it now opens at the top.
+- **Files:** "Free (x%)" showed the used percentage (an empty quota read "Free (0%)").
+- **Phone layout:** stat tiles two per row instead of one screen-high tile each; tables keep readable columns and scroll inside their panel instead of breaking dates and names into one word per line; filters and panel toolbars are aligned full-width; the task board shows one column per screen with swipe snapping; avatar initials fit their circle; larger checkboxes and table links on touch screens.
+- **Icons:** the admin-area mobile dock showed the same icon for every section; the "enable task notifications" button used the same bell as the notification centre next to it and now has its own bell-plus icon.
 ## 1.4.8 — 2026-12-09
 
 Maintenance release after a full audit of v1.4.7. No schema changes, UI redesign or new runtime dependencies; existing data, encryption keys and cPanel/Passenger layout are kept.
