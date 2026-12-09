@@ -21,6 +21,11 @@ function extract(dir) {
   }
 }
 
+function cleanNpmEnv(extra = {}) {
+  const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_(package|lifecycle|command)/i.test(k)));
+  return {...base, ...extra};
+}
+
 // Run the actual npm command, including its shell wrapper. Capture only our app PID
 // so cleanup also terminates the grandchild on Windows without killing unrelated Node processes.
 async function npmStart(cwd, env, t) {
@@ -28,12 +33,22 @@ async function npmStart(cwd, env, t) {
   const hook = path.join(cwd, 'test-pid.mjs');
   fs.writeFileSync(hook, `if (/[/\\\\](app\\.js|server\\.mjs)$/.test(process.argv[1] || '')) console.log('AUDIT_APP_PID='+process.pid);`);
   const child = spawn(process.execPath, [process.env.npm_execpath, 'start'], {
-    cwd, env: {...process.env, ...env, NODE_OPTIONS: '--import='+pathToFileURL(hook).href}, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd, env: cleanNpmEnv({...env, NODE_OPTIONS: '--import='+pathToFileURL(hook).href}), stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '', appPid;
   const exit = once(child, 'exit');
+  const waitPidExit = async pid => {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      try { process.kill(pid, 0); } catch { return; }
+      await new Promise(r => setTimeout(r, 25));
+    }
+    try { process.kill(pid, 'SIGKILL'); } catch {}
+  };
   const stop = async () => {
-    if (appPid) {try {process.kill(appPid);} catch {} appPid = undefined;}
+    const pid = appPid;
+    appPid = undefined;
+    if (pid) {try {process.kill(pid);} catch {} await waitPidExit(pid);}
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await exit;
   };
@@ -57,7 +72,7 @@ for (const mode of ['development', 'production']) test('clean npm install/start 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-parity-'));
   // Registered first; explicitly stop before removing the fixture in the final hook.
   let server;
-  t.after(async () => {await server?.stop(); fs.rmSync(dir, {recursive: true, force: true});});
+  t.after(async () => {await server?.stop(); fs.rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 50});});
   const email = 'audit@example.invalid', password = 'AuditOnly#2026Strong!';
   let cwd, ctx, release;
   const env = {NODE_ENV: mode, HOST: '127.0.0.1', PORT: '0', ADMIN_EMAIL: email, ADMIN_PASSWORD: password};
@@ -79,7 +94,7 @@ for (const mode of ['development', 'production']) test('clean npm install/start 
     env.DATA_ENCRYPTION_KEY = 'EXISTING_stale_selector_value';
     assert.equal(fs.existsSync(path.join(cwd, 'server.mjs')), false);
   }
-  execFileSync(process.execPath, [process.env.npm_execpath, 'ci', '--ignore-scripts'], {cwd, stdio: 'pipe'});
+  execFileSync(process.execPath, [process.env.npm_execpath, 'ci', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd, env: cleanNpmEnv(), stdio: 'pipe'});
   server = await npmStart(cwd, env, t);
   const headers = mode === 'production' ? {'X-Forwarded-Host': 'bebest.am', 'X-Forwarded-Proto': 'https'} : {};
   const health = await fetch(server.url+'/api/v1/health', {headers});
