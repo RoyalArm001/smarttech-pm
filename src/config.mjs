@@ -402,6 +402,20 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     port,
     appRoot: APP_ROOT,
     deploymentRoot: env.APP_ROOT ? path.resolve(env.APP_ROOT) : null,
+    repoRoot: (() => {
+      const explicitRepo = env.SMARTTECH_REPO || env.GIT_REPO_DIR;
+      if (explicitRepo && fs.existsSync(path.join(path.resolve(explicitRepo), '.git'))) {
+        return path.resolve(explicitRepo);
+      }
+      if (env.APP_ROOT) {
+        const absAppRoot = path.resolve(env.APP_ROOT);
+        if (path.basename(absAppRoot) === 'employees-app') {
+          const sibling = path.join(path.dirname(absAppRoot), 'repositories', 'smarttech-pm');
+          if (fs.existsSync(path.join(sibling, '.git'))) return sibling;
+        }
+      }
+      return fs.existsSync(path.join(APP_ROOT, '.git')) ? APP_ROOT : null;
+    })(),
     sharedDir: sharedDirResolved,
     releaseInstance: env.RELEASE_INSTANCE || 'development',
     appOrigin,

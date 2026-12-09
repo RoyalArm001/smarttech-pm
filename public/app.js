@@ -20,19 +20,19 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad = n => String(n).padStart(2, '0');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
-const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString('ru-RU', {day:'2-digit', month:'short', year:'numeric'}) : '—';
-const fmtDateTime = s => s ? new Date(String(s).includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleString('ru-RU', {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'}) : '';
+const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString(AppI18n.locale, {day:'2-digit', month:'short', year:'numeric'}) : '—';
+const fmtDateTime = s => s ? new Date(String(s).includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleString(AppI18n.locale, {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'}) : '';
 const initials = n => String(n || '?').split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 function fmtBytes(b) {
   const n = Number(b || 0);
-  if (n < 1024) return `${n} Б`;
-  if (n < 1048576) return `${(n / 1024).toFixed(1)} КБ`;
-  if (n < 1073741824) return `${(n / 1048576).toFixed(2)} МБ`;
-  return `${(n / 1073741824).toFixed(2)} ГБ`;
+  if (n < 1024) return `${n} ${AppI18n.translate('Б')}`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} ${AppI18n.translate('КБ')}`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(2)} ${AppI18n.translate('МБ')}`;
+  return `${(n / 1073741824).toFixed(2)} ${AppI18n.translate('ГБ')}`;
 }
 function fmtMbGb(b) {
   const n = Number(b || 0);
-  return `${(n / 1048576).toFixed(1)} МБ (${(n / 1073741824).toFixed(2)} ГБ)`;
+  return `${(n / 1048576).toFixed(1)} ${AppI18n.translate('МБ')} (${(n / 1073741824).toFixed(2)} ${AppI18n.translate('ГБ')})`;
 }
 
 function readCookie(name) {
@@ -79,7 +79,7 @@ async function api(method, url, body) {
 let toastTimer;
 function toast(msg, isErr = false) {
   const t = $('#toast');
-  t.textContent = msg; t.className = 'show' + (isErr ? ' err' : '');
+  t.textContent = AppI18n.translate(msg); t.className = 'show' + (isErr ? ' err' : '');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', 3500);
 }
 
@@ -88,6 +88,16 @@ let S = {me:null, users:[], projects:[], tasks:[]};
 let view = location.hash.slice(1) || 'dashboard';
 const boardFilter = {project:'', assignee:'', q:''};
 const projFilter = {status:'', q:''};
+
+AppI18n.localize(document.body);
+AppI18n.updateControls();
+$('#languageSelect').addEventListener('change', e => {
+  AppI18n.setLanguage(e.target.value);
+  if (S.me) render();
+});
+$('#themeToggle').addEventListener('click', () => {
+  AppI18n.setTheme(AppI18n.currentTheme() === 'dark' ? 'light' : 'dark');
+});
 
 const isSuperAdmin = () => S.me?.access === 'super_admin';
 const isAdmin = () => S.me?.access === 'super_admin' || S.me?.access === 'admin';
@@ -268,8 +278,12 @@ function renderMfaSetup(box, {replacing = false, onDone} = {}) {
       const body = {currentPassword: $('#mfaSetPw').value};
       if (replacing) body.code = $('#mfaSetCode').value.trim();
       const s = await api('POST', '/api/auth/mfa/setup', body);
-      box.innerHTML = `<div class="code-box">Добавьте ключ в приложение-аутентификатор (Google Authenticator, Microsoft Authenticator, Aegis…).<br>
-          Секрет: ${esc(s.secret)}<br>URI: ${esc(s.otpauthUri)}<br>Действителен до: ${esc(fmtDateTime(s.expiresAt))}</div>
+      const qrMarkup = window.SmartTechQR?.renderSvg ? window.SmartTechQR.renderSvg(s.otpauthUri, 'QR-код 2FA') : '';
+      box.innerHTML = `<div class="code-box">Добавьте ключ в приложение-аутентификатор (Google Authenticator, Microsoft Authenticator, Aegis…).
+          ${qrMarkup ? `<div class="mfa-qr-wrap">${qrMarkup}</div>` : ''}
+          <div>Ключ вручную: <code>${esc(s.secret)}</code></div>
+          <details class="mt-4"><summary class="sub">otpauth URI</summary><code>${esc(s.otpauthUri)}</code></details>
+          <div class="sub mt-4">Действителен до: ${esc(fmtDateTime(s.expiresAt))}</div></div>
         <div class="hdr-actions"><input id="mfaConfirmCode" placeholder="6-значный код из приложения" autocomplete="one-time-code">
           <button type="button" class="btn sm primary" id="btnMfaConfirm">Подтвердить</button></div>`;
       $('#btnMfaConfirm').onclick = async () => {
@@ -421,28 +435,112 @@ function render() {
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions; }
 async function renderSystem() {
   if (!isSuperAdmin()) { go('dashboard'); return; }
-  setHeader('Обновления системы');
+  setHeader('Обновления системы · Git · cPanel');
   try {
     const info = await api('GET', '/api/system');
     if (view !== 'system' || !isSuperAdmin()) return;
     const pending = info.history.find(job => ['queued', 'running'].includes(job.state));
-    const when = stamp => stamp ? esc(new Date(stamp.includes('T') ? stamp : stamp.replace(' ', 'T') + 'Z').toLocaleString('ru-RU')) : '—';
-    const button = (action, label, disabled) => `<button class="btn" data-act="system-action" data-action="${action}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+    const parseStamp = stamp => {
+      if (!stamp) return null;
+      const norm = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(stamp) ? stamp.replace(' ', 'T') + 'Z' : stamp;
+      const d = new Date(norm);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+    const when = stamp => {
+      const d = parseStamp(stamp);
+      return d ? esc(d.toLocaleString(AppI18n.locale, { dateStyle: 'short', timeStyle: 'medium' })) : '—';
+    };
+    const localTzOffsetMin = -new Date().getTimezoneOffset();
+    const tzSign = localTzOffsetMin >= 0 ? '+' : '-';
+    const absOff = Math.abs(localTzOffsetMin);
+    const tzLabel = `${Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'} (UTC${tzSign}${Math.floor(absOff / 60)}${absOff % 60 ? ':' + String(absOff % 60).padStart(2, '0') : ''})`;
+    const button = (action, label, disabled, cls = '') => `<button class="btn ${cls}" data-act="system-action" data-action="${action}" ${disabled ? 'disabled' : ''}>${label}</button>`;
     const logsOpen = document.getElementById('systemLogs')?.open;
-    $('#view').innerHTML = `<section class="panel"><h2>Версии</h2>
-      <p>Установлена <b>${esc(info.current)}</b> · Последний выпуск <b>${esc(info.latest?.version || 'не проверен')}</b> · ${when(info.latest?.published)}</p>
-      <p>${info.available ? badge('Доступно обновление', 'b-ok') : info.latest ? 'Новых версий нет' : 'Проверьте доступные обновления'}</p>
-      ${info.latest?.notes ? `<pre class="code-box">${esc(info.latest.notes)}</pre>` : ''}
-      <p>Проверенная копия базы: ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.status === 'failed' ? '· Последняя попытка не удалась: ' + when(info.backup.failedAt) : ''}</p>
-      <p>Версия для отката: ${esc(info.previous || '—')}</p>
-      <div class="hdr-actions mt-12">
-        ${button('check', 'Проверить обновления', pending)} ${button('install', 'Установить обновление', pending || !info.available)}
-        ${button('backup', 'Создать копию', pending)} ${button('rollback', 'Откатить версию', pending || !info.previous)} ${button('logs', 'Посмотреть журнал', false)}
-      </div>
-      ${pending ? `<p class="mt-12" role="status"><progress class="pbar" max="100" value="${Number(pending.progress)}"></progress> ${esc(pending.step)}</p>` : ''}</section>
-      <section class="panel"><h2>История</h2><table><tr><th>Дата UTC</th><th>Операция</th><th>Инициатор</th><th>Результат</th></tr>
-      ${info.history.map(j => `<tr><td class="sub">${esc(j.created)}</td><td>${esc(j.action)}</td><td>${esc(j.actor)}</td><td>${esc(j.state)} · ${esc(j.step)}</td></tr>`).join('')}</table></section>
-      <details class="panel" id="systemLogs" ${logsOpen ? 'open' : ''}><summary>Журнал обновлений (UTC)</summary><pre class="code-box">${info.logs.map(e => esc(e.at + ' #' + e.job + ' ' + e.message)).join('\n')}</pre></details>`;
+    const git = info.git;
+    const au = info.autoUpdate || {};
+    const rec = info.recovery;
+    const hourOpts = ['<option value="">Любой час</option>', ...Array.from({ length: 24 }, (_, h) => {
+      const hh = String(h).padStart(2, '0') + ':00';
+      return `<option value="${h}" ${au.preferredHourLocal === h ? 'selected' : ''}>${hh} — ${String((h + 1) % 24).padStart(2, '0')}:00</option>`;
+    })].join('');
+
+    $('#view').innerHTML = `
+      <section class="panel"><h2>Версии, Git и cPanel обновление</h2>
+        <div class="grid2 mt-8">
+          <div class="card">
+            <div class="sub">GitHub Releases (проверенный пакет)</div>
+            <p class="mt-4">Установлена <b>${esc(info.current)}</b> · Последний релиз <b>${esc(info.latest?.version || 'не проверен')}</b></p>
+            <p class="sub">Дата выпуска: ${when(info.latest?.published)} · Проверка: ${when(info.checkedAt)}</p>
+            <p class="mt-4">${info.available ? badge('Доступно обновление v' + esc(info.latest.version), 'b-ok') : info.latest ? badge('Релиз актуален', 'b-ok') : badge('Нажмите «Проверить»', 'b-warn')}</p>
+          </div>
+          <div class="card">
+            <div class="sub">cPanel Git-репозиторий</div>
+            ${git?.available ? `
+              <p class="mt-4">Ветка <b>${esc(git.branch)}</b>${git.detached ? ' ' + badge('Detached HEAD', 'b-warn') : ''} · Коммит <code>${esc(git.headSha || '—')}</code> → <code>${esc(git.remoteSha || '—')}</code></p>
+              <p class="sub">Тег: <b>${esc(git.latestTag || '—')}</b> · Коммитов впереди: <b>${Number(git.commitsAhead || 0)}</b> · Время: ${when(git.remoteHeadAt)}</p>
+              ${git.remoteHeadMessage ? `<p class="sub">Коммит: ${esc(git.remoteHeadMessage)}</p>` : ''}
+              <p class="mt-4">${git.updateAvailable ? badge('Git имеет обновления (+' + Number(git.commitsAhead) + ')', 'b-warn') : badge('Git синхронизирован', 'b-ok')} ${git.dirty ? badge('Есть незафиксированные правки', 'b-bad') : ''}</p>
+              ${git.fetchError ? `<p class="sub mt-4">Fetch: ${esc(git.fetchError)}</p>` : ''}
+            ` : `<p class="sub mt-4">${esc(git?.reason || 'Нажмите «Проверить Git и релизы» для опроса cPanel Git')}</p>`}
+          </div>
+        </div>
+        ${info.latest?.notes ? `<pre class="code-box mt-8">${esc(info.latest.notes)}</pre>` : ''}
+        <p class="mt-8">Проверенная копия базы: ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.filename ? `<code>${esc(info.backup.filename)}</code>` : ''} ${info.backup?.status === 'failed' ? '· Последняя попытка не удалась: ' + when(info.backup.failedAt) : ''}</p>
+        <p>Версия для отката: <code>${esc(info.previous || '—')}</code></p>
+        ${rec ? `<p class="mt-4">Самовосстановление (${when(rec.at)}): ${rec.ok ? badge(esc(rec.kind || 'Восстановлено'), 'b-ok') : badge('Ошибка восстановления', 'b-bad')} · ${esc(rec.reason || '')}</p>` : ''}
+        <div class="hdr-actions mt-12">
+          ${button('check', 'Проверить Git и релизы', pending)}
+          ${button('sync', 'Обновить через cPanel (Git + Релиз)', pending, 'primary')}
+          ${button('install', 'Установить релиз', pending || !info.available)}
+          ${button('backup', 'Создать копию', pending)}
+          ${button('rollback', 'Откатить версию', pending || !info.previous)}
+          ${button('recover', 'Самовосстановление', pending)}
+          ${button('logs', 'Посмотреть журнал', false)}
+        </div>
+        ${pending ? `<p class="mt-12" role="status"><progress class="pbar" max="100" value="${Number(pending.progress)}"></progress> ${esc(pending.step)}</p>` : ''}
+      </section>
+      <section class="panel">
+        <h2>Расписание автообновления и защита от сбоев</h2>
+        <p class="sub">Часовой пояс: <b>${esc(tzLabel)}</b> · Локальное время: <b>${when(info.serverTimeUtc)}</b> · Сервер (UTC): <code>${esc(info.serverTimeUtc || '')}</code></p>
+        <p class="sub mt-4">Последняя автопроверка: ${when(au.lastCheckAt)} · Последнее автообновление: ${when(au.lastAutoUpdateAt)}</p>
+        <form id="autoUpdateForm" class="mt-12">
+          <div class="grid2">
+            <label><input type="checkbox" id="auEnabled" ${au.enabled ? 'checked' : ''}> Включить автопроверку обновлений (cPanel Cron)</label>
+            <label><input type="checkbox" id="auAutoInstall" ${au.autoInstall ? 'checked' : ''}> Автоматически устанавливать обновления в выбранное время</label>
+            <label><input type="checkbox" id="auSyncGit" ${au.syncGit !== false ? 'checked' : ''}> Синхронизировать Git cPanel при обновлении</label>
+            <label><input type="checkbox" id="auSelfHeal" ${au.selfHeal !== false ? 'checked' : ''}> Автоматическое самовосстановление при сбое / HTTP 500</label>
+            <div class="field"><label for="auInterval">Интервал проверки (мин.)</label><input id="auInterval" type="number" min="5" max="1440" value="${Number(au.intervalMinutes || 60)}"></div>
+            <div class="field"><label for="auHour">Час автоустановки (${esc(tzLabel)})</label><select id="auHour">${hourOpts}</select></div>
+          </div>
+          <div class="hdr-actions mt-8"><button type="submit" class="btn primary">Сохранить расписание</button></div>
+        </form>
+      </section>
+      <section class="panel"><h2>История операций</h2><table><tr><th>Дата и время</th><th>Операция</th><th>Инициатор</th><th>Результат</th></tr>
+      ${info.history.map(j => `<tr><td class="sub" title="${esc(j.created || '')}">${when(j.created)}</td><td>${esc(j.action)}</td><td>${esc(j.actor)}</td><td>${esc(j.state)} · ${esc(j.step)}</td></tr>`).join('')}</table></section>
+      <details class="panel" id="systemLogs" ${logsOpen ? 'open' : ''}><summary>Журнал обновлений (локальное время)</summary><pre class="code-box">${info.logs.map(e => `${when(e.at)} #${e.job} ${esc(e.message)}`).join('\n')}</pre></details>`;
+    const auForm = document.getElementById('autoUpdateForm');
+    if (auForm) {
+      auForm.onsubmit = async ev => {
+        ev.preventDefault();
+        try {
+          await api('PUT', '/api/system/settings', {
+            enabled: document.getElementById('auEnabled').checked,
+            autoInstall: document.getElementById('auAutoInstall').checked,
+            syncGit: document.getElementById('auSyncGit').checked,
+            selfHeal: document.getElementById('auSelfHeal').checked,
+            intervalMinutes: Number(document.getElementById('auInterval').value || 60),
+            preferredHourLocal: document.getElementById('auHour').value === '' ? null : Number(document.getElementById('auHour').value),
+            timezoneOffsetMin: localTzOffsetMin,
+          });
+          toast('Расписание автообновления сохранено');
+          await renderSystem();
+        } catch (err) { toast(err.message, true); }
+      };
+    }
+    clearTimeout(window.__sysPollTimer);
+    if (pending) {
+      window.__sysPollTimer = setTimeout(() => { if (view === 'system' && isSuperAdmin()) renderSystem(); }, 1800);
+    }
   } catch (error) { if (view === 'system') $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
 }
 
@@ -721,7 +819,10 @@ async function renderWorkLogs() {
     };
   });
 }
-setInterval(() => { if (view === 'system' && isSuperAdmin() && !document.hidden) renderSystem(); }, 5000);
+setInterval(() => {
+  const editing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  if (view === 'system' && isSuperAdmin() && !document.hidden && !editing) renderSystem();
+}, 5000);
 const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задача</button>`;
 
 /* ---------- Обзор ---------- */
@@ -787,7 +888,7 @@ function renderProjects() {
         <td>${badge(PRIO[p.priority], PRIO_CLS[p.priority])}</td>
         <td>${who(p.ownerId)}</td>
         <td class="sub">${esc(fmtDate(p.start))} → ${deadlineCell(p)}</td>
-        <td>${p.budget != null ? esc(Number(p.budget).toLocaleString('ru-RU')) + ' $' : '—'}</td>
+        <td>${p.budget != null ? esc(Number(p.budget).toLocaleString(AppI18n.locale)) + ' $' : '—'}</td>
         <td>${ts.filter(t => t.status === 'done').length}/${ts.length}</td>
         <td>${progBar(progress(p.id))}</td>
         <td class="row-actions"><button class="btn sm" data-act="edit-project" data-id="${p.id}">${canEditP ? 'Изменить' : 'Открыть'}</button></td></tr>`; }).join('')}
@@ -820,7 +921,7 @@ function renderProject(id) {
       <div class="kv"><span>Руководитель</span>${who(p.ownerId)}</div>
       <div class="kv"><span>Клиент</span>${esc(p.client || '—')}</div>
       <div class="kv"><span>Сроки</span>${esc(fmtDate(p.start))} → ${deadlineCell(p)}</div>
-      <div class="kv"><span>Бюджет</span>${p.budget != null ? esc(Number(p.budget).toLocaleString('ru-RU')) + ' $' : '—'}</div>
+      <div class="kv"><span>Бюджет</span>${p.budget != null ? esc(Number(p.budget).toLocaleString(AppI18n.locale)) + ' $' : '—'}</div>
       <div class="kv"><span>Задачи</span>${ts.length - open.length} из ${ts.length} выполнено${open.filter(isOverdue).length ? ` · ${badge(open.filter(isOverdue).length + ' просрочено', 'b-bad')}` : ''}</div>
       <div class="kv wide"><span>Прогресс</span>${progBar(progress(p.id))}</div>
       ${p.description ? `<div class="kv wide"><span>Описание</span><div class="desc">${esc(p.description)}</div></div>` : ''}
@@ -1818,10 +1919,10 @@ document.addEventListener('click', async e => {
     case 'system-action': {
       const action = el.dataset.action;
       if (action === 'logs') { document.getElementById('systemLogs').open = true; document.getElementById('systemLogs').scrollIntoView(); break; }
-      if (['install','rollback'].includes(action) && !confirm(el.textContent + '?')) break;
+      if (['install', 'rollback', 'sync', 'recover'].includes(action) && !confirm(el.textContent + '?')) break;
       el.disabled = true;
       try { await api('POST', '/api/system/' + action, {}); await renderSystem(); }
-      catch (err) { toast(err.message,true); el.disabled = false; }
+      catch (err) { toast(err.message, true); el.disabled = false; }
       break;
     }
     case 'nav': go(el.dataset.view); break;

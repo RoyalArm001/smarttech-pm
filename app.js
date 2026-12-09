@@ -46,7 +46,8 @@ function writeAtomic(file, text) {
   fs.renameSync(tmp, file);
 }
 
-function findNewestValidRelease(root, shared, dbPath) {
+function findNewestValidRelease(root, shared, dbPath, { excludeIds = [] } = {}) {
+  const excluded = new Set(excludeIds.filter(Boolean));
   const releasesDir = path.join(root, 'releases');
   if (!fs.existsSync(releasesDir)) return null;
   const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -62,7 +63,7 @@ function findNewestValidRelease(root, shared, dbPath) {
 
   const candidates = [];
   for (const ent of fs.readdirSync(releasesDir, { withFileTypes: true })) {
-    if (!ent.isDirectory() || ent.isSymbolicLink() || !uuidRe.test(ent.name)) continue;
+    if (!ent.isDirectory() || ent.isSymbolicLink() || !uuidRe.test(ent.name) || excluded.has(ent.name)) continue;
     const dir = path.join(releasesDir, ent.name);
     try {
       const metaFile = path.join(dir, 'version.json');
@@ -101,6 +102,7 @@ function findNewestValidRelease(root, shared, dbPath) {
 }
 
 let entry = path.join(__dirname, 'server.mjs');
+let bootFallback = null;
 if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   const root = __dirname;
   const shared = path.join(root, 'shared');
@@ -183,9 +185,71 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
     delete process.env.SMARTTECH_ALLOW_SETUP;
   }
   entry = path.join(root, 'releases', active.current, 'server.mjs');
+  const failedId = active.current;
+  bootFallback = error => {
+    let fallbackId = null;
+    if (active.previous && active.previous !== failedId) {
+      const prevPtr = loadValidPointer(path.join(root, 'shared', 'active.json'));
+      const candidatePath = path.join(root, 'releases', active.previous, 'server.mjs');
+      if (fs.existsSync(candidatePath)) fallbackId = active.previous;
+      else if (prevPtr && !prevPtr.invalid && !prevPtr.missingFiles && prevPtr.current !== failedId) fallbackId = prevPtr.current;
+    }
+    if (!fallbackId) {
+      const candidate = findNewestValidRelease(root, shared, dbPath, { excludeIds: [failedId] });
+      if (candidate) fallbackId = candidate.id;
+    }
+    if (!fallbackId) return null;
+    const restoredPtr = { current: fallbackId, previous: null };
+    writeAtomic(rootPointerPath, JSON.stringify(restoredPtr));
+    let ver = null;
+    try { ver = JSON.parse(fs.readFileSync(path.join(root, 'releases', fallbackId, 'version.json'), 'utf8')).version; } catch { /* ignore */ }
+    writeAtomic(mirrorPointerPath, JSON.stringify({
+      ...restoredPtr,
+      version: ver,
+      healthyAt: new Date().toISOString(),
+      recoveredFrom: failedId,
+    }));
+    const opsDbPath = path.join(shared, 'operations.db');
+    if (fs.existsSync(opsDbPath)) {
+      try {
+        const { DatabaseSync } = require('node:sqlite');
+        const opsDb = new DatabaseSync(opsDbPath);
+        try {
+          opsDb.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(
+            'recovery',
+            JSON.stringify({
+              at: new Date().toISOString(),
+              trigger: 'app_boot_crash',
+              kind: 'boot_auto_rollback',
+              failedId,
+              restoredId: fallbackId,
+              restoredVersion: ver,
+              ok: true,
+              reason: String(error?.message || 'Startup error').slice(0, 300),
+            })
+          );
+        } finally { opsDb.close(); }
+      } catch { /* ignore ops telemetry failure */ }
+    }
+    try { fs.writeFileSync(path.join(root, 'tmp', 'restart.txt'), `${new Date().toISOString()}\n`); } catch { /* ignore */ }
+    process.env.RELEASE_INSTANCE = fallbackId;
+    return path.join(root, 'releases', fallbackId, 'server.mjs');
+  };
 }
 if (typeof PhusionPassenger !== 'undefined') PhusionPassenger.configure({ autoInstall: false });
-import(pathToFileURL(entry).href).catch(error => {
-  console.error(error.message);
+import(pathToFileURL(entry).href).catch(async error => {
+  console.error('Active release startup error:', error.message);
+  if (typeof bootFallback === 'function') {
+    try {
+      const restoredEntry = bootFallback(error);
+      if (restoredEntry) {
+        console.error('SELF-RECOVERY: Restored previous healthy release:', restoredEntry);
+        await import(pathToFileURL(restoredEntry).href);
+        return;
+      }
+    } catch (fallbackErr) {
+      console.error('SELF-RECOVERY failed:', fallbackErr.message);
+    }
+  }
   process.exit(1);
 });

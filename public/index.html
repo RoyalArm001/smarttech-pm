@@ -5,9 +5,19 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Smart Tech — Управление проектами</title>
 <link rel="icon" type="image/svg+xml" href="/logo.svg">
+<script src="/i18n.js"></script>
+<script src="/qr.js"></script>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
+<div id="preferences" aria-label="Preferences">
+  <select id="languageSelect" aria-label="Language">
+    <option value="en">EN</option>
+    <option value="am">AM</option>
+    <option value="ru">RU</option>
+  </select>
+  <button type="button" class="btn sm" id="themeToggle"></button>
+</div>
 <section id="login" hidden>
   <div class="login-ambient" aria-hidden="true"></div>
   <form id="loginForm" class="login-card">

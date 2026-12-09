@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.1 — 2026-12-09
+
+- **cPanel Auto-Update Engine, Git Visibility & Immediate Background Execution (`src/routes.mjs`, `lib/git.mjs`, `lib/autoupdate.mjs`, `scripts/worker.mjs`):**
+  - Fixed Admin Panel updates stalling in `queued`: `POST /api/system/:action` (`check`, `install`, `sync`, `backup`, `rollback`, `recover`) now immediately spawns detached fixed-argument `scripts/worker.mjs` under `worker-lock.db` mutual exclusion (never arbitrary shell execution).
+  - Added Git repository inspection and safe fast-forward synchronization (`lib/git.mjs`) tracking `$HOME/repositories/smarttech-pm` (`branch`, `headSha`, `remoteSha`, `commitsAhead`, `latestTag`, `dirty`) alongside GitHub Releases in `GET /api/system` and Admin Panel (`Обновить через cPanel (Git + Релиз)`).
+  - Fixed update timestamps & scheduling (`lib/operations.mjs`, `public/app.js`): normalized all SQLite `CURRENT_TIMESTAMP` job/log timestamps to ISO-8601 UTC (`...Z`), converted Admin Panel tables/logs/check times accurately into local timezone with UTC tooltip, added `checkedAt` tracking, and added configurable Auto-Update Schedule (`PUT /api/system/settings`: interval minutes, timezone-aware maintenance hour, Git sync toggle, self-heal toggle) respected by `cron`.
+- **Automatic Self-Recovery & Boot Crash Protection (`app.js`, `lib/autoupdate.mjs`, `lib/deployment.mjs`):**
+  - Hardened `health()` verification to probe both `/api/v1/health` and web UI `/` `< 500` so Passenger/SPA 500 errors fail health checks immediately and trigger automatic rollback.
+  - Added startup boot self-recovery in `app.js`: if an updated release throws during boot/startup, `app.js` automatically restores the previous healthy release, logs a `boot_auto_rollback` recovery event, and serves HTTP 200 instead of Passenger HTTP 500.
+  - Added watchdog HTTP 500 auto-rollback and automated corrupted-SQLite recovery from the newest verified AES-256-GCM `.db.gz.enc` backup (preserving corrupt forensics in `quarantine-*`, never overwriting healthy DBs).
+- **Offline 2FA QR Code (`public/qr.js`, `public/app.js`):**
+  - Added a zero-dependency ISO/IEC 18004 QR Code SVG encoder rendered completely client-side inside `renderMfaSetup` (mandatory 2FA enrolment and Account Security 2FA setup) so secret `otpauth://` URIs never leave the browser while remaining 100% compatible with strict CSP (`style-src 'self'`).
+- **CI `mysql-staging` Fix (`tests/mysql-dual-ci.mjs`):**
+  - Enrolled TOTP 2FA on Super Admin right after login before invoking protected `/api/v1/setup/*` endpoints under `NODE_ENV=production`.
+
 ## 1.4.0 — 2026-12-09
 
 - **Dual Database Architecture (SQLite Control DB + MySQL/MariaDB Workspace DB):**

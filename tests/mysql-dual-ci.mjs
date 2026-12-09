@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { hashPasswordSync } from '../src/crypto.mjs';
+import { generateTotpCode, hashPasswordSync } from '../src/crypto.mjs';
 import { openDatabase } from '../src/db.mjs';
 import { runMigrations } from '../src/migrate.mjs';
 import { connectMysqlWire } from '../src/mysql-wire.mjs';
@@ -121,6 +121,21 @@ test('Real MySQL 8.4 End-to-End Dual Database Initialization, Migration & Full W
   assert.equal(login.status, 200, login.text);
   let cookie = mergeCookies('', login.headers['set-cookie']);
   let csrf = login.json.csrfToken;
+
+  // Production enforces mandatory 2FA on Super Admin: enroll TOTP before calling setup/DB endpoints.
+  assert.equal(login.json.mfaSetupRequired, true);
+  const mfaSetup = await reqJson(url, '/api/v1/auth/mfa/setup', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { currentPassword: 'RealMysql#CI2026!' },
+  });
+  assert.equal(mfaSetup.status, 200, mfaSetup.text);
+  const mfaConfirm = await reqJson(url, '/api/v1/auth/mfa/confirm', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { code: generateTotpCode(mfaSetup.json.secret) },
+  });
+  assert.equal(mfaConfirm.status, 200, mfaConfirm.text);
+  cookie = mergeCookies(cookie, mfaConfirm.headers['set-cookie']);
+  csrf = mfaConfirm.json.csrfToken || csrf;
 
   // Test connection -> Initialize -> Migrate & Activate on REAL MySQL 8.4
   const testRes = await reqJson(url, '/api/v1/setup/test-db', {

@@ -7,7 +7,7 @@ import { githubSource } from '../lib/release.mjs';
 
 process.umask(0o077);
 const [action, root, candidate] = process.argv.slice(2);
-if (!['deploy', 'cron', 'check', 'install', 'backup', 'rollback', 'health', 'recover'].includes(action) || !root) {
+if (!['deploy', 'cron', 'check', 'install', 'backup', 'rollback', 'sync', 'health', 'recover'].includes(action) || !root) {
   throw new Error('Invalid worker arguments');
 }
 const source = fileURLToPath(new URL('../', import.meta.url));
@@ -40,6 +40,26 @@ if (action === 'health') {
     }
     return github;
   };
-  const services = { health: check, latest: () => remote().latest(), download: r => remote().download(r), byVersion: v => remote().byVersion(v) };
-  await runWorker(ctx, services, action === 'cron' ? undefined : action === 'deploy' ? 'deploy' : action, candidate);
+  const services = { health: check, latest: () => remote().latest(), download: r => remote().download(r), byVersion: v => remote().byVersion(v), repoDir: process.env.SMARTTECH_REPO || undefined };
+  const { runAutoUpdateCron, runCpanelGitSync, runHealthWatchdogWithSelfHeal, repairCorruptSqliteFromLatestBackup, syncPostInstallGit } = await import('../lib/autoupdate.mjs');
+  const { openOperations } = await import('../lib/operations.mjs');
+  if (action === 'sync') {
+    await runCpanelGitSync(ctx, services);
+  } else if (action === 'cron') {
+    const opsPre = openOperations(ctx.shared);
+    let nextQueuedAction = null;
+    try { nextQueuedAction = opsPre.prepare("SELECT action FROM jobs WHERE state='queued' ORDER BY id LIMIT 1").get()?.action || null; }
+    finally { opsPre.close(); }
+    if (nextQueuedAction === 'sync') await runCpanelGitSync(ctx, services);
+    await runWorker(ctx, services, undefined, candidate);
+    if (nextQueuedAction === 'install' || nextQueuedAction === 'deploy') await syncPostInstallGit(ctx, services);
+    await runAutoUpdateCron(ctx, services);
+    if (url) await runHealthWatchdogWithSelfHeal(ctx, services, url, { trigger: 'cron_watchdog' });
+  } else if (action === 'recover') {
+    repairCorruptSqliteFromLatestBackup(ctx);
+    await runWorker(ctx, services, 'recover', candidate);
+  } else {
+    await runWorker(ctx, services, action === 'deploy' ? 'deploy' : action, candidate);
+    if (['install', 'deploy'].includes(action)) await syncPostInstallGit(ctx, services);
+  }
 }

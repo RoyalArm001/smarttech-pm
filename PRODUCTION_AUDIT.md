@@ -106,7 +106,7 @@ The host must provide a writable local filesystem with SQLite locking, outbound 
 
 ## Production Recovery Commands
 
-Run this read-only check first from a checkout containing v1.4.0 tools.
+Run this read-only check first from a checkout containing v1.4.1 tools.
 
 ```bash
 SMARTTECH_ROOT="$HOME/employees-app" SMARTTECH_DOCROOT="$HOME/bebest.am" bash "$HOME/repositories/smarttech-pm/scripts/doctor.sh"
@@ -118,7 +118,7 @@ The complete install command below is for an approved fresh installation or an e
 SMARTTECH_ROOT="$HOME/employees-app" SMARTTECH_REPO="$HOME/repositories/smarttech-pm" SMARTTECH_DOCROOT="$HOME/bebest.am" APP_URL="https://bebest.am" bash "$HOME/repositories/smarttech-pm/scripts/cpanel-install.sh"
 ```
 
-Use the v1.4.0 checkout before invoking these commands. Activate the Selector environment if discovery cannot find Node. The recovery guide supplies a separate checkout command, offline candidate ENV verification and recover.sh UUID selection.
+Use the v1.4.1 checkout before invoking these commands. Activate the Selector environment if discovery cannot find Node. The recovery guide supplies a separate checkout command, offline candidate ENV verification and recover.sh UUID selection.
 
 ## Rollback Instructions
 

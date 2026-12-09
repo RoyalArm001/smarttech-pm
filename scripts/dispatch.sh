@@ -4,9 +4,9 @@ umask 077
 
 action="${1:-}"
 case "$action" in
-  deploy|cron|check|install|backup|rollback|health|doctor|recover|daily-backup|cleanup) ;;
+  deploy|cron|check|install|backup|rollback|sync|health|doctor|recover|daily-backup|cleanup) ;;
   *)
-    echo "Usage: $(basename -- "$0") {deploy|cron|check|install|backup|rollback|health|doctor|recover|daily-backup|cleanup}" >&2
+    echo "Usage: $(basename -- "$0") {deploy|cron|check|install|backup|rollback|sync|health|doctor|recover|daily-backup|cleanup}" >&2
     exit 1
     ;;
 esac

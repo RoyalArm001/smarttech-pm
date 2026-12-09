@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -200,6 +201,12 @@ export function createRoutes(db, cfg, dualDb = null) {
     const opsFile = path.join(cfg.appRoot, 'lib', 'operations.mjs');
     if (!fs.existsSync(opsFile)) return null;
     return import(pathToFileURL(opsFile).href);
+  }
+
+  async function loadGitModule() {
+    const gitFile = path.join(cfg.appRoot, 'lib', 'git.mjs');
+    if (!fs.existsSync(gitFile)) return null;
+    return import(pathToFileURL(gitFile).href);
   }
 
   /* ==================== Health, Setup & Auth ==================== */
@@ -436,22 +443,114 @@ export function createRoutes(db, cfg, dualDb = null) {
     };
   });
 
+  function triggerDeploymentWorker(mode = 'cron') {
+    if (!cfg.deploymentRoot || process.env.SMARTTECH_DISABLE_AUTO_WORKER === '1') return false;
+    // Only spawn detached deployment worker when running under an actual releases/shared deployment root.
+    if (!fs.existsSync(path.join(cfg.deploymentRoot, 'shared')) || !fs.existsSync(path.join(cfg.deploymentRoot, 'releases'))) {
+      return false;
+    }
+    if (!['cron', 'sync', 'recover'].includes(mode)) return false;
+    const workerCandidates = [
+      path.join(cfg.appRoot, 'scripts', 'worker.mjs'),
+      cfg.repoRoot ? path.join(cfg.repoRoot, 'scripts', 'worker.mjs') : '',
+    ].filter(Boolean);
+    const workerScript = workerCandidates.find(p => fs.existsSync(p));
+    if (!workerScript) return false;
+    const child = spawn(process.execPath, [workerScript, mode, cfg.deploymentRoot], {
+      cwd: cfg.deploymentRoot,
+      env: {
+        ...process.env,
+        SMARTTECH_ROOT: cfg.deploymentRoot,
+        ...(cfg.repoRoot ? { SMARTTECH_REPO: cfg.repoRoot } : {}),
+      },
+      detached: true,
+      stdio: 'ignore',
+      shell: false,
+    });
+    child.unref();
+    return true;
+  }
+
   route('GET', '/api/system', { roles: ['super_admin'] }, async () => {
     const opsMod = await loadOpsModule();
     if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
     const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
-    try { return opsMod.statusOf(opsDb); } finally { opsDb.close(); }
+    try {
+      const status = opsMod.statusOf(opsDb);
+      if (!status.git && cfg.repoRoot) {
+        const gitMod = await loadGitModule().catch(() => null);
+        if (gitMod?.inspectGitRepository) {
+          status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false }).catch(() => null);
+        }
+      }
+      return status;
+    } finally { opsDb.close(); }
   });
 
-  for (const action of ['check', 'install', 'backup', 'rollback']) {
+  route('PUT', '/api/system/settings', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    const clean = pickAllowed(body || {}, [
+      'enabled', 'autoInstall', 'intervalMinutes', 'preferredHourLocal',
+      'timezoneOffsetMin', 'windowMinutes', 'selfHeal', 'syncGit',
+    ]);
+    const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
+    try {
+      const updated = opsMod.saveAutoUpdateSettings(opsDb, clean);
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'system.auto_update_settings',
+        targetType: 'deployment_settings',
+        targetId: 'autoUpdate',
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: {
+          enabled: updated.enabled,
+          autoInstall: updated.autoInstall,
+          intervalMinutes: updated.intervalMinutes,
+          preferredHourLocal: updated.preferredHourLocal,
+          timezoneOffsetMin: updated.timezoneOffsetMin,
+          selfHeal: updated.selfHeal,
+          syncGit: updated.syncGit,
+        },
+      });
+      return opsMod.statusOf(opsDb);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    } finally {
+      opsDb.close();
+    }
+  });
+
+  for (const action of ['check', 'install', 'backup', 'rollback', 'sync', 'recover']) {
     route('POST', `/api/system/${action}`, { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
       if (Object.keys(body).length) throw new HttpError(400, 'This action takes no arguments');
       if (!cfg.deploymentRoot) throw new HttpError(503, 'Deployment worker is not configured');
       const opsMod = await loadOpsModule();
       if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
       const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
+      let jobId = 0;
       try {
-        const jobId = opsMod.enqueue(opsDb, action, String(user.id));
+        if (action === 'recover') {
+          const busy = opsDb.prepare("SELECT id FROM jobs WHERE state IN ('queued','running')").get();
+          if (busy) throw Object.assign(new Error('Another deployment action is pending'), { code: 'BUSY' });
+          const spawned = triggerDeploymentWorker('recover');
+          db.appendAuditLog({
+            actorUserId: user.id,
+            actorRole: user.access,
+            action: 'system.enqueue_recover',
+            targetType: 'deployment_job',
+            targetId: spawned ? 'recover-worker' : 'recover-inline',
+            status: 'success',
+            ipAddress: ip,
+            userAgent,
+          });
+          return { id: jobId, ok: true, triggered: spawned };
+        }
+        jobId = opsMod.enqueue(opsDb, action, String(user.id));
+        const workerTriggered = triggerDeploymentWorker(action === 'sync' ? 'sync' : 'cron');
         db.appendAuditLog({
           actorUserId: user.id,
           actorRole: user.access,
@@ -461,8 +560,9 @@ export function createRoutes(db, cfg, dualDb = null) {
           status: 'success',
           ipAddress: ip,
           userAgent,
+          details: { workerTriggered },
         });
-        return { id: jobId };
+        return { id: jobId, triggered: workerTriggered };
       } catch (e) {
         if (e.code === 'BUSY') throw new HttpError(409, e.message);
         throw e;
