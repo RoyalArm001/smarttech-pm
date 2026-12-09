@@ -7,6 +7,7 @@ import { ensurePrivateDir, hardenFilePermissions, isPlaceholderValue, isSubpath,
 import { decryptField, deriveSubkey, hashPassword } from './crypto.mjs';
 import { openDatabase } from './db.mjs';
 import { runMigrations } from './migrate.mjs';
+import { savedMysqlPasswordFor } from './dual-db.mjs';
 import { probeMysqlConnection } from './mysql-probe.mjs';
 import { emailStr, HttpError, str, validatePassword } from './validation.mjs';
 
@@ -194,7 +195,7 @@ export async function testDatabaseConnection(cfg, input, dualDb = null) {
     const user = str(input.dbUser || saved.user, 'MySQL User', { required: true, max: 128 });
     const password = (input.dbPassword !== undefined && input.dbPassword !== '')
       ? String(input.dbPassword)
-      : String(saved.password || '');
+      : savedMysqlPasswordFor({ host, port, user }, saved);
     const caFile = str(input.dbSslCaFile || saved.caFile || '', 'DB SSL CA File', { max: 500 });
     try {
       const res = await probeMysqlConnection({ host, port, user, password, database, caFile });
@@ -293,12 +294,12 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
       port: Number(payload.dbPort || saved.port || 3306),
       database: String(payload.dbName || saved.database || '').trim(),
       user: String(payload.dbUser || saved.user || '').trim(),
-      password: (payload.dbPassword !== undefined && payload.dbPassword !== '')
-        ? String(payload.dbPassword)
-        : String(saved.password || ''),
       caFile: String(payload.dbSslCaFile || saved.caFile || '').trim(),
       serverVersion: testRes.serverVersion,
     };
+    mysqlSettings.password = (payload.dbPassword !== undefined && payload.dbPassword !== '')
+      ? String(payload.dbPassword)
+      : savedMysqlPasswordFor(mysqlSettings, saved);
   } else {
     await testDatabaseConnection(cfg, { dbType: 'sqlite', dbPath });
   }

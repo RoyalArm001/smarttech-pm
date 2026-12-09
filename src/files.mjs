@@ -64,13 +64,25 @@ export function validateFilePayload(rawName, buffer) {
   return { safeName, ext, mimeType: spec.mime };
 }
 
+/**
+ * HR-side management of an employee's documents follows the HR profile rules: HR never manages a Super Admin's
+ * records, and nobody but a Super Admin manages their own HR (employee_hr) records.
+ */
+function hrMayManageEmployee(db, actor, ownerUserId) {
+  if (!canEditEmployeeHrFields(actor) || !ownerUserId) return false;
+  if (actor.access === 'super_admin') return true;
+  const owner = db.get('SELECT access FROM users WHERE id = ?', ownerUserId);
+  return Boolean(owner) && owner.access !== 'super_admin';
+}
+
 export function canUploadDocument(db, actor, { scope, ownerUserId, projectId, taskId }) {
   if (!actor) return false;
   if (scope === 'employee_hr') {
-    return canEditEmployeeHrFields(actor) && Boolean(ownerUserId);
+    if (ownerUserId === actor.id && actor.access !== 'super_admin') return false;
+    return hrMayManageEmployee(db, actor, ownerUserId);
   }
   if (scope === 'employee_self') {
-    return Boolean(ownerUserId) && (ownerUserId === actor.id || canEditEmployeeHrFields(actor));
+    return Boolean(ownerUserId) && (ownerUserId === actor.id || hrMayManageEmployee(db, actor, ownerUserId));
   }
   if (scope === 'project') {
     return Boolean(projectId) && canAccessProject(db, actor, projectId);
@@ -105,8 +117,8 @@ export function canAccessDocument(db, actor, doc) {
 export function canDeleteDocument(db, actor, doc) {
   if (!actor || !doc) return false;
   if (actor.access === 'super_admin' || actor.access === 'admin') return true;
-  if (doc.scope === 'employee_hr') return actor.access === 'hr';
-  if (doc.scope === 'employee_self') return doc.ownerUserId === actor.id || actor.access === 'hr';
+  if (doc.scope === 'employee_hr') return actor.access === 'hr' && doc.ownerUserId !== actor.id && hrMayManageEmployee(db, actor, doc.ownerUserId);
+  if (doc.scope === 'employee_self') return doc.ownerUserId === actor.id || (actor.access === 'hr' && hrMayManageEmployee(db, actor, doc.ownerUserId));
   return doc.uploadedBy === actor.id;
 }
 

@@ -1,0 +1,194 @@
+import './isolated-env.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { syncGitCheckout } from '../lib/git.mjs';
+import { createApp } from '../src/app.mjs';
+import { savedMysqlPasswordFor } from '../src/dual-db.mjs';
+
+function cookieJar(prev, setCookies = []) {
+  const map = new Map(String(prev || '').split(';').map(s => s.trim()).filter(Boolean).map(p => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
+  for (const raw of setCookies) {
+    const kv = String(raw).split(';')[0].trim();
+    const eq = kv.indexOf('=');
+    if (eq > 0) map.set(kv.slice(0, eq), kv.slice(eq + 1));
+  }
+  return [...map.entries()].filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+async function startApp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-bugaudit-'));
+  const pw = 'SuperAdminAudit#2026!';
+  const app = createApp({
+    NODE_ENV: 'test',
+    DB_PATH: path.join(dir, 'main.db'),
+    SHARED_DIR: dir,
+    ADMIN_EMAIL: 'sa@audit.test',
+    ADMIN_PASSWORD: pw,
+    DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+    AUTH_TOKEN_SECRET: randomBytes(32).toString('hex'),
+    BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('hex'),
+  });
+  t.after(async () => {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const addr = await app.start(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${addr.port}`;
+  const call = async (session, method, url, body) => {
+    const headers = { 'X-Requested-With': 'fetch', 'Content-Type': 'application/json' };
+    if (session?.cookie) headers.Cookie = session.cookie;
+    if (session?.csrf) headers['X-CSRF-Token'] = session.csrf;
+    const r = await fetch(base + url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: r.status, data: await r.json().catch(() => null), headers: r.headers };
+  };
+  const login = async (email, password) => {
+    const r = await call(null, 'POST', '/api/login', { email, password });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    return { cookie: cookieJar('', r.headers.getSetCookie()), csrf: r.data.csrfToken, id: r.data.user.id };
+  };
+  const sa = await login('sa@audit.test', pw);
+  const createUser = async (name, email, access) => {
+    const password = `Audit-${access}-Pass#2026`;
+    const r = await call(sa, 'POST', '/api/users', { name, email, access, password });
+    assert.equal(r.status, 200, JSON.stringify(r.data));
+    app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.data.id);
+    return { id: r.data.id, password };
+  };
+  return { app, call, login, sa, createUser };
+}
+
+test('work-log filters are applied before the 300-row limit', async t => {
+  const { app, call, sa, createUser } = await startApp(t);
+  const emp = await createUser('Worker', 'worker@audit.test', 'employee');
+  const busy = (await call(sa, 'POST', '/api/projects', { name: 'Busy', client: 'A', memberIds: [emp.id] })).data;
+  const old = (await call(sa, 'POST', '/api/projects', { name: 'Old', client: 'B', memberIds: [emp.id] })).data;
+  app.db.tx(() => {
+    for (let i = 0; i < 310; i++) {
+      app.db.run('INSERT INTO work_logs (project_id, task_id, user_id, work_date, hours, description, billable) VALUES (?, NULL, ?, ?, 1, ?, 1)',
+        busy.id, emp.id, '2026-12-01', `busy ${i}`);
+    }
+    app.db.run('INSERT INTO work_logs (project_id, task_id, user_id, work_date, hours, description, billable) VALUES (?, NULL, ?, ?, 2, ?, 1)',
+      old.id, emp.id, '2025-01-15', 'old entry');
+  });
+
+  const byProject = await call(sa, 'GET', `/api/work-logs?projectId=${old.id}`);
+  assert.equal(byProject.status, 200);
+  assert.equal(byProject.data.length, 1, 'the older entry of the filtered project is returned');
+  assert.equal(byProject.data[0].description, 'old entry');
+
+  const unfiltered = await call(sa, 'GET', '/api/work-logs');
+  assert.equal(unfiltered.data.length, 300, 'the unfiltered list keeps its limit');
+  assert.ok(!unfiltered.data.some(r => r.projectId === old.id));
+
+  const empSession = await (async () => {
+    const r = await call(null, 'POST', '/api/login', { email: 'worker@audit.test', password: emp.password });
+    return { cookie: cookieJar('', r.headers.getSetCookie()), csrf: r.data.csrfToken };
+  })();
+  const own = await call(empSession, 'GET', `/api/work-logs?projectId=${old.id}`);
+  assert.equal(own.data.length, 1);
+  assert.equal((await call(sa, 'GET', '/api/work-logs?projectId=abc')).status, 400);
+});
+
+test('HR cannot edit its own HR profile or manage Super Admin / own HR documents', async t => {
+  const { call, login, sa, createUser } = await startApp(t);
+  const hrUser = await createUser('HR', 'hr@audit.test', 'hr');
+  const emp = await createUser('Emp', 'emp@audit.test', 'employee');
+  const hr = await login('hr@audit.test', hrUser.password);
+
+  const selfEdit = await call(hr, 'PUT', `/api/employees/${hrUser.id}`, { salary: '999999' });
+  assert.equal(selfEdit.status, 403, 'HR may not raise its own salary');
+  const empEdit = await call(hr, 'PUT', `/api/employees/${emp.id}`, { salary: '1200' });
+  assert.equal(empEdit.status, 200);
+  assert.equal(empEdit.data.salary, '1200');
+  const saEditsHr = await call(sa, 'PUT', `/api/employees/${hrUser.id}`, { salary: '1500' });
+  assert.equal(saEditsHr.status, 200, 'Super Admin still edits HR profiles');
+  const ownContacts = await call(hr, 'PUT', '/api/employees/me', { phone: '+374 10 000000' });
+  assert.equal(ownContacts.status, 200, 'own personal contacts stay self-service');
+
+  const txt = Buffer.from('confidential').toString('base64');
+  const upload = (session, scope, ownerUserId) => call(session, 'POST', '/api/documents', { filename: 'note.txt', dataBase64: txt, scope, ownerUserId });
+  assert.equal((await upload(hr, 'employee_hr', sa.id)).status, 403, 'HR cannot file HR documents of the Super Admin');
+  assert.equal((await upload(hr, 'employee_self', sa.id)).status, 403);
+  assert.equal((await upload(hr, 'employee_hr', hrUser.id)).status, 403, 'HR cannot file its own HR documents');
+  const ok = await upload(hr, 'employee_hr', emp.id);
+  assert.equal(ok.status, 200, JSON.stringify(ok.data));
+
+  const saDoc = await upload(sa, 'employee_self', sa.id);
+  assert.equal(saDoc.status, 200);
+  assert.equal((await call(hr, 'DELETE', `/api/documents/${saDoc.data.id}`)).status, 403, 'HR cannot delete Super Admin documents');
+  assert.equal((await call(hr, 'DELETE', `/api/documents/${ok.data.id}`)).status, 200);
+});
+
+test('document listing filters in SQL and keeps per-user access rules', async t => {
+  const { call, login, sa, createUser } = await startApp(t);
+  const a = await createUser('A', 'a@audit.test', 'employee');
+  await createUser('B', 'b@audit.test', 'employee');
+  const pa = (await call(sa, 'POST', '/api/projects', { name: 'PA', client: 'X', memberIds: [a.id] })).data;
+  const pb = (await call(sa, 'POST', '/api/projects', { name: 'PB', client: 'Y' })).data;
+  const txt = Buffer.from('doc').toString('base64');
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await call(sa, 'POST', '/api/documents', { filename: `a${i}.txt`, dataBase64: txt, scope: 'project', projectId: pa.id })).status, 200);
+    assert.equal((await call(sa, 'POST', '/api/documents', { filename: `b${i}.txt`, dataBase64: txt, scope: 'project', projectId: pb.id })).status, 200);
+  }
+  const sessA = await login('a@audit.test', a.password);
+  const listA = await call(sessA, 'GET', '/api/documents');
+  assert.equal(listA.status, 200);
+  assert.equal(listA.data.length, 5);
+  assert.ok(listA.data.every(d => d.projectId === pa.id));
+  assert.equal((await call(sessA, 'GET', `/api/documents?projectId=${pb.id}`)).data.length, 0);
+  assert.equal((await call(sa, 'GET', `/api/documents?projectId=${pb.id}`)).data.length, 5);
+  assert.equal((await call(sa, 'GET', '/api/documents?projectId=x')).status, 400);
+});
+
+test('the stored MySQL password is only reused for the same server account', () => {
+  const saved = { host: 'db.internal', port: 3306, user: 'pm', password: 'S3cret!' };
+  assert.equal(savedMysqlPasswordFor({ host: 'DB.internal', port: '3306', user: 'pm' }, saved), 'S3cret!');
+  assert.equal(savedMysqlPasswordFor({ host: 'attacker.example', port: 3306, user: 'pm' }, saved), '');
+  assert.equal(savedMysqlPasswordFor({ host: 'db.internal', port: 3307, user: 'pm' }, saved), '');
+  assert.equal(savedMysqlPasswordFor({ host: 'db.internal', port: 3306, user: 'root' }, saved), '');
+  assert.equal(savedMysqlPasswordFor({ host: 'db.internal', port: 3306, user: 'pm' }, {}), '');
+});
+
+test('Git fast-forward sync rebuilds dist/public of a production checkout', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-gitbuild-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'CI', GIT_AUTHOR_EMAIL: 'ci@audit.test', GIT_COMMITTER_NAME: 'CI', GIT_COMMITTER_EMAIL: 'ci@audit.test', GIT_TERMINAL_PROMPT: '0' };
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env, encoding: 'utf8' }).trim();
+  const origin = path.join(home, 'origin.git');
+  const upstream = path.join(home, 'upstream');
+  const checkout = path.join(home, 'checkout');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { env });
+  execFileSync('git', ['init', '-q', '-b', 'main', upstream], { env });
+  fs.mkdirSync(path.join(upstream, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(upstream, 'public'), { recursive: true });
+  // Minimal stand-in for scripts/build.mjs: copies public/ to dist/public/.
+  fs.writeFileSync(path.join(upstream, 'scripts', 'build.mjs'),
+    "import fs from 'node:fs';fs.cpSync(new URL('../public',import.meta.url),new URL('../dist/public',import.meta.url),{recursive:true});\n");
+  fs.writeFileSync(path.join(upstream, 'public', 'app.js'), 'v1\n');
+  fs.writeFileSync(path.join(upstream, '.gitignore'), 'dist/\n');
+  git(upstream, 'add', '.');
+  git(upstream, 'commit', '-q', '-m', 'v1');
+  git(upstream, 'remote', 'add', 'origin', origin);
+  git(upstream, 'push', '-q', 'origin', 'main');
+  execFileSync('git', ['clone', '-q', origin, checkout], { env });
+  execFileSync(process.execPath, [path.join(checkout, 'scripts', 'build.mjs')]);
+  assert.equal(fs.readFileSync(path.join(checkout, 'dist', 'public', 'app.js'), 'utf8').trim(), 'v1');
+
+  fs.writeFileSync(path.join(upstream, 'public', 'app.js'), 'v2\n');
+  git(upstream, 'commit', '-q', '-am', 'v2');
+  git(upstream, 'push', '-q', 'origin', 'main');
+
+  return syncGitCheckout(checkout).then(result => {
+    assert.equal(result.synced, true);
+    assert.deepEqual(result.rebuild, { needed: true, ok: true });
+    assert.equal(fs.readFileSync(path.join(checkout, 'dist', 'public', 'app.js'), 'utf8').trim(), 'v2', 'served frontend matches the new code');
+    return syncGitCheckout(checkout);
+  }).then(again => {
+    assert.equal(again.rebuild.needed, false, 'no rebuild when nothing changed');
+  });
+});

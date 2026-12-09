@@ -8,6 +8,24 @@ const MYSQL_UNAVAILABLE_CODES = new Set([
   'MYSQL_UNAVAILABLE', 'ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET', 'EPIPE', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST',
 ]);
 
+/**
+ * The stored (encrypted) MySQL password may only be reused for the same server account. Sending it to a different
+ * host, port or user would let anyone who can change these fields capture it (a rogue server can request
+ * caching_sha2 full authentication and receive the plaintext). Returns '' when the target differs.
+ */
+export function savedMysqlPasswordFor(target, saved) {
+  if (!saved?.password) return '';
+  const host = h => String(h || 'localhost').trim().toLowerCase();
+  const sameAccount = host(target?.host) === host(saved.host)
+    && Number(target?.port || 3306) === Number(saved.port || 3306)
+    && String(target?.user || '').trim() === String(saved.user || '').trim();
+  return sameAccount ? String(saved.password) : '';
+}
+
+function withPassword(target, password, saved) {
+  return { ...target, password: password !== undefined && password !== '' ? String(password) : savedMysqlPasswordFor(target, saved) };
+}
+
 function mysqlCredSubkey(cfg) {
   return deriveSubkey(cfg.dataKey, 'mysql-cred-v1');
 }
@@ -268,14 +286,13 @@ export class DualDatabaseManager {
     const useOverride = Boolean(host || database || user);
     const prev = this.getMysqlConnectionConfig();
     const effective = useOverride
-      ? {
+      ? withPassword({
           host: String(host || prev.host || 'localhost').trim(),
           port: Number(port || prev.port || 3306),
           database: String(database || prev.database || '').trim(),
           user: String(user || prev.user || '').trim(),
-          password: password !== undefined && password !== '' ? String(password) : prev.password,
           caFile: String(caFile ?? prev.caFile ?? '').trim(),
-        }
+        }, password, prev)
       : prev;
 
     const wdb = this.openTempMysql(effective);
@@ -314,14 +331,13 @@ export class DualDatabaseManager {
     const useOverride = Boolean(host || database || user);
     const prev = this.getMysqlConnectionConfig();
     const effective = useOverride
-      ? {
+      ? withPassword({
           host: String(host || prev.host || 'localhost').trim(),
           port: Number(port || prev.port || 3306),
           database: String(database || prev.database || '').trim(),
           user: String(user || prev.user || '').trim(),
-          password: password !== undefined && password !== '' ? String(password) : prev.password,
           caFile: String(caFile ?? prev.caFile ?? '').trim(),
-        }
+        }, password, prev)
       : prev;
 
     const wdb = this.openTempMysql(effective);

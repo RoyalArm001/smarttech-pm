@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — bug audit (2026-12-09)
+
+Fixes only; no new features, schema changes or UI redesign. Regression tests: `tests/bug-audit.test.mjs`.
+
+- **Security — MySQL password disclosure (`src/dual-db.mjs`, `src/routes.mjs`, `src/setup.mjs`):** the stored MySQL password was reused when the host, port or user in the setup forms was changed without re-entering it. A rogue server on the new host could request caching_sha2 full authentication and receive the plaintext password. The saved password is now reused only for the same host, port and user.
+- **Authorization — HR self-service (`src/routes.mjs`):** an HR user could edit their own HR record (salary, HR notes, employment status). Own personal contacts stay editable through `PUT /api/employees/me`.
+- **Authorization — HR documents (`src/files.mjs`):** HR could upload or delete HR and personal documents of a Super Admin and file HR documents about themselves, although the HR profile of a Super Admin was already protected. Document rules now follow the HR profile rules.
+- **Logic — time tracking filters (`src/routes.mjs`):** `GET /api/work-logs?projectId=…|taskId=…|userId=…` filtered only the newest 300 entries, so older entries of the filtered project, task or person were missing. Filters now run in SQL before the limit; invalid filter values return 400.
+- **Performance — documents list (`src/routes.mjs`):** `GET /api/documents` loaded every document and ran project/task permission queries per document. Filters now run in SQL and each distinct scope/project/task is checked once.
+- **Deployment — Git sync (`lib/git.mjs`, `lib/autoupdate.mjs`):** after a fast-forward of a checkout that serves `dist/public`, the web assets were not rebuilt, so browsers got the old frontend with the new backend. The sync now rebuilds them and logs the result.
 ## 1.4.6 — 2026-12-09
 
 - Separated the workspace from the Admin Panel, with an administration overview and a dedicated employee/access editor. The workspace team page is a directory.
