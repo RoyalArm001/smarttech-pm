@@ -2,6 +2,105 @@
 
 export const ROLES = Object.freeze(['super_admin', 'admin', 'hr', 'manager', 'employee']);
 
+export const PERMISSION_KEYS = Object.freeze([
+  'dashboard',
+  'projects',
+  'board',
+  'worklogs',
+  'files',
+  'team',
+  'projects_manage',
+  'tasks_manage',
+  'storage_view',
+  'security_view',
+]);
+
+const ROLE_DEFAULT_PERMISSIONS = Object.freeze({
+  super_admin: Object.freeze({
+    dashboard: true, projects: true, board: true, worklogs: true, files: true,
+    team: true, projects_manage: true, tasks_manage: true, storage_view: true, security_view: true,
+  }),
+  admin: Object.freeze({
+    dashboard: true, projects: true, board: true, worklogs: true, files: true,
+    team: true, projects_manage: true, tasks_manage: true, storage_view: true, security_view: true,
+  }),
+  hr: Object.freeze({
+    dashboard: true, projects: true, board: true, worklogs: false, files: true,
+    team: true, projects_manage: false, tasks_manage: false, storage_view: false, security_view: false,
+  }),
+  manager: Object.freeze({
+    dashboard: true, projects: true, board: true, worklogs: true, files: true,
+    team: true, projects_manage: true, tasks_manage: true, storage_view: false, security_view: false,
+  }),
+  employee: Object.freeze({
+    dashboard: true, projects: true, board: true, worklogs: true, files: true,
+    team: true, projects_manage: false, tasks_manage: true, storage_view: false, security_view: false,
+  }),
+});
+
+export function roleDefaultPermissions(role) {
+  const norm = ROLES.includes(role) ? role : 'employee';
+  return { ...ROLE_DEFAULT_PERMISSIONS[norm] };
+}
+
+export function resolveUserPermissions(role, rawPermissions = null) {
+  const base = roleDefaultPermissions(role);
+  if (role === 'super_admin' || !rawPermissions) return base;
+  let parsed = rawPermissions;
+  if (typeof rawPermissions === 'string') {
+    try { parsed = JSON.parse(rawPermissions); } catch { return base; }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
+  for (const key of PERMISSION_KEYS) {
+    if (typeof parsed[key] === 'boolean') base[key] = parsed[key];
+  }
+  return base;
+}
+
+export function hasPermission(user, permKey) {
+  if (!user) return false;
+  if (user.access === 'super_admin') return true;
+  const perms = user.permissions || roleDefaultPermissions(user.access);
+  return perms[permKey] === true;
+}
+
+export function sanitizePermissionsInput(actor, targetRole, incoming) {
+  if (incoming === undefined) return { provided: false };
+  if (incoming === null) return { provided: true, json: null };
+  if (typeof incoming !== 'object' || Array.isArray(incoming)) {
+    throw new Error('Поле permissions должно быть объектом или null');
+  }
+  if (targetRole === 'super_admin') {
+    return { provided: true, json: null };
+  }
+  for (const key of Object.keys(incoming)) {
+    if (!PERMISSION_KEYS.includes(key)) {
+      throw new Error(`Неизвестное разрешение: ${key}`);
+    }
+    if (typeof incoming[key] !== 'boolean') {
+      throw new Error(`Разрешение ${key} должно быть логическим значением`);
+    }
+  }
+  const defaults = roleDefaultPermissions(targetRole);
+  const out = {};
+  for (const key of PERMISSION_KEYS) {
+    const desired = typeof incoming[key] === 'boolean' ? incoming[key] : defaults[key];
+    if (actor.access !== 'super_admin') {
+      if ((key === 'security_view' || key === 'storage_view') && desired && actor.access !== 'admin') {
+        throw new Error('Только Admin или Super Admin могут выдавать доступ к Хранилищу и Безопасности');
+      }
+      if (key === 'projects_manage' && desired && actor.access === 'hr') {
+        throw new Error('HR не может выдавать право управления проектами');
+      }
+      if (desired && !hasPermission(actor, key)) {
+        throw new Error(`Нельзя выдать право "${key}", которого нет у вашей учётной записи`);
+      }
+    }
+    out[key] = desired;
+  }
+  return { provided: true, json: JSON.stringify(out), resolved: out };
+}
+
 export const ROLE_RANK = Object.freeze({
   employee: 1,
   manager: 2,
@@ -22,7 +121,7 @@ export const canManageUsers = u => u?.access === 'super_admin' || u?.access === 
 export const canViewAuditLogs = u => u?.access === 'super_admin' || u?.access === 'admin';
 export const canManageSystem = u => u?.access === 'super_admin';
 export const canExportBackup = u => u?.access === 'super_admin' || u?.access === 'admin';
-export const canManageProjects = u => u?.access === 'super_admin' || u?.access === 'admin' || u?.access === 'manager';
+export const canManageProjects = u => u?.access === 'super_admin' || u?.access === 'admin' || u?.access === 'manager' || hasPermission(u, 'projects_manage');
 
 /**
  * Strict hierarchy (v1.3.2): Super Admin > Admin > HR > Manager > Employee.
@@ -152,13 +251,13 @@ export function accessibleProjectIds(db, user) {
 export function canEditProject(user, project) {
   if (!user || !project) return false;
   if (isAdminOrAbove(user)) return true;
-  return user.access === 'manager' && project.ownerId === user.id;
+  return (user.access === 'manager' || hasPermission(user, 'projects_manage')) && project.ownerId === user.id;
 }
 
 export function canDeleteProject(user, project) {
   if (!user || !project) return false;
   if (isAdminOrAbove(user)) return true;
-  return user.access === 'manager' && project.ownerId === user.id;
+  return (user.access === 'manager' || hasPermission(user, 'projects_manage')) && project.ownerId === user.id;
 }
 
 export function canViewTask(db, user, task) {

@@ -160,7 +160,7 @@ test('Real MySQL 8.4 End-to-End Dual Database Initialization, Migration & Full W
   // Verify ALL workspace operations now read/write against REAL MySQL 8.4!
   const empRes = await reqJson(url, '/api/v1/users', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
-    body: { name: 'Արամ Կարապետյան', title: 'Developer', email: 'aram@bebest.am', access: 'employee', password: 'AramStrong#Password9', department: 'R&D' },
+    body: { name: 'Արամ Կարապետյան', title: 'Developer', email: 'aram@bebest.am', access: 'employee', password: 'StDevStrong#992026!', department: 'R&D' },
   });
   assert.equal(empRes.status, 200, empRes.text);
 

@@ -18,6 +18,7 @@ import {
 } from './crypto.mjs';
 import { isMailConfigured, sendMail } from './mail.mjs';
 import { verifySetupToken } from './setup.mjs';
+import { resolveUserPermissions } from './rbac.mjs';
 import { HttpError, validatePassword } from './validation.mjs';
 
 /* ================= Login protection parameters ================= */
@@ -242,6 +243,7 @@ export function clearWebAuthCookies(res, cfg) {
 
 /* ================= Authenticate Request (Cookie + CSRF or Bearer JWT) ================= */
 function toAuthUser(row) {
+  const rawPerms = row.permissionsJson ?? row.permissions_json ?? null;
   return {
     id: row.id,
     name: row.name,
@@ -250,6 +252,8 @@ function toAuthUser(row) {
     access: row.access,
     mfaEnabled: Boolean(row.mfaEnabled),
     mustChangePassword: Boolean(row.mustChangePassword),
+    hasCustomPermissions: Boolean(rawPerms),
+    permissions: resolveUserPermissions(row.access, rawPerms),
   };
 }
 
@@ -265,7 +269,7 @@ export function authenticateRequest(db, cfg, req) {
       `SELECT s.id AS sid, s.revoked_at AS revokedAt, s.expires_at AS exp, s.client_type AS clientType,
               s.mfa_restricted AS mfaRestricted,
               u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
-              u.must_change_password AS mustChangePassword
+              u.must_change_password AS mustChangePassword, u.permissions_json AS permissionsJson
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.id = ? AND s.user_id = ?`,
       claims.sid, claims.sub
@@ -290,7 +294,7 @@ export function authenticateRequest(db, cfg, req) {
     `SELECT s.id AS sid, s.revoked_at AS revokedAt, s.expires_at AS exp, s.last_used_at AS lastUsedAt,
             s.mfa_restricted AS mfaRestricted,
             u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
-            u.must_change_password AS mustChangePassword
+            u.must_change_password AS mustChangePassword, u.permissions_json AS permissionsJson
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ?`,
     sha256Hex(sidCookie)
@@ -413,7 +417,7 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
   assertNotBlocked(db, pairKey, 'Слишком много неудачных попыток. Повторите позже.', now);
 
   const user = db.get(
-    `SELECT id, name, title, email, password_hash, access, active, must_change_password, mfa_enabled
+    `SELECT id, name, title, email, password_hash, access, active, must_change_password, mfa_enabled, permissions_json
      FROM users WHERE email = ?`,
     normEmail
   );
@@ -535,6 +539,8 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
       access: user.access,
       mustChangePassword: Boolean(user.must_change_password),
       mfaEnabled: Boolean(user.mfa_enabled),
+      hasCustomPermissions: Boolean(user.permissions_json),
+      permissions: resolveUserPermissions(user.access, user.permissions_json),
     },
     issued,
     deviceToken: newDeviceToken,
@@ -568,7 +574,7 @@ function storeRecoveryCodes(db, userId, codes) {
 export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, ip = '', userAgent = '', deviceToken = '' }) {
   const ch = db.get(
     `SELECT c.challenge_id, c.user_id, c.client_type, c.attempts, c.expires_at, c.consumed_at,
-            u.id, u.name, u.email, u.access, u.active, u.mfa_enabled, u.mfa_secret_enc, u.must_change_password
+            u.id, u.name, u.email, u.access, u.active, u.mfa_enabled, u.mfa_secret_enc, u.must_change_password, u.permissions_json
      FROM mfa_challenges c JOIN users u ON u.id = c.user_id
      WHERE c.challenge_id = ?`,
     String(challengeId || '')

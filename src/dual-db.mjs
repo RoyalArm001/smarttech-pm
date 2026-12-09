@@ -353,14 +353,14 @@ export class DualDatabaseManager {
   syncUserToWorkDb(controlUserId, { passwordSync = false } = {}) {
     if (!this.isDualMysqlEnabled()) return;
     const row = this.controlDb.get(
-      'SELECT id, name, title, email, access, active, must_change_password, created_at, updated_at FROM users WHERE id = ?',
+      'SELECT id, name, title, email, access, active, must_change_password, permissions_json, created_at, updated_at FROM users WHERE id = ?',
       controlUserId
     );
     if (!row) return;
     const wdb = this.getActiveMysqlDb();
     wdb.run(
-      `INSERT INTO users (id, name, title, email, password_hash, access, active, must_change_password, created_at, updated_at)
-       VALUES (?, ?, ?, ?, '!auth-in-control-db', ?, ?, ?, ?, ?)
+      `INSERT INTO users (id, name, title, email, password_hash, access, active, must_change_password, permissions_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, '!auth-in-control-db', ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          name = VALUES(name),
          title = VALUES(title),
@@ -368,6 +368,7 @@ export class DualDatabaseManager {
          access = VALUES(access),
          active = VALUES(active),
          must_change_password = VALUES(must_change_password),
+         permissions_json = VALUES(permissions_json),
          updated_at = VALUES(updated_at)`,
       row.id,
       row.name,
@@ -376,6 +377,7 @@ export class DualDatabaseManager {
       row.access,
       row.active ?? 1,
       passwordSync ? (row.must_change_password ?? 0) : (row.must_change_password ?? 0),
+      row.permissions_json ?? null,
       row.created_at,
       row.updated_at
     );

@@ -1,7 +1,19 @@
 # Changelog
 
+## 1.4.2 — 2026-12-09
+
+- **Granular Per-User Permissions & Regular User Mode (`migrations/007_user_permissions.sql`, `src/rbac.mjs`, `src/auth.mjs`, `src/routes.mjs`, `src/storage-routes.mjs`, `public/app.js`, `public/i18n.js`):**
+  - Added `permissions_json` to `users` (synced cleanly to MySQL workspace DB) so Super Admin / Admin / HR can either restrict ordinary employees to only what they are permitted to open (e.g. hiding `Проекты`, `Команда`, `Учёт времени`, `Файлы`, or task/project creation) OR explicitly grant extra section/module permissions per individual user without full admin escalation.
+  - Enforced backend authorization (`403 Forbidden`) across `/api/state`, `/api/projects*`, `/api/tasks`, `/api/work-logs*`, `/api/files*`, `/api/folders*`, `/api/admin/storage/dashboard`, and `/api/admin/audit-logs`/`backups`, plus anti-escalation checks preventing lower roles from granting permissions they do not hold or admin-only modules.
+  - Added intuitive preset buttons (**По умолчанию для роли**, **Обычный сотрудник (минимум)**, **Только свои задачи**) and checkboxes in the Team user editor UI with full RU/EN/AM translations.
+- **MySQL 8.4 End-to-End Fix (`src/mysql-schema.mjs`):**
+  - Removed nonexistent `acknowledged_by` column from `storage_alerts` in MySQL DDL & `MIGRATION_SPECS`, fixed `backupFile` return property (`bk.filePath`), and added `permissions_json` column to MySQL `users` DDL & `MIGRATION_SPECS`.
+
 ## 1.4.1 — 2026-12-09
 
+- **Web UI languages and appearance (`public/i18n.js`, `public/app.css`):**
+  - Added English, Armenian, and Russian language selection with saved preference and locale-aware dates/numbers.
+  - Added persistent day/night theme selection, defaulting to the operating system theme until changed.
 - **cPanel Auto-Update Engine, Git Visibility & Immediate Background Execution (`src/routes.mjs`, `lib/git.mjs`, `lib/autoupdate.mjs`, `scripts/worker.mjs`):**
   - Fixed Admin Panel updates stalling in `queued`: `POST /api/system/:action` (`check`, `install`, `sync`, `backup`, `rollback`, `recover`) now immediately spawns detached fixed-argument `scripts/worker.mjs` under `worker-lock.db` mutual exclusion (never arbitrary shell execution).
   - Added Git repository inspection and safe fast-forward synchronization (`lib/git.mjs`) tracking `$HOME/repositories/smarttech-pm` (`branch`, `headSha`, `remoteSha`, `commitsAhead`, `latestTag`, `dirty`) alongside GitHub Releases in `GET /api/system` and Admin Panel (`Обновить через cPanel (Git + Релиз)`).

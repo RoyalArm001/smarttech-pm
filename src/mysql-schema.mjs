@@ -3,7 +3,7 @@ import { createEncryptedBackup } from './backup.mjs';
 import { utcNowSql } from './db.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_WORKSPACE_SCHEMA_VERSION = '006';
+export const MYSQL_WORKSPACE_SCHEMA_VERSION = '007';
 
 /**
  * DDL statements compatible with BOTH MySQL 8.x/9.x and MariaDB 10.2+/11.x (cPanel standard).
@@ -31,6 +31,7 @@ const WORKSPACE_TABLES_DDL = [
       access VARCHAR(32) NOT NULL DEFAULT 'employee',
       active TINYINT NOT NULL DEFAULT 1,
       must_change_password TINYINT NOT NULL DEFAULT 0,
+      permissions_json TEXT DEFAULT NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
@@ -355,10 +356,8 @@ const WORKSPACE_TABLES_DDL = [
       used_pct DOUBLE NOT NULL,
       message VARCHAR(500) NOT NULL,
       acknowledged TINYINT NOT NULL DEFAULT 0,
-      acknowledged_by BIGINT DEFAULT NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (id),
-      CONSTRAINT fk_sa_ack_by FOREIGN KEY (acknowledged_by) REFERENCES users(id) ON DELETE SET NULL
+      PRIMARY KEY (id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   },
 ];
@@ -407,11 +406,11 @@ const MIGRATION_SPECS = [
     table: 'users',
     pk: ['id'],
     autoInc: true,
-    cols: ['id', 'name', 'title', 'email', 'access', 'active', 'must_change_password', 'created_at', 'updated_at'],
-    readSql: 'SELECT id, name, title, email, access, active, must_change_password, created_at, updated_at FROM users ORDER BY id',
-    mapRow: r => [r.id, r.name, r.title ?? '', r.email, '!auth-in-control-db', r.access, r.active ?? 1, r.must_change_password ?? 0, r.created_at, r.updated_at],
-    insertCols: ['id', 'name', 'title', 'email', 'password_hash', 'access', 'active', 'must_change_password', 'created_at', 'updated_at'],
-    updateCols: ['name', 'title', 'email', 'access', 'active', 'must_change_password', 'updated_at'],
+    cols: ['id', 'name', 'title', 'email', 'access', 'active', 'must_change_password', 'permissions_json', 'created_at', 'updated_at'],
+    readSql: 'SELECT id, name, title, email, access, active, must_change_password, permissions_json, created_at, updated_at FROM users ORDER BY id',
+    mapRow: r => [r.id, r.name, r.title ?? '', r.email, '!auth-in-control-db', r.access, r.active ?? 1, r.must_change_password ?? 0, r.permissions_json ?? null, r.created_at, r.updated_at],
+    insertCols: ['id', 'name', 'title', 'email', 'password_hash', 'access', 'active', 'must_change_password', 'permissions_json', 'created_at', 'updated_at'],
+    updateCols: ['name', 'title', 'email', 'access', 'active', 'must_change_password', 'permissions_json', 'updated_at'],
   },
   {
     table: 'employee_profiles',
@@ -502,7 +501,7 @@ const MIGRATION_SPECS = [
     table: 'storage_alerts',
     pk: ['id'],
     autoInc: true,
-    cols: ['id', 'level', 'used_pct', 'message', 'acknowledged', 'acknowledged_by', 'created_at'],
+    cols: ['id', 'level', 'used_pct', 'message', 'acknowledged', 'created_at'],
   },
 ];
 
@@ -520,7 +519,7 @@ export function migrateSqliteToMysql(controlDb, wdb, cfg) {
   if (userCount > 0 && cfg.backupKey) {
     const bk = createEncryptedBackup(controlDb, cfg, { kind: 'pre_migrate', verifyAfter: true });
     if (!bk.verified) throw new Error('Pre-migration encrypted backup verification failed');
-    backupFile = bk.file;
+    backupFile = bk.filePath;
   }
 
   const initRes = initializeMysqlWorkspace(wdb, wdb.raw.config?.database || '');

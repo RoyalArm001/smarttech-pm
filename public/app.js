@@ -102,8 +102,34 @@ $('#themeToggle').addEventListener('click', () => {
 const isSuperAdmin = () => S.me?.access === 'super_admin';
 const isAdmin = () => S.me?.access === 'super_admin' || S.me?.access === 'admin';
 const isHr = () => S.me?.access === 'super_admin' || S.me?.access === 'hr';
+const PERM_DEFS = [
+  { key: 'dashboard', label: 'Обзор (главная)' },
+  { key: 'board', label: 'Мои задачи и доска' },
+  { key: 'worklogs', label: 'Учёт времени' },
+  { key: 'files', label: 'Файлы и обмен' },
+  { key: 'projects', label: 'Просмотр проектов' },
+  { key: 'team', label: 'Команда (сотрудники)' },
+  { key: 'tasks_manage', label: 'Создание задач' },
+  { key: 'projects_manage', label: 'Управление проектами' },
+  { key: 'storage_view', label: 'Хранилище и квоты' },
+  { key: 'security_view', label: 'Безопасность и аудит' },
+];
+const ROLE_DEFAULT_PERMS = {
+  super_admin: { dashboard: true, projects: true, board: true, worklogs: true, files: true, team: true, projects_manage: true, tasks_manage: true, storage_view: true, security_view: true },
+  admin: { dashboard: true, projects: true, board: true, worklogs: true, files: true, team: true, projects_manage: true, tasks_manage: true, storage_view: true, security_view: true },
+  hr: { dashboard: true, projects: true, board: true, worklogs: false, files: true, team: true, projects_manage: false, tasks_manage: false, storage_view: false, security_view: false },
+  manager: { dashboard: true, projects: true, board: true, worklogs: true, files: true, team: true, projects_manage: true, tasks_manage: true, storage_view: false, security_view: false },
+  employee: { dashboard: true, projects: true, board: true, worklogs: true, files: true, team: true, projects_manage: false, tasks_manage: true, storage_view: false, security_view: false },
+};
+const hasPerm = k => isSuperAdmin() || Boolean(S.me?.permissions?.[k]);
+function firstAllowedView() {
+  for (const [v, p] of [['dashboard', 'dashboard'], ['mine', 'board'], ['board', 'board'], ['worklogs', 'worklogs'], ['files', 'files'], ['projects', 'projects'], ['team', 'team'], ['storage', 'storage_view'], ['security', 'security_view']]) {
+    if (hasPerm(p)) return v;
+  }
+  return 'dashboard';
+}
 const canManageUsers = () => ['super_admin', 'admin', 'hr'].includes(S.me?.access);
-const isMgr = () => ['super_admin', 'admin', 'manager'].includes(S.me?.access);
+const isMgr = () => ['super_admin', 'admin', 'manager'].includes(S.me?.access) || hasPerm('projects_manage');
 const canEditTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.assigneeId === S.me.id || t.createdBy === S.me.id || (t.coassignees || []).includes(S.me.id);
 const isParticipant = (t, uid) => t.assigneeId === uid || (t.coassignees || []).includes(uid);
 const canDeleteTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.createdBy === S.me.id;
@@ -382,19 +408,37 @@ async function refresh() {
   $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
   const inSetup = Boolean(S.setupMode);
   const wsDown = Boolean(S.workspaceUnavailable);
+  const viewPermMap = {
+    dashboard: 'dashboard',
+    projects: 'projects',
+    board: 'board',
+    mine: 'board',
+    worklogs: 'worklogs',
+    files: 'files',
+    team: 'team',
+    storage: 'storage_view',
+    security: 'security_view',
+  };
   document.querySelectorAll('#nav button[data-view]').forEach(b => {
     const v = b.dataset.view;
     if (inSetup) b.hidden = v !== 'setup';
     else if (wsDown) b.hidden = !['setup', 'system', 'security'].includes(v);
-    else if (!['storage', 'security', 'setup', 'system'].includes(v)) b.hidden = false;
+    else if (v === 'system' || v === 'setup') b.hidden = !isSuperAdmin();
+    else if (v === 'storage') b.hidden = !(isAdmin() || hasPerm('storage_view'));
+    else if (v === 'security') b.hidden = !(isAdmin() || hasPerm('security_view'));
+    else b.hidden = viewPermMap[v] ? !hasPerm(viewPermMap[v]) : false;
   });
   if (!inSetup) {
     $('#systemNav').hidden = !isSuperAdmin();
     $('#navSetup').hidden = !isSuperAdmin();
-    $('#navStorage').hidden = wsDown || !isAdmin();
-    $('#navSecurity').hidden = !isAdmin();
+    $('#navStorage').hidden = wsDown || !(isAdmin() || hasPerm('storage_view'));
+    $('#navSecurity').hidden = !(isAdmin() || hasPerm('security_view'));
     if (wsDown && isSuperAdmin() && !['setup', 'system', 'security'].includes(view)) {
       view = 'setup';
+    } else if (!wsDown) {
+      const [curBase] = view.split('/');
+      const reqPerm = curBase === 'project' ? 'projects' : viewPermMap[curBase];
+      if (reqPerm && !hasPerm(reqPerm)) view = firstAllowedView();
     }
   } else {
     $('#navSetup').hidden = !isSuperAdmin();
@@ -419,6 +463,24 @@ function render() {
   if (base === 'setup' && isSuperAdmin()) return renderSetup();
   if (S.setupMode && isSuperAdmin()) { view = 'setup'; return renderSetup(); }
   if (S.workspaceUnavailable && isSuperAdmin()) { view = 'setup'; return renderSetup(); }
+  const permNeeded = {
+    dashboard: 'dashboard',
+    projects: 'projects',
+    project: 'projects',
+    board: 'board',
+    mine: 'board',
+    worklogs: 'worklogs',
+    files: 'files',
+    team: 'team',
+    storage: 'storage_view',
+    security: 'security_view',
+  }[base];
+  if (permNeeded && !hasPerm(permNeeded)) {
+    const fallback = firstAllowedView();
+    if (fallback !== base) { view = fallback; return render(); }
+    $('#view').innerHTML = '<div class="panel empty">Нет доступных разделов для вашей учётной записи. Обратитесь к администратору.</div>';
+    return;
+  }
   if (base === 'project') return renderProject(Number(arg));
   ({
     dashboard: renderDashboard,
@@ -790,7 +852,7 @@ async function renderWorkLogs() {
 
   const btnNew = $('#btnNewWorkLog');
   if (btnNew) {
-    btnNew.hidden = S.me.access === 'hr' || !S.projects.length;
+    btnNew.hidden = !hasPerm('worklogs') || !S.projects.length;
     btnNew.onclick = () => openForm({
       title: 'Учёт рабочего времени',
       fields: [
@@ -813,7 +875,7 @@ async function renderWorkLogs() {
   }
   document.querySelectorAll('[data-del-wl]').forEach(b => {
     b.onclick = async () => {
-      if (!confirm('Удалить запись рабочего времени?')) return;
+      if (!confirm(AppI18n.translate('Удалить запись рабочего времени?'))) return;
       try { await api('DELETE', `/api/work-logs/${Number(b.dataset.delWl)}`); await refresh(); }
       catch (err) { toast(err.message, true); }
     };
@@ -827,49 +889,51 @@ const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задач
 
 /* ---------- Обзор ---------- */
 function renderDashboard() {
-  setHeader('Обзор', S.me?.access === 'hr' ? '' : btnNewTask);
+  setHeader('Обзор', hasPerm('tasks_manage') ? btnNewTask : '');
   const open = S.tasks.filter(t => t.status !== 'done');
   const overdue = open.filter(isOverdue);
   const done = S.tasks.length - open.length;
   const rate = S.tasks.length ? Math.round(done / S.tasks.length * 100) : 0;
   const upcoming = open.filter(t => t.due).sort((a, b) => a.due.localeCompare(b.due)).slice(0, 8);
   const activeUsers = S.users.filter(u => u.active);
+  const showProj = hasPerm('projects');
+  const showTeam = hasPerm('team');
 
   $('#view').innerHTML = `
     <div class="cards">
-      <div class="stat"><div class="v">${S.projects.length}</div><div class="l">Доступных проектов</div></div>
-      <div class="stat"><div class="v">${S.projects.filter(p => p.status === 'active').length}</div><div class="l">Активных проектов</div></div>
+      ${showProj ? `<div class="stat"><div class="v">${S.projects.length}</div><div class="l">Доступных проектов</div></div>
+      <div class="stat"><div class="v">${S.projects.filter(p => p.status === 'active').length}</div><div class="l">Активных проектов</div></div>` : ''}
       <div class="stat"><div class="v">${open.length}</div><div class="l">Открытых задач</div></div>
       <div class="stat"><div class="v ${overdue.length ? 'bad' : ''}">${overdue.length}</div><div class="l">Просрочено</div></div>
       <div class="stat"><div class="v">${rate}%</div><div class="l">Задач выполнено</div></div>
     </div>
-    <div class="panel"><h2>Проекты</h2>
+    ${showProj ? `<div class="panel"><h2>Проекты</h2>
       ${S.projects.length ? `<table><tr><th>Проект</th><th>Статус</th><th>Руководитель</th><th>Дедлайн</th><th class="w-180">Прогресс</th></tr>
       ${S.projects.map(p => `<tr>
         <td><button class="link" data-act="open-project" data-id="${p.id}">${esc(p.name)}</button><div class="sub">${esc(p.client)}</div></td>
         <td>${badge(STATUS_P[p.status], PSTAT_CLS[p.status])}</td>
         <td>${who(p.ownerId)}</td><td>${deadlineCell(p)}</td><td>${progBar(progress(p.id))}</td></tr>`).join('')}</table>`
       : '<div class="empty">Проектов пока нет</div>'}
-    </div>
-    <div class="two">
+    </div>` : ''}
+    <div class="${showTeam ? 'two' : ''}">
       <div class="panel"><h2>Ближайшие сроки</h2>
         ${upcoming.length ? `<table>${upcoming.map(t => `<tr>
           <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}</div></td>
           <td>${who(t.assigneeId)}</td><td>${dueCell(t)}</td></tr>`).join('')}</table>`
         : '<div class="empty">Нет открытых задач со сроками</div>'}
       </div>
-      <div class="panel"><h2>Загрузка команды</h2>
+      ${showTeam ? `<div class="panel"><h2>Загрузка команды</h2>
         ${activeUsers.length ? `<table><tr><th>Сотрудник</th><th>Открыто</th><th>Просрочено</th><th>Часы (оценка)</th></tr>
         ${activeUsers.map(u => { const ts = open.filter(t => t.assigneeId === u.id);
           return `<tr><td>${who(u.id)}</td><td>${ts.length}</td><td>${ts.filter(isOverdue).length || '—'}</td><td>${ts.reduce((s, t) => s + (+t.estimate || 0), 0)} ч</td></tr>`; }).join('')}</table>`
         : '<div class="empty">Нет сотрудников</div>'}
-      </div>
+      </div>` : ''}
     </div>`;
 }
 
 /* ---------- Проекты ---------- */
 function renderProjects() {
-  setHeader('Проекты', isMgr() ? `<button class="btn primary" data-act="new-project">+ Проект</button>` : '');
+  setHeader('Проекты', hasPerm('projects_manage') ? `<button class="btn primary" data-act="new-project">+ Проект</button>` : '');
   const q = projFilter.q.toLowerCase();
   const list = S.projects.filter(p => (!projFilter.status || p.status === projFilter.status) && (!q || `${p.name} ${p.client}`.toLowerCase().includes(q)));
   $('#view').innerHTML = `
@@ -959,7 +1023,7 @@ function taskCard(t) {
 }
 
 function renderBoard() {
-  setHeader('Доска задач', S.me?.access === 'hr' ? '' : btnNewTask);
+  setHeader('Доска задач', hasPerm('tasks_manage') ? btnNewTask : '');
   const q = boardFilter.q.toLowerCase();
   const list = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
     && (!boardFilter.assignee || isParticipant(t, Number(boardFilter.assignee)))
@@ -1009,7 +1073,7 @@ function myRoles(t) {
   return r;
 }
 function renderMine() {
-  setHeader('Мои задачи', S.me?.access === 'hr' ? '' : btnNewTask);
+  setHeader('Мои задачи', hasPerm('tasks_manage') ? btnNewTask : '');
   const all = S.tasks.map(t => ({t, roles: myRoles(t)})).filter(x => x.roles.length);
   const count = role => all.filter(x => x.roles.includes(role)).length;
   const mine = all.filter(x => mineFilter.role ? x.roles.includes(mineFilter.role) : x.roles.some(r => r !== 'creator'))
@@ -1046,7 +1110,7 @@ function renderTeam() {
       return `<tr class="${u.active ? '' : 'inactive'}">
       <td>${who(u.id)}${u.active ? '' : ' <span class="sub">(отключён)</span>'}</td><td>${esc(u.title)}</td>
       ${showEmails ? `<td>${u.email ? `<a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : '—'}</td>` : ''}
-      <td>${badge(ACCESS[u.access] || u.access, u.access === 'super_admin' || u.access === 'admin' ? 'b-warn' : u.access === 'hr' ? '' : 'b-mute')}</td>
+      <td>${badge(ACCESS[u.access] || u.access, u.access === 'super_admin' || u.access === 'admin' ? 'b-warn' : u.access === 'hr' ? '' : 'b-mute')}${u.hasCustomPermissions ? ' ' + badge('Настроенный доступ', 'b-ok') : ''}</td>
       <td>${S.projects.filter(p => p.ownerId === u.id).length}</td>
       <td><button class="link" data-act="user-tasks" data-id="${u.id}">${ts.filter(t => t.status !== 'done').length}</button></td>
       <td>${ts.filter(t => t.status === 'done').length}</td>
@@ -1060,12 +1124,12 @@ function renderTeam() {
 
 /* ---------- Безопасность, Аудит и Резервные копии (Admin / Super Admin) ---------- */
 async function renderSecurity() {
-  if (!isAdmin()) { go('dashboard'); return; }
-  setHeader('Безопасность и резервные копии', `
+  if (!isAdmin() && !hasPerm('security_view')) { go('dashboard'); return; }
+  setHeader('Безопасность и резервные копии', isAdmin() ? `
     <div class="hdr-actions">
       <button class="btn" id="runDailyBk">Создать и проверить backup</button>
       <button class="btn primary" data-act="download-backup">⬇ Скачать зашифр. копию</button>
-    </div>`);
+    </div>` : '');
   $('#view').innerHTML = '<div class="panel">Загрузка данных безопасности…</div>';
   try {
     const [logs, backups, sys] = await Promise.all([
@@ -1323,7 +1387,7 @@ async function renderFiles() {
     });
     document.querySelectorAll('[data-del-f]').forEach(b => b.onclick = async () => {
       const perm = b.dataset.perm === '1';
-      if (perm && !confirm('Удалить файл навсегда?')) return;
+      if (perm && !confirm(AppI18n.translate('Удалить файл навсегда?'))) return;
       try { await api('DELETE', `/api/files/${b.dataset.delF}${perm ? '?permanent=1' : ''}`); toast(perm ? 'Удалено навсегда' : 'Перемещено в корзину'); renderFiles(); }
       catch (err) { toast(err.message, true); }
     });
@@ -1334,7 +1398,7 @@ async function renderFiles() {
 
 /* ---------- Управление хранилищем и квотами (Admin / Super Admin) ---------- */
 async function renderStorage() {
-  if (!isAdmin()) { go('dashboard'); return; }
+  if (!isAdmin() && !hasPerm('storage_view')) { go('dashboard'); return; }
   setHeader('Управление хранилищем', isSuperAdmin() ? `<div class="hdr-actions">
     <button class="btn" id="btnStorageCleanup">Очистить temp / корзину / логи</button>
     <button class="btn primary" id="btnStorageSettings">Настройки лимитов</button>
@@ -1532,10 +1596,10 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     <button type="button" class="btn" id="fCancel">${readOnly ? 'Закрыть' : 'Отмена'}</button>
     ${readOnly || !onSave ? '' : '<button type="submit" class="btn primary" id="fSave">Сохранить</button>'}</div>${extra}`;
   const dlg = $('#dlg');
-  const fail = err => { $('#fErr').textContent = err.message; };
+  const fail = err => { $('#fErr').textContent = AppI18n.translate(err.message); };
   $('#fCancel').onclick = () => dlg.close();
   if (onDelete && !readOnly) $('#fDel').onclick = async () => {
-    if (!confirm('Удалить без возможности восстановления?')) return;
+    if (!confirm(AppI18n.translate('Удалить без возможности восстановления?'))) return;
     try { if (await onDelete() === false) return; dlg.close(); await refresh(); toast('Удалено'); } catch (err) { fail(err); }
   };
   f.onsubmit = async e => {
@@ -1585,7 +1649,7 @@ function editProject(id) {
     },
     onDelete: p && canEditP && (async () => {
       const n = S.tasks.filter(t => t.projectId === p.id).length;
-      if (n && !confirm(`Вместе с проектом будут удалены задачи (${n}). Продолжить?`)) return false;
+      if (n && !confirm(AppI18n.translate(`Вместе с проектом будут удалены задачи (${n}). Продолжить?`))) return false;
       await api('DELETE', `/api/projects/${p.id}`);
       if (boardFilter.project === String(p.id)) boardFilter.project = '';
     }),
@@ -1687,6 +1751,29 @@ function editUser(id) {
   const u = id ? user(id) : null;
   const roleChoices = allowedRolesForMe();
   const roleOpts = roleChoices.map(r => ({value:r, label:ACCESS[r] || r}));
+  let customPermDirty = Boolean(u?.hasCustomPermissions);
+  let useDefaultPerms = !u?.hasCustomPermissions;
+  const initPerms = u?.permissions ? { ...u.permissions } : { ...ROLE_DEFAULT_PERMS.employee };
+  const canGrantPermKey = key => {
+    if (isSuperAdmin()) return true;
+    if (key === 'security_view' || key === 'storage_view') return S.me?.access === 'admin';
+    if (key === 'projects_manage' && S.me?.access === 'hr') return false;
+    return hasPerm(key);
+  };
+  const permHtml = `
+    <div class="sec-block" id="permEditor">
+      <div class="field-label">Доступные разделы и действия (индивидуальная настройка)</div>
+      <div class="hdr-actions mt-4 mb-8">
+        <button type="button" class="btn sm" id="permPresetDefault">По умолчанию для роли</button>
+        <button type="button" class="btn sm" id="permPresetRegular">Обычный сотрудник (без проектов и команды)</button>
+        <button type="button" class="btn sm" id="permPresetTasksOnly">Только свои задачи</button>
+      </div>
+      <div class="sub mb-8" id="permModeHint">${useDefaultPerms ? 'Режим: стандартные права роли' : 'Режим: индивидуальные права администратора'}</div>
+      <div class="multi">
+        ${PERM_DEFS.map(pd => `<label class="chk"><input type="checkbox" data-perm-key="${pd.key}" ${initPerms[pd.key] ? 'checked' : ''} ${canGrantPermKey(pd.key) ? '' : 'disabled'}><span>${esc(pd.label)}</span></label>`).join('')}
+      </div>
+    </div>`;
+
   openForm({
     title: u ? 'Редактировать сотрудника' : 'Новый сотрудник',
     values: u ? {...u, active: u.active ? '1' : '0'} : {access:'employee', active:'1'},
@@ -1701,9 +1788,18 @@ function editUser(id) {
     ],
     onSave: d => {
       if (u && !d.password) delete d.password;
+      if (d.access === 'super_admin' || useDefaultPerms) {
+        d.permissions = null;
+      } else {
+        const permObj = {};
+        document.querySelectorAll('#permEditor [data-perm-key]').forEach(cb => {
+          permObj[cb.dataset.permKey] = Boolean(cb.checked);
+        });
+        d.permissions = permObj;
+      }
       return u ? api('PUT', `/api/users/${u.id}`, d) : api('POST', '/api/users', d);
     },
-    extra: u ? `<div class="sec-block">
+    extra: `${permHtml}${u ? `<div class="sec-block">
       <div class="hdr-actions">
         <button type="button" class="btn sm" id="btnUnlockUser">Разблокировать вход</button>
         <button type="button" class="btn sm" id="btnResetToken">Отправить письмо для сброса пароля</button>
@@ -1711,8 +1807,62 @@ function editUser(id) {
         ${isAdmin() ? `<button type="button" class="btn sm danger" id="btnResetUserMfa">Сбросить 2FA</button>` : ''}
       </div>
       <div id="userAdminOut"></div>
-    </div>` : '',
-    afterOpen: u ? () => {
+    </div>` : ''}`,
+    afterOpen: () => {
+      const roleSel = $('#dlgForm [name=access]');
+      const setPermCheckboxes = (map, asDefault = false) => {
+        useDefaultPerms = asDefault;
+        const isSa = roleSel?.value === 'super_admin';
+        document.querySelectorAll('#permEditor [data-perm-key]').forEach(cb => {
+          const k = cb.dataset.permKey;
+          cb.checked = isSa ? true : Boolean(map[k]);
+          cb.disabled = isSa || !canGrantPermKey(k);
+        });
+        const hint = $('#permModeHint');
+        if (hint) {
+          hint.textContent = isSa
+            ? 'Для Super Admin доступны все разделы системы'
+            : useDefaultPerms
+              ? 'Режим: стандартные права роли'
+              : 'Режим: индивидуальные права администратора';
+        }
+      };
+      if (roleSel) {
+        setPermCheckboxes(u?.hasCustomPermissions ? initPerms : (ROLE_DEFAULT_PERMS[roleSel.value] || ROLE_DEFAULT_PERMS.employee), !u?.hasCustomPermissions);
+        roleSel.addEventListener('change', () => {
+          if (!customPermDirty || roleSel.value === 'super_admin') {
+            setPermCheckboxes(ROLE_DEFAULT_PERMS[roleSel.value] || ROLE_DEFAULT_PERMS.employee, true);
+          }
+        });
+      }
+      document.querySelectorAll('#permEditor [data-perm-key]').forEach(cb => {
+        cb.addEventListener('change', () => {
+          customPermDirty = true;
+          useDefaultPerms = false;
+          const hint = $('#permModeHint');
+          if (hint) hint.textContent = 'Режим: индивидуальные права администратора';
+        });
+      });
+      $('#permPresetDefault').onclick = () => {
+        customPermDirty = false;
+        const role = roleSel?.value || 'employee';
+        setPermCheckboxes(ROLE_DEFAULT_PERMS[role] || ROLE_DEFAULT_PERMS.employee, true);
+      };
+      $('#permPresetRegular').onclick = () => {
+        customPermDirty = true;
+        setPermCheckboxes({
+          dashboard: true, board: true, worklogs: true, files: true,
+          projects: false, team: false, projects_manage: false, tasks_manage: false, storage_view: false, security_view: false,
+        }, false);
+      };
+      $('#permPresetTasksOnly').onclick = () => {
+        customPermDirty = true;
+        setPermCheckboxes({
+          dashboard: true, board: true, worklogs: false, files: false,
+          projects: false, team: false, projects_manage: false, tasks_manage: false, storage_view: false, security_view: false,
+        }, false);
+      };
+      if (!u) return;
       $('#btnUnlockUser').onclick = async () => {
         try { await api('POST', `/api/users/${u.id}/unlock`); toast('Блокировка снята'); }
         catch (err) { toast(err.message, true); }
@@ -1727,7 +1877,7 @@ function editUser(id) {
       };
       if ($('#btnResetUserMfa')) {
         $('#btnResetUserMfa').onclick = async () => {
-          if (!confirm(`Сбросить 2FA для ${u.name}? Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново.`)) return;
+          if (!confirm(AppI18n.translate(`Сбросить 2FA для ${u.name}? Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново.`))) return;
           try { await api('POST', `/api/users/${u.id}/mfa-reset`); toast('2FA сброшена, сессии завершены'); }
           catch (err) { toast(err.message, true); }
         };
@@ -1738,7 +1888,7 @@ function editUser(id) {
           catch (err) { toast(err.message, true); }
         };
       }
-    } : null,
+    },
   });
 }
 
@@ -1919,7 +2069,7 @@ document.addEventListener('click', async e => {
     case 'system-action': {
       const action = el.dataset.action;
       if (action === 'logs') { document.getElementById('systemLogs').open = true; document.getElementById('systemLogs').scrollIntoView(); break; }
-      if (['install', 'rollback', 'sync', 'recover'].includes(action) && !confirm(el.textContent + '?')) break;
+      if (['install', 'rollback', 'sync', 'recover'].includes(action) && !confirm(AppI18n.translate(el.textContent + '?'))) break;
       el.disabled = true;
       try { await api('POST', '/api/system/' + action, {}); await renderSystem(); }
       catch (err) { toast(err.message, true); el.disabled = false; }
@@ -1941,7 +2091,7 @@ document.addEventListener('click', async e => {
     case 'password': changePassword(); break;
     case 'download-backup': downloadEncryptedBackup(); break;
     case 'del-comment':
-      if (!confirm('Удалить комментарий?')) return;
+      if (!confirm(AppI18n.translate('Удалить комментарий?'))) return;
       try { await api('DELETE', `/api/comments/${id}`); loadComments(Number(el.dataset.task)); } catch (err) { toast(err.message, true); }
       break;
     case 'logout':

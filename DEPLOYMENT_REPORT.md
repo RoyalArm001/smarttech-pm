@@ -1,4 +1,4 @@
-# Deployment report — 1.4.1
+# Deployment report — 1.4.2
 
 The current technical findings, cPanel settings, test evidence and limitations are in [PRODUCTION_AUDIT.md](PRODUCTION_AUDIT.md). The incident recovery and secret verification commands are in [PRODUCTION_RECOVERY.md](PRODUCTION_RECOVERY.md).
 

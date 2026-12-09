@@ -1,6 +1,6 @@
 import { RAW_RESPONSE } from './http.mjs';
 import { utcNowSql, utcShiftSql } from './db.mjs';
-import { isAdminOrAbove } from './rbac.mjs';
+import { isAdminOrAbove, hasPermission } from './rbac.mjs';
 import {
   canUserAccessFile,
   evaluateAndRecordStorageAlerts,
@@ -15,8 +15,16 @@ import {
 import { HttpError, num, oneOf, pickAllowed, rejectUnknownFields, str } from './validation.mjs';
 
 export function registerStorageRoutes(route, db, cfg) {
+  const fileRoute = (method, pattern, opts, handler) =>
+    route(method, pattern, opts, ctx => {
+      if (!hasPermission(ctx.user, 'files')) {
+        throw new HttpError(403, 'Раздел «Файлы» отключён для вашей учётной записи');
+      }
+      return handler(ctx);
+    });
+
   /* ==================== Employee File Management & Transfers ==================== */
-  route('GET', '/api/files', {}, ({ user, url }) => {
+  fileRoute('GET', '/api/files', {}, ({ user, url }) => {
     const statusFilter = url.searchParams.get('status') === 'trashed' ? 'trashed' : 'active';
     const folderIdParam = url.searchParams.get('folderId');
     const taskIdParam = url.searchParams.get('taskId');
@@ -111,7 +119,7 @@ export function registerStorageRoutes(route, db, cfg) {
     };
   });
 
-  route('POST', '/api/folders', {}, ({ user, body }) => {
+  fileRoute('POST', '/api/folders', {}, ({ user, body }) => {
     const allowed = ['name', 'parentId'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -134,7 +142,7 @@ export function registerStorageRoutes(route, db, cfg) {
     return db.get('SELECT id, owner_id AS ownerId, parent_id AS parentId, name, created_at AS createdAt FROM folders WHERE id = ?', Number(r.lastInsertRowid));
   });
 
-  route('DELETE', '/api/folders/:id', {}, ({ user, params, url }) => {
+  fileRoute('DELETE', '/api/folders/:id', {}, ({ user, params, url }) => {
     const fid = Number(params.id);
     if (!Number.isInteger(fid) || fid <= 0) throw new HttpError(400, 'Некорректный ID папки');
     const f = db.get('SELECT id, owner_id FROM folders WHERE id = ?', fid);
@@ -153,7 +161,7 @@ export function registerStorageRoutes(route, db, cfg) {
     return { ok: true };
   });
 
-  route('POST', '/api/files/upload', { streaming: true }, async ({ req, url, user, ip, userAgent }) => {
+  fileRoute('POST', '/api/files/upload', { streaming: true }, async ({ req, url, user, ip, userAgent }) => {
     const rawHeaderName = req.headers['x-file-name'] || url.searchParams.get('filename') || '';
     let decodedName = '';
     try { decodedName = decodeURIComponent(String(rawHeaderName)); } catch { decodedName = String(rawHeaderName); }
@@ -183,14 +191,14 @@ export function registerStorageRoutes(route, db, cfg) {
     });
   });
 
-  route('GET', '/api/files/:id/download', {}, async ({ user, params, res, ip, userAgent }) => {
+  fileRoute('GET', '/api/files/:id/download', {}, async ({ user, params, res, ip, userAgent }) => {
     const fileId = Number(params.id);
     if (!Number.isInteger(fileId) || fileId <= 0) throw new HttpError(400, 'Некорректный ID файла');
     await streamDecryptedFileDownload(db, cfg, user, fileId, res, { ip, userAgent });
     return RAW_RESPONSE;
   });
 
-  route('POST', '/api/files/:id/share', {}, ({ user, params, body, ip, userAgent }) => {
+  fileRoute('POST', '/api/files/:id/share', {}, ({ user, params, body, ip, userAgent }) => {
     const fileId = Number(params.id);
     if (!Number.isInteger(fileId) || fileId <= 0) throw new HttpError(400, 'Некорректный ID файла');
     const file = db.get("SELECT id, owner_id AS ownerId, original_name AS originalName, status FROM files WHERE id = ?", fileId);
@@ -239,7 +247,7 @@ export function registerStorageRoutes(route, db, cfg) {
     return { ok: true, fileId, sharedWith: targetUserId, sharedWithName: target.name, permission, expiresAt };
   });
 
-  route('DELETE', '/api/files/:id/share/:shareId', {}, ({ user, params, ip, userAgent }) => {
+  fileRoute('DELETE', '/api/files/:id/share/:shareId', {}, ({ user, params, ip, userAgent }) => {
     const fileId = Number(params.id);
     const shareId = Number(params.shareId);
     const file = db.get('SELECT id, owner_id AS ownerId FROM files WHERE id = ?', fileId);
@@ -260,7 +268,7 @@ export function registerStorageRoutes(route, db, cfg) {
     return { ok: true };
   });
 
-  route('DELETE', '/api/files/:id', {}, ({ user, params, url, ip, userAgent }) => {
+  fileRoute('DELETE', '/api/files/:id', {}, ({ user, params, url, ip, userAgent }) => {
     const fileId = Number(params.id);
     if (!Number.isInteger(fileId) || fileId <= 0) throw new HttpError(400, 'Некорректный ID файла');
     const file = db.get('SELECT id, owner_id AS ownerId, status, original_name AS originalName FROM files WHERE id = ?', fileId);
@@ -290,7 +298,7 @@ export function registerStorageRoutes(route, db, cfg) {
     return { ok: true, permanent };
   });
 
-  route('POST', '/api/files/:id/restore', {}, ({ user, params }) => {
+  fileRoute('POST', '/api/files/:id/restore', {}, ({ user, params }) => {
     const fileId = Number(params.id);
     if (!Number.isInteger(fileId) || fileId <= 0) throw new HttpError(400, 'Некорректный ID файла');
     const file = db.get('SELECT id, owner_id AS ownerId, status FROM files WHERE id = ?', fileId);
@@ -301,7 +309,10 @@ export function registerStorageRoutes(route, db, cfg) {
   });
 
   /* ==================== Admin & Super Admin Storage Dashboard ==================== */
-  route('GET', '/api/admin/storage/dashboard', { roles: ['super_admin', 'admin'] }, () => {
+  route('GET', '/api/admin/storage/dashboard', {}, ({ user }) => {
+    if (!isAdminOrAbove(user) && !hasPermission(user, 'storage_view')) {
+      throw new HttpError(403, 'Недостаточно прав для просмотра хранилища');
+    }
     const disk = evaluateAndRecordStorageAlerts(db, cfg, { autoCleanupOnCritical: false });
     const settings = getStorageSettings(db);
 

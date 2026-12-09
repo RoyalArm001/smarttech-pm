@@ -59,6 +59,9 @@ import {
   canViewSensitiveHrFields,
   canViewTask,
   isAdminOrAbove,
+  hasPermission,
+  resolveUserPermissions,
+  sanitizePermissionsInput,
   ROLES,
 } from './rbac.mjs';
 import {
@@ -640,6 +643,8 @@ export function createRoutes(db, cfg, dualDb = null) {
       access: result.user.access,
       mustChangePassword: Boolean(result.user.must_change_password),
       mfaEnabled: true,
+      hasCustomPermissions: Boolean(result.user.permissions_json),
+      permissions: resolveUserPermissions(result.user.access, result.user.permissions_json),
     };
     return loginResponse(res, result.clientType, user, result.issued, result.deviceToken);
   });
@@ -651,6 +656,8 @@ export function createRoutes(db, cfg, dualDb = null) {
     access: user.access,
     mfaEnabled: user.mfaEnabled,
     mustChangePassword: user.mustChangePassword,
+    hasCustomPermissions: Boolean(user.hasCustomPermissions),
+    permissions: user.permissions,
     mfaSetupRequired: Boolean(auth.restricted),
     csrfToken: auth.csrfCookie || undefined,
   }));
@@ -826,49 +833,73 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
     const fullUsers = ['super_admin', 'admin', 'hr'].includes(user.access);
     try {
+      const controlUsers = db.all('SELECT id, mfa_enabled, permissions_json FROM users');
       const mfaMap = fullUsers
-        ? new Map(db.all('SELECT id, mfa_enabled FROM users').map(r => [r.id, Boolean(r.mfa_enabled)]))
+        ? new Map(controlUsers.map(r => [r.id, Boolean(r.mfa_enabled)]))
         : null;
-      const users = (fullUsers
-        ? workDb.all('SELECT id, name, title, email, access, active FROM users ORDER BY active DESC, name')
-        : workDb.all('SELECT id, name, title, CASE WHEN id = ? THEN email ELSE NULL END AS email, access, active FROM users ORDER BY active DESC, name', user.id)
-      ).map(u => (fullUsers ? { ...u, mfaEnabled: mfaMap.get(u.id) || false } : u));
+      const permMap = fullUsers
+        ? new Map(controlUsers.map(r => [r.id, r.permissions_json || null]))
+        : null;
+      const allowTeam = fullUsers || hasPermission(user, 'team');
+      let rawUsers;
+      if (fullUsers) {
+        rawUsers = workDb.all('SELECT id, name, title, email, access, active FROM users ORDER BY active DESC, name');
+      } else if (allowTeam) {
+        rawUsers = workDb.all('SELECT id, name, title, CASE WHEN id = ? THEN email ELSE NULL END AS email, access, active FROM users ORDER BY active DESC, name', user.id);
+      } else {
+        rawUsers = workDb.all('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
+      }
+      const users = rawUsers.map(u => (fullUsers
+        ? {
+            ...u,
+            mfaEnabled: mfaMap.get(u.id) || false,
+            hasCustomPermissions: Boolean(permMap.get(u.id)),
+            permissions: resolveUserPermissions(u.access, permMap.get(u.id)),
+          }
+        : u));
 
       // Constant number of SQL queries regardless of project/task count (ANSI SQL compatible with SQLite & MySQL/MariaDB).
-      const visible = accessibleProjectIds(workDb, user); // null => everything (admin / super_admin)
+      const allowProjects = hasPermission(user, 'projects');
+      const allowBoard = hasPermission(user, 'board');
+      const visible = (allowProjects || allowBoard) ? accessibleProjectIds(workDb, user) : new Set(); // null => everything (admin / super_admin)
       let projects;
       let tasks;
       let workLogs = [];
-      if (visible === null) {
+      if (!allowProjects && !allowBoard) {
+        projects = [];
+        tasks = [];
+      } else if (visible === null) {
         projects = workDb.all(`SELECT ${PROJECT_COLS} FROM projects ORDER BY id`);
-        tasks = withMembers(workDb.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`));
+        tasks = allowBoard ? withMembers(workDb.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`)) : [];
       } else {
         const visList = [...visible];
         if (visList.length) {
           const ph = inPlaceholders(visList);
           projects = workDb.all(`SELECT ${PROJECT_COLS} FROM projects WHERE id IN (${ph}) ORDER BY id`, ...visList)
             .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
-          tasks = withMembers(workDb.all(
+          tasks = allowBoard ? withMembers(workDb.all(
             `SELECT ${TASK_COLS} FROM tasks t
              WHERE t.project_id IN (${ph})
                 OR t.assignee_id = ? OR t.created_by = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
              ORDER BY t.id`,
             ...visList, user.id, user.id, user.id
-          ));
+          )) : [];
         } else {
           projects = [];
-          tasks = withMembers(workDb.all(
+          tasks = allowBoard ? withMembers(workDb.all(
             `SELECT ${TASK_COLS} FROM tasks t
              WHERE t.assignee_id = ? OR t.created_by = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
              ORDER BY t.id`,
             user.id, user.id, user.id
-          ));
+          )) : [];
         }
       }
 
-      if (isAdminOrAbove(user)) {
+      if (!hasPermission(user, 'worklogs')) {
+        workLogs = [];
+      } else if (isAdminOrAbove(user)) {
         workLogs = workDb.all(
           `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
                   u.name AS userName, wl.work_date AS workDate, wl.hours, wl.description, wl.billable,
@@ -943,7 +974,10 @@ export function createRoutes(db, cfg, dualDb = null) {
     return p;
   }
 
-  route('POST', '/api/projects', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, body, ip, userAgent }) => {
+  route('POST', '/api/projects', {}, ({ user, body, ip, userAgent }) => {
+    if (!hasPermission(user, 'projects_manage')) {
+      throw new HttpError(403, 'Недостаточно прав для создания проектов');
+    }
     const allowed = ['name', 'client', 'description', 'status', 'priority', 'start', 'deadline', 'ownerId', 'budget', 'memberIds'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -988,7 +1022,10 @@ export function createRoutes(db, cfg, dualDb = null) {
     return getProjectOrThrow(newId);
   });
 
-  route('PUT', '/api/projects/:id', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, params, body, ip, userAgent }) => {
+  route('PUT', '/api/projects/:id', {}, ({ user, params, body, ip, userAgent }) => {
+    if (!hasPermission(user, 'projects_manage') && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Недостаточно прав для изменения проектов');
+    }
     const cur = getProjectOrThrow(params.id);
     if (!canEditProject(user, cur)) {
       db.appendAuditLog({
@@ -1048,7 +1085,10 @@ export function createRoutes(db, cfg, dualDb = null) {
     return getProjectOrThrow(params.id);
   });
 
-  route('DELETE', '/api/projects/:id', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, params, ip, userAgent }) => {
+  route('DELETE', '/api/projects/:id', {}, ({ user, params, ip, userAgent }) => {
+    if (!hasPermission(user, 'projects_manage') && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Недостаточно прав для удаления проектов');
+    }
     const cur = getProjectOrThrow(params.id);
     if (!canDeleteProject(user, cur)) {
       throw new HttpError(403, 'Удалить проект может только его руководитель или администратор');
@@ -1080,7 +1120,10 @@ export function createRoutes(db, cfg, dualDb = null) {
     );
   });
 
-  route('PUT', '/api/projects/:id/members', { roles: ['super_admin', 'admin', 'manager'] }, ({ user, params, body }) => {
+  route('PUT', '/api/projects/:id/members', {}, ({ user, params, body }) => {
+    if (!hasPermission(user, 'projects_manage') && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Недостаточно прав для управления участниками проекта');
+    }
     const cur = getProjectOrThrow(params.id);
     if (!canEditProject(user, cur)) throw new HttpError(403, 'Недостаточно прав');
     const clean = pickAllowed(body, ['memberIds']);
@@ -1114,7 +1157,8 @@ export function createRoutes(db, cfg, dualDb = null) {
   }
 
   route('POST', '/api/tasks', {}, ({ user, body }) => {
-    if (user.access === 'hr') throw new HttpError(403, 'Роль HR не управляет задачами проектов');
+    if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
+    if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
     const allowed = ['projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate', 'coassignees', 'watchers'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -1229,6 +1273,9 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('GET', '/api/work-logs', {}, ({ user, url }) => {
+    if (!hasPermission(user, 'worklogs')) {
+      throw new HttpError(403, 'Раздел «Учёт времени» отключён для вашей учётной записи');
+    }
     const projectId = url.searchParams.get('projectId') ? Number(url.searchParams.get('projectId')) : null;
     const taskId = url.searchParams.get('taskId') ? Number(url.searchParams.get('taskId')) : null;
     const userIdParam = url.searchParams.get('userId') ? Number(url.searchParams.get('userId')) : null;
@@ -1295,7 +1342,8 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('POST', '/api/work-logs', {}, ({ user, body, ip, userAgent }) => {
-    if (user.access === 'hr') throw new HttpError(403, 'Роль HR не ведёт учёт проектных часов');
+    if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не ведёт учёт проектных часов');
+    if (!hasPermission(user, 'worklogs')) throw new HttpError(403, 'Учёт рабочего времени отключён для вашей учётной записи');
     const allowed = ['projectId', 'taskId', 'workDate', 'hours', 'description', 'billable'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -1343,6 +1391,9 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('PUT', '/api/work-logs/:id', {}, ({ user, params, body }) => {
+    if (!hasPermission(user, 'worklogs')) {
+      throw new HttpError(403, 'Учёт рабочего времени отключён для вашей учётной записи');
+    }
     const wid = Number(params.id);
     if (!Number.isInteger(wid) || wid <= 0) throw new HttpError(400, 'Некорректный ID записи');
     const cur = workDb.get('SELECT * FROM work_logs WHERE id = ?', wid);
@@ -1376,6 +1427,9 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('DELETE', '/api/work-logs/:id', {}, ({ user, params }) => {
+    if (!hasPermission(user, 'worklogs')) {
+      throw new HttpError(403, 'Учёт рабочего времени отключён для вашей учётной записи');
+    }
     const wid = Number(params.id);
     if (!Number.isInteger(wid) || wid <= 0) throw new HttpError(400, 'Некорректный ID записи');
     const cur = workDb.get('SELECT * FROM work_logs WHERE id = ?', wid);
@@ -1409,13 +1463,19 @@ export function createRoutes(db, cfg, dualDb = null) {
 
   route('POST', '/api/users', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, body, ip, userAgent }) => {
     if (dualDb?.isDualMysqlEnabled()) workDb.ping();
-    const allowed = ['name', 'title', 'email', 'access', 'password', 'department', 'hireDate'];
+    const allowed = ['name', 'title', 'email', 'access', 'password', 'department', 'hireDate', 'permissions'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
 
     const desiredRole = oneOf(clean.access, ROLES, 'employee', 'Права');
     if (!canActorManageUser(user, null, desiredRole)) {
       throw new HttpError(403, `Ваша роль (${user.access}) не может создавать пользователей с ролью ${desiredRole}`);
+    }
+    let permInput;
+    try {
+      permInput = sanitizePermissionsInput(user, desiredRole, clean.permissions);
+    } catch (e) {
+      throw new HttpError(403, e.message);
     }
 
     const email = emailStr(clean.email);
@@ -1427,6 +1487,7 @@ export function createRoutes(db, cfg, dualDb = null) {
       access: desiredRole,
       department: str(clean.department, 'Отдел', { max: 120 }),
       hireDate: dateStr(clean.hireDate, 'Дата найма'),
+      permissionsJson: permInput.provided ? permInput.json : null,
     };
     if (db.get('SELECT id FROM users WHERE email = ?', u.email)) {
       throw new HttpError(409, 'Сотрудник с таким email уже есть');
@@ -1435,8 +1496,8 @@ export function createRoutes(db, cfg, dualDb = null) {
 
     const newId = db.tx(() => {
       const r = db.run(
-        'INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, ?, ?, ?, ?, 1)',
-        u.name, u.title, u.email, pwHash, u.access
+        'INSERT INTO users (name, title, email, password_hash, access, permissions_json, must_change_password) VALUES (?, ?, ?, ?, ?, ?, 1)',
+        u.name, u.title, u.email, pwHash, u.access, u.permissionsJson
       );
       return Number(r.lastInsertRowid);
     });
@@ -1464,20 +1525,31 @@ export function createRoutes(db, cfg, dualDb = null) {
       status: 'success',
       ipAddress: ip,
       userAgent,
-      details: { role: u.access },
+      details: { role: u.access, hasCustomPermissions: Boolean(u.permissionsJson) },
     });
 
-    return db.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users WHERE id = ?', newId);
+    const createdRow = db.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson FROM users WHERE id = ?', newId);
+    return {
+      id: createdRow.id,
+      name: createdRow.name,
+      title: createdRow.title,
+      email: createdRow.email,
+      access: createdRow.access,
+      active: createdRow.active,
+      mfaEnabled: createdRow.mfaEnabled,
+      hasCustomPermissions: Boolean(createdRow.permissionsJson),
+      permissions: resolveUserPermissions(createdRow.access, createdRow.permissionsJson),
+    };
   });
 
   route('PUT', '/api/users/:id', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, body, ip, userAgent }) => {
     if (dualDb?.isDualMysqlEnabled()) workDb.ping();
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const cur = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
+    const cur = db.get('SELECT id, name, title, email, access, active, permissions_json FROM users WHERE id = ?', uid);
     if (!cur) throw new HttpError(404, 'Сотрудник не найден');
 
-    const allowed = ['name', 'title', 'email', 'access', 'active', 'password'];
+    const allowed = ['name', 'title', 'email', 'access', 'active', 'password', 'permissions'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
 
@@ -1495,6 +1567,20 @@ export function createRoutes(db, cfg, dualDb = null) {
         details: { targetRole: cur.access, desiredRole: nextRole },
       });
       throw new HttpError(403, 'Недостаточно прав для изменения этой учётной записи или назначения этой роли');
+    }
+
+    let nextPermsJson = cur.permissions_json ?? null;
+    if (clean.permissions !== undefined) {
+      let permRes;
+      try {
+        permRes = sanitizePermissionsInput(user, nextRole, clean.permissions);
+      } catch (e) {
+        throw new HttpError(403, e.message);
+      }
+      nextPermsJson = permRes.json;
+    } else if (nextRole !== cur.access) {
+      // Clear previous role's custom permissions cleanly when changing roles without explicit override
+      nextPermsJson = null;
     }
 
     const nextEmail = clean.email !== undefined ? emailStr(clean.email) : cur.email;
@@ -1525,6 +1611,7 @@ export function createRoutes(db, cfg, dualDb = null) {
       email: nextEmail,
       access: nextRole,
       active: nextActive,
+      permissionsJson: nextPermsJson,
     };
 
     if (db.get('SELECT id FROM users WHERE email = ? AND id <> ?', u.email, uid)) {
@@ -1546,8 +1633,8 @@ export function createRoutes(db, cfg, dualDb = null) {
 
     db.tx(() => {
       db.run(
-        "UPDATE users SET name=?, title=?, email=?, access=?, active=?, updated_at=datetime('now') WHERE id=?",
-        u.name, u.title, u.email, u.access, u.active, uid
+        "UPDATE users SET name=?, title=?, email=?, access=?, active=?, permissions_json=?, updated_at=datetime('now') WHERE id=?",
+        u.name, u.title, u.email, u.access, u.active, u.permissionsJson, uid
       );
       if (nextPwHash) {
         db.run(
@@ -1579,10 +1666,28 @@ export function createRoutes(db, cfg, dualDb = null) {
       status: 'success',
       ipAddress: ip,
       userAgent,
-      details: { oldRole: cur.access, newRole: u.access, active: u.active, passwordReset: Boolean(nextPwHash), emailChanged },
+      details: {
+        oldRole: cur.access,
+        newRole: u.access,
+        active: u.active,
+        passwordReset: Boolean(nextPwHash),
+        emailChanged,
+        permissionsUpdated: clean.permissions !== undefined,
+      },
     });
 
-    return db.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users WHERE id = ?', uid);
+    const updRow = db.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson FROM users WHERE id = ?', uid);
+    return {
+      id: updRow.id,
+      name: updRow.name,
+      title: updRow.title,
+      email: updRow.email,
+      access: updRow.access,
+      active: updRow.active,
+      mfaEnabled: updRow.mfaEnabled,
+      hasCustomPermissions: Boolean(updRow.permissionsJson),
+      permissions: resolveUserPermissions(updRow.access, updRow.permissionsJson),
+    };
   });
 
   route('POST', '/api/users/:id/unlock', { roles: ['super_admin', 'admin', 'hr'] }, ({ user, params, ip, userAgent }) => {
@@ -1944,7 +2049,10 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   /* ==================== Audit Logs, Backups & System Status ==================== */
-  route('GET', '/api/admin/audit-logs', { roles: ['super_admin', 'admin'] }, ({ url }) => {
+  route('GET', '/api/admin/audit-logs', {}, ({ user, url }) => {
+    if (!isAdminOrAbove(user) && !hasPermission(user, 'security_view')) {
+      throw new HttpError(403, 'Недостаточно прав для просмотра журнала аудита');
+    }
     const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
     return db.all(
       `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
@@ -1954,7 +2062,10 @@ export function createRoutes(db, cfg, dualDb = null) {
     );
   });
 
-  route('GET', '/api/admin/backups', { roles: ['super_admin', 'admin'] }, () => {
+  route('GET', '/api/admin/backups', {}, ({ user }) => {
+    if (!isAdminOrAbove(user) && !hasPermission(user, 'security_view')) {
+      throw new HttpError(403, 'Недостаточно прав для просмотра резервных копий');
+    }
     const history = db.all(
       `SELECT backup_id AS backupId, kind, sha256, size_bytes AS sizeBytes, encrypted, verified,
               schema_version AS schemaVersion, created_by AS createdBy, created_at AS createdAt, verified_at AS verifiedAt

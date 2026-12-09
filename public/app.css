@@ -96,7 +96,7 @@ nav button.active::before{
 }
 .me small{display:block;color:var(--muted);font-weight:400;font-size:11.5px;margin-top:1px}
 
-main{flex:1;padding:24px 30px;min-width:0}
+main{flex:1;padding:68px 30px 24px;min-width:0}
 #preferences{
   position:fixed;
   z-index:20;
@@ -493,7 +493,7 @@ label.chk input{width:auto;margin:0}
 @media (max-width:900px){.two,.grid2{grid-template-columns:1fr}}
 @media (max-width:760px){
   #app{flex-direction:column}
-  aside{width:auto;flex-direction:row;flex-wrap:wrap;border-right:none;border-bottom:1px solid var(--line)}
+  aside{width:auto;flex-direction:row;flex-wrap:wrap;border-right:none;border-bottom:1px solid var(--line);padding-top:58px}
   .brand-side{border-bottom:none;padding:0 10px;margin-bottom:0}
   nav{flex-direction:row;flex-wrap:wrap}
   nav button.active::before{display:none}
