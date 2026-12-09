@@ -4,7 +4,7 @@ import os from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {parseEnv} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {loadConfig} from '../src/config.mjs';
+import {inspectEnvReadiness, loadConfig} from '../src/config.mjs';
 import {githubSource} from '../lib/release.mjs';
 import {releaseId,verifyInstalled} from '../lib/recovery.mjs';
 import {withSnapshot} from '../lib/diagnostics.mjs';
@@ -31,17 +31,30 @@ await check('Passenger mapping',()=>{
   return 'application root found in vhost directives; confirm base URI / in Selector';
 },'Verify account vhost/Selector app root, Node binary, URI / and app.js. Directives can be provider-managed.','WARN');
 await check('Startup file',()=>{const file=path.join(root,'app.js');execFileSync(process.execPath,['--check',file],{stdio:'pipe'});if(!fs.readFileSync(file,'utf8').includes('active.json'))throw Error();return 'CommonJS bootstrap and syntax';},'Restore the SmartTech app.js from the reviewed checkout.');
-let config={},cfg;
-await check('ENV',()=>{
-  config=readEnv(path.join(shared,'.env'));
-  const placeholders=Object.keys(config).filter(k=>/^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(config[k]));
-  if(placeholders.length) {report('FAIL','Placeholder settings',placeholders.filter(k=>/^[A-Z_0-9]+$/.test(k)).join(', '));throw Error();}
-  cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:config.DB_PATH || path.join(shared,'data','smarttech.db')});
-  if(cfg.appOrigin!==origin || !cfg.cookieSecure)throw Error();
-  return 'production origin, keys and cookie configuration validated';
-},'Recover original key material, check APP_URL=https://bebest.am and secure cookies. Run env-check.mjs for field names.');
+let config={},cfg,setupModeDetected=false;
+const envPath=path.join(shared,'.env');
+if (!fs.existsSync(envPath)) {
+  setupModeDetected=true;
+  cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:path.join(shared,'data','smarttech.db'),APP_URL:origin},{allowSetupMode:true});
+  report('WARN','ENV (Setup Mode)','shared/.env missing — complete System & Database Setup in Admin Panel (/setup) after deploy.');
+} else {
+  await check('ENV',()=>{
+    config=readEnv(envPath);
+    const readiness=inspectEnvReadiness(config,shared);
+    if(readiness.needsSetup) {
+      setupModeDetected=true;
+      cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:config.DB_PATH || path.join(shared,'data','smarttech.db')},{allowSetupMode:true});
+      const details=[...readiness.placeholderKeys,...readiness.missingKeys,...readiness.invalidKeys].filter(k=>/^[A-Z_0-9]+$/.test(k)).join(', ');
+      report('WARN','Setup Mode (Placeholder settings)',details || 'configuration incomplete — open /setup after deploy');
+      return 'Setup Mode active ('+(details || 'incomplete .env')+')';
+    }
+    cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:config.DB_PATH || path.join(shared,'data','smarttech.db')});
+    if(cfg.appOrigin!==origin || !cfg.cookieSecure)throw Error();
+    return 'production origin, keys and cookie configuration validated';
+  },'Recover original key material, check APP_URL=https://bebest.am and secure cookies. Run env-check.mjs for field names.');
+}
 await check('Permissions',()=>{
-  const env=path.join(shared,'.env');if(process.platform!=='win32' && (fs.statSync(env).mode & 0o077))throw Error();
+  if(fs.existsSync(envPath) && process.platform!=='win32' && (fs.statSync(envPath).mode & 0o077))throw Error();
   for (const dir of [shared,releases,path.join(root,'tmp'),path.dirname(cfg?.dbPath || path.join(shared,'data','smarttech.db'))]) fs.accessSync(dir,fs.constants.R_OK|fs.constants.W_OK|fs.constants.X_OK);
   return 'account can access required directories';
 },'Use private .env (0600), check account ownership and write/search permissions.');
@@ -97,11 +110,24 @@ await check('Startup errors / Passenger logs',()=>{
   if(/could not be started|missing active.json|ENOENT|must be at least 32 bytes/i.test(buf.toString()))report('WARN','Startup error signature','Check the latest event time in the private Passenger log.');
   return 'readable '+path.basename(p)+'; raw log content suppressed';
 },'Use cPanel Metrics > Errors or request the Passenger app startup error from the host.','WARN');
-for(const route of ['/','/api/v1/health']) await check('TLS / HTTP '+route,async()=>{
-  const response=await fetch(origin+route,{redirect:'error',signal:AbortSignal.timeout(12000)});
-  if(response.status!==200){report('FAIL','HTTP '+route,'status '+response.status);throw Error();}
-  if(route==='/api/v1/health'){const body=await response.json();if(!active || !body.ok || body.instance!==active) throw Error();}
-  else await response.body?.cancel();
+let healthBody=null;
+await check('TLS / HTTP /api/v1/health',async()=>{
+  const response=await fetch(origin+'/api/v1/health',{redirect:'error',signal:AbortSignal.timeout(12000)});
+  if(response.status!==200){report('FAIL','HTTP /api/v1/health','status '+response.status);throw Error();}
+  healthBody=await response.json();
+  if(!active || !healthBody.ok || healthBody.instance!==active) throw Error();
+  return healthBody.setupMode ? 'trusted TLS, HTTP 200 (Setup Mode)' : 'trusted TLS, HTTP 200';
+},'Verify AutoSSL, vhost, proxy headers and the Passenger process.');
+await check('TLS / HTTP /',async()=>{
+  const response=await fetch(origin+'/',{redirect:'manual',signal:AbortSignal.timeout(12000)});
+  if(healthBody?.setupMode && response.status===302 && response.headers.get('location')==='/setup') {
+    const setupRes=await fetch(origin+'/setup',{redirect:'error',signal:AbortSignal.timeout(12000)});
+    if(setupRes.status!==200){report('FAIL','HTTP /setup','status '+setupRes.status);throw Error();}
+    await setupRes.body?.cancel();
+    return 'trusted TLS, redirects to /setup (HTTP 200)';
+  }
+  if(response.status!==200){report('FAIL','HTTP /','status '+response.status);throw Error();}
+  await response.body?.cancel();
   return 'trusted TLS, HTTP 200';
 },'Verify AutoSSL, vhost, proxy headers and the Passenger process.');
 process.exitCode=failures?1:0;

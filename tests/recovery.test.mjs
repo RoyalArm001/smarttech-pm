@@ -32,10 +32,10 @@ test('first health failure, idempotent retry, invalid env and authenticated orph
   const release={version,digest:'sha256:'+sha(bytes)};
   let healthy=false;
   const service={latest:async()=>release,download:async()=>bytes,byVersion:async v=>{assert.equal(v,version);return release;},health:async()=>{if(!healthy)throw Error('Health failure fixture');}};
-  await assert.rejects(runWorker(ctx,service,'deploy'),/placeholder/);
+  // Setup Mode permits verified staging/activation even with EXISTING_ placeholders, without creating an unconfigured DB.
+  await assert.rejects(runWorker(ctx,service,'deploy'),/retained staged pointer/);
   assert.equal(fs.existsSync(dbPath),false);
   fs.writeFileSync(file,env);
-  await assert.rejects(runWorker(ctx,service,'deploy'),/retained staged pointer/);
   const pointer=fs.readFileSync(ctx.pointer);
   const id=JSON.parse(pointer).current;
   healthy=true;
@@ -270,7 +270,7 @@ test('doctor.mjs runs strictly read-only, reports missing active.json & placehol
   });
   assert.equal(res.status,1);
   assert.match(res.stdout,/FAIL Active release/);
-  assert.match(res.stdout,/FAIL Placeholder settings — DATA_ENCRYPTION_KEY/);
+  assert.match(res.stdout,/WARN Setup Mode \(Placeholder settings\) — DATA_ENCRYPTION_KEY/);
   assert.match(res.stdout,/FAIL HTTP \/api\/v1\/health — status 500/);
   assert.equal(res.stdout.includes(kAuth),false);
   assert.equal(res.stdout.includes(kBackup),false);

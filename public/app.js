@@ -42,6 +42,7 @@ function readCookie(name) {
 
 let csrfToken = '';
 let pendingChallengeId = null;
+let setupStatus = null;
 
 /* ---------- API ---------- */
 async function api(method, url, body) {
@@ -58,11 +59,11 @@ async function api(method, url, body) {
   const res = await fetch(url.replace(/^\/api\//, '/api/v1/'), opt);
   let data = null;
   try { data = await res.json(); } catch { /* пустой ответ */ }
-  if (res.status === 401 && url !== '/api/login' && url !== '/api/auth/mfa/verify') {
+  if (res.status === 401 && url !== '/api/login' && url !== '/api/auth/mfa/verify' && url !== '/api/setup/bootstrap' && url !== '/api/setup/status') {
     showLogin();
     throw new Error('Сессия истекла, войдите снова');
   }
-  if (res.status === 403 && data?.code === 'MFA_SETUP_REQUIRED' && !url.startsWith('/api/auth/')) {
+  if (res.status === 403 && data?.code === 'MFA_SETUP_REQUIRED' && !url.startsWith('/api/auth/') && !url.startsWith('/api/setup/')) {
     showMfaEnrollment();
   }
   if (!res.ok) {
@@ -129,14 +130,26 @@ function showLogin() {
   csrfToken = '';
   pendingChallengeId = null;
   $('#mfaStep').hidden = true;
+  if ($('#mfaStepLabel')) $('#mfaStepLabel').textContent = 'Код 2FA (TOTP или резервный код)';
   $('#loginForm [name=mfaCode]').value = '';
   const pwInput = $('#loginPassword');
   if (pwInput) pwInput.type = 'password';
   $('#mfaEnroll')?.remove();
-  $('#loginForm').hidden = false;
+  const bootstrapNeeded = Boolean(setupStatus?.setupMode && !setupStatus?.hasUsers);
+  $('#loginForm').hidden = bootstrapNeeded;
+  if ($('#setupBootstrapForm')) $('#setupBootstrapForm').hidden = !bootstrapNeeded;
+  if ($('#setupBanner')) {
+    if (setupStatus?.setupMode && setupStatus?.hasUsers) {
+      const pending = [...(setupStatus.placeholderKeys || []), ...(setupStatus.missingKeys || []), ...(setupStatus.invalidKeys || [])];
+      $('#setupBanner').innerHTML = `<b>Setup Mode:</b> файл <code>shared/.env</code> требует настройки (${esc(pending.join(', ') || 'отсутствует')}). Войдите с учётной записью Super Admin для настройки БД и ключей.`;
+      $('#setupBanner').hidden = false;
+    } else {
+      $('#setupBanner').hidden = true;
+    }
+  }
   $('#app').hidden = true; $('#login').hidden = false;
   if ($('#dlg').open) $('#dlg').close();
-  $('#loginForm [name=email]').focus();
+  if (!bootstrapNeeded) $('#loginForm [name=email]').focus();
 }
 
 $('#togglePwBtn')?.addEventListener('click', () => {
@@ -169,15 +182,39 @@ $('#loginForm').addEventListener('submit', async e => {
     const res = await api('POST', '/api/login', {email: f.email.value, password: f.password.value, clientType: 'web'});
     if (res.mfaRequired) {
       pendingChallengeId = res.challengeId;
+      if ($('#mfaStepLabel')) {
+        $('#mfaStepLabel').textContent = res.setupMfaRecovery
+          ? 'Код 2FA (или Setup Token из shared/.setup-token, если ключ шифрования утерян)'
+          : 'Код 2FA (TOTP или резервный код)';
+      }
       $('#mfaStep').hidden = false;
       f.mfaCode.focus();
-      toast('Введите 6-значный код 2FA или резервный код');
+      toast('Введите код подтверждения');
       return;
     }
     f.password.value = '';
-    if (res.mfaSetupRequired) return showMfaEnrollment();
+    if (res.mfaSetupRequired && !setupStatus?.setupMode) return showMfaEnrollment();
     await refresh();
   } catch (err) { $('#loginError').textContent = err.message; }
+  finally { btn.disabled = false; }
+});
+
+$('#setupBootstrapForm')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = e.target, btn = f.querySelector('button[type=submit]');
+  $('#setupBootError').textContent = ''; btn.disabled = true;
+  try {
+    await api('POST', '/api/setup/bootstrap', {
+      setupToken: f.setupToken.value,
+      name: f.name.value,
+      email: f.email.value,
+      password: f.password.value,
+    });
+    f.password.value = '';
+    setupStatus = await api('GET', '/api/setup/status').catch(() => setupStatus);
+    view = 'setup';
+    await refresh();
+  } catch (err) { $('#setupBootError').textContent = err.message; }
   finally { btn.disabled = false; }
 });
 
@@ -291,12 +328,24 @@ async function refresh() {
   if (S.me?.csrfToken) csrfToken = S.me.csrfToken;
   $('#login').hidden = true; $('#app').hidden = false;
   $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
-  $('#systemNav').hidden = !isSuperAdmin();
-  $('#backupBtn').hidden = !isAdmin();
-  $('#navStorage').hidden = !isAdmin();
-  $('#navSecurity').hidden = !isAdmin();
+  const inSetup = Boolean(S.setupMode);
+  document.querySelectorAll('#nav button[data-view]').forEach(b => {
+    const v = b.dataset.view;
+    if (inSetup) b.hidden = v !== 'setup';
+    else if (!['storage', 'security', 'setup', 'system'].includes(v)) b.hidden = false;
+  });
+  if (!inSetup) {
+    $('#systemNav').hidden = !isSuperAdmin();
+    $('#navSetup').hidden = !isSuperAdmin();
+    $('#navStorage').hidden = !isAdmin();
+    $('#navSecurity').hidden = !isAdmin();
+  } else {
+    $('#navSetup').hidden = !isSuperAdmin();
+    view = 'setup';
+  }
+  $('#backupBtn').hidden = inSetup || !isAdmin();
   render();
-  if (S.me.mustChangePassword) {
+  if (!inSetup && S.me.mustChangePassword) {
     changePassword(true);
   }
 }
@@ -310,6 +359,8 @@ function render() {
   const [base, arg] = view.split('/');
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === (base === 'project' ? 'projects' : base)));
   if (base === 'system' && isSuperAdmin()) return renderSystem();
+  if (base === 'setup' && isSuperAdmin()) return renderSetup();
+  if (S.setupMode && isSuperAdmin()) { view = 'setup'; return renderSetup(); }
   if (base === 'project') return renderProject(Number(arg));
   ({
     dashboard: renderDashboard,
@@ -348,6 +399,143 @@ async function renderSystem() {
       ${info.history.map(j => `<tr><td class="sub">${esc(j.created)}</td><td>${esc(j.action)}</td><td>${esc(j.actor)}</td><td>${esc(j.state)} · ${esc(j.step)}</td></tr>`).join('')}</table></section>
       <details class="panel" id="systemLogs" ${logsOpen ? 'open' : ''}><summary>Журнал обновлений (UTC)</summary><pre class="code-box">${info.logs.map(e => esc(e.at + ' #' + e.job + ' ' + e.message)).join('\n')}</pre></details>`;
   } catch (error) { if (view === 'system') $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
+}
+
+async function renderSetup() {
+  if (!isSuperAdmin()) { go('dashboard'); return; }
+  setHeader('Настройка системы и базы данных (ENV / DB)');
+  $('#view').innerHTML = '<div class="panel">Загрузка параметров настройки…</div>';
+  try {
+    const info = await api('GET', '/api/setup/config');
+    setupStatus = info;
+    const d = info.defaults || {};
+    const pending = [...(info.placeholderKeys || []), ...(info.missingKeys || []), ...(info.invalidKeys || [])];
+    const encSummary = info.encryptedSummary || {};
+    const needKeyConfirm = Boolean(encSummary.any && !info.hasValidDataKey);
+    $('#view').innerHTML = `
+      ${info.setupMode
+        ? `<div class="alert-banner alert-warn">Активен <b>Setup Mode</b>. Заполните параметры БД, домена и сохраните конфигурацию — сервер автоматически сгенерирует недостающие 64-hex ключи и перейдёт в стандартный Production режим.</div>`
+        : `<div class="alert-banner alert-ok">Система работает в стандартном Production режиме (<code>shared/.env</code> настроен).</div>`}
+      <div class="cards">
+        <div class="stat"><div class="v">${info.setupMode ? 'Setup' : 'Prod'}</div><div class="l">Режим запуска</div></div>
+        <div class="stat"><div class="v">${info.hasEnvFile ? 'Есть' : 'Нет'}</div><div class="l">Файл shared/.env</div></div>
+        <div class="stat"><div class="v">${esc(d.dbType.toUpperCase())}</div><div class="l">Выбранная БД</div></div>
+        <div class="stat"><div class="v">${pending.length}</div><div class="l">Ненастроенных ключей</div></div>
+      </div>
+      ${encSummary.any ? `<section class="panel"><h2>Существующие данные SQLite</h2>
+        <p>В базе уже присутствуют записи: 2FA=${Number(encSummary.mfaCount || 0)}, зашифр. профили=${Number(encSummary.piiCount || 0)}, документы=${Number(encSummary.docCount || 0)}, файлы=${Number(encSummary.fileCount || 0)}. Существующая база <code>smarttech.db</code> не будет удалена.</p></section>` : ''}
+      <section class="panel">
+        <h2>Параметры системы, администратора и базы данных</h2>
+        <form id="setupConfigForm" class="fgrid">
+          <label class="full">Production URL (домен) *
+            <input type="url" name="appUrl" value="${esc(d.appUrl)}" placeholder="https://bebest.am" required>
+          </label>
+          <label>Admin Email *
+            <input type="email" name="adminEmail" value="${esc(S.me?.email || d.adminEmail)}" required>
+          </label>
+          <label>Пароль администратора ${info.hasUsers ? '(оставьте пустым, чтобы не менять)' : '*'}
+            <input type="password" name="adminPassword" autocomplete="new-password" placeholder="${info.hasUsers ? 'Текущий пароль сохраняется' : 'Минимум 10 символов'}">
+          </label>
+          <label class="full">Тип базы данных (DB_TYPE) *
+            <select name="dbType" id="setupDbType">
+              <option value="sqlite" ${d.dbType === 'sqlite' ? 'selected' : ''}>SQLite (встроенная, рекомендуемая для cPanel/Node)</option>
+              <option value="mysql" ${d.dbType === 'mysql' ? 'selected' : ''}>MySQL / MariaDB (cPanel) + SQLite runtime</option>
+            </select>
+          </label>
+          <label class="full" id="setupSqliteGroup">Путь к файлу SQLite (DB_PATH) *
+            <input type="text" name="dbPath" value="${esc(d.dbPath)}" placeholder="/home/.../employees-app/shared/data/smarttech.db" required>
+          </label>
+          <div class="fgrid full" id="setupMysqlGroup" ${d.dbType === 'mysql' ? '' : 'hidden'}>
+            <label>DB Host <input type="text" name="dbHost" value="${esc(d.dbHost || 'localhost')}" placeholder="localhost"></label>
+            <label>DB Port <input type="number" name="dbPort" value="${esc(d.dbPort || 3306)}"></label>
+            <label>DB Name <input type="text" name="dbName" value="${esc(d.dbName)}" placeholder="cpanel_smarttech"></label>
+            <label>DB User <input type="text" name="dbUser" value="${esc(d.dbUser)}" placeholder="cpanel_dbuser"></label>
+            <label class="full">DB Password <input type="password" name="dbPassword" autocomplete="new-password" placeholder="Пароль пользователя БД"></label>
+            <div class="hint full">Примечание: сервер Node.js выполняет запросы на SQLite (DB_PATH), сохраняя существующую базу и файлы, а подключение MySQL проверяется в реальном времени и записывается в <code>shared/.env</code>.</div>
+          </div>
+          <details class="full panel" ${needKeyConfirm ? 'open' : ''}>
+            <summary>Ключи шифрования (.env) — оставьте пустым для сохранения валидных или автогенерации 64-hex</summary>
+            <div class="fgrid mt-12">
+              <label class="full">DATA_ENCRYPTION_KEY (64 hex) ${info.hasValidDataKey ? badge('Настроен', 'b-ok') : badge('Требуется/Авто', 'b-warn')}
+                <input type="password" name="dataEncryptionKey" autocomplete="off" placeholder="${info.hasValidDataKey ? 'Сохранён действующий ключ (оставьте пустым)' : 'Вставьте исходный ключ или оставьте пустым для автогенерации'}">
+              </label>
+              <label class="full">AUTH_TOKEN_SECRET (64 hex) ${info.hasValidAuthSecret ? badge('Настроен', 'b-ok') : badge('Требуется/Авто', 'b-warn')}
+                <input type="password" name="authTokenSecret" autocomplete="off" placeholder="${info.hasValidAuthSecret ? 'Сохранён действующий ключ' : 'Оставьте пустым для автогенерации 64-hex'}">
+              </label>
+              <label class="full">BACKUP_ENCRYPTION_KEY (64 hex) ${info.hasValidBackupKey ? badge('Настроен', 'b-ok') : badge('Требуется/Авто', 'b-warn')}
+                <input type="password" name="backupEncryptionKey" autocomplete="off" placeholder="${info.hasValidBackupKey ? 'Сохранён действующий ключ' : 'Оставьте пустым для автогенерации 64-hex'}">
+              </label>
+              ${needKeyConfirm ? `<label class="chk full"><input type="checkbox" name="confirmNewKeysOnEncryptedDb" id="confirmNewKeysChk"><span>Подтверждаю генерацию новых ключей, если исходный DATA_ENCRYPTION_KEY отсутствует (старые зашифрованные поля/2FA не будут расшифрованы новым ключом)</span></label>` : ''}
+            </div>
+          </details>
+          <div id="setupTestResult" class="full" hidden></div>
+          <div class="actions full">
+            <button type="button" class="btn" id="btnTestDbConn">Проверить подключение (Test Connection)</button>
+            <button type="submit" class="btn primary" id="btnSaveSetup">Сохранить и активировать</button>
+          </div>
+        </form>
+      </section>`;
+
+    const form = $('#setupConfigForm');
+    const toggleDb = () => {
+      const isMysql = $('#setupDbType').value === 'mysql';
+      $('#setupMysqlGroup').hidden = !isMysql;
+    };
+    $('#setupDbType').onchange = toggleDb;
+    toggleDb();
+
+    const readPayload = () => ({
+      appUrl: form.appUrl.value.trim(),
+      adminEmail: form.adminEmail.value.trim(),
+      adminPassword: form.adminPassword.value,
+      dbType: form.dbType.value,
+      dbPath: form.dbPath.value.trim(),
+      dbHost: form.dbHost.value.trim(),
+      dbPort: Number(form.dbPort.value || 3306),
+      dbName: form.dbName.value.trim(),
+      dbUser: form.dbUser.value.trim(),
+      dbPassword: form.dbPassword.value,
+      dataEncryptionKey: form.dataEncryptionKey.value.trim(),
+      authTokenSecret: form.authTokenSecret.value.trim(),
+      backupEncryptionKey: form.backupEncryptionKey.value.trim(),
+      confirmNewKeysOnEncryptedDb: Boolean($('#confirmNewKeysChk')?.checked),
+    });
+
+    const showBox = (ok, msg) => {
+      const box = $('#setupTestResult');
+      box.hidden = false;
+      box.className = `full alert-banner ${ok ? 'alert-ok' : 'alert-bad'}`;
+      box.textContent = msg;
+    };
+
+    $('#btnTestDbConn').onclick = async () => {
+      const btn = $('#btnTestDbConn');
+      btn.disabled = true;
+      try {
+        const res = await api('POST', '/api/setup/test-db', readPayload());
+        showBox(true, res.message || 'Подключение успешно проверено');
+      } catch (err) {
+        showBox(false, err.message);
+      } finally { btn.disabled = false; }
+    };
+
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      const btn = $('#btnSaveSetup');
+      btn.disabled = true;
+      try {
+        const res = await api('POST', '/api/setup/save', readPayload());
+        showBox(true, `${res.message} (миграций: ${res.migrationsApplied}, схема v${res.schemaVersion}). Обновляем сессию…`);
+        toast('Конфигурация .env сохранена и активирована');
+        setTimeout(() => { location.href = '/'; }, 1200);
+      } catch (err) {
+        showBox(false, err.message);
+        btn.disabled = false;
+      }
+    };
+  } catch (err) {
+    if (view === 'setup') $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+  }
 }
 setInterval(() => { if (view === 'system' && isSuperAdmin() && !document.hidden) renderSystem(); }, 5000);
 const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задача</button>`;
@@ -1482,9 +1670,18 @@ setInterval(() => {
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
 }, 30000);
 
-if (resetTokenFromUrl) {
-  showLogin();
-  openResetForm(resetTokenFromUrl);
-} else {
-  refresh().catch(err => { if (err?.code !== 'MFA_SETUP_REQUIRED') showLogin(); });
-}
+(async () => {
+  try {
+    const r = await fetch('/api/v1/setup/status', { credentials: 'same-origin' });
+    if (r.ok) setupStatus = await r.json();
+  } catch { /* ignore */ }
+  if (resetTokenFromUrl && !setupStatus?.setupMode) {
+    showLogin();
+    openResetForm(resetTokenFromUrl);
+    return;
+  }
+  refresh().catch(err => {
+    if (err?.code === 'MFA_SETUP_REQUIRED') return;
+    showLogin();
+  });
+})();

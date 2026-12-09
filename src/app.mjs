@@ -7,13 +7,17 @@ import { openDatabase } from './db.mjs';
 import { createRequestHandler } from './http.mjs';
 import { runMigrations } from './migrate.mjs';
 import { createRoutes } from './routes.mjs';
+import { ensureSetupToken } from './setup.mjs';
 
 export function bootstrapInitialData(db, cfg) {
   if (!db.get('SELECT COUNT(*) AS n FROM users').n) {
     db.tx(() => {
       if (db.get('SELECT 1 FROM users LIMIT 1')) return;
       const generated = !cfg.adminPassword;
-      if (cfg.isProduction && generated) throw new Error('ADMIN_PASSWORD required for empty production users table');
+      if (cfg.isProduction && generated) {
+        if (cfg.setupMode) return;
+        throw new Error('ADMIN_PASSWORD required for empty production users table');
+      }
       const pw = cfg.adminPassword || `${crypto.randomBytes(10).toString('base64url')}!A9`;
       const pwHash = hashPasswordSync(pw);
       const r = db.run(
@@ -109,12 +113,28 @@ export function bootstrapInitialData(db, cfg) {
   }
 }
 
-export function createApp(env = process.env, { skipMigrationBackup = false } = {}) {
-  const cfg = loadConfig(env);
+export function createApp(env = process.env, { skipMigrationBackup = false, allowSetupMode = false } = {}) {
+  const cfg = loadConfig(env, { allowSetupMode: Boolean(allowSetupMode || env.SMARTTECH_ALLOW_SETUP === '1') });
   if (cfg.isProduction && !cfg.appOrigin) throw new Error('APP_URL is required for the production HTTP server');
   const db = openDatabase(cfg.dbPath);
-  const migrationStatus = runMigrations(db, cfg, { skipBackup: skipMigrationBackup });
+  let migrationStatus = { appliedCount: 0, currentVersion: '000' };
+  const hasUsers = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'") && db.get('SELECT COUNT(*) AS n FROM users').n);
+  if (cfg.setupMode && hasUsers && !cfg.setupDetails?.hasValidBackupKey) {
+    // Do not apply pending schema-changing migrations on an existing DB before original encryption/backup keys are restored.
+    const curVer = db.get('PRAGMA user_version')?.user_version || 0;
+    migrationStatus = { appliedCount: 0, currentVersion: String(curVer).padStart(3, '0') };
+  } else {
+    migrationStatus = runMigrations(db, cfg, { skipBackup: skipMigrationBackup || cfg.setupMode });
+  }
   bootstrapInitialData(db, cfg);
+  if (cfg.setupMode) {
+    const setupToken = ensureSetupToken(cfg);
+    if (!cfg.isTest) {
+      const reasons = [...cfg.setupDetails.placeholderKeys, ...cfg.setupDetails.missingKeys, ...cfg.setupDetails.invalidKeys];
+      console.warn(`[SETUP MODE] Активен режим настройки (.env требует завершения: ${reasons.join(', ') || 'отсутствует .env'}).`);
+      console.warn(`[SETUP MODE] Одноразовый Setup Token сохранён в: ${cfg.dataRoot}/.setup-token (${setupToken})`);
+    }
+  }
 
   const routes = createRoutes(db, cfg);
   const requestHandler = createRequestHandler({ db, cfg, routes });

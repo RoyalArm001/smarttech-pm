@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.11 — 2026-12-09
+
+- **Setup Mode & Zero-HTTP-500 Bootstrap (`app.js`, `src/config.mjs`, `src/setup.mjs`, `src/http.mjs`, `src/auth.mjs`, `src/routes.mjs`):**
+  - When `$HOME/employees-app/shared/.env` is missing or contains placeholder/incomplete encryption or DB settings (`EXISTING_*`), the server starts cleanly in Setup Mode (defaulting `TRUST_PROXY=1` for Passenger/Apache) instead of crashing HTTP 500, serving `/api/v1/health` (`200`, `setupMode: true`), `/api/v1/setup/*`, and redirecting browser requests to `/setup`.
+  - If `active.json` (and `shared/active.json`) is missing, `app.js` automatically detects the newest verified release inside `releases/`, generates `active.json` (`0600`), and boots without downtime; `deploy.sh` and `recover.sh` also write/update `active.json` safely even while `.env` keys are pending.
+  - Added Admin Panel **System & Database Setup (`#setup`)** UI with domain (`APP_URL`), Admin credentials, `DB_TYPE` (`sqlite` / `mysql` with live zero-dependency MySQL/SQLite **Test Connection** via `src/mysql-probe.mjs`), encrypted DB data protection (verifies supplied original `DATA_ENCRYPTION_KEY` against existing `enc:v1:...` rows before saving), auto-generation of distinct 64-hex keys (`AUTH_TOKEN_SECRET`, `DATA_ENCRYPTION_KEY`, `BACKUP_ENCRYPTION_KEY`), atomic `shared/.env` (`0600`) creation, SQLite migrations, and automatic Passenger restart (`tmp/restart.txt`).
+  - Updated `scripts/doctor.mjs`, `scripts/env-check.mjs --setup-ok`, `scripts/worker.mjs`, and `scripts/cpanel-install.sh` to recognize Setup Mode cleanly.
+
 ## 1.3.10 — 2026-12-09
 
 - Harden sibling startup and recovery edge cases around `active.json`:

@@ -63,10 +63,16 @@ export const PUBLIC_DIR = path.join(APP_ROOT, 'public');
 export const DIST_PUBLIC_DIR = path.join(APP_ROOT, 'dist', 'public');
 export const MIGRATIONS_DIR = path.join(APP_ROOT, 'migrations');
 
+const PLACEHOLDER_RE = /^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i;
+
+export function isPlaceholderValue(value) {
+  return PLACEHOLDER_RE.test(String(value || '').trim());
+}
+
 function parseKeyMaterial(raw, name) {
   const s = String(raw || '').trim();
   if (!s) return null;
-  if (/^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(s)) throw new Error(name + ' contains a placeholder; restore the original secret');
+  if (PLACEHOLDER_RE.test(s)) throw new Error(name + ' contains a placeholder; restore the original secret');
   if (/^[0-9a-fA-F]{64,}$/.test(s) && s.length % 2 === 0) {
     return Buffer.from(s, 'hex');
   }
@@ -80,6 +86,42 @@ function parseKeyMaterial(raw, name) {
     return crypto.createHash('sha256').update(utf).digest();
   }
   throw new Error(`${name} must be at least 32 bytes (64 hex chars or base64url/string >= 32 chars)`);
+}
+
+function tryParseKeyMaterial(raw, name) {
+  try {
+    return { key: parseKeyMaterial(raw, name), error: null, placeholder: isPlaceholderValue(raw) };
+  } catch (err) {
+    return { key: null, error: err.message, placeholder: isPlaceholderValue(raw) };
+  }
+}
+
+export function inspectEnvReadiness(env = process.env, sharedDir = null) {
+  const hasEnvFile = sharedDir ? fs.existsSync(path.join(sharedDir, '.env')) : true;
+  const placeholderKeys = [];
+  const missingKeys = [];
+  const invalidKeys = [];
+
+  for (const [name, val] of [
+    ['DATA_ENCRYPTION_KEY', env.DATA_ENCRYPTION_KEY || env.SESSION_SECRET],
+    ['AUTH_TOKEN_SECRET', env.AUTH_TOKEN_SECRET || env.JWT_SECRET],
+    ['BACKUP_ENCRYPTION_KEY', env.BACKUP_ENCRYPTION_KEY],
+  ]) {
+    const trimmed = String(val || '').trim();
+    if (!trimmed) missingKeys.push(name);
+    else if (isPlaceholderValue(trimmed)) placeholderKeys.push(name);
+    else if (!tryParseKeyMaterial(trimmed, name).key) invalidKeys.push(name);
+  }
+  if (isPlaceholderValue(env.ADMIN_PASSWORD)) placeholderKeys.push('ADMIN_PASSWORD');
+  const dbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase() === 'mysql' ? 'mysql' : 'sqlite';
+  if (dbType === 'mysql') {
+    for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER']) {
+      if (!String(env[k] || '').trim()) missingKeys.push(k);
+      else if (isPlaceholderValue(env[k])) placeholderKeys.push(k);
+    }
+  }
+  const needsSetup = !hasEnvFile || placeholderKeys.length > 0 || missingKeys.length > 0 || invalidKeys.length > 0;
+  return { needsSetup, hasEnvFile, placeholderKeys, missingKeys, invalidKeys, dbType };
 }
 
 export function isSubpath(targetPath, parentPath) {
@@ -135,18 +177,36 @@ function loadOrCreateDevSecrets(dataDir, isProduction) {
   };
 }
 
-export function loadConfig(env = process.env) {
+function loadOrCreateSetupSessionKey(dataDir) {
+  const keyFile = path.join(dataDir, '.setup-session.key');
+  ensurePrivateDir(dataDir);
+  if (fs.existsSync(keyFile)) {
+    try {
+      const hex = fs.readFileSync(keyFile, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(hex)) return Buffer.from(hex, 'hex');
+    } catch { /* regenerate below */ }
+  }
+  const fresh = crypto.randomBytes(32);
+  fs.writeFileSync(keyFile, fresh.toString('hex'), { mode: 0o600 });
+  hardenFilePermissions(keyFile);
+  return fresh;
+}
+
+export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
   const nodeEnv = (env.NODE_ENV || 'development').trim().toLowerCase();
   const isProduction = nodeEnv === 'production';
   const isTest = nodeEnv === 'test';
 
-  if (isProduction && env.ADMIN_PASSWORD && /^(EXISTING_|REPLACE_|CHANGE_ME)/i.test(env.ADMIN_PASSWORD)) throw new Error('ADMIN_PASSWORD contains a placeholder');
+  if (isProduction && !allowSetupMode && env.ADMIN_PASSWORD && PLACEHOLDER_RE.test(env.ADMIN_PASSWORD)) {
+    throw new Error('ADMIN_PASSWORD contains a placeholder');
+  }
   const dataRoot = env.SMARTTECH_DATA_DIR
     ? path.resolve(env.SMARTTECH_DATA_DIR)
     : env.SHARED_DIR
       ? path.resolve(env.SHARED_DIR)
       : path.join(APP_ROOT, 'data');
 
+  const dbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase() === 'mysql' ? 'mysql' : 'sqlite';
   const dbPath = env.DB_PATH ? path.resolve(env.DB_PATH) : path.join(dataRoot, 'smarttech.db');
   const backupsDir = (env.BACKUPS_DIR || env.BACKUP_DIR)
     ? path.resolve(env.BACKUPS_DIR || env.BACKUP_DIR)
@@ -172,11 +232,25 @@ export function loadConfig(env = process.env) {
     }
   }
 
-  let dataKey = parseKeyMaterial(env.DATA_ENCRYPTION_KEY || env.SESSION_SECRET, 'DATA_ENCRYPTION_KEY');
-  let authSecret = parseKeyMaterial(env.AUTH_TOKEN_SECRET || env.JWT_SECRET, 'AUTH_TOKEN_SECRET');
-  let backupKey = parseKeyMaterial(env.BACKUP_ENCRYPTION_KEY, 'BACKUP_ENCRYPTION_KEY');
+  const sharedDirResolved = env.SHARED_DIR ? path.resolve(env.SHARED_DIR) : null;
+  const readiness = inspectEnvReadiness(env, sharedDirResolved);
 
-  if (isProduction) {
+  let dataKey = allowSetupMode
+    ? tryParseKeyMaterial(env.DATA_ENCRYPTION_KEY || env.SESSION_SECRET, 'DATA_ENCRYPTION_KEY').key
+    : parseKeyMaterial(env.DATA_ENCRYPTION_KEY || env.SESSION_SECRET, 'DATA_ENCRYPTION_KEY');
+  let authSecret = allowSetupMode
+    ? tryParseKeyMaterial(env.AUTH_TOKEN_SECRET || env.JWT_SECRET, 'AUTH_TOKEN_SECRET').key
+    : parseKeyMaterial(env.AUTH_TOKEN_SECRET || env.JWT_SECRET, 'AUTH_TOKEN_SECRET');
+  let backupKey = allowSetupMode
+    ? tryParseKeyMaterial(env.BACKUP_ENCRYPTION_KEY, 'BACKUP_ENCRYPTION_KEY').key
+    : parseKeyMaterial(env.BACKUP_ENCRYPTION_KEY, 'BACKUP_ENCRYPTION_KEY');
+
+  const hasValidDataKey = Boolean(dataKey);
+  const hasValidAuthSecret = Boolean(authSecret);
+  const hasValidBackupKey = Boolean(backupKey);
+  let setupMode = false;
+
+  if (isProduction && !allowSetupMode) {
     if (!dataKey) throw new Error('Production security violation: DATA_ENCRYPTION_KEY is required');
     if (!authSecret) throw new Error('Production security violation: AUTH_TOKEN_SECRET is required');
     if (!backupKey) throw new Error('Production security violation: BACKUP_ENCRYPTION_KEY is required');
@@ -184,11 +258,26 @@ export function loadConfig(env = process.env) {
     if (Buffer.compare(dataKey, backupKey) === 0) {
       throw new Error('Production security violation: BACKUP_ENCRYPTION_KEY must be distinct from DATA_ENCRYPTION_KEY');
     }
-  } else if (!dataKey || !authSecret || !backupKey) {
-    const devSecrets = loadOrCreateDevSecrets(path.dirname(dbPath), isProduction);
-    dataKey = dataKey || devSecrets.dataKey;
-    authSecret = authSecret || devSecrets.authSecret;
-    backupKey = backupKey || devSecrets.backupKey;
+  } else if (isProduction && allowSetupMode) {
+    const keysCollision = (dataKey && authSecret && authSecret.equals(dataKey))
+      || (backupKey && authSecret && authSecret.equals(backupKey))
+      || (dataKey && backupKey && Buffer.compare(dataKey, backupKey) === 0);
+    if (!readiness.hasEnvFile || !dataKey || !authSecret || !backupKey || readiness.placeholderKeys.length > 0 || keysCollision) {
+      setupMode = true;
+      authSecret = hasValidAuthSecret && !keysCollision ? authSecret : loadOrCreateSetupSessionKey(dataRoot);
+      dataKey = dataKey || crypto.randomBytes(32);
+      backupKey = backupKey || crypto.randomBytes(32);
+    }
+  } else {
+    if (allowSetupMode && (env.SMARTTECH_SETUP_MODE === '1' || !readiness.hasEnvFile && sharedDirResolved)) {
+      setupMode = true;
+    }
+    if (!dataKey || !authSecret || !backupKey) {
+      const devSecrets = loadOrCreateDevSecrets(path.dirname(dbPath), false);
+      dataKey = dataKey || devSecrets.dataKey;
+      authSecret = authSecret || devSecrets.authSecret;
+      backupKey = backupKey || devSecrets.backupKey;
+    }
   }
 
   const port = env.PORT !== undefined ? Number(env.PORT) : 3000;
@@ -197,8 +286,7 @@ export function loadConfig(env = process.env) {
   }
 
   const host = (env.HOST || '127.0.0.1').trim();
-  const cookieSecure = env.COOKIE_SECURE === '1' || (isProduction && env.COOKIE_SECURE !== '0');
-  const trustProxy = env.TRUST_PROXY === '1';
+  const trustProxy = env.TRUST_PROXY === '1' || (setupMode && env.TRUST_PROXY !== '0');
   const trustedProxies = [];
   for (const raw of (env.TRUSTED_PROXIES || '127.0.0.1,::1').split(',').map(s => s.trim()).filter(Boolean)) {
     const ip = normalizeIp(raw);
@@ -222,13 +310,27 @@ export function loadConfig(env = process.env) {
     .filter(Boolean);
   let appOrigin = null;
   if (env.APP_URL) {
-    const u = new URL(env.APP_URL);
-    if (isProduction && (u.protocol !== 'https:' || u.pathname !== '/' || u.username || u.password || u.search || u.hash)) {
-      throw new Error('APP_URL must be a dedicated HTTPS origin');
+    try {
+      const u = new URL(env.APP_URL);
+      if (isProduction && !setupMode && (u.protocol !== 'https:' || u.pathname !== '/' || u.username || u.password || u.search || u.hash)) {
+        throw new Error('APP_URL must be a dedicated HTTPS origin');
+      }
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && u.pathname === '/' && !u.username && !u.password && !u.search && !u.hash) {
+        appOrigin = u.origin;
+        corsOrigins.push(appOrigin);
+      } else if (!setupMode) {
+        throw new Error('APP_URL must be a dedicated HTTPS origin');
+      }
+    } catch (e) {
+      if (!setupMode) throw e;
     }
-    appOrigin = u.origin;
+  }
+  if (setupMode && !appOrigin && isProduction) {
+    appOrigin = 'https://bebest.am';
     corsOrigins.push(appOrigin);
   }
+  const isHttpsOrigin = appOrigin && appOrigin.startsWith('https://');
+  const cookieSecure = env.COOKIE_SECURE === '1' || (isProduction && env.COOKIE_SECURE !== '0' && (!setupMode || isHttpsOrigin !== false));
 
   // Host header allow-list (Host Header Injection defence). Loopback names stay allowed for local health probes.
   const normalizeAllowedHost = raw => {
@@ -268,15 +370,35 @@ export function loadConfig(env = process.env) {
     } catch { /* ignore malformed test value */ }
   }
 
+  const mysqlConfig = {
+    host: String(env.DB_HOST || '127.0.0.1').trim(),
+    port: Math.max(1, Math.min(65535, Number(env.DB_PORT) || 3306)),
+    database: String(env.DB_NAME || '').trim(),
+    user: String(env.DB_USER || '').trim(),
+  };
+  Object.defineProperty(mysqlConfig, 'password', { value: String(env.DB_PASSWORD || ''), enumerable: false });
+
   return {
     nodeEnv,
     isProduction,
     isTest,
+    setupMode,
+    setupDetails: {
+      hasEnvFile: readiness.hasEnvFile,
+      placeholderKeys: readiness.placeholderKeys,
+      missingKeys: readiness.missingKeys,
+      invalidKeys: readiness.invalidKeys,
+      hasValidDataKey,
+      hasValidAuthSecret,
+      hasValidBackupKey,
+    },
+    dbType,
+    mysqlConfig,
     host,
     port,
     appRoot: APP_ROOT,
     deploymentRoot: env.APP_ROOT ? path.resolve(env.APP_ROOT) : null,
-    sharedDir: env.SHARED_DIR ? path.resolve(env.SHARED_DIR) : null,
+    sharedDir: sharedDirResolved,
     releaseInstance: env.RELEASE_INSTANCE || 'development',
     appOrigin,
     publicDir,
@@ -309,7 +431,7 @@ export function loadConfig(env = process.env) {
     backupRetentionManual: Math.max(3, Number(env.BACKUP_RETENTION_MANUAL) || 14),
     updateHmacSecret: env.UPDATE_HMAC_SECRET ? parseKeyMaterial(env.UPDATE_HMAC_SECRET, 'UPDATE_HMAC_SECRET') : null,
     adminEmail: (env.ADMIN_EMAIL || 'admin@smarttech.local').trim().toLowerCase(),
-    adminPassword: env.ADMIN_PASSWORD || '',
+    adminPassword: isPlaceholderValue(env.ADMIN_PASSWORD) ? '' : (env.ADMIN_PASSWORD || ''),
     demoMode: process.argv.includes('--demo'),
   };
 }

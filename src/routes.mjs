@@ -11,6 +11,7 @@ import {
   confirmMfa,
   consumePasswordResetToken,
   disableMfa,
+  issueDirectWebSession,
   issueFullSessionAfterEnrollment,
   loginWithPassword,
   needsMfaEnrollment,
@@ -25,7 +26,13 @@ import {
 } from './auth.mjs';
 import { isMailConfigured } from './mail.mjs';
 import { createEncryptedBackup, listBackupFiles, verifyEncryptedBackup } from './backup.mjs';
-import { decryptField, encryptField, hashPassword, verifyPassword } from './crypto.mjs';
+import { createCsrfToken, decryptField, encryptField, hashPassword, verifyPassword } from './crypto.mjs';
+import {
+  applySetupConfiguration,
+  hasEncryptedRecords,
+  testDatabaseConnection,
+  verifySetupToken,
+} from './setup.mjs';
 import {
   canAccessDocument,
   deleteStoredDocument,
@@ -186,16 +193,102 @@ export function createRoutes(db, cfg) {
     return import(pathToFileURL(opsFile).href);
   }
 
-  /* ==================== Health & Auth ==================== */
-  route('GET', '/api/health', { public: true }, () => {
+  /* ==================== Health, Setup & Auth ==================== */
+  route('GET', '/api/health', { public: true, allowDuringSetup: true }, () => {
     const meta = readAppVersionInfo();
     return {
       ok: db.get('SELECT 1 AS healthy')?.healthy === 1,
-      status: 'healthy',
+      status: cfg.setupMode ? 'setup_required' : 'healthy',
+      setupMode: Boolean(cfg.setupMode),
       version: meta.version,
       instance: cfg.releaseInstance,
       time: new Date().toISOString(),
     };
+  });
+
+  function setupStatusPayload() {
+    const hasUsers = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'") && db.get('SELECT COUNT(*) AS n FROM users').n);
+    const enc = hasEncryptedRecords(db);
+    return {
+      setupMode: Boolean(cfg.setupMode),
+      hasUsers,
+      hasEnvFile: cfg.setupDetails?.hasEnvFile ?? true,
+      existingEncryptedData: enc.any,
+      encryptedSummary: enc,
+      missingKeys: cfg.setupDetails?.missingKeys || [],
+      placeholderKeys: cfg.setupDetails?.placeholderKeys || [],
+      invalidKeys: cfg.setupDetails?.invalidKeys || [],
+      hasValidDataKey: Boolean(cfg.setupDetails?.hasValidDataKey),
+      hasValidAuthSecret: Boolean(cfg.setupDetails?.hasValidAuthSecret),
+      hasValidBackupKey: Boolean(cfg.setupDetails?.hasValidBackupKey),
+      defaults: {
+        appUrl: cfg.appOrigin || 'https://bebest.am',
+        dbType: cfg.dbType || 'sqlite',
+        dbPath: cfg.dbPath,
+        dbHost: cfg.mysqlConfig?.host || '127.0.0.1',
+        dbPort: cfg.mysqlConfig?.port || 3306,
+        dbName: cfg.mysqlConfig?.database || '',
+        dbUser: cfg.mysqlConfig?.user || '',
+        adminEmail: cfg.adminEmail || 'admin@bebest.am',
+      },
+    };
+  }
+
+  route('GET', '/api/setup/status', { public: true, allowDuringSetup: true }, () => setupStatusPayload());
+
+  route('POST', '/api/setup/bootstrap', { public: true, allowDuringSetup: true }, async ({ res, body, ip, userAgent }) => {
+    if (!cfg.setupMode) throw new HttpError(403, 'Сервер уже настроен');
+    const clean = pickAllowed(body, ['setupToken', 'name', 'email', 'password']);
+    const hasUsers = db.get('SELECT COUNT(*) AS n FROM users')?.n > 0;
+    if (hasUsers) throw new HttpError(409, 'Администратор уже существует; выполните стандартный вход');
+    if (!verifySetupToken(cfg, clean.setupToken)) {
+      db.appendAuditLog({ action: 'system.setup_bootstrap_denied', status: 'denied', ipAddress: ip, userAgent });
+      throw new HttpError(403, 'Неверный Setup Token. Проверьте файл shared/.setup-token на сервере.');
+    }
+    const name = str(clean.name || 'Супер Администратор', 'Имя', { required: true, max: 120 });
+    const email = emailStr(clean.email);
+    const pw = validatePassword(clean.password, 'Пароль', { emailHint: email });
+    const pwHash = await hashPassword(pw);
+    const createdUser = db.tx(() => {
+      if (db.get('SELECT 1 FROM users LIMIT 1')) throw new HttpError(409, 'Пользователь уже создан');
+      const r = db.run(
+        "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, 'Руководитель системы', ?, ?, 'super_admin', 0)",
+        name, email, pwHash
+      );
+      const id = Number(r.lastInsertRowid);
+      db.run("INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')", id);
+      return { id, name, title: 'Руководитель системы', email, access: 'super_admin', mfaEnabled: false, mustChangePassword: false };
+    });
+    const session = issueDirectWebSession(db, cfg, { user: createdUser, ip, userAgent });
+    attachWebAuthCookies(res, cfg, session.issued);
+    attachDeviceCookie(res, cfg, session.deviceToken);
+    db.appendAuditLog({ actorUserId: createdUser.id, actorRole: 'super_admin', action: 'system.setup_bootstrap', targetType: 'user', targetId: createdUser.id, status: 'success', ipAddress: ip, userAgent });
+    return { ok: true, user: createdUser, csrfToken: session.issued.csrfToken };
+  });
+
+  route('GET', '/api/setup/config', { roles: ['super_admin'], allowDuringSetup: true }, () => setupStatusPayload());
+
+  route('POST', '/api/setup/test-db', { roles: ['super_admin'], allowDuringSetup: true }, async ({ body }) => {
+    const clean = pickAllowed(body, ['dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword']);
+    return testDatabaseConnection(cfg, clean);
+  });
+
+  route('POST', '/api/setup/save', { roles: ['super_admin'], allowDuringSetup: true }, async ({ res, auth, user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, [
+      'appUrl', 'adminEmail', 'adminPassword',
+      'dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword',
+      'dataEncryptionKey', 'authTokenSecret', 'backupEncryptionKey', 'confirmNewKeysOnEncryptedDb',
+    ]);
+    const result = await applySetupConfiguration(db, cfg, clean, { actorUserId: user.id, ip, userAgent });
+    // Refresh CSRF token / session cookies against the newly saved AUTH_TOKEN_SECRET
+    let nextCsrf = createCsrfToken(auth.sessionId, cfg.authSecret);
+    if (auth.authType === 'cookie') {
+      const nextSess = issueDirectWebSession(db, cfg, { user, ip, userAgent });
+      attachWebAuthCookies(res, cfg, nextSess.issued);
+      attachDeviceCookie(res, cfg, nextSess.deviceToken);
+      nextCsrf = nextSess.issued.csrfToken;
+    }
+    return { ...result, csrfToken: nextCsrf };
   });
 
   route('GET', '/api/mobile/version', { public: true }, ({ url }) => {
@@ -281,7 +374,7 @@ export function createRoutes(db, cfg) {
     };
   }
 
-  route('POST', '/api/login', { public: true, allowWhenMustChangePassword: true }, async ({ req, res, body, ip, userAgent }) => {
+  route('POST', '/api/login', { public: true, allowWhenMustChangePassword: true, allowDuringSetup: true }, async ({ req, res, body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['email', 'password', 'clientType', 'deviceToken']);
     const clientType = clean.clientType || 'web';
     const result = await loginWithPassword(db, cfg, {
@@ -293,7 +386,12 @@ export function createRoutes(db, cfg) {
       deviceToken: readDeviceToken(req, clean),
     });
     if (result.mfaRequired) {
-      return { mfaRequired: true, challengeId: result.challengeId, expiresIn: result.expiresIn };
+      return {
+        mfaRequired: true,
+        challengeId: result.challengeId,
+        expiresIn: result.expiresIn,
+        ...(result.setupMfaRecovery ? { setupMfaRecovery: true } : {}),
+      };
     }
     return loginResponse(res, clientType, result.user, result.issued, result.deviceToken);
   });
@@ -314,7 +412,7 @@ export function createRoutes(db, cfg) {
     return loginResponse(res, 'mobile', result.user, result.issued, result.deviceToken, { mobileAlias: true });
   });
 
-  route('POST', '/api/auth/mfa/verify', { public: true }, ({ req, res, body, ip, userAgent }) => {
+  route('POST', '/api/auth/mfa/verify', { public: true, allowDuringSetup: true }, ({ req, res, body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['challengeId', 'code', 'recoveryCode', 'deviceToken']);
     const result = verifyMfaChallenge(db, cfg, { ...clean, ip, userAgent, deviceToken: readDeviceToken(req, clean) });
     const user = {
@@ -328,7 +426,7 @@ export function createRoutes(db, cfg) {
   });
 
   // Minimal identity endpoint that also works inside a restricted (MFA enrolment) session.
-  route('GET', '/api/auth/me', { allowRestricted: true, allowWhenMustChangePassword: true }, ({ auth, user }) => ({
+  route('GET', '/api/auth/me', { allowRestricted: true, allowWhenMustChangePassword: true, allowDuringSetup: true }, ({ auth, user }) => ({
     id: user.id,
     name: user.name,
     access: user.access,
@@ -343,7 +441,7 @@ export function createRoutes(db, cfg) {
     return rotateRefreshToken(db, cfg, clean.refreshToken, ip, userAgent);
   });
 
-  route('POST', '/api/logout', { public: true, allowWhenMustChangePassword: true }, ({ res, auth, ip, userAgent }) => {
+  route('POST', '/api/logout', { public: true, allowWhenMustChangePassword: true, allowDuringSetup: true }, ({ res, auth, ip, userAgent }) => {
     if (auth?.sessionId) {
       db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout' WHERE id = ?", Date.now(), auth.sessionId);
       db.appendAuditLog({
@@ -494,7 +592,16 @@ export function createRoutes(db, cfg) {
   });
 
   /* ==================== Scoped State ==================== */
-  route('GET', '/api/state', {}, ({ auth, user }) => {
+  route('GET', '/api/state', { allowDuringSetup: true }, ({ auth, user }) => {
+    if (cfg.setupMode) {
+      return {
+        me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
+        users: [],
+        projects: [],
+        tasks: [],
+        setupMode: true,
+      };
+    }
     const fullUsers = ['super_admin', 'admin', 'hr'].includes(user.access);
     const users = fullUsers
       ? db.all('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users ORDER BY active DESC, name')

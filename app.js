@@ -1,18 +1,114 @@
 // Stable CommonJS startup file for cPanel Application Manager and CloudLinux Node.js Selector (Passenger).
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
+
+function compareSemver(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return Math.sign((pa[i] || 0) - (pb[i] || 0));
+  }
+  return 0;
+}
+
+function isUsableSecret(val) {
+  const s = String(val || '').trim();
+  if (!s || /^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(s)) return false;
+  if (/^[0-9a-fA-F]{64,}$/.test(s) && s.length % 2 === 0) return true;
+  if (/^[A-Za-z0-9+/_-]{43,}={0,2}$/.test(s)) {
+    const buf = Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    if (buf.length >= 32) return true;
+  }
+  return Buffer.byteLength(s, 'utf8') >= 32;
+}
+
+function detectSetupNeeded(envExists, config) {
+  if (!envExists) return true;
+  if (/^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(String(config.ADMIN_PASSWORD || '').trim())) return true;
+  if (!isUsableSecret(config.DATA_ENCRYPTION_KEY || config.SESSION_SECRET)) return true;
+  if (!isUsableSecret(config.AUTH_TOKEN_SECRET || config.JWT_SECRET)) return true;
+  if (!isUsableSecret(config.BACKUP_ENCRYPTION_KEY)) return true;
+  if (!String(config.APP_URL || '').trim()) return true;
+  if (String(config.DB_TYPE || '').trim().toLowerCase() === 'mysql') {
+    for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER']) {
+      const v = String(config[k] || '').trim();
+      if (!v || /^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(v)) return true;
+    }
+  }
+  return false;
+}
+
+function writeAtomic(file, text) {
+  const tmp = `${file}.${crypto.randomUUID()}`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function findNewestValidRelease(root, shared, dbPath) {
+  const releasesDir = path.join(root, 'releases');
+  if (!fs.existsSync(releasesDir)) return null;
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const semverRe = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+  let schemaVer = null;
+  if (fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0) {
+    try {
+      const { DatabaseSync } = require('node:sqlite');
+      const probe = new DatabaseSync(dbPath, { readOnly: true });
+      try { schemaVer = probe.prepare('PRAGMA user_version').get()?.user_version ?? null; } finally { probe.close(); }
+    } catch { schemaVer = null; }
+  }
+
+  const candidates = [];
+  for (const ent of fs.readdirSync(releasesDir, { withFileTypes: true })) {
+    if (!ent.isDirectory() || ent.isSymbolicLink() || !uuidRe.test(ent.name)) continue;
+    const dir = path.join(releasesDir, ent.name);
+    try {
+      const metaFile = path.join(dir, 'version.json');
+      const pkgFile = path.join(dir, 'package.json');
+      const srvFile = path.join(dir, 'server.mjs');
+      const appModFile = path.join(dir, 'src', 'app.mjs');
+      const hasUi = fs.existsSync(path.join(dir, 'dist', 'public', 'index.html')) || fs.existsSync(path.join(dir, 'public', 'index.html'));
+      if (!fs.lstatSync(metaFile).isFile() || !fs.lstatSync(pkgFile).isFile() || !fs.lstatSync(srvFile).isFile() || !fs.existsSync(appModFile) || !hasUi) continue;
+      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+      if (!semverRe.test(meta.version || '') || pkg.name !== 'smarttech-pm' || !meta.schema) continue;
+      if (schemaVer !== null && schemaVer > 0 && !(schemaVer >= meta.schema.min && schemaVer <= meta.schema.max)) continue;
+
+      // Verify exact SHA-256 bundle files if a verified receipt exists on disk
+      const receiptPath = path.join(shared, 'verified', `${ent.name}.json`);
+      if (fs.existsSync(receiptPath)) {
+        const bundle = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+        const filesMap = new Map(Object.entries(bundle.files || {}).map(([k, v]) => [k, Buffer.from(v, 'base64')]));
+        if (!filesMap.size) continue;
+        let mismatch = false;
+        for (const reqFile of ['server.mjs', 'version.json', 'package.json', 'src/app.mjs', 'app.js']) {
+          const expected = filesMap.get(reqFile);
+          if (!expected || !fs.existsSync(path.join(dir, reqFile)) || !fs.readFileSync(path.join(dir, reqFile)).equals(expected)) {
+            mismatch = true;
+            break;
+          }
+        }
+        if (mismatch) continue;
+      }
+
+      candidates.push({ id: ent.name, version: meta.version, mtimeMs: fs.statSync(dir).mtimeMs });
+    } catch { /* skip incomplete/invalid candidate */ }
+  }
+  candidates.sort((a, b) => compareSemver(b.version, a.version) || b.mtimeMs - a.mtimeMs);
+  return candidates[0] || null;
+}
 
 let entry = path.join(__dirname, 'server.mjs');
 if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   const root = __dirname;
   const shared = path.join(root, 'shared');
   const envFile = path.join(shared, '.env');
-  if (!fs.existsSync(envFile)) {
-    throw new Error(`Missing shared environment file: ${envFile}`);
-  }
+  const envExists = fs.existsSync(envFile);
+
   // The account-private file is authoritative for application settings, even if Selector retained old values.
-  const config = require('node:util').parseEnv(fs.readFileSync(envFile, 'utf8'));
+  const config = envExists ? require('node:util').parseEnv(fs.readFileSync(envFile, 'utf8')) : {};
   if (config.DB_PATH && !path.isAbsolute(config.DB_PATH)) throw new Error('Use an absolute DB_PATH in shared/.env');
   const envKeyPattern = /^(APP_|API_|DB_|SMARTTECH_|BACKUP|UPLOAD|LOGS_|ADMIN_|AUTH_|ACCESS_|SESSION_|JWT_|REFRESH_|DATA_|COOKIE_|TRUST|CORS_|ALLOWED_|HTTPS_|REQUIRE_|SMTP_|UPDATE_|HOSTING_|ANDROID_|IOS_|SUPER_)/;
   for (const key of Object.keys(process.env)) {
@@ -20,14 +116,15 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
       delete process.env[key];
     }
   }
-  for (const [key,value] of Object.entries(config)) {
+  for (const [key, value] of Object.entries(config)) {
     if (envKeyPattern.test(key)) process.env[key] = value;
   }
-  for (const dir of [path.join(root, 'tmp'), ...['data', 'backups', 'uploads', 'documents', 'logs'].map(d => path.join(shared, d))]) {
+
+  for (const dir of [shared, path.join(root, 'tmp'), ...['data', 'backups', 'uploads', 'documents', 'logs'].map(d => path.join(shared, d))]) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  // active.json is written only by the verified deployment worker. shared/active.json records the last
-  // pointer that passed the HTTPS health check, so a lost or corrupted root pointer does not take the site down.
+
+  const dbPath = config.DB_PATH || path.join(shared, 'data', 'smarttech.db');
   const loadValidPointer = file => {
     if (!fs.existsSync(file)) return null;
     try {
@@ -39,30 +136,52 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
       return { invalid: true };
     }
   };
+
   const rootPointerPath = path.join(root, 'active.json');
   const mirrorPointerPath = path.join(shared, 'active.json');
   let active = loadValidPointer(rootPointerPath);
   if (!active || active.invalid || active.missingFiles) {
     const mirror = loadValidPointer(mirrorPointerPath);
     if (mirror && !mirror.invalid && !mirror.missingFiles) {
-      console.error('WARNING: Missing or damaged active.json; starting the last healthy release from shared/active.json. Run scripts/recover.sh to restore the pointer.');
-      active = mirror;
-    } else if (!active) {
-      throw new Error('Missing active.json; run scripts/doctor.sh, then scripts/recover.sh to restore a verified release');
-    } else if (active.missingFiles) {
-      throw new Error('Active release files are missing; run scripts/doctor.sh and scripts/recover.sh');
+      console.error('WARNING: Missing or damaged active.json; restoring from shared/active.json.');
+      active = { current: mirror.current, previous: mirror.previous || null };
+      writeAtomic(rootPointerPath, JSON.stringify(active));
     } else {
-      throw new Error('Invalid active release pointer; run scripts/doctor.sh and scripts/recover.sh');
+      const autoCandidate = findNewestValidRelease(root, shared, dbPath);
+      if (autoCandidate) {
+        console.error(`WARNING: Missing active.json; auto-generated active.json for verified release v${autoCandidate.version} (${autoCandidate.id}).`);
+        active = { current: autoCandidate.id, previous: null };
+        writeAtomic(rootPointerPath, JSON.stringify(active));
+        writeAtomic(mirrorPointerPath, JSON.stringify({ ...active, version: autoCandidate.version, healthyAt: new Date().toISOString() }));
+      } else if (!active) {
+        throw new Error('Missing active.json; run scripts/doctor.sh, then scripts/recover.sh to restore a verified release');
+      } else if (active.missingFiles) {
+        throw new Error('Active release files are missing; run scripts/doctor.sh and scripts/recover.sh');
+      } else {
+        throw new Error('Invalid active release pointer; run scripts/doctor.sh and scripts/recover.sh');
+      }
     }
   }
+
+  const setupNeeded = detectSetupNeeded(envExists, config);
+  if (!setupNeeded && !fs.existsSync(dbPath)) {
+    throw new Error('Configured production database is missing; verify DB_PATH before restart');
+  }
+
   Object.assign(process.env, {
     NODE_ENV: 'production',
     APP_ROOT: root,
     SHARED_DIR: shared,
-    DB_PATH: config.DB_PATH || path.join(shared, 'data', 'smarttech.db'),
+    DB_PATH: dbPath,
     RELEASE_INSTANCE: active.current,
   });
-  if (!fs.existsSync(process.env.DB_PATH)) throw new Error('Configured production database is missing; verify DB_PATH before restart');
+  if (setupNeeded) {
+    process.env.SMARTTECH_SETUP_MODE = '1';
+    process.env.SMARTTECH_ALLOW_SETUP = '1';
+  } else {
+    delete process.env.SMARTTECH_SETUP_MODE;
+    delete process.env.SMARTTECH_ALLOW_SETUP;
+  }
   entry = path.join(root, 'releases', active.current, 'server.mjs');
 }
 if (typeof PhusionPassenger !== 'undefined') PhusionPassenger.configure({ autoInstall: false });

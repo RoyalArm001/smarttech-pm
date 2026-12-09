@@ -1,17 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {parseEnv} from 'node:util';
-import {loadConfig} from '../src/config.mjs';
+import {inspectEnvReadiness, loadConfig} from '../src/config.mjs';
 import {withSnapshot} from '../lib/diagnostics.mjs';
 import {decryptField} from '../src/crypto.mjs';
 import {mfaSubkey,piiSubkey} from '../src/auth.mjs';
 import {decryptBackupToBuffer} from '../src/backup.mjs';
 
 try {
-  const [root,file,backup]=process.argv.slice(2);
-  if(!root || !file)throw Error('Provide APP_ROOT and candidate env file, optionally an encrypted backup');
-  const shared=path.resolve(root,'shared');
-  const env=parseEnv(fs.readFileSync(file,'utf8'));
+  const args = process.argv.slice(2);
+  const allowSetup = args.includes('--setup-ok');
+  const positional = args.filter(a => a !== '--setup-ok');
+  const [root, fileArg, backup] = positional;
+  if (!root) throw Error('Provide APP_ROOT and candidate env file, or use --setup-ok');
+  const shared = path.resolve(root, 'shared');
+  const file = fileArg || path.join(shared, '.env');
+  const env = fs.existsSync(file) ? parseEnv(fs.readFileSync(file, 'utf8')) : {};
+  if (allowSetup) {
+    const readiness = inspectEnvReadiness(env, shared);
+    if (readiness.needsSetup) {
+      const cfg = loadConfig({...env, NODE_ENV:'production', SHARED_DIR:shared, DB_PATH:env.DB_PATH || path.join(shared,'data','smarttech.db')}, { allowSetupMode: true });
+      const items = [...readiness.placeholderKeys, ...readiness.missingKeys, ...readiness.invalidKeys];
+      console.log('WARN SETUP_MODE active — configure System & Database Setup in Admin Panel (/setup). Pending: ' + (items.join(', ') || 'shared/.env missing') + (cfg.appOrigin ? ' [' + cfg.appOrigin + ']' : ''));
+      process.exit(0);
+    }
+  }
+  if (!fs.existsSync(file)) throw Error('Missing candidate env file: ' + file);
   for(const [name,value] of Object.entries(env)) if(/^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(value))throw Error('Placeholder in '+name);
   const cfg=loadConfig({...env,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:env.DB_PATH || path.join(shared,'data','smarttech.db')});
   if(cfg.appOrigin!=='https://bebest.am' || !cfg.cookieSecure)throw Error('Check APP_URL and COOKIE_SECURE');

@@ -17,6 +17,7 @@ import {
   verifyPassword,
 } from './crypto.mjs';
 import { isMailConfigured, sendMail } from './mail.mjs';
+import { verifySetupToken } from './setup.mjs';
 import { HttpError, validatePassword } from './validation.mjs';
 
 /* ================= Login protection parameters ================= */
@@ -223,6 +224,11 @@ function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restrict
     restricted,
     csrfToken: createCsrfToken(sessionId, cfg.authSecret),
   };
+}
+
+export function issueDirectWebSession(db, cfg, { user, ip = '', userAgent = '' }) {
+  const issued = issueSessionTokens(db, cfg, { user, clientType: 'web', ip, userAgent, restricted: false });
+  return { issued, deviceToken: rememberDevice(db, user.id, '') };
 }
 
 export function attachWebAuthCookies(res, cfg, issued) {
@@ -472,6 +478,10 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
     db.run('UPDATE users SET password_hash = ?, updated_at = datetime(\'now\') WHERE id = ?', upgraded, user.id);
   }
 
+  if (cfg.setupMode && user.access !== 'super_admin') {
+    throw new HttpError(403, 'В режиме первоначальной настройки вход разрешён только Super Admin', 'SETUP_REQUIRED');
+  }
+
   db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', pairKey);
 
   // If 2FA enabled, issue short-lived MFA challenge instead of full session
@@ -492,7 +502,12 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
       ipAddress: ip,
       userAgent,
     });
-    return { mfaRequired: true, challengeId, expiresIn: Math.floor(MFA_CHALLENGE_TTL_MS / 1000) };
+    return {
+      mfaRequired: true,
+      challengeId,
+      expiresIn: Math.floor(MFA_CHALLENGE_TTL_MS / 1000),
+      ...(cfg.setupMode && !cfg.setupDetails?.hasValidDataKey ? { setupMfaRecovery: true } : {}),
+    };
   }
 
   // Mandatory MFA for privileged roles: restricted session that can only complete MFA enrolment
@@ -569,9 +584,17 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
 
   let verified = false;
   let method = 'totp';
-  if (code) {
-    const secret = decryptField(ch.mfa_secret_enc, mfaSubkey(cfg), `user:${ch.user_id}`);
-    verified = consumeTotp(db, ch.user_id, secret, String(code));
+  if (cfg.setupMode && !cfg.setupDetails?.hasValidDataKey && verifySetupToken(cfg, code || recoveryCode)) {
+    verified = true;
+    method = 'setup_token';
+  } else if (code) {
+    try {
+      const secret = decryptField(ch.mfa_secret_enc, mfaSubkey(cfg), `user:${ch.user_id}`);
+      verified = consumeTotp(db, ch.user_id, secret, String(code));
+    } catch {
+      if (cfg.setupMode) throw new HttpError(401, 'DATA_ENCRYPTION_KEY отсутствует/повреждён: введите одноразовый Setup Token из shared/.setup-token');
+      throw new HttpError(500, 'Ошибка расшифровки 2FA');
+    }
   } else if (recoveryCode) {
     method = 'recovery_code';
     const rcHash = sha256Hex(String(recoveryCode).trim().toUpperCase());

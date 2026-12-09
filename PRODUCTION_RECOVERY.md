@@ -10,10 +10,10 @@
 source "$HOME/nodevenv/employees-app/22/bin/activate"
 repo="$HOME/repositories/smarttech-pm"
 app="$HOME/employees-app"
-audit="$HOME/repositories/smarttech-recovery-1.3.10"
-git -C "$repo" fetch origin tag v1.3.10
+audit="$HOME/repositories/smarttech-recovery-1.3.11"
+git -C "$repo" fetch origin tag v1.3.11
 # Один раз, если каталог audit ещё не создан
-git -C "$repo" worktree add --detach "$audit" v1.3.10
+git -C "$repo" worktree add --detach "$audit" v1.3.11
 cd "$audit"
 SMARTTECH_ROOT="$app" bash scripts/doctor.sh
 ```
@@ -47,7 +47,7 @@ node scripts/env-check.mjs "$app" "$candidate" "/absolute/private/path/to/known.
 
 Причина исчезновения `active.json`: версии до 1.3.5 удаляли указатель, если первая активация не проходила health check. Начиная с 1.3.9 указатель никогда не удаляется, последний здоровый указатель хранится в `shared/active.json`, а `app.js` запускает этот релиз, если корневой `active.json` утерян.
 
-`deploy.sh`, `update.sh` и `recover.sh` без аргумента восстанавливают отсутствующий `active.json` автоматически: кандидат (последний здоровый, его previous, затем остальные релизы от новых к старым) должен пройти полную SHA-256 проверку файлов, сверку журнала миграций, `integrity_check`/`foreign_key_check` и диапазон схемы. Повреждённые и несовместимые релизы пропускаются; если подходящего нет, ничего не активируется и база не изменяется. Сначала обновите checkout до v1.3.10, иначе выполнится старый код.
+`deploy.sh`, `update.sh` и `recover.sh` без аргумента восстанавливают отсутствующий `active.json` автоматически: кандидат (последний здоровый, его previous, затем остальные релизы от новых к старым) должен пройти полную SHA-256 проверку файлов, сверку журнала миграций, `integrity_check`/`foreign_key_check` и диапазон схемы. Повреждённые и несовместимые релизы пропускаются; если подходящего нет, ничего не активируется и база не изменяется. Сначала обновите checkout до v1.3.11, иначе выполнится старый код.
 
 ```bash
 # Только после утверждения восстановления.

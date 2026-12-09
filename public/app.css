@@ -163,6 +163,7 @@ textarea{min-height:74px;resize:vertical}
 .mt-12{margin-top:12px}
 .alert-banner{padding:11px 14px;border-radius:10px;border:1px solid var(--line);margin-bottom:14px;font-weight:500}
 .alert-warn{background:#d98a0018;border-color:#d98a0055;color:var(--warn)}
+.alert-ok{background:#169c5418;border-color:#169c5455;color:var(--ok)}
 .alert-bad{background:#d6424218;border-color:#d6424255;color:var(--bad)}
 .upload-bar{display:flex;align-items:center;gap:10px;margin-top:10px}
 .upload-bar span{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;min-width:44px}

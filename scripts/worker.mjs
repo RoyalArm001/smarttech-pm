@@ -16,11 +16,10 @@ if (path.resolve(root) === path.resolve(source) || root.startsWith(path.resolve(
 }
 const ctx = installation(root);
 const envPath = path.join(ctx.shared, '.env');
-if (!fs.existsSync(envPath)) throw new Error(`Missing shared environment file: ${envPath}`);
-const config = parseEnv(fs.readFileSync(envPath, 'utf8'));
-if (!config.APP_URL) throw new Error('Missing APP_URL in shared/.env; configure APP_URL=https://bebest.am');
+const config = fs.existsSync(envPath) ? parseEnv(fs.readFileSync(envPath, 'utf8')) : {};
+const rawUrl = String(config.APP_URL || 'https://bebest.am').trim();
 let url;
-try { url = new URL(config.APP_URL); } catch { throw new Error(`Invalid APP_URL in shared/.env: ${config.APP_URL}`); }
+try { url = new URL(rawUrl); } catch { throw new Error(`Invalid APP_URL in shared/.env: ${rawUrl}`); }
 if (url.protocol !== 'https:' || url.pathname !== '/' || url.username || url.password || url.hash || url.search) {
   throw new Error('Configure a dedicated HTTPS origin in shared/.env (e.g. APP_URL=https://bebest.am)');
 }

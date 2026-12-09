@@ -168,7 +168,7 @@ else
 
 fi
 
-"$NODE_BIN" --input-type=module -e "import {pathToFileURL} from 'node:url'; import fs from 'node:fs'; import {parseEnv} from 'node:util'; const [repo,root]=process.argv.slice(1); const {loadConfig}=await import(pathToFileURL(repo+'/src/config.mjs')); loadConfig({...parseEnv(fs.readFileSync(root+'/shared/.env','utf8')),NODE_ENV:'production',SHARED_DIR:root+'/shared'});" "$REPO_DIR" "$APP_DIR"
+"$NODE_BIN" --input-type=module -e "import {pathToFileURL} from 'node:url'; import fs from 'node:fs'; import {parseEnv} from 'node:util'; const [repo,root]=process.argv.slice(1); const {loadConfig}=await import(pathToFileURL(repo+'/src/config.mjs')); const raw=fs.existsSync(root+'/shared/.env')?parseEnv(fs.readFileSync(root+'/shared/.env','utf8')):{}; loadConfig({...raw,NODE_ENV:'production',SHARED_DIR:root+'/shared'},{allowSetupMode:true});" "$REPO_DIR" "$APP_DIR"
 
 # The locked worker installs bootstrap files during verified activation and retains any cPanel stub.
 echo "Running deployment from verified GitHub Release..."

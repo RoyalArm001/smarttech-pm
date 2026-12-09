@@ -228,7 +228,7 @@ export function serveStaticFile(cfg, req, res, url) {
   if (p.includes('\0') || p.includes('\\')) {
     throw new HttpError(400, 'Недопустимый путь');
   }
-  if (p === '/') p = '/index.html';
+  if (p === '/' || p === '/setup' || p === '/setup/') p = '/index.html';
 
   // Explicitly deny dotfiles (.env, .git, etc.) and internal paths
   const segments = p.split('/').filter(Boolean);
@@ -318,6 +318,10 @@ export function createRequestHandler({ db, cfg, routes }) {
         const matched = routes.find(r => r.method === req.method && r.re.test(url.pathname));
         if (!matched) throw new HttpError(404, 'Не найдено');
 
+        if (cfg.setupMode && !matched.allowDuringSetup) {
+          throw new HttpError(503, 'Системе требуется первичная настройка (.env и БД) через /setup', 'SETUP_REQUIRED');
+        }
+
         const matchGroups = url.pathname.match(matched.re)?.groups || {};
         const params = Object.fromEntries(
           Object.entries(matchGroups).map(([k, v]) => [k, /^\d+$/.test(v) ? Number(v) : v])
@@ -351,7 +355,8 @@ export function createRequestHandler({ db, cfg, routes }) {
 
         // Mandatory MFA: a restricted session may only reach the MFA enrolment endpoints (enforced for every
         // method, including GET, so no personal data or admin function is reachable before enrolment).
-        if (!matched.public && authCtx?.restricted && !matched.allowRestricted) {
+        // In Setup Mode a Super Admin can configure DB/.env before completing MFA enrolment.
+        if (!matched.public && authCtx?.restricted && !matched.allowRestricted && !(cfg.setupMode && matched.allowDuringSetup)) {
           throw new HttpError(403, 'Для вашей роли обязательна двухфакторная аутентификация. Завершите настройку 2FA.', 'MFA_SETUP_REQUIRED');
         }
 
@@ -359,6 +364,7 @@ export function createRequestHandler({ db, cfg, routes }) {
         if (
           authCtx?.user?.mustChangePassword
           && !matched.allowWhenMustChangePassword
+          && !(cfg.setupMode && matched.allowDuringSetup)
           && req.method !== 'GET'
         ) {
           throw new HttpError(403, 'Необходимо сначала сменить временный пароль', 'MUST_CHANGE_PASSWORD');
@@ -396,6 +402,10 @@ export function createRequestHandler({ db, cfg, routes }) {
           sendJson(res, matched.statusCode || 200, out ?? { ok: true });
         }
       } else {
+        if (cfg.setupMode && !['/setup', '/setup/', '/app.js', '/app.css', '/logo.svg', '/favicon.ico'].includes(url.pathname)) {
+          res.writeHead(302, { Location: '/setup' });
+          return res.end();
+        }
         serveStaticFile(cfg, req, res, url);
       }
     } catch (err) {

@@ -32,6 +32,7 @@
         <small>Управление проектами и командой</small>
       </div>
     </div>
+    <div id="setupBanner" class="alert-banner alert-warn" hidden></div>
     <label>Email
       <input type="email" name="email" autocomplete="username" placeholder="name@bebest.am" required>
     </label>
@@ -42,7 +43,7 @@
       </div>
     </label>
     <div id="mfaStep" class="mfa-box" hidden>
-      <label>Код 2FA (TOTP или резервный код)
+      <label><span id="mfaStepLabel">Код 2FA (TOTP или резервный код)</span>
         <input type="text" name="mfaCode" autocomplete="one-time-code" placeholder="123456">
       </label>
     </div>
@@ -53,6 +54,29 @@
       <button type="button" class="link" id="openResetBtn">У меня есть код сброса из письма</button>
     </div>
     <div class="login-trust">Защищённый контур · Argon2id · CSRF · 2FA</div>
+  </form>
+  <form id="setupBootstrapForm" class="login-card" hidden>
+    <div class="brand brand-login">
+      <div class="brand-text">
+        <span>Smart Tech — Setup Mode</span>
+        <small>Первичная настройка администратора</small>
+      </div>
+    </div>
+    <div class="alert-banner alert-warn">Файл <code>shared/.env</code> ещё не настроен. Введите одноразовый Setup Token из <code>shared/.setup-token</code> (или консоли сервера) и создайте Super Admin для перехода к настройке БД.</div>
+    <label>Setup Token (из shared/.setup-token)
+      <input type="text" name="setupToken" autocomplete="off" placeholder="Одноразовый токен сервера" required>
+    </label>
+    <label>Имя администратора
+      <input type="text" name="name" value="Супер Администратор" required>
+    </label>
+    <label>Admin Email
+      <input type="email" name="email" value="admin@bebest.am" required>
+    </label>
+    <label>Пароль администратора (мин. 10 символов)
+      <input type="password" name="password" autocomplete="new-password" placeholder="••••••••••" required>
+    </label>
+    <div class="form-error" id="setupBootError"></div>
+    <button class="btn primary btn-login" type="submit">Создать Super Admin и продолжить</button>
   </form>
 </section>
 
@@ -74,6 +98,7 @@
       <button data-act="nav" data-view="team">👥 Команда</button>
       <button data-act="nav" data-view="storage" id="navStorage" hidden>💾 Хранилище</button>
       <button data-act="nav" data-view="security" id="navSecurity" hidden>🛡 Безопасность</button>
+      <button data-act="nav" data-view="setup" id="navSetup" hidden>🛠 Настройка БД / ENV</button>
       <button data-act="nav" data-view="system" id="systemNav" hidden>⚙ Обновления</button>
     </nav>
     <div class="side-foot">
