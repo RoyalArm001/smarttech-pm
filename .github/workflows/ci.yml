@@ -28,7 +28,7 @@ jobs:
           node -e "
             const fs = require('node:fs');
             const b = JSON.parse(fs.readFileSync('dist/smarttech-pm.json', 'utf8'));
-            for (const req of ['app.js','server.mjs','package.json','package-lock.json','version.json','src/app.mjs','src/setup.mjs','src/mysql-probe.mjs','src/routes.mjs','src/storage.mjs','src/storage-routes.mjs','scripts/cleanup.mjs','migrations/001_initial_schema.sql','migrations/002_security_and_rbac_hardening.sql','migrations/003_pii_documents_mfa_audit.sql','migrations/004_storage_and_file_sharing.sql','migrations/005_security_hardening_v132.sql','src/mail.mjs','public/logo.svg']) {
+            for (const req of ['app.js','server.mjs','package.json','package-lock.json','version.json','src/app.mjs','src/setup.mjs','src/dual-db.mjs','src/mysql-wire.mjs','src/mysql-probe.mjs','src/mysql-db.mjs','src/mysql-worker.mjs','src/mysql-schema.mjs','src/routes.mjs','src/storage.mjs','src/storage-routes.mjs','scripts/cleanup.mjs','scripts/setup-access.mjs','migrations/001_initial_schema.sql','migrations/002_security_and_rbac_hardening.sql','migrations/003_pii_documents_mfa_audit.sql','migrations/004_storage_and_file_sharing.sql','migrations/005_security_hardening_v132.sql','migrations/006_dual_database_and_work_logs.sql','src/mail.mjs','public/logo.svg']) {
               if (!Object.hasOwn(b.files, req)) throw new Error('Missing in release bundle: ' + req);
             }
             console.log('Release bundle verified:', Object.keys(b.files).length, 'files');
@@ -80,6 +80,14 @@ jobs:
           DB_NAME: smarttech_staging
           DB_USER: verifier
           DB_PASSWORD: ${{ github.run_id }}
+      - run: node --test tests/mysql-dual-ci.mjs
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: '3306'
+          DB_DUAL_NAME: smarttech_dual
+          DB_USER: verifier
+          DB_PASSWORD: ${{ github.run_id }}
+          MYSQL_ROOT_PASSWORD: ${{ github.run_id }}
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [server, mobile, hosting, mysql-staging]

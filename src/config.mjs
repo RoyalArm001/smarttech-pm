@@ -113,7 +113,9 @@ export function inspectEnvReadiness(env = process.env, sharedDir = null) {
     else if (!tryParseKeyMaterial(trimmed, name).key) invalidKeys.push(name);
   }
   if (isPlaceholderValue(env.ADMIN_PASSWORD)) placeholderKeys.push('ADMIN_PASSWORD');
-  const dbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase() === 'mysql' ? 'mysql' : 'sqlite';
+  if (isPlaceholderValue(env.DB_PASSWORD)) placeholderKeys.push('DB_PASSWORD');
+  const rawDbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase();
+  const dbType = rawDbType === 'mysql' || rawDbType === 'dual_mysql' ? 'mysql' : 'sqlite';
   if (dbType === 'mysql') {
     for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER']) {
       if (!String(env[k] || '').trim()) missingKeys.push(k);
@@ -206,7 +208,8 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
       ? path.resolve(env.SHARED_DIR)
       : path.join(APP_ROOT, 'data');
 
-  const dbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase() === 'mysql' ? 'mysql' : 'sqlite';
+  const rawDbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase();
+  const dbType = rawDbType === 'mysql' || rawDbType === 'dual_mysql' ? 'mysql' : 'sqlite';
   const dbPath = env.DB_PATH ? path.resolve(env.DB_PATH) : path.join(dataRoot, 'smarttech.db');
   const backupsDir = (env.BACKUPS_DIR || env.BACKUP_DIR)
     ? path.resolve(env.BACKUPS_DIR || env.BACKUP_DIR)
@@ -375,8 +378,9 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     port: Math.max(1, Math.min(65535, Number(env.DB_PORT) || 3306)),
     database: String(env.DB_NAME || '').trim(),
     user: String(env.DB_USER || '').trim(),
+    caFile: String(env.DB_SSL_CA_FILE || '').trim(),
   };
-  Object.defineProperty(mysqlConfig, 'password', { value: String(env.DB_PASSWORD || ''), enumerable: false });
+  Object.defineProperty(mysqlConfig, 'password', { value: isPlaceholderValue(env.DB_PASSWORD) ? '' : String(env.DB_PASSWORD || ''), enumerable: false });
 
   return {
     nodeEnv,

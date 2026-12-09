@@ -4,6 +4,7 @@ import path from 'node:path';
 import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
 import { deriveSubkey, randomUuid, sha256Hex } from './crypto.mjs';
 import { applyRetentionPolicy } from './backup.mjs';
+import { utcNowSql, utcShiftSql, utcTodayStartSql } from './db.mjs';
 import { canAccessProject, canViewTask, isAdminOrAbove } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 
@@ -130,13 +131,14 @@ export function getEffectiveUserQuota(db, userId) {
     userId, now
   ).n;
 
+  const todayStart = utcTodayStartSql();
   const dailyUploadUsed = db.get(
-    "SELECT COALESCE(SUM(bytes), 0) AS n FROM file_transfer_logs WHERE user_id = ? AND direction = 'upload' AND status = 'completed' AND date(created_at) = date('now')",
-    userId
+    "SELECT COALESCE(SUM(bytes), 0) AS n FROM file_transfer_logs WHERE user_id = ? AND direction = 'upload' AND status = 'completed' AND created_at >= ?",
+    userId, todayStart
   ).n;
   const dailyDownloadUsed = db.get(
-    "SELECT COALESCE(SUM(bytes), 0) AS n FROM file_transfer_logs WHERE user_id = ? AND direction = 'download' AND status = 'completed' AND date(created_at) = date('now')",
-    userId
+    "SELECT COALESCE(SUM(bytes), 0) AS n FROM file_transfer_logs WHERE user_id = ? AND direction = 'download' AND status = 'completed' AND created_at >= ?",
+    userId, todayStart
   ).n;
 
   const maxStorageBytes = uq?.max_storage_bytes ?? s.default_max_storage_bytes;
@@ -217,6 +219,12 @@ export function getDiskAndStorageStats(db, cfg) {
       try { databaseBytes += fs.statSync(p).size; } catch { /* ignore */ }
     }
   }
+  if (db.engine === 'mysql') {
+    try {
+      const mSize = db.get('SELECT COALESCE(SUM(DATA_LENGTH + INDEX_LENGTH), 0) AS n FROM information_schema.tables WHERE table_schema = DATABASE()');
+      databaseBytes += Number(mSize?.n || 0);
+    } catch { /* ignore */ }
+  }
   const backupBytes = dirSizeBytes(cfg.backupsDir, { excludeNames: new Set(['.tmp']) });
   const logsBytes = dirSizeBytes(cfg.logsDir);
   const tempBytes = dirSizeBytes(path.join(cfg.uploadsDir, '.tmp')) + dirSizeBytes(path.join(cfg.backupsDir, '.tmp'));
@@ -280,8 +288,8 @@ export function evaluateAndRecordStorageAlerts(db, cfg, { autoCleanupOnCritical 
   const stats = getDiskAndStorageStats(db, cfg);
   if (stats.protectionLevel !== 'ok') {
     const recent = db.get(
-      "SELECT id FROM storage_alerts WHERE level = ? AND created_at > datetime('now', '-1 hour')",
-      stats.protectionLevel
+      'SELECT id FROM storage_alerts WHERE level = ? AND created_at > ?',
+      stats.protectionLevel, utcShiftSql(-3600_000)
     );
     if (!recent) {
       const msgs = {
@@ -356,17 +364,19 @@ export function runStorageCleanup(db, cfg, { reason = 'scheduled' } = {}) {
   }
 
   // 2. Expired shared links/permissions
+  const nowSql = utcNowSql();
   report.removedExpiredShares = db.run(
-    "DELETE FROM file_shares WHERE expires_at IS NOT NULL AND expires_at < datetime('now')"
+    'DELETE FROM file_shares WHERE expires_at IS NOT NULL AND expires_at < ?',
+    nowSql
   ).changes;
 
   // 3. Expired Trash files AND explicitly-timed expired retention files (NEVER active files with expires_at IS NULL!)
-  const trashCut = `-${s.trash_retention_days} days`;
+  const trashCutSql = utcShiftSql(-s.trash_retention_days * 86_400_000);
   const toPurge = db.all(
     `SELECT id, blob_sha256 FROM files
-     WHERE (status = 'trashed' AND trashed_at IS NOT NULL AND trashed_at < datetime('now', ?))
-        OR (expires_at IS NOT NULL AND expires_at < datetime('now'))`,
-    trashCut
+     WHERE (status = 'trashed' AND trashed_at IS NOT NULL AND trashed_at < ?)
+        OR (expires_at IS NOT NULL AND expires_at < ?)`,
+    trashCutSql, nowSql
   );
   for (const f of toPurge) {
     purgeFileRecord(db, cfg, f.id, { report });
@@ -409,7 +419,7 @@ export function purgeFileRecord(db, cfg, fileId, { report = null } = {}) {
     const file = db.get('SELECT id, blob_sha256 FROM files WHERE id = ?', fileId);
     if (!file) return;
     db.run('DELETE FROM files WHERE id = ?', fileId);
-    db.run('UPDATE file_blobs SET ref_count = MAX(0, ref_count - 1) WHERE sha256 = ?', file.blob_sha256);
+    db.run('UPDATE file_blobs SET ref_count = CASE WHEN ref_count > 1 THEN ref_count - 1 ELSE 0 END WHERE sha256 = ?', file.blob_sha256);
     const blob = db.get('SELECT sha256, stored_name, ref_count FROM file_blobs WHERE sha256 = ?', file.blob_sha256);
     if (blob && blob.ref_count <= 0) {
       db.run('DELETE FROM file_blobs WHERE sha256 = ?', blob.sha256);
@@ -705,8 +715,8 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
   if (file.status !== 'active') return false;
 
   const share = db.get(
-    "SELECT permission FROM file_shares WHERE file_id = ? AND shared_with = ? AND (expires_at IS NULL OR expires_at >= datetime('now'))",
-    file.id, user.id
+    'SELECT permission FROM file_shares WHERE file_id = ? AND shared_with = ? AND (expires_at IS NULL OR expires_at >= ?)',
+    file.id, user.id, utcNowSql()
   );
   if (share) {
     if (requireDownload && share.permission !== 'download') return false;

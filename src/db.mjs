@@ -4,7 +4,19 @@ import { DatabaseSync } from 'node:sqlite';
 import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 
-const VALID_TABLES = new Set(['users', 'projects', 'tasks', 'comments', 'sessions', 'documents']);
+const VALID_TABLES = new Set(['users', 'projects', 'tasks', 'comments', 'work_logs', 'sessions', 'documents', 'files', 'folders']);
+
+export function utcNowSql() {
+  return new Date().toISOString().slice(0, 19).replace('T', ' ');
+}
+
+export function utcShiftSql(deltaMs) {
+  return new Date(Date.now() + Number(deltaMs || 0)).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+export function utcTodayStartSql() {
+  return `${new Date().toISOString().slice(0, 10)} 00:00:00`;
+}
 
 export function openDatabase(dbPath) {
   ensurePrivateDir(path.dirname(dbPath));
@@ -36,14 +48,32 @@ export function createDbHelpers(db, dbPath) {
   const get = (sql, ...params) => st(sql).get(...clean(params));
   const run = (sql, ...params) => st(sql).run(...clean(params));
 
+  let txDepth = 0;
   function tx(fn) {
-    db.exec('BEGIN IMMEDIATE');
+    if (txDepth === 0) {
+      db.exec('BEGIN IMMEDIATE');
+      txDepth = 1;
+      try {
+        const result = fn();
+        db.exec('COMMIT');
+        txDepth = 0;
+        return result;
+      } catch (err) {
+        try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+        txDepth = 0;
+        throw err;
+      }
+    }
+    const sp = `st_sp_${txDepth++}`;
+    db.exec(`SAVEPOINT ${sp}`);
     try {
       const result = fn();
-      db.exec('COMMIT');
+      db.exec(`RELEASE SAVEPOINT ${sp}`);
+      txDepth--;
       return result;
     } catch (err) {
-      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      try { db.exec(`ROLLBACK TO SAVEPOINT ${sp}`); } catch { /* ignore */ }
+      txDepth--;
       throw err;
     }
   }
@@ -118,6 +148,7 @@ export function createDbHelpers(db, dbPath) {
   }
 
   return {
+    engine: 'sqlite',
     raw: db,
     dbPath,
     all,

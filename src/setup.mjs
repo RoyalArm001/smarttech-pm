@@ -121,27 +121,94 @@ function isUsableSecretString(raw) {
   return Buffer.byteLength(s, 'utf8') >= 32;
 }
 
-export async function testDatabaseConnection(cfg, input) {
+export async function recoverSuperAdminAccess(db, cfg, { setupToken, email, newPassword, ip = '', userAgent = '' }) {
+  if (!cfg.setupMode) {
+    throw new HttpError(403, 'Восстановление по Setup Token доступно только в Setup Mode');
+  }
+  if (!verifySetupToken(cfg, setupToken)) {
+    db.appendAuditLog({ action: 'system.setup_recover_denied', status: 'denied', ipAddress: ip, userAgent });
+    throw new HttpError(403, 'Неверный Setup Token. Проверьте файл shared/.setup-token на сервере.');
+  }
+
+  let target = null;
+  const suppliedEmail = email ? emailStr(email) : '';
+  if (suppliedEmail) {
+    target = db.get("SELECT id, name, title, email, access, active, mfa_enabled FROM users WHERE email = ? AND access = 'super_admin'", suppliedEmail);
+  }
+  if (!target) {
+    target = db.get("SELECT id, name, title, email, access, active, mfa_enabled FROM users WHERE access = 'super_admin' ORDER BY id LIMIT 1");
+  }
+  if (!target) {
+    throw new HttpError(404, 'Учётная запись Super Admin не найдена');
+  }
+
+  const nextEmail = suppliedEmail || target.email;
+  const emailConflict = db.get('SELECT id FROM users WHERE email = ? AND id <> ?', nextEmail, target.id);
+  if (emailConflict) {
+    throw new HttpError(409, 'Этот Email уже занят другой учётной записью');
+  }
+
+  const validPw = validatePassword(newPassword, 'Новый пароль Super Admin', { emailHint: nextEmail });
+  const pwHash = await hashPassword(validPw);
+
+  db.tx(() => {
+    db.run(
+      "UPDATE users SET email = ?, password_hash = ?, active = 1, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+      nextEmail, pwHash, target.id
+    );
+    // Clear rate limits for this account and IP so the operator is never locked out of Setup Mode
+    if (ip) db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', `ip:${ip}`);
+    db.run('DELETE FROM login_rate_limits WHERE bucket_key LIKE ? OR bucket_key = ?', `%:${target.email}`, `acct:${target.email}`);
+    db.run('DELETE FROM login_rate_limits WHERE bucket_key LIKE ? OR bucket_key = ?', `%:${nextEmail}`, `acct:${nextEmail}`);
+  });
+
+  db.appendAuditLog({
+    actorUserId: target.id,
+    actorRole: 'super_admin',
+    action: 'system.setup_access_recovered',
+    targetType: 'user',
+    targetId: target.id,
+    status: 'success',
+    ipAddress: ip,
+    userAgent,
+  });
+
+  return {
+    id: target.id,
+    name: target.name,
+    title: target.title,
+    email: nextEmail,
+    access: 'super_admin',
+    mfaEnabled: Boolean(target.mfa_enabled),
+    mustChangePassword: false,
+  };
+}
+
+export async function testDatabaseConnection(cfg, input, dualDb = null) {
   const dbType = String(input.dbType || 'sqlite').trim().toLowerCase();
-  if (dbType === 'mysql') {
-    const host = str(input.dbHost, 'MySQL Host', { required: true, max: 255 });
-    const port = Number(input.dbPort || 3306);
-    const database = str(input.dbName, 'MySQL DB Name', { required: true, max: 128 });
-    const user = str(input.dbUser, 'MySQL User', { required: true, max: 128 });
-    const password = String(input.dbPassword || '');
+  if (dbType === 'mysql' || dbType === 'dual_mysql') {
+    const saved = dualDb ? dualDb.getMysqlConnectionConfig() : {};
+    const host = str(input.dbHost || saved.host || 'localhost', 'MySQL Host', { required: true, max: 255 });
+    const port = Number(input.dbPort || saved.port || 3306);
+    const database = str(input.dbName || saved.database, 'MySQL DB Name', { required: true, max: 128 });
+    const user = str(input.dbUser || saved.user, 'MySQL User', { required: true, max: 128 });
+    const password = (input.dbPassword !== undefined && input.dbPassword !== '')
+      ? String(input.dbPassword)
+      : String(saved.password || '');
+    const caFile = str(input.dbSslCaFile || saved.caFile || '', 'DB SSL CA File', { max: 500 });
     try {
-      const res = await probeMysqlConnection({ host, port, user, password, database });
+      const res = await probeMysqlConnection({ host, port, user, password, database, caFile });
       return {
         ...res,
-        message: `Подключение к MySQL (${res.serverVersion}) успешно: база "${res.database}" доступна (таблиц: ${res.tableCount}). При активации Node.js runtime продолжит использовать SQLite (DB_PATH), а параметры MySQL будут сохранены в shared/.env.`,
+        message: `Подключение к ${res.engine === 'mariadb' ? 'MariaDB' : 'MySQL'} (${res.serverVersion}) успешно: база "${res.database}" доступна (таблиц: ${res.tableCount}).`,
       };
     } catch (err) {
-      throw err instanceof HttpError ? err : new HttpError(400, `Ошибка подключения к MySQL: ${err.message}`);
+      throw err instanceof HttpError ? err : new HttpError(400, `Ошибка подключения к MySQL/MariaDB: ${err.message}`);
     }
   }
 
   if (dbType !== 'sqlite') {
-    throw new HttpError(400, 'Поддерживаются только SQLite или MySQL');
+    throw new HttpError(400, 'Поддерживаются только SQLite или MySQL/MariaDB');
   }
 
   const rawPath = String(input.dbPath || cfg.dbPath || '').trim();
@@ -184,8 +251,9 @@ export async function testDatabaseConnection(cfg, input) {
   }
 }
 
-export async function applySetupConfiguration(db, cfg, payload, { actorUserId, ip, userAgent }) {
-  const dbType = String(payload.dbType || 'sqlite').trim().toLowerCase();
+export async function applySetupConfiguration(db, cfg, payload, { actorUserId, ip, userAgent, dualDb = null }) {
+  const rawType = String(payload.dbType || 'sqlite').trim().toLowerCase();
+  const dbType = rawType === 'dual_mysql' ? 'mysql' : rawType;
   if (!['sqlite', 'mysql'].includes(dbType)) throw new HttpError(400, 'Недопустимый тип БД (выберите sqlite или mysql)');
 
   let appOrigin;
@@ -218,13 +286,17 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
 
   let mysqlSettings = null;
   if (dbType === 'mysql') {
-    const testRes = await testDatabaseConnection(cfg, payload);
+    const testRes = await testDatabaseConnection(cfg, payload, dualDb);
+    const saved = dualDb ? dualDb.getMysqlConnectionConfig() : {};
     mysqlSettings = {
-      host: String(payload.dbHost || '').trim(),
-      port: Number(payload.dbPort || 3306),
-      database: String(payload.dbName || '').trim(),
-      user: String(payload.dbUser || '').trim(),
-      password: String(payload.dbPassword || ''),
+      host: String(payload.dbHost || saved.host || 'localhost').trim(),
+      port: Number(payload.dbPort || saved.port || 3306),
+      database: String(payload.dbName || saved.database || '').trim(),
+      user: String(payload.dbUser || saved.user || '').trim(),
+      password: (payload.dbPassword !== undefined && payload.dbPassword !== '')
+        ? String(payload.dbPassword)
+        : String(saved.password || ''),
+      caFile: String(payload.dbSslCaFile || saved.caFile || '').trim(),
       serverVersion: testRes.serverVersion,
     };
   } else {
@@ -271,7 +343,6 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
     }
   }
 
-  // Backup existing .env before atomic replacement
   if (fs.existsSync(envFile)) {
     const bakDir = cfg.backupsDir || path.join(cfg.dataRoot, 'backups');
     ensurePrivateDir(bakDir);
@@ -306,14 +377,16 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
     BACKUP_RETENTION_PRE_UPDATE: existingEnv.BACKUP_RETENTION_PRE_UPDATE || '30',
     BACKUP_RETENTION_MANUAL: existingEnv.BACKUP_RETENTION_MANUAL || '14',
   };
-  delete merged.ADMIN_PASSWORD; // Never keep plaintext admin password in .env once stored in DB
+  // Never store plaintext Admin or MySQL passwords inside .env; passwords live hashed/encrypted in SQLite while DATA_ENCRYPTION_KEY stays in .env
+  delete merged.ADMIN_PASSWORD;
+  delete merged.DB_PASSWORD;
 
   if (mysqlSettings) {
     merged.DB_HOST = mysqlSettings.host;
     merged.DB_PORT = String(mysqlSettings.port);
     merged.DB_NAME = mysqlSettings.database;
     merged.DB_USER = mysqlSettings.user;
-    merged.DB_PASSWORD = mysqlSettings.password;
+    if (mysqlSettings.caFile) merged.DB_SSL_CA_FILE = mysqlSettings.caFile;
   }
 
   const lines = [
@@ -338,18 +411,18 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
     RELEASE_INSTANCE: cfg.releaseInstance,
   };
   delete nextEnv.ADMIN_PASSWORD;
+  delete nextEnv.DB_PASSWORD;
   delete nextEnv.SMARTTECH_SETUP_MODE;
   delete nextEnv.SMARTTECH_ALLOW_SETUP;
   const nextCfg = loadConfig(nextEnv);
 
-  // Initialize/migrate target SQLite database and upsert admin credentials cleanly
   const targetDb = dbPath === cfg.dbPath ? db : openDatabase(dbPath);
   let migrationResult;
   try {
     migrationResult = runMigrations(targetDb, nextCfg, { skipBackup: true });
     if (passwordInput || !targetDb.get('SELECT COUNT(*) AS n FROM users').n) {
       const pwHash = await hashPassword(passwordInput);
-      const existingAdmin = targetDb.get("SELECT id, email FROM users WHERE id = ? OR email = ? ORDER BY id LIMIT 1", actorUserId || -1, adminEmail);
+      const existingAdmin = targetDb.get('SELECT id, email FROM users WHERE id = ? OR email = ? ORDER BY id LIMIT 1', actorUserId || -1, adminEmail);
       if (existingAdmin) {
         targetDb.run(
           "UPDATE users SET email = ?, password_hash = ?, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
@@ -391,7 +464,7 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
 
   cleanupSetupArtifacts(cfg.dataRoot);
 
-  // Update in-memory configuration so non-Passenger processes transition cleanly too
+  // Update in-memory configuration FIRST so encrypted MySQL credentials use nextCfg.dataKey cleanly
   Object.assign(cfg, {
     setupMode: false,
     dbType: nextCfg.dbType,
@@ -405,9 +478,37 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
     cookieSecure: nextCfg.cookieSecure,
     adminEmail: nextCfg.adminEmail,
     setupDetails: nextCfg.setupDetails,
+    mysqlConfig: nextCfg.mysqlConfig,
   });
 
-  // Trigger Phusion Passenger graceful restart via tmp/restart.txt
+  // Save encrypted MySQL settings into local SQLite system_settings
+  let dualInitResult = null;
+  let dualMigrateResult = null;
+  if (dualDb) {
+    if (mysqlSettings) {
+      dualDb.saveMysqlSettings({
+        dbMode: payload.activateDualDb ? 'dual_mysql' : dualDb.getSettings().dbMode,
+        host: mysqlSettings.host,
+        port: mysqlSettings.port,
+        database: mysqlSettings.database,
+        user: mysqlSettings.user,
+        password: mysqlSettings.password,
+        caFile: mysqlSettings.caFile,
+        serverVersion: mysqlSettings.serverVersion,
+        setupCompleted: !payload.initializeMysql && !payload.migrateToMysql,
+      });
+      if (payload.initializeMysql) {
+        dualInitResult = dualDb.initializeMysql(mysqlSettings);
+      }
+      if (payload.migrateToMysql) {
+        dualMigrateResult = dualDb.migrateDataAndActivate({ ...mysqlSettings, activate: true });
+      }
+    } else {
+      dualDb.saveMysqlSettings({ dbMode: 'sqlite_only', setupCompleted: true });
+    }
+    dualDb.markSetupLocked();
+  }
+
   const restartTargets = new Set();
   if (cfg.deploymentRoot) restartTargets.add(path.join(cfg.deploymentRoot, 'tmp', 'restart.txt'));
   if (cfg.sharedDir && path.basename(cfg.sharedDir) === 'shared') {
@@ -435,9 +536,14 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
       authTokenSecret: authKeyEntry.source,
       backupEncryptionKey: backupKeyEntry.source,
     },
+    mysqlInitialized: Boolean(dualInitResult),
+    mysqlMigrated: Boolean(dualMigrateResult),
+    dualDbMode: dualDb ? dualDb.getSettings().dbMode : 'sqlite_only',
     restartTriggered,
-    message: dbType === 'mysql'
-      ? 'Файл .env создан, соединение с MySQL проверено, схема SQLite подготовлена. Перезапуск приложения инициирован.'
-      : 'Файл .env (chmod 600) сохранён, ключи настроены, база данных готова. Перезапуск приложения инициирован.',
+    message: dualMigrateResult
+      ? 'Конфигурация .env (chmod 600) сохранена, база MySQL/MariaDB инициализирована и данные перенесены. Dual Database Mode активен.'
+      : dbType === 'mysql'
+        ? 'Файл .env (chmod 600) сохранён, пароль MySQL/MariaDB зашифрован в SQLite. Выполните «Инициализировать БД» и «Перенести данные в MySQL».'
+        : 'Файл .env (chmod 600) сохранён, ключи настроены, база данных готова. Перезапуск приложения инициирован.',
   };
 }

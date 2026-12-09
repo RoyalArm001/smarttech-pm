@@ -1,0 +1,597 @@
+import crypto from 'node:crypto';
+import { createEncryptedBackup } from './backup.mjs';
+import { utcNowSql } from './db.mjs';
+import { mysqlIdentifier } from './mysql-db.mjs';
+
+export const MYSQL_WORKSPACE_SCHEMA_VERSION = '006';
+
+/**
+ * DDL statements compatible with BOTH MySQL 8.x/9.x and MariaDB 10.2+/11.x (cPanel standard).
+ * Uses utf8mb4_unicode_ci, VARCHAR(191) indexed columns, DATETIME DEFAULT CURRENT_TIMESTAMP,
+ * InnoDB FKs, and zero SUPER-privilege TRIGGER requirements.
+ */
+const WORKSPACE_TABLES_DDL = [
+  {
+    name: 'work_schema_migrations',
+    sql: `CREATE TABLE IF NOT EXISTS work_schema_migrations (
+      version VARCHAR(32) PRIMARY KEY,
+      name VARCHAR(191) NOT NULL,
+      checksum VARCHAR(64) NOT NULL,
+      applied_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'users',
+    sql: `CREATE TABLE IF NOT EXISTS users (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      name VARCHAR(191) NOT NULL,
+      title VARCHAR(191) NOT NULL DEFAULT '',
+      email VARCHAR(191) NOT NULL,
+      password_hash VARCHAR(255) NOT NULL DEFAULT '!auth-in-control-db',
+      access VARCHAR(32) NOT NULL DEFAULT 'employee',
+      active TINYINT NOT NULL DEFAULT 1,
+      must_change_password TINYINT NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_users_email (email),
+      KEY idx_users_access_active (access, active)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'employee_profiles',
+    sql: `CREATE TABLE IF NOT EXISTS employee_profiles (
+      user_id BIGINT NOT NULL,
+      department VARCHAR(191) NOT NULL DEFAULT '',
+      hire_date VARCHAR(32) DEFAULT NULL,
+      employment_status VARCHAR(32) NOT NULL DEFAULT 'active',
+      phone_enc TEXT,
+      address_enc TEXT,
+      emergency_contact_enc TEXT,
+      national_id_enc TEXT,
+      salary_enc TEXT,
+      hr_notes_enc TEXT,
+      updated_by BIGINT DEFAULT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id),
+      KEY idx_ep_updated_by (updated_by),
+      CONSTRAINT fk_ep_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_ep_updated_by FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'projects',
+    sql: `CREATE TABLE IF NOT EXISTS projects (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      name VARCHAR(191) NOT NULL,
+      client VARCHAR(191) NOT NULL DEFAULT '',
+      description TEXT NOT NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'planning',
+      priority VARCHAR(32) NOT NULL DEFAULT 'medium',
+      start_date VARCHAR(32) DEFAULT NULL,
+      deadline VARCHAR(32) DEFAULT NULL,
+      owner_id BIGINT DEFAULT NULL,
+      budget DOUBLE DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY idx_projects_name_client_uniq (name, client),
+      KEY idx_projects_owner (owner_id),
+      CONSTRAINT fk_proj_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'project_members',
+    sql: `CREATE TABLE IF NOT EXISTS project_members (
+      project_id BIGINT NOT NULL,
+      user_id BIGINT NOT NULL,
+      role VARCHAR(32) NOT NULL DEFAULT 'member',
+      added_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (project_id, user_id),
+      KEY idx_project_members_user (user_id),
+      CONSTRAINT fk_pm_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      CONSTRAINT fk_pm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'tasks',
+    sql: `CREATE TABLE IF NOT EXISTS tasks (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      project_id BIGINT NOT NULL,
+      title VARCHAR(191) NOT NULL,
+      description TEXT NOT NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'todo',
+      priority VARCHAR(32) NOT NULL DEFAULT 'medium',
+      assignee_id BIGINT DEFAULT NULL,
+      due_date VARCHAR(32) DEFAULT NULL,
+      estimate DOUBLE DEFAULT NULL,
+      created_by BIGINT DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_tasks_project (project_id),
+      KEY idx_tasks_assignee (assignee_id),
+      KEY idx_tasks_created_by (created_by),
+      CONSTRAINT fk_tasks_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      CONSTRAINT fk_tasks_assignee FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_tasks_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'task_members',
+    sql: `CREATE TABLE IF NOT EXISTS task_members (
+      task_id BIGINT NOT NULL,
+      user_id BIGINT NOT NULL,
+      role VARCHAR(32) NOT NULL,
+      PRIMARY KEY (task_id, user_id, role),
+      KEY idx_task_members_user (user_id),
+      CONSTRAINT fk_tm_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+      CONSTRAINT fk_tm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'comments',
+    sql: `CREATE TABLE IF NOT EXISTS comments (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      task_id BIGINT NOT NULL,
+      user_id BIGINT DEFAULT NULL,
+      body TEXT NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_comments_task (task_id),
+      KEY idx_comments_user (user_id),
+      CONSTRAINT fk_comments_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+      CONSTRAINT fk_comments_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'work_logs',
+    sql: `CREATE TABLE IF NOT EXISTS work_logs (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      project_id BIGINT NOT NULL,
+      task_id BIGINT DEFAULT NULL,
+      user_id BIGINT NOT NULL,
+      work_date VARCHAR(16) NOT NULL,
+      hours DOUBLE NOT NULL,
+      description VARCHAR(1000) NOT NULL DEFAULT '',
+      billable TINYINT NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_work_logs_user_date (user_id, work_date),
+      KEY idx_work_logs_project_date (project_id, work_date),
+      KEY idx_work_logs_task (task_id),
+      CONSTRAINT fk_wl_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      CONSTRAINT fk_wl_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE SET NULL,
+      CONSTRAINT fk_wl_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'documents',
+    sql: `CREATE TABLE IF NOT EXISTS documents (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      uuid VARCHAR(64) NOT NULL,
+      scope VARCHAR(32) NOT NULL,
+      owner_user_id BIGINT DEFAULT NULL,
+      project_id BIGINT DEFAULT NULL,
+      task_id BIGINT DEFAULT NULL,
+      uploaded_by BIGINT DEFAULT NULL,
+      original_name VARCHAR(255) NOT NULL,
+      stored_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(191) NOT NULL,
+      size_bytes BIGINT NOT NULL,
+      sha256 VARCHAR(64) NOT NULL,
+      encrypted TINYINT NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_docs_uuid (uuid),
+      KEY idx_docs_owner (owner_user_id),
+      KEY idx_docs_project (project_id),
+      KEY idx_docs_task (task_id),
+      CONSTRAINT fk_docs_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_docs_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      CONSTRAINT fk_docs_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+      CONSTRAINT fk_docs_uploader FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'storage_settings',
+    sql: `CREATE TABLE IF NOT EXISTS storage_settings (
+      id BIGINT NOT NULL,
+      default_max_storage_bytes BIGINT NOT NULL DEFAULT 524288000,
+      default_max_file_bytes BIGINT NOT NULL DEFAULT 52428800,
+      default_daily_upload_bytes BIGINT NOT NULL DEFAULT 209715200,
+      default_daily_download_bytes BIGINT NOT NULL DEFAULT 524288000,
+      default_allowed_extensions VARCHAR(512) NOT NULL DEFAULT '.pdf,.png,.jpg,.jpeg,.webp,.txt,.docx,.xlsx,.csv,.zip',
+      default_retention_days INT NOT NULL DEFAULT 0,
+      hosting_quota_bytes BIGINT DEFAULT NULL,
+      warn_pct INT NOT NULL DEFAULT 70,
+      notify_pct INT NOT NULL DEFAULT 80,
+      block_upload_pct INT NOT NULL DEFAULT 90,
+      critical_pct INT NOT NULL DEFAULT 95,
+      max_concurrent_transfers INT NOT NULL DEFAULT 4,
+      temp_ttl_hours INT NOT NULL DEFAULT 12,
+      trash_retention_days INT NOT NULL DEFAULT 30,
+      log_retention_days INT NOT NULL DEFAULT 30,
+      updated_by BIGINT DEFAULT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      CONSTRAINT fk_ss_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'user_storage_quotas',
+    sql: `CREATE TABLE IF NOT EXISTS user_storage_quotas (
+      user_id BIGINT NOT NULL,
+      max_storage_bytes BIGINT DEFAULT NULL,
+      max_file_bytes BIGINT DEFAULT NULL,
+      daily_upload_bytes BIGINT DEFAULT NULL,
+      daily_download_bytes BIGINT DEFAULT NULL,
+      allowed_extensions VARCHAR(512) DEFAULT NULL,
+      can_upload TINYINT NOT NULL DEFAULT 1,
+      can_download TINYINT NOT NULL DEFAULT 1,
+      retention_days INT DEFAULT NULL,
+      updated_by BIGINT DEFAULT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id),
+      CONSTRAINT fk_usq_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_usq_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'folders',
+    sql: `CREATE TABLE IF NOT EXISTS folders (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      owner_id BIGINT NOT NULL,
+      parent_id BIGINT DEFAULT NULL,
+      name VARCHAR(191) NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_folders_owner (owner_id, parent_id),
+      CONSTRAINT fk_folders_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_folders_parent FOREIGN KEY (parent_id) REFERENCES folders(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'file_blobs',
+    sql: `CREATE TABLE IF NOT EXISTS file_blobs (
+      sha256 VARCHAR(64) NOT NULL,
+      stored_name VARCHAR(255) NOT NULL,
+      size_bytes BIGINT NOT NULL,
+      encrypted_bytes BIGINT NOT NULL,
+      ref_count BIGINT NOT NULL DEFAULT 1,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (sha256)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'files',
+    sql: `CREATE TABLE IF NOT EXISTS files (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      uuid VARCHAR(64) NOT NULL,
+      owner_id BIGINT NOT NULL,
+      folder_id BIGINT DEFAULT NULL,
+      task_id BIGINT DEFAULT NULL,
+      project_id BIGINT DEFAULT NULL,
+      blob_sha256 VARCHAR(64) NOT NULL,
+      original_name VARCHAR(255) NOT NULL,
+      mime_type VARCHAR(191) NOT NULL,
+      ext VARCHAR(32) NOT NULL,
+      size_bytes BIGINT NOT NULL,
+      status VARCHAR(32) NOT NULL DEFAULT 'active',
+      trashed_at DATETIME DEFAULT NULL,
+      expires_at DATETIME DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_files_uuid (uuid),
+      KEY idx_files_owner_status (owner_id, status),
+      KEY idx_files_task (task_id),
+      KEY idx_files_blob (blob_sha256),
+      KEY idx_files_folder (folder_id),
+      CONSTRAINT fk_files_owner FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_files_folder FOREIGN KEY (folder_id) REFERENCES folders(id) ON DELETE SET NULL,
+      CONSTRAINT fk_files_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+      CONSTRAINT fk_files_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      CONSTRAINT fk_files_blob FOREIGN KEY (blob_sha256) REFERENCES file_blobs(sha256)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'file_shares',
+    sql: `CREATE TABLE IF NOT EXISTS file_shares (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      file_id BIGINT NOT NULL,
+      shared_by BIGINT NOT NULL,
+      shared_with BIGINT NOT NULL,
+      permission VARCHAR(32) NOT NULL DEFAULT 'download',
+      note VARCHAR(500) NOT NULL DEFAULT '',
+      expires_at DATETIME DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_file_shares_pair (file_id, shared_with),
+      KEY idx_file_shares_target (shared_with),
+      CONSTRAINT fk_fs_file FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE,
+      CONSTRAINT fk_fs_by FOREIGN KEY (shared_by) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_fs_with FOREIGN KEY (shared_with) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'file_transfer_logs',
+    sql: `CREATE TABLE IF NOT EXISTS file_transfer_logs (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      user_id BIGINT NOT NULL,
+      file_id BIGINT DEFAULT NULL,
+      direction VARCHAR(16) NOT NULL,
+      bytes BIGINT NOT NULL DEFAULT 0,
+      status VARCHAR(32) NOT NULL DEFAULT 'completed',
+      error_reason VARCHAR(255) NOT NULL DEFAULT '',
+      ip_address VARCHAR(100) NOT NULL DEFAULT '',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_ftl_user_dir (user_id, direction, created_at),
+      CONSTRAINT fk_ftl_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      CONSTRAINT fk_ftl_file FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'upload_reservations',
+    sql: `CREATE TABLE IF NOT EXISTS upload_reservations (
+      reservation_id VARCHAR(64) NOT NULL,
+      user_id BIGINT NOT NULL,
+      reserved_bytes BIGINT NOT NULL,
+      temp_path VARCHAR(512) NOT NULL DEFAULT '',
+      expires_at BIGINT NOT NULL,
+      created_at BIGINT NOT NULL,
+      PRIMARY KEY (reservation_id),
+      KEY idx_ur_user (user_id, expires_at),
+      CONSTRAINT fk_ur_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'storage_alerts',
+    sql: `CREATE TABLE IF NOT EXISTS storage_alerts (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      level VARCHAR(32) NOT NULL,
+      used_pct DOUBLE NOT NULL,
+      message VARCHAR(500) NOT NULL,
+      acknowledged TINYINT NOT NULL DEFAULT 0,
+      acknowledged_by BIGINT DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      CONSTRAINT fk_sa_ack_by FOREIGN KEY (acknowledged_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+];
+
+export function initializeMysqlWorkspace(wdb, databaseName = '') {
+  const lockName = 'smarttech-ws-' + crypto.createHash('sha256').update(String(databaseName || 'default')).digest('hex').slice(0, 24);
+  const lockRow = wdb.raw.query('SELECT GET_LOCK(?, 20) AS acquired', [lockName])[0];
+  if (lockRow?.acquired !== 1) {
+    throw new Error('Another MySQL/MariaDB initialization is already running');
+  }
+  try {
+    let createdOrVerified = 0;
+    for (const tbl of WORKSPACE_TABLES_DDL) {
+      wdb.raw.query(tbl.sql);
+      createdOrVerified++;
+    }
+    wdb.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
+
+    const checksum = crypto.createHash('sha256').update(WORKSPACE_TABLES_DDL.map(t => t.sql).join('\n')).digest('hex');
+    const applied = wdb.get('SELECT checksum FROM work_schema_migrations WHERE version = ?', MYSQL_WORKSPACE_SCHEMA_VERSION);
+    if (!applied) {
+      wdb.run(
+        'INSERT INTO work_schema_migrations (version, name, checksum) VALUES (?, ?, ?)',
+        MYSQL_WORKSPACE_SCHEMA_VERSION,
+        `${MYSQL_WORKSPACE_SCHEMA_VERSION}_workspace_baseline.sql`,
+        checksum
+      );
+    }
+    const fkErrors = wdb.raw.foreignKeyErrors();
+    if (fkErrors.length) {
+      throw new Error(`MySQL foreign key check failed: ${fkErrors.map(e => e.table).join(', ')}`);
+    }
+    return {
+      ok: true,
+      schemaVersion: MYSQL_WORKSPACE_SCHEMA_VERSION,
+      tablesCount: createdOrVerified,
+      serverVersion: wdb.raw.serverVersion || '',
+    };
+  } finally {
+    try { wdb.raw.query('SELECT RELEASE_LOCK(?)', [lockName]); } catch { /* ignore */ }
+  }
+}
+
+const MIGRATION_SPECS = [
+  {
+    table: 'users',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'name', 'title', 'email', 'access', 'active', 'must_change_password', 'created_at', 'updated_at'],
+    readSql: 'SELECT id, name, title, email, access, active, must_change_password, created_at, updated_at FROM users ORDER BY id',
+    mapRow: r => [r.id, r.name, r.title ?? '', r.email, '!auth-in-control-db', r.access, r.active ?? 1, r.must_change_password ?? 0, r.created_at, r.updated_at],
+    insertCols: ['id', 'name', 'title', 'email', 'password_hash', 'access', 'active', 'must_change_password', 'created_at', 'updated_at'],
+    updateCols: ['name', 'title', 'email', 'access', 'active', 'must_change_password', 'updated_at'],
+  },
+  {
+    table: 'employee_profiles',
+    pk: ['user_id'],
+    cols: ['user_id', 'department', 'hire_date', 'employment_status', 'phone_enc', 'address_enc', 'emergency_contact_enc', 'national_id_enc', 'salary_enc', 'hr_notes_enc', 'updated_by', 'updated_at'],
+  },
+  {
+    table: 'projects',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'name', 'client', 'description', 'status', 'priority', 'start_date', 'deadline', 'owner_id', 'budget', 'created_at', 'updated_at'],
+  },
+  {
+    table: 'project_members',
+    pk: ['project_id', 'user_id'],
+    cols: ['project_id', 'user_id', 'role', 'added_at'],
+  },
+  {
+    table: 'tasks',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'project_id', 'title', 'description', 'status', 'priority', 'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at'],
+  },
+  {
+    table: 'task_members',
+    pk: ['task_id', 'user_id', 'role'],
+    cols: ['task_id', 'user_id', 'role'],
+  },
+  {
+    table: 'comments',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'task_id', 'user_id', 'body', 'created_at'],
+  },
+  {
+    table: 'work_logs',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'project_id', 'task_id', 'user_id', 'work_date', 'hours', 'description', 'billable', 'created_at', 'updated_at'],
+  },
+  {
+    table: 'documents',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'uuid', 'scope', 'owner_user_id', 'project_id', 'task_id', 'uploaded_by', 'original_name', 'stored_name', 'mime_type', 'size_bytes', 'sha256', 'encrypted', 'created_at'],
+  },
+  {
+    table: 'storage_settings',
+    pk: ['id'],
+    cols: ['id', 'default_max_storage_bytes', 'default_max_file_bytes', 'default_daily_upload_bytes', 'default_daily_download_bytes', 'default_allowed_extensions', 'default_retention_days', 'hosting_quota_bytes', 'warn_pct', 'notify_pct', 'block_upload_pct', 'critical_pct', 'max_concurrent_transfers', 'temp_ttl_hours', 'trash_retention_days', 'log_retention_days', 'updated_by', 'updated_at'],
+  },
+  {
+    table: 'user_storage_quotas',
+    pk: ['user_id'],
+    cols: ['user_id', 'max_storage_bytes', 'max_file_bytes', 'daily_upload_bytes', 'daily_download_bytes', 'allowed_extensions', 'can_upload', 'can_download', 'retention_days', 'updated_by', 'updated_at'],
+  },
+  {
+    table: 'folders',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'owner_id', 'parent_id', 'name', 'created_at'],
+    readSql: 'SELECT id, owner_id, parent_id, name, created_at FROM folders ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END, id',
+  },
+  {
+    table: 'file_blobs',
+    pk: ['sha256'],
+    cols: ['sha256', 'stored_name', 'size_bytes', 'encrypted_bytes', 'ref_count', 'created_at'],
+  },
+  {
+    table: 'files',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'uuid', 'owner_id', 'folder_id', 'task_id', 'project_id', 'blob_sha256', 'original_name', 'mime_type', 'ext', 'size_bytes', 'status', 'trashed_at', 'expires_at', 'created_at', 'updated_at'],
+  },
+  {
+    table: 'file_shares',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'file_id', 'shared_by', 'shared_with', 'permission', 'note', 'expires_at', 'created_at'],
+  },
+  {
+    table: 'file_transfer_logs',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'user_id', 'file_id', 'direction', 'bytes', 'status', 'error_reason', 'ip_address', 'created_at'],
+  },
+  {
+    table: 'storage_alerts',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'level', 'used_pct', 'message', 'acknowledged', 'acknowledged_by', 'created_at'],
+  },
+];
+
+function sqliteTableExists(db, name) {
+  return Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", name));
+}
+
+export function migrateSqliteToMysql(controlDb, wdb, cfg) {
+  const integrity = controlDb.get('PRAGMA integrity_check')?.integrity_check;
+  if (integrity !== 'ok') throw new Error('SQLite integrity_check failed before migration');
+  if (controlDb.get('PRAGMA foreign_key_check')) throw new Error('SQLite foreign_key_check failed before migration');
+
+  let backupFile = null;
+  const userCount = sqliteTableExists(controlDb, 'users') ? (controlDb.get('SELECT COUNT(*) AS n FROM users')?.n || 0) : 0;
+  if (userCount > 0 && cfg.backupKey) {
+    const bk = createEncryptedBackup(controlDb, cfg, { kind: 'pre_migrate', verifyAfter: true });
+    if (!bk.verified) throw new Error('Pre-migration encrypted backup verification failed');
+    backupFile = bk.file;
+  }
+
+  const initRes = initializeMysqlWorkspace(wdb, wdb.raw.config?.database || '');
+  const summary = {};
+
+  wdb.tx(() => {
+    for (const spec of MIGRATION_SPECS) {
+      if (!sqliteTableExists(controlDb, spec.table)) {
+        summary[spec.table] = { sourceRows: 0, migratedRows: 0, targetRows: 0 };
+        continue;
+      }
+      const cols = spec.insertCols || spec.cols;
+      const readSql = spec.readSql || `SELECT ${spec.cols.join(', ')} FROM ${spec.table}`;
+      const rows = controlDb.all(readSql);
+      const qCols = cols.map(c => mysqlIdentifier(c)).join(', ');
+      const placeholders = cols.map(() => '?').join(', ');
+      const updateCols = spec.updateCols || cols.filter(c => !spec.pk.includes(c));
+      const upsertClause = updateCols.length
+        ? 'ON DUPLICATE KEY UPDATE ' + updateCols.map(c => `${mysqlIdentifier(c)} = VALUES(${mysqlIdentifier(c)})`).join(', ')
+        : `ON DUPLICATE KEY UPDATE ${mysqlIdentifier(spec.pk[0])} = VALUES(${mysqlIdentifier(spec.pk[0])})`;
+      const sql = `INSERT INTO ${mysqlIdentifier(spec.table)} (${qCols}) VALUES (${placeholders}) ${upsertClause}`;
+
+      for (const r of rows) {
+        const vals = spec.mapRow ? spec.mapRow(r) : cols.map(c => (r[c] === undefined ? null : r[c]));
+        wdb.run(sql, ...vals);
+      }
+
+      if (spec.autoInc) {
+        const maxId = wdb.get(`SELECT COALESCE(MAX(id), 0) AS m FROM ${mysqlIdentifier(spec.table)}`)?.m || 0;
+        wdb.raw.query(`ALTER TABLE ${mysqlIdentifier(spec.table)} AUTO_INCREMENT = ${Number(maxId) + 1}`);
+      }
+
+      const targetCount = wdb.get(`SELECT COUNT(*) AS n FROM ${mysqlIdentifier(spec.table)}`)?.n || 0;
+      if (targetCount < rows.length) {
+        throw new Error(`Migration verification mismatch on ${spec.table}: expected >= ${rows.length}, got ${targetCount}`);
+      }
+      summary[spec.table] = { sourceRows: rows.length, migratedRows: rows.length, targetRows: targetCount };
+    }
+  });
+
+  const fkErrors = wdb.raw.foreignKeyErrors();
+  if (fkErrors.length) {
+    throw new Error(`Post-migration MySQL foreign key verification failed: ${fkErrors.map(e => e.table).join(', ')}`);
+  }
+
+  // Record completion cleanly in local controlDb without removing any SQLite data
+  const nowSql = utcNowSql();
+  if (sqliteTableExists(controlDb, 'system_settings')) {
+    controlDb.run(
+      `UPDATE system_settings
+       SET mysql_initialized_at = COALESCE(mysql_initialized_at, ?),
+           mysql_schema_version = ?,
+           mysql_server_version = ?,
+           last_migrated_at = ?,
+           last_migration_summary = ?,
+           updated_at = ?
+       WHERE id = 1`,
+      nowSql,
+      initRes.schemaVersion,
+      initRes.serverVersion || '',
+      nowSql,
+      JSON.stringify(summary),
+      nowSql
+    );
+  }
+
+  return {
+    ok: true,
+    backupFile,
+    schemaVersion: initRes.schemaVersion,
+    serverVersion: initRes.serverVersion,
+    summary,
+  };
+}

@@ -4,6 +4,7 @@ import { cleanupExpiredAuthState } from './auth.mjs';
 import { loadConfig } from './config.mjs';
 import { hashPasswordSync } from './crypto.mjs';
 import { openDatabase } from './db.mjs';
+import { DualDatabaseManager } from './dual-db.mjs';
 import { createRequestHandler } from './http.mjs';
 import { runMigrations } from './migrate.mjs';
 import { createRoutes } from './routes.mjs';
@@ -136,7 +137,26 @@ export function createApp(env = process.env, { skipMigrationBackup = false, allo
     }
   }
 
-  const routes = createRoutes(db, cfg);
+  const dualDb = new DualDatabaseManager(db, cfg);
+  // Seed/import plaintext DB_PASSWORD from .env if present without saving plaintext permanently
+  if (cfg.dbType === 'mysql' && !cfg.setupMode && cfg.mysqlConfig?.database && cfg.mysqlConfig?.password) {
+    const curS = dualDb.getSettings();
+    if (!curS.hasEncryptedPassword) {
+      try {
+        dualDb.saveMysqlSettings({
+          dbMode: curS.dbMode === 'dual_mysql' ? 'dual_mysql' : curS.dbMode,
+          host: cfg.mysqlConfig.host,
+          port: cfg.mysqlConfig.port,
+          database: cfg.mysqlConfig.database,
+          user: cfg.mysqlConfig.user,
+          password: cfg.mysqlConfig.password,
+          caFile: cfg.mysqlConfig.caFile,
+        });
+      } catch { /* non-fatal on read-only/legacy boot */ }
+    }
+  }
+
+  const routes = createRoutes(db, cfg, dualDb);
   const requestHandler = createRequestHandler({ db, cfg, routes });
   const server = http.createServer(requestHandler);
 
@@ -153,6 +173,7 @@ export function createApp(env = process.env, { skipMigrationBackup = false, allo
   return {
     cfg,
     db,
+    dualDb,
     server,
     migrationStatus,
     async start(port = cfg.port, host = cfg.host) {
@@ -165,6 +186,7 @@ export function createApp(env = process.env, { skipMigrationBackup = false, allo
     async stop() {
       clearInterval(cleanupTimer);
       await new Promise(resolve => server.close(() => resolve()));
+      dualDb.close();
       db.close();
     },
   };

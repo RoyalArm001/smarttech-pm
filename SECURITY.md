@@ -4,12 +4,12 @@
 
 | Version | Branch | Status |
 |---|---|---|
-| `1.3.12` | `main` | Current production domain (`https://bebest.am`), Setup Mode + Admin DB/ENV wizard, self-healing `active.json` recovery, Host/CORS/Proxy hardened, stale Selector env isolation, encrypted storage & cPanel release automation |
+| `1.4.0` | `main` | Dual Database Architecture (SQLite Control/Auth + MySQL/MariaDB Workspace + Work Hours), encrypted DB password, Setup Token access recovery, self-healing `active.json`, zero-npm MySQL wire client & cPanel automation |
 | `1.2.0` | `security/database-hardening` | Security, DB, RBAC, 2FA & Encrypted Backup Hardened |
 | `1.1.0` | `main` (`45ba1d4`) | Legacy deployment baseline (lacks RBAC/2FA/PII & backup encryption — upgrade recommended) |
 | `1.0.0` | `v1.0.0` (`3133a30`) | Deprecated initial release |
 
-## Built-In Security Controls (`1.3.12`)
+## Built-In Security Controls (`1.4.0`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account lockout, forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/comment/employee/document anti-IDOR checks.

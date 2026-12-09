@@ -1,4 +1,5 @@
 import { RAW_RESPONSE } from './http.mjs';
+import { utcNowSql, utcShiftSql } from './db.mjs';
 import { isAdminOrAbove } from './rbac.mjs';
 import {
   canUserAccessFile,
@@ -47,9 +48,9 @@ export function registerStorageRoutes(route, db, cfg) {
            JOIN files f ON f.id = fs.file_id
            JOIN users u ON u.id = f.owner_id
            WHERE fs.shared_with = ? AND f.status = 'active'
-             AND (fs.expires_at IS NULL OR fs.expires_at >= datetime('now'))
+             AND (fs.expires_at IS NULL OR fs.expires_at >= ?)
            ORDER BY fs.id DESC`,
-          user.id
+          user.id, utcNowSql()
         )
       : [];
 
@@ -318,13 +319,15 @@ export function registerStorageRoutes(route, db, cfg) {
     });
 
     const statsRange = sinceModifier => {
+      const days = Number(String(sinceModifier).match(/-?\d+/)?.[0] || -1);
+      const cutoff = utcShiftSql(days * 86_400_000);
       const up = db.get(
-        "SELECT COALESCE(SUM(bytes), 0) AS bytes, COUNT(*) AS cnt FROM file_transfer_logs WHERE direction = 'upload' AND status = 'completed' AND created_at >= datetime('now', ?)",
-        sinceModifier
+        "SELECT COALESCE(SUM(bytes), 0) AS bytes, COUNT(*) AS cnt FROM file_transfer_logs WHERE direction = 'upload' AND status = 'completed' AND created_at >= ?",
+        cutoff
       );
       const dn = db.get(
-        "SELECT COALESCE(SUM(bytes), 0) AS bytes, COUNT(*) AS cnt FROM file_transfer_logs WHERE direction = 'download' AND status = 'completed' AND created_at >= datetime('now', ?)",
-        sinceModifier
+        "SELECT COALESCE(SUM(bytes), 0) AS bytes, COUNT(*) AS cnt FROM file_transfer_logs WHERE direction = 'download' AND status = 'completed' AND created_at >= ?",
+        cutoff
       );
       return {
         uploadBytes: up.bytes,

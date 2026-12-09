@@ -107,8 +107,8 @@ test('Migration upgrades legacy v1.0.0 database safely without data loss and enf
     const db = openDatabase(cfg.dbPath);
     try {
       const res = runMigrations(db, cfg);
-      assert.equal(res.appliedCount, 5);
-      assert.equal(res.currentVersion, '005');
+      assert.equal(res.appliedCount, 6);
+      assert.equal(res.currentVersion, '006');
 
       const u1 = db.get('SELECT access FROM users WHERE id = 1');
       const u2 = db.get('SELECT access FROM users WHERE id = 2');
@@ -224,7 +224,7 @@ test('Encrypted backup, tamper detection, retention, safe restore & rollback pre
     const postParsed = JSON.parse(postOut);
     assert.equal(postParsed.ok, true);
     assert.equal(postParsed.integrity, 'ok');
-    assert.equal(postParsed.schemaVersion, '005');
+    assert.equal(postParsed.schemaVersion, '006');
 
     // Forced disaster recovery test
     const forced = restoreEncryptedBackup(bk.filePath, cfg, {

@@ -27,9 +27,12 @@ import {
 import { isMailConfigured } from './mail.mjs';
 import { createEncryptedBackup, listBackupFiles, verifyEncryptedBackup } from './backup.mjs';
 import { createCsrfToken, decryptField, encryptField, hashPassword, verifyPassword } from './crypto.mjs';
+import { utcNowSql } from './db.mjs';
 import {
   applySetupConfiguration,
+  cleanupSetupArtifacts,
   hasEncryptedRecords,
+  recoverSuperAdminAccess,
   testDatabaseConnection,
   verifySetupToken,
 } from './setup.mjs';
@@ -81,20 +84,26 @@ const PROJECT_COLS = `id, name, client, description, status, priority, start_dat
 const TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
   due_date AS due, estimate, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
 
-export function createRoutes(db, cfg) {
+export function createRoutes(db, cfg, dualDb = null) {
+  const workDb = dualDb ? dualDb.workDb : db;
   const routes = [];
   const route = (method, pattern, opts, handler) => {
     const re = new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[A-Za-z0-9_-]+)') + '$');
     routes.push({ method, re, ...opts, handler });
   };
 
+  function inPlaceholders(list) {
+    return list.map(() => '?').join(',');
+  }
+
   function withMembers(tasks) {
     if (!tasks.length) return tasks;
+    const ids = tasks.map(t => t.id);
     const rows = tasks.length === 1
-      ? db.all('SELECT task_id AS t, user_id AS u, role FROM task_members WHERE task_id = ? ORDER BY rowid', tasks[0].id)
-      : db.all(
-        'SELECT task_id AS t, user_id AS u, role FROM task_members WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY rowid',
-        JSON.stringify(tasks.map(t => t.id))
+      ? workDb.all('SELECT task_id AS t, user_id AS u, role FROM task_members WHERE task_id = ? ORDER BY task_id, user_id', ids[0])
+      : workDb.all(
+        `SELECT task_id AS t, user_id AS u, role FROM task_members WHERE task_id IN (${inPlaceholders(ids)}) ORDER BY task_id, user_id`,
+        ...ids
       );
     const byId = new Map(tasks.map(t => [t.id, Object.assign(t, { coassignees: [], watchers: [] })]));
     for (const r of rows) {
@@ -106,25 +115,25 @@ export function createRoutes(db, cfg) {
 
   function getProjectOrThrow(id) {
     if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Некорректный ID проекта');
-    const p = db.get(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`, id);
+    const p = workDb.get(`SELECT ${PROJECT_COLS} FROM projects WHERE id = ?`, id);
     if (!p) throw new HttpError(404, 'Проект не найден');
     return p;
   }
 
   function getTaskOrThrow(id) {
     if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Некорректный ID задачи');
-    const t = db.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
+    const t = workDb.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
     if (!t) throw new HttpError(404, 'Задача не найдена');
     return withMembers([t])[0];
   }
 
   function saveTaskMembers(taskId, t) {
-    db.run('DELETE FROM task_members WHERE task_id = ?', taskId);
+    workDb.run('DELETE FROM task_members WHERE task_id = ?', taskId);
     for (const id of t.coassignees) {
-      db.run("INSERT INTO task_members (task_id, user_id, role) VALUES (?, ?, 'coassignee')", taskId, id);
+      workDb.run("INSERT INTO task_members (task_id, user_id, role) VALUES (?, ?, 'coassignee')", taskId, id);
     }
     for (const id of t.watchers) {
-      db.run("INSERT INTO task_members (task_id, user_id, role) VALUES (?, ?, 'watcher')", taskId, id);
+      workDb.run("INSERT INTO task_members (task_id, user_id, role) VALUES (?, ?, 'watcher')", taskId, id);
     }
   }
 
@@ -196,18 +205,45 @@ export function createRoutes(db, cfg) {
   /* ==================== Health, Setup & Auth ==================== */
   route('GET', '/api/health', { public: true, allowDuringSetup: true }, () => {
     const meta = readAppVersionInfo();
+    const controlHealthy = db.get('SELECT 1 AS healthy')?.healthy === 1;
+    const dualStatus = dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only', configured: false, connected: false };
     return {
-      ok: db.get('SELECT 1 AS healthy')?.healthy === 1,
-      status: cfg.setupMode ? 'setup_required' : 'healthy',
+      ok: controlHealthy,
+      status: cfg.setupMode ? 'setup_required' : (dualStatus.mode === 'dual_mysql' && !dualStatus.connected ? 'degraded_workspace' : 'healthy'),
       setupMode: Boolean(cfg.setupMode),
+      controlDb: controlHealthy ? 'ok' : 'error',
+      dualDb: dualStatus,
       version: meta.version,
       instance: cfg.releaseInstance,
       time: new Date().toISOString(),
     };
   });
 
-  function setupStatusPayload() {
+  function setupStatusPayload({ includeDefaults = true } = {}) {
     const hasUsers = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'") && db.get('SELECT COUNT(*) AS n FROM users').n);
+    const s = dualDb ? dualDb.getSettings() : null;
+    const dualSummary = dualDb
+      ? {
+          mode: s.dbMode,
+          configured: Boolean(s.mysqlDatabase && s.mysqlUser),
+          initialized: Boolean(s.mysqlInitializedAt),
+          schemaVersion: s.mysqlSchemaVersion || '',
+          serverVersion: s.mysqlServerVersion || '',
+          hasEncryptedPassword: s.hasEncryptedPassword,
+          lastMigratedAt: s.lastMigratedAt,
+          setupLocked: s.setupLocked,
+        }
+      : { mode: 'sqlite_only', configured: false, initialized: false, setupLocked: false };
+
+    if (!includeDefaults && !cfg.setupMode) {
+      return {
+        setupMode: false,
+        hasUsers,
+        initialized: true,
+        dualDb: dualSummary,
+      };
+    }
+
     const enc = hasEncryptedRecords(db);
     return {
       setupMode: Boolean(cfg.setupMode),
@@ -221,26 +257,31 @@ export function createRoutes(db, cfg) {
       hasValidDataKey: Boolean(cfg.setupDetails?.hasValidDataKey),
       hasValidAuthSecret: Boolean(cfg.setupDetails?.hasValidAuthSecret),
       hasValidBackupKey: Boolean(cfg.setupDetails?.hasValidBackupKey),
-      defaults: {
-        appUrl: cfg.appOrigin || 'https://bebest.am',
-        dbType: cfg.dbType || 'sqlite',
-        dbPath: cfg.dbPath,
-        dbHost: cfg.mysqlConfig?.host || '127.0.0.1',
-        dbPort: cfg.mysqlConfig?.port || 3306,
-        dbName: cfg.mysqlConfig?.database || '',
-        dbUser: cfg.mysqlConfig?.user || '',
-        adminEmail: cfg.adminEmail || 'admin@bebest.am',
-      },
+      dualDb: dualSummary,
+      ...(includeDefaults ? {
+        defaults: {
+          appUrl: cfg.appOrigin || 'https://bebest.am',
+          dbType: s?.dbMode === 'dual_mysql' ? 'mysql' : (cfg.dbType || 'sqlite'),
+          dbPath: cfg.dbPath,
+          dbHost: s?.mysqlHost || cfg.mysqlConfig?.host || 'localhost',
+          dbPort: s?.mysqlPort || cfg.mysqlConfig?.port || 3306,
+          dbName: s?.mysqlDatabase || cfg.mysqlConfig?.database || '',
+          dbUser: s?.mysqlUser || cfg.mysqlConfig?.user || '',
+          dbSslCaFile: s?.mysqlSslCa || cfg.mysqlConfig?.caFile || '',
+          adminEmail: cfg.adminEmail || 'admin@bebest.am',
+        },
+        ...(dualDb ? { dualDbLive: dualDb.probeWorkspaceNonFatal(), migrationSummary: s?.lastMigrationSummary || null } : {}),
+      } : {}),
     };
   }
 
-  route('GET', '/api/setup/status', { public: true, allowDuringSetup: true }, () => setupStatusPayload());
+  route('GET', '/api/setup/status', { public: true, allowDuringSetup: true }, () => setupStatusPayload({ includeDefaults: Boolean(cfg.setupMode) }));
 
   route('POST', '/api/setup/bootstrap', { public: true, allowDuringSetup: true }, async ({ res, body, ip, userAgent }) => {
     if (!cfg.setupMode) throw new HttpError(403, 'Сервер уже настроен');
     const clean = pickAllowed(body, ['setupToken', 'name', 'email', 'password']);
     const hasUsers = db.get('SELECT COUNT(*) AS n FROM users')?.n > 0;
-    if (hasUsers) throw new HttpError(409, 'Администратор уже существует; выполните стандартный вход');
+    if (hasUsers) throw new HttpError(409, 'Администратор уже существует; выполните вход или сброс по Setup Token');
     if (!verifySetupToken(cfg, clean.setupToken)) {
       db.appendAuditLog({ action: 'system.setup_bootstrap_denied', status: 'denied', ipAddress: ip, userAgent });
       throw new HttpError(403, 'Неверный Setup Token. Проверьте файл shared/.setup-token на сервере.');
@@ -266,21 +307,36 @@ export function createRoutes(db, cfg) {
     return { ok: true, user: createdUser, csrfToken: session.issued.csrfToken };
   });
 
-  route('GET', '/api/setup/config', { roles: ['super_admin'], allowDuringSetup: true }, () => setupStatusPayload());
+  route('POST', '/api/setup/recover-access', { public: true, allowDuringSetup: true }, async ({ res, body, ip, userAgent }) => {
+    const clean = pickAllowed(body, ['setupToken', 'email', 'newPassword']);
+    const updatedUser = await recoverSuperAdminAccess(db, cfg, {
+      setupToken: clean.setupToken,
+      email: clean.email,
+      newPassword: clean.newPassword,
+      ip,
+      userAgent,
+    });
+    const session = issueDirectWebSession(db, cfg, { user: updatedUser, ip, userAgent });
+    attachWebAuthCookies(res, cfg, session.issued);
+    attachDeviceCookie(res, cfg, session.deviceToken);
+    return { ok: true, user: updatedUser, csrfToken: session.issued.csrfToken };
+  });
+
+  route('GET', '/api/setup/config', { roles: ['super_admin'], allowDuringSetup: true }, () => setupStatusPayload({ includeDefaults: true }));
 
   route('POST', '/api/setup/test-db', { roles: ['super_admin'], allowDuringSetup: true }, async ({ body }) => {
-    const clean = pickAllowed(body, ['dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword']);
-    return testDatabaseConnection(cfg, clean);
+    const clean = pickAllowed(body, ['dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile']);
+    return testDatabaseConnection(cfg, clean, dualDb);
   });
 
   route('POST', '/api/setup/save', { roles: ['super_admin'], allowDuringSetup: true }, async ({ res, auth, user, body, ip, userAgent }) => {
     const clean = pickAllowed(body, [
       'appUrl', 'adminEmail', 'adminPassword',
-      'dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword',
+      'dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile',
       'dataEncryptionKey', 'authTokenSecret', 'backupEncryptionKey', 'confirmNewKeysOnEncryptedDb',
+      'initializeMysql', 'migrateToMysql', 'activateDualDb',
     ]);
-    const result = await applySetupConfiguration(db, cfg, clean, { actorUserId: user.id, ip, userAgent });
-    // Refresh CSRF token / session cookies against the newly saved AUTH_TOKEN_SECRET
+    const result = await applySetupConfiguration(db, cfg, clean, { actorUserId: user.id, ip, userAgent, dualDb });
     let nextCsrf = createCsrfToken(auth.sessionId, cfg.authSecret);
     if (auth.authType === 'cookie') {
       const nextSess = issueDirectWebSession(db, cfg, { user, ip, userAgent });
@@ -289,6 +345,69 @@ export function createRoutes(db, cfg) {
       nextCsrf = nextSess.issued.csrfToken;
     }
     return { ...result, csrfToken: nextCsrf };
+  });
+
+  route('POST', '/api/setup/mysql/initialize', { roles: ['super_admin'], allowDuringSetup: true }, async ({ user, body, ip, userAgent }) => {
+    if (!dualDb) throw new HttpError(500, 'DualDatabaseManager недоступен');
+    const clean = pickAllowed(body || {}, ['dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile']);
+    const saved = dualDb.getMysqlConnectionConfig();
+    const effective = {
+      host: clean.dbHost ? str(clean.dbHost, 'MySQL Host', { max: 255 }) : (saved.host || 'localhost'),
+      port: Number(clean.dbPort || saved.port || 3306),
+      database: clean.dbName ? str(clean.dbName, 'MySQL DB Name', { max: 128 }) : saved.database,
+      user: clean.dbUser ? str(clean.dbUser, 'MySQL User', { max: 128 }) : saved.user,
+      password: (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : saved.password,
+      caFile: clean.dbSslCaFile !== undefined ? str(clean.dbSslCaFile, 'DB SSL CA File', { max: 500 }) : saved.caFile,
+    };
+    const initRes = dualDb.initializeMysql(effective);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'dual_db.mysql_initialized',
+      targetType: 'mysql',
+      targetId: effective.database,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { schemaVersion: initRes.schemaVersion, tablesCount: initRes.tablesCount, serverVersion: initRes.serverVersion },
+    });
+    return {
+      ...initRes,
+      message: `База MySQL/MariaDB (${initRes.serverVersion}) инициализирована: создано/проверено таблиц — ${initRes.tablesCount}, схема v${initRes.schemaVersion}.`,
+    };
+  });
+
+  route('POST', '/api/setup/mysql/migrate', { roles: ['super_admin'], allowDuringSetup: true }, async ({ user, body, ip, userAgent }) => {
+    if (!dualDb) throw new HttpError(500, 'DualDatabaseManager недоступен');
+    const clean = pickAllowed(body || {}, ['dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile', 'activate']);
+    const saved = dualDb.getMysqlConnectionConfig();
+    const effective = {
+      host: clean.dbHost ? str(clean.dbHost, 'MySQL Host', { max: 255 }) : (saved.host || 'localhost'),
+      port: Number(clean.dbPort || saved.port || 3306),
+      database: clean.dbName ? str(clean.dbName, 'MySQL DB Name', { max: 128 }) : saved.database,
+      user: clean.dbUser ? str(clean.dbUser, 'MySQL User', { max: 128 }) : saved.user,
+      password: (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : saved.password,
+      caFile: clean.dbSslCaFile !== undefined ? str(clean.dbSslCaFile, 'DB SSL CA File', { max: 500 }) : saved.caFile,
+      activate: clean.activate !== false,
+    };
+    const migRes = dualDb.migrateDataAndActivate(effective);
+    cleanupSetupArtifacts(cfg.dataRoot);
+    if (effective.activate) dualDb.markSetupLocked();
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'dual_db.mysql_migrated',
+      targetType: 'mysql',
+      targetId: effective.database,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { activated: effective.activate, summary: migRes.summary },
+    });
+    return {
+      ...migRes,
+      message: `Данные успешно перенесены в MySQL/MariaDB без потери SQLite-данных (${effective.activate ? 'Dual Database Mode активирован' : 'тестовый перенос'}).`,
+    };
   });
 
   route('GET', '/api/mobile/version', { public: true }, ({ url }) => {
@@ -593,48 +712,116 @@ export function createRoutes(db, cfg) {
 
   /* ==================== Scoped State ==================== */
   route('GET', '/api/state', { allowDuringSetup: true }, ({ auth, user }) => {
+    const dualStatus = dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only', configured: false, connected: false };
     if (cfg.setupMode) {
       return {
         me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
         users: [],
         projects: [],
         tasks: [],
+        workLogs: [],
         setupMode: true,
+        dualDb: dualStatus,
       };
     }
     const fullUsers = ['super_admin', 'admin', 'hr'].includes(user.access);
-    const users = fullUsers
-      ? db.all('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled FROM users ORDER BY active DESC, name')
-      : db.all('SELECT id, name, title, CASE WHEN id = ? THEN email ELSE NULL END AS email, access, active FROM users ORDER BY active DESC, name', user.id);
+    try {
+      const mfaMap = fullUsers
+        ? new Map(db.all('SELECT id, mfa_enabled FROM users').map(r => [r.id, Boolean(r.mfa_enabled)]))
+        : null;
+      const users = (fullUsers
+        ? workDb.all('SELECT id, name, title, email, access, active FROM users ORDER BY active DESC, name')
+        : workDb.all('SELECT id, name, title, CASE WHEN id = ? THEN email ELSE NULL END AS email, access, active FROM users ORDER BY active DESC, name', user.id)
+      ).map(u => (fullUsers ? { ...u, mfaEnabled: mfaMap.get(u.id) || false } : u));
 
-    // Constant number of SQL queries regardless of project/task count (was 1 query per project and per task).
-    // Visibility rules are identical to canAccessProject / canViewTask, evaluated with EXISTS + indexes.
-    const visible = accessibleProjectIds(db, user); // null => everything (admin / super_admin)
-    let projects;
-    let tasks;
-    if (visible === null) {
-      projects = db.all(`SELECT ${PROJECT_COLS} FROM projects ORDER BY id`);
-      tasks = withMembers(db.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`));
-    } else {
-      const idsJson = JSON.stringify([...visible]);
-      projects = db.all(`SELECT ${PROJECT_COLS} FROM projects WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`, idsJson)
-        .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
-      tasks = withMembers(db.all(
-        `SELECT ${TASK_COLS} FROM tasks t
-         WHERE t.project_id IN (SELECT value FROM json_each(?))
-            OR t.assignee_id = ? OR t.created_by = ?
-            OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
-         ORDER BY t.id`,
-        idsJson, user.id, user.id, user.id
-      ));
+      // Constant number of SQL queries regardless of project/task count (ANSI SQL compatible with SQLite & MySQL/MariaDB).
+      const visible = accessibleProjectIds(workDb, user); // null => everything (admin / super_admin)
+      let projects;
+      let tasks;
+      let workLogs = [];
+      if (visible === null) {
+        projects = workDb.all(`SELECT ${PROJECT_COLS} FROM projects ORDER BY id`);
+        tasks = withMembers(workDb.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`));
+      } else {
+        const visList = [...visible];
+        if (visList.length) {
+          const ph = inPlaceholders(visList);
+          projects = workDb.all(`SELECT ${PROJECT_COLS} FROM projects WHERE id IN (${ph}) ORDER BY id`, ...visList)
+            .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
+          tasks = withMembers(workDb.all(
+            `SELECT ${TASK_COLS} FROM tasks t
+             WHERE t.project_id IN (${ph})
+                OR t.assignee_id = ? OR t.created_by = ?
+                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
+             ORDER BY t.id`,
+            ...visList, user.id, user.id, user.id
+          ));
+        } else {
+          projects = [];
+          tasks = withMembers(workDb.all(
+            `SELECT ${TASK_COLS} FROM tasks t
+             WHERE t.assignee_id = ? OR t.created_by = ?
+                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
+             ORDER BY t.id`,
+            user.id, user.id, user.id
+          ));
+        }
+      }
+
+      if (isAdminOrAbove(user)) {
+        workLogs = workDb.all(
+          `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+                  u.name AS userName, wl.work_date AS workDate, wl.hours, wl.description, wl.billable,
+                  wl.created_at AS createdAt, wl.updated_at AS updatedAt
+           FROM work_logs wl JOIN users u ON u.id = wl.user_id
+           ORDER BY wl.work_date DESC, wl.id DESC LIMIT 200`
+        );
+      } else if (user.access === 'manager' && visible && visible.size) {
+        const visList = [...visible];
+        workLogs = workDb.all(
+          `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+                  u.name AS userName, wl.work_date AS workDate, wl.hours, wl.description, wl.billable,
+                  wl.created_at AS createdAt, wl.updated_at AS updatedAt
+           FROM work_logs wl JOIN users u ON u.id = wl.user_id
+           WHERE wl.project_id IN (${inPlaceholders(visList)}) OR wl.user_id = ?
+           ORDER BY wl.work_date DESC, wl.id DESC LIMIT 200`,
+          ...visList, user.id
+        );
+      } else {
+        workLogs = workDb.all(
+          `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+                  u.name AS userName, wl.work_date AS workDate, wl.hours, wl.description, wl.billable,
+                  wl.created_at AS createdAt, wl.updated_at AS updatedAt
+           FROM work_logs wl JOIN users u ON u.id = wl.user_id
+           WHERE wl.user_id = ?
+           ORDER BY wl.work_date DESC, wl.id DESC LIMIT 200`,
+          user.id
+        );
+      }
+
+      return {
+        me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
+        users,
+        projects,
+        tasks,
+        workLogs,
+        dualDb: dualStatus,
+      };
+    } catch (err) {
+      if (err.code === 'WORKSPACE_DB_UNAVAILABLE' && user.access === 'super_admin') {
+        return {
+          me: { ...user, superAdmin: true, csrfToken: auth.csrfCookie || undefined },
+          users: [],
+          projects: [],
+          tasks: [],
+          workLogs: [],
+          workspaceUnavailable: true,
+          workspaceError: err.message,
+          dualDb: dualDb ? dualDb.probeWorkspaceNonFatal() : dualStatus,
+        };
+      }
+      throw err;
     }
-
-    return {
-      me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
-      users,
-      projects,
-      tasks,
-    };
   });
 
   /* ==================== Projects ==================== */
@@ -647,7 +834,7 @@ export function createRoutes(db, cfg) {
       priority: oneOf(input.priority, PRIO, 'medium', 'Приоритет'),
       start: dateStr(input.start, 'Начало'),
       deadline: dateStr(input.deadline, 'Дедлайн'),
-      ownerId: refId(db, input.ownerId, 'users', 'Руководитель'),
+      ownerId: refId(workDb, input.ownerId, 'users', 'Руководитель'),
       budget: num(input.budget, 'Бюджет'),
     };
     if (p.start && p.deadline && p.deadline < p.start) {
@@ -664,26 +851,26 @@ export function createRoutes(db, cfg) {
       ...clean,
       ownerId: isAdminOrAbove(user) ? (clean.ownerId ?? user.id) : user.id,
     });
-    const memberIds = idList(db, clean.memberIds, 'Участники проекта');
+    const memberIds = idList(workDb, clean.memberIds, 'Участники проекта');
 
-    const dup = db.get(
+    const dup = workDb.get(
       'SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(client)) = lower(trim(?))',
       p.name, p.client
     );
     if (dup) throw new HttpError(409, 'Проект с таким названием и клиентом уже существует');
 
-    const newId = db.tx(() => {
-      const r = db.run(
+    const newId = workDb.tx(() => {
+      const r = workDb.run(
         `INSERT INTO projects (name, client, description, status, priority, start_date, deadline, owner_id, budget)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget
       );
       const pid = Number(r.lastInsertRowid);
       if (p.ownerId) {
-        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')", pid, p.ownerId);
+        workDb.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')", pid, p.ownerId);
       }
       for (const uid of memberIds) {
-        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, uid);
+        workDb.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, uid);
       }
       return pid;
     });
@@ -737,13 +924,13 @@ export function createRoutes(db, cfg) {
     };
     const p = validateProjectFields(merged);
 
-    const dup = db.get(
+    const dup = workDb.get(
       'SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(client)) = lower(trim(?)) AND id <> ?',
       p.name, p.client, params.id
     );
     if (dup) throw new HttpError(409, 'Проект с таким названием и клиентом уже существует');
 
-    db.run(
+    workDb.run(
       `UPDATE projects SET name=?, client=?, description=?, status=?, priority=?, start_date=?, deadline=?, owner_id=?, budget=?,
        updated_at=datetime('now') WHERE id=?`,
       p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget, params.id
@@ -766,7 +953,7 @@ export function createRoutes(db, cfg) {
     if (!canDeleteProject(user, cur)) {
       throw new HttpError(403, 'Удалить проект может только его руководитель или администратор');
     }
-    db.run('DELETE FROM projects WHERE id = ?', params.id);
+    workDb.run('DELETE FROM projects WHERE id = ?', params.id);
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -782,10 +969,10 @@ export function createRoutes(db, cfg) {
 
   route('GET', '/api/projects/:id/members', {}, ({ user, params }) => {
     getProjectOrThrow(params.id);
-    if (!canAccessProject(db, user, params.id)) {
+    if (!canAccessProject(workDb, user, params.id)) {
       throw new HttpError(403, 'Нет доступа к проекту');
     }
-    return db.all(
+    return workDb.all(
       `SELECT pm.user_id AS userId, pm.role, u.name, u.title, u.access
        FROM project_members pm JOIN users u ON u.id = pm.user_id
        WHERE pm.project_id = ? ORDER BY u.name`,
@@ -797,29 +984,29 @@ export function createRoutes(db, cfg) {
     const cur = getProjectOrThrow(params.id);
     if (!canEditProject(user, cur)) throw new HttpError(403, 'Недостаточно прав');
     const clean = pickAllowed(body, ['memberIds']);
-    const memberIds = idList(db, clean.memberIds, 'Участники проекта');
-    db.tx(() => {
-      db.run("DELETE FROM project_members WHERE project_id = ? AND role <> 'lead'", params.id);
+    const memberIds = idList(workDb, clean.memberIds, 'Участники проекта');
+    workDb.tx(() => {
+      workDb.run("DELETE FROM project_members WHERE project_id = ? AND role <> 'lead'", params.id);
       for (const uid of memberIds) {
-        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", params.id, uid);
+        workDb.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", params.id, uid);
       }
     });
     return { ok: true };
   });
 
-  /* ==================== Tasks & Comments ==================== */
+  /* ==================== Tasks, Comments & Work Hours ==================== */
   function validateTaskFields(input) {
     const t = {
-      projectId: refId(db, input.projectId, 'projects', 'Проект', true),
+      projectId: refId(workDb, input.projectId, 'projects', 'Проект', true),
       title: str(input.title, 'Название', { required: true }),
       description: str(input.description, 'Описание', { max: 10000 }),
       status: oneOf(input.status, TSTATUS, 'todo', 'Статус'),
       priority: oneOf(input.priority, PRIO, 'medium', 'Приоритет'),
-      assigneeId: refId(db, input.assigneeId, 'users', 'Исполнитель'),
+      assigneeId: refId(workDb, input.assigneeId, 'users', 'Исполнитель'),
       due: dateStr(input.due, 'Срок'),
       estimate: num(input.estimate, 'Оценка'),
-      coassignees: idList(db, input.coassignees, 'Соисполнители'),
-      watchers: idList(db, input.watchers, 'Наблюдатели'),
+      coassignees: idList(workDb, input.coassignees, 'Соисполнители'),
+      watchers: idList(workDb, input.watchers, 'Наблюдатели'),
     };
     t.coassignees = t.coassignees.filter(id => id !== t.assigneeId);
     t.watchers = t.watchers.filter(id => id !== t.assigneeId && !t.coassignees.includes(id));
@@ -833,12 +1020,12 @@ export function createRoutes(db, cfg) {
     const clean = pickAllowed(body, allowed);
     const t = validateTaskFields(clean);
 
-    if (!isAdminOrAbove(user) && !canAccessProject(db, user, t.projectId)) {
+    if (!isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
       throw new HttpError(403, 'Нельзя создавать задачи в чужом проекте');
     }
 
-    const id = db.tx(() => {
-      const r = db.run(
+    const id = workDb.tx(() => {
+      const r = workDb.run(
         `INSERT INTO tasks (project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id
@@ -852,7 +1039,7 @@ export function createRoutes(db, cfg) {
 
   route('PUT', '/api/tasks/:id', {}, ({ user, params, body }) => {
     const cur = getTaskOrThrow(params.id);
-    if (!canEditTask(db, user, cur)) {
+    if (!canEditTask(workDb, user, cur)) {
       throw new HttpError(403, 'Изменять задачу могут автор, исполнитель, соисполнители или руководитель проекта');
     }
     const allowed = ['projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate', 'coassignees', 'watchers'];
@@ -872,12 +1059,12 @@ export function createRoutes(db, cfg) {
       watchers: clean.watchers !== undefined ? clean.watchers : cur.watchers,
     };
     const t = validateTaskFields(merged);
-    if (t.projectId !== cur.projectId && !isAdminOrAbove(user) && !canAccessProject(db, user, t.projectId)) {
+    if (t.projectId !== cur.projectId && !isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
       throw new HttpError(403, 'Нельзя переносить задачу в недоступный проект');
     }
 
-    db.tx(() => {
-      db.run(
+    workDb.tx(() => {
+      workDb.run(
         `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
          updated_at=datetime('now') WHERE id=?`,
         t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, params.id
@@ -889,16 +1076,16 @@ export function createRoutes(db, cfg) {
 
   route('DELETE', '/api/tasks/:id', {}, ({ user, params }) => {
     const cur = getTaskOrThrow(params.id);
-    if (!canDeleteTask(db, user, cur)) {
+    if (!canDeleteTask(workDb, user, cur)) {
       throw new HttpError(403, 'Удалять задачу может её автор, руководитель проекта или администратор');
     }
-    db.run('DELETE FROM tasks WHERE id = ?', params.id);
+    workDb.run('DELETE FROM tasks WHERE id = ?', params.id);
     return { ok: true };
   });
 
   route('GET', '/api/tasks/:id/comments', {}, ({ user, params, ip, userAgent }) => {
     const task = getTaskOrThrow(params.id);
-    if (!canViewTask(db, user, task)) {
+    if (!canViewTask(workDb, user, task)) {
       db.appendAuditLog({
         actorUserId: user.id,
         actorRole: user.access,
@@ -911,7 +1098,7 @@ export function createRoutes(db, cfg) {
       });
       throw new HttpError(403, 'Нет доступа к комментариям этой задачи');
     }
-    return db.all(
+    return workDb.all(
       `SELECT c.id, c.user_id AS userId, COALESCE(u.name, 'Удалённый пользователь') AS userName, c.body, c.created_at AS createdAt
        FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.task_id = ? ORDER BY c.id`,
       params.id
@@ -920,24 +1107,184 @@ export function createRoutes(db, cfg) {
 
   route('POST', '/api/tasks/:id/comments', {}, ({ user, params, body }) => {
     const task = getTaskOrThrow(params.id);
-    if (!canViewTask(db, user, task)) {
+    if (!canViewTask(workDb, user, task)) {
       throw new HttpError(403, 'Нет доступа к комментированию этой задачи');
     }
     const clean = pickAllowed(body, ['body']);
     const text = str(clean.body, 'Комментарий', { required: true, max: 5000 });
-    const r = db.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
+    const r = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
     return { id: Number(r.lastInsertRowid), ok: true };
   });
 
   route('DELETE', '/api/comments/:id', {}, ({ user, params }) => {
     const cid = Number(params.id);
     if (!Number.isInteger(cid) || cid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const c = db.get('SELECT user_id AS userId FROM comments WHERE id = ?', cid);
+    const c = workDb.get('SELECT user_id AS userId FROM comments WHERE id = ?', cid);
     if (!c) throw new HttpError(404, 'Комментарий не найден');
     if (c.userId !== user.id && !isAdminOrAbove(user)) {
       throw new HttpError(403, 'Можно удалять только свои комментарии');
     }
-    db.run('DELETE FROM comments WHERE id = ?', cid);
+    workDb.run('DELETE FROM comments WHERE id = ?', cid);
+    return { ok: true };
+  });
+
+  route('GET', '/api/work-logs', {}, ({ user, url }) => {
+    const projectId = url.searchParams.get('projectId') ? Number(url.searchParams.get('projectId')) : null;
+    const taskId = url.searchParams.get('taskId') ? Number(url.searchParams.get('taskId')) : null;
+    const userIdParam = url.searchParams.get('userId') ? Number(url.searchParams.get('userId')) : null;
+
+    let rows;
+    if (isAdminOrAbove(user)) {
+      rows = workDb.all(
+        `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+                u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
+                wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
+         FROM work_logs wl
+         JOIN users u ON u.id = wl.user_id
+         JOIN projects p ON p.id = wl.project_id
+         ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`
+      );
+    } else if (user.access === 'manager') {
+      const visible = accessibleProjectIds(workDb, user);
+      const visList = [...visible];
+      if (visList.length) {
+        rows = workDb.all(
+          `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+                  u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
+                  wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
+           FROM work_logs wl
+           JOIN users u ON u.id = wl.user_id
+           JOIN projects p ON p.id = wl.project_id
+           WHERE wl.project_id IN (${inPlaceholders(visList)}) OR wl.user_id = ?
+           ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`,
+          ...visList, user.id
+        );
+      } else {
+        rows = workDb.all(
+          `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+                  u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
+                  wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
+           FROM work_logs wl
+           JOIN users u ON u.id = wl.user_id
+           JOIN projects p ON p.id = wl.project_id
+           WHERE wl.user_id = ?
+           ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`,
+          user.id
+        );
+      }
+    } else {
+      rows = workDb.all(
+        `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+                u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
+                wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
+         FROM work_logs wl
+         JOIN users u ON u.id = wl.user_id
+         JOIN projects p ON p.id = wl.project_id
+         WHERE wl.user_id = ?
+         ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`,
+        user.id
+      );
+    }
+
+    if (projectId) rows = rows.filter(r => r.projectId === projectId);
+    if (taskId) rows = rows.filter(r => r.taskId === taskId);
+    if (userIdParam && (isAdminOrAbove(user) || user.access === 'manager' || userIdParam === user.id)) {
+      rows = rows.filter(r => r.userId === userIdParam);
+    }
+    return rows;
+  });
+
+  route('POST', '/api/work-logs', {}, ({ user, body, ip, userAgent }) => {
+    if (user.access === 'hr') throw new HttpError(403, 'Роль HR не ведёт учёт проектных часов');
+    const allowed = ['projectId', 'taskId', 'workDate', 'hours', 'description', 'billable'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    const projectId = refId(workDb, clean.projectId, 'projects', 'Проект', true);
+    if (!isAdminOrAbove(user) && !canAccessProject(workDb, user, projectId)) {
+      throw new HttpError(403, 'Нет доступа к выбранному проекту');
+    }
+    const taskId = clean.taskId ? refId(workDb, clean.taskId, 'tasks', 'Задача') : null;
+    if (taskId) {
+      const task = getTaskOrThrow(taskId);
+      if (task.projectId !== projectId) throw new HttpError(400, 'Задача принадлежит другому проекту');
+    }
+    const workDate = dateStr(clean.workDate || new Date().toISOString().slice(0, 10), 'Дата работы');
+    if (!workDate) throw new HttpError(400, 'Укажите корректную дату (YYYY-MM-DD)');
+    const hours = Number(clean.hours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24) {
+      throw new HttpError(400, 'Количество часов должно быть от 0.1 до 24');
+    }
+    const description = str(clean.description, 'Описание работ', { max: 1000 });
+    const billable = clean.billable === undefined ? 1 : (Number(clean.billable) ? 1 : 0);
+
+    const ins = workDb.run(
+      'INSERT INTO work_logs (project_id, task_id, user_id, work_date, hours, description, billable) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      projectId, taskId, user.id, workDate, hours, description, billable
+    );
+    const wid = Number(ins.lastInsertRowid);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'work_log.create',
+      targetType: 'work_log',
+      targetId: wid,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { projectId, taskId, hours, workDate },
+    });
+    return workDb.get(
+      `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+              u.name AS userName, wl.work_date AS workDate, wl.hours, wl.description, wl.billable,
+              wl.created_at AS createdAt, wl.updated_at AS updatedAt
+       FROM work_logs wl JOIN users u ON u.id = wl.user_id WHERE wl.id = ?`,
+      wid
+    );
+  });
+
+  route('PUT', '/api/work-logs/:id', {}, ({ user, params, body }) => {
+    const wid = Number(params.id);
+    if (!Number.isInteger(wid) || wid <= 0) throw new HttpError(400, 'Некорректный ID записи');
+    const cur = workDb.get('SELECT * FROM work_logs WHERE id = ?', wid);
+    if (!cur) throw new HttpError(404, 'Запись рабочего времени не найдена');
+    const proj = getProjectOrThrow(cur.project_id);
+    if (cur.user_id !== user.id && !canEditProject(user, proj)) {
+      throw new HttpError(403, 'Редактировать запись может её автор, руководитель проекта или администратор');
+    }
+    const allowed = ['workDate', 'hours', 'description', 'billable'];
+    rejectUnknownFields(body, allowed);
+    const clean = pickAllowed(body, allowed);
+    const nextDate = clean.workDate !== undefined ? dateStr(clean.workDate, 'Дата работы') : cur.work_date;
+    if (!nextDate) throw new HttpError(400, 'Укажите корректную дату');
+    const nextHours = clean.hours !== undefined ? Number(clean.hours) : cur.hours;
+    if (!Number.isFinite(nextHours) || nextHours <= 0 || nextHours > 24) {
+      throw new HttpError(400, 'Количество часов должно быть от 0.1 до 24');
+    }
+    const nextDesc = clean.description !== undefined ? str(clean.description, 'Описание работ', { max: 1000 }) : cur.description;
+    const nextBill = clean.billable !== undefined ? (Number(clean.billable) ? 1 : 0) : cur.billable;
+    workDb.run(
+      'UPDATE work_logs SET work_date = ?, hours = ?, description = ?, billable = ?, updated_at = ? WHERE id = ?',
+      nextDate, nextHours, nextDesc, nextBill, utcNowSql(), wid
+    );
+    return workDb.get(
+      `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+              u.name AS userName, wl.work_date AS workDate, wl.hours, wl.description, wl.billable,
+              wl.created_at AS createdAt, wl.updated_at AS updatedAt
+       FROM work_logs wl JOIN users u ON u.id = wl.user_id WHERE wl.id = ?`,
+      wid
+    );
+  });
+
+  route('DELETE', '/api/work-logs/:id', {}, ({ user, params }) => {
+    const wid = Number(params.id);
+    if (!Number.isInteger(wid) || wid <= 0) throw new HttpError(400, 'Некорректный ID записи');
+    const cur = workDb.get('SELECT * FROM work_logs WHERE id = ?', wid);
+    if (!cur) throw new HttpError(404, 'Запись рабочего времени не найдена');
+    const proj = getProjectOrThrow(cur.project_id);
+    if (cur.user_id !== user.id && !canEditProject(user, proj)) {
+      throw new HttpError(403, 'Удалить запись может её автор, руководитель проекта или администратор');
+    }
+    workDb.run('DELETE FROM work_logs WHERE id = ?', wid);
     return { ok: true };
   });
 
@@ -961,6 +1308,7 @@ export function createRoutes(db, cfg) {
   }
 
   route('POST', '/api/users', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, body, ip, userAgent }) => {
+    if (dualDb?.isDualMysqlEnabled()) workDb.ping();
     const allowed = ['name', 'title', 'email', 'access', 'password', 'department', 'hireDate'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -990,14 +1338,22 @@ export function createRoutes(db, cfg) {
         'INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, ?, ?, ?, ?, 1)',
         u.name, u.title, u.email, pwHash, u.access
       );
-      const uid = Number(r.lastInsertRowid);
-      db.run(
+      return Number(r.lastInsertRowid);
+    });
+
+    try {
+      if (dualDb?.isDualMysqlEnabled()) {
+        dualDb.syncUserToWorkDb(newId);
+      }
+      workDb.run(
         `INSERT INTO employee_profiles (user_id, department, hire_date, employment_status, updated_by)
          VALUES (?, ?, ?, 'active', ?)`,
-        uid, u.department, u.hireDate, user.id
+        newId, u.department, u.hireDate, user.id
       );
-      return uid;
-    });
+    } catch (err) {
+      try { db.run('DELETE FROM users WHERE id = ?', newId); } catch { /* ignore */ }
+      throw err;
+    }
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -1015,6 +1371,7 @@ export function createRoutes(db, cfg) {
   });
 
   route('PUT', '/api/users/:id', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, body, ip, userAgent }) => {
+    if (dualDb?.isDualMysqlEnabled()) workDb.ping();
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
     const cur = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
@@ -1043,8 +1400,6 @@ export function createRoutes(db, cfg) {
     const nextEmail = clean.email !== undefined ? emailStr(clean.email) : cur.email;
     const nextActive = clean.active !== undefined ? (Number(clean.active) ? 1 : 0) : cur.active;
 
-    // Credential changes (e-mail = login / reset channel, password) are takeover vectors: they need the
-    // stricter security permission (strictly lower rank, never a peer). Own password: /api/me/password.
     const emailChanged = nextEmail !== String(cur.email).toLowerCase();
     if (clean.password && uid === user.id) {
       throw new HttpError(400, 'Свой пароль меняйте через «Сменить пароль» (нужен текущий пароль)');
@@ -1107,10 +1462,13 @@ export function createRoutes(db, cfg) {
         db.run("UPDATE sessions SET revoked_at=?, revoked_reason='account_or_role_changed' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
       }
       if (emailChanged) {
-        // Outstanding reset links were sent to the old mailbox: invalidate them.
         db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', Date.now(), uid);
       }
     });
+
+    if (dualDb?.isDualMysqlEnabled()) {
+      dualDb.syncUserToWorkDb(uid);
+    }
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -1193,9 +1551,9 @@ export function createRoutes(db, cfg) {
     return { ok: true, mfaEnabled: false, reenrollmentRequired: needsMfaEnrollment(cfg, { access: target.access, mfa_enabled: 0 }) };
   });
 
-  /* ==================== Employee Personal & HR Profiles (Encrypted PII) ==================== */
+  /* ==================== Employee Personal & HR Profiles (Encrypted PII in Workspace DB) ==================== */
   route('GET', '/api/employees', { roles: ['super_admin', 'admin', 'hr'] }, ({ user }) => {
-    const rows = db.all(
+    const rows = workDb.all(
       `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
               ep.department, ep.hire_date, ep.employment_status,
               ep.phone_enc, ep.address_enc, ep.national_id_enc, ep.emergency_contact_enc,
@@ -1207,8 +1565,8 @@ export function createRoutes(db, cfg) {
   });
 
   route('GET', '/api/employees/me', {}, ({ user }) => {
-    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
-    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
+    const u = workDb.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
+    const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
     return formatEmployeeProfile(u, ep, user);
   });
 
@@ -1218,7 +1576,7 @@ export function createRoutes(db, cfg) {
     const clean = pickAllowed(body, allowed);
     const key = piiSubkey(cfg);
     const aad = `emp:${user.id}`;
-    const cur = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
+    const cur = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
 
     const phone = clean.phone !== undefined ? str(clean.phone, 'Телефон', { max: 60 }) : decryptField(cur?.phone_enc, key, aad);
     const address = clean.address !== undefined ? str(clean.address, 'Адрес', { max: 300 }) : decryptField(cur?.address_enc, key, aad);
@@ -1226,7 +1584,7 @@ export function createRoutes(db, cfg) {
       ? str(clean.emergencyContact, 'Экстренный контакт', { max: 200 })
       : decryptField(cur?.emergency_contact_enc, key, aad);
 
-    db.run(
+    workDb.run(
       `INSERT INTO employee_profiles (user_id, phone_enc, address_enc, emergency_contact_enc, updated_by, updated_at)
        VALUES (?, ?, ?, ?, ?, datetime('now'))
        ON CONFLICT(user_id) DO UPDATE SET
@@ -1251,8 +1609,8 @@ export function createRoutes(db, cfg) {
       ipAddress: ip,
       userAgent,
     });
-    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
-    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
+    const u = workDb.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
+    const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
     return formatEmployeeProfile(u, ep, user);
   });
 
@@ -1272,9 +1630,9 @@ export function createRoutes(db, cfg) {
       });
       throw new HttpError(403, 'Запрещён доступ к личным данным другого сотрудника');
     }
-    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
+    const u = workDb.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
     if (!u) throw new HttpError(404, 'Сотрудник не найден');
-    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
+    const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -1291,7 +1649,7 @@ export function createRoutes(db, cfg) {
   route('PUT', '/api/employees/:id', { roles: ['super_admin', 'hr'] }, ({ user, params, body, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
-    const u = db.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
+    const u = workDb.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
     if (!u) throw new HttpError(404, 'Сотрудник не найден');
     if (!canEditEmployeeHrFields(user)) throw new HttpError(403, 'Только HR или Super Admin могут менять HR-профиль');
     if (u.access === 'super_admin' && user.access !== 'super_admin') {
@@ -1302,7 +1660,7 @@ export function createRoutes(db, cfg) {
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
 
-    const cur = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
+    const cur = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
     const key = piiSubkey(cfg);
     const aad = `emp:${uid}`;
     const decOr = (incoming, max, label, encVal) =>
@@ -1322,7 +1680,7 @@ export function createRoutes(db, cfg) {
       hrNotes: decOr(clean.hrNotes, 2000, 'HR-заметки', cur?.hr_notes_enc),
     };
 
-    db.run(
+    workDb.run(
       `INSERT INTO employee_profiles (
          user_id, department, hire_date, employment_status,
          phone_enc, address_enc, national_id_enc, emergency_contact_enc, salary_enc, hr_notes_enc,
@@ -1363,7 +1721,7 @@ export function createRoutes(db, cfg) {
       ipAddress: ip,
       userAgent,
     });
-    const ep = db.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
+    const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
     return formatEmployeeProfile(u, ep, user);
   });
 
@@ -1374,13 +1732,13 @@ export function createRoutes(db, cfg) {
     const projectId = url.searchParams.get('projectId') ? Number(url.searchParams.get('projectId')) : null;
     const taskId = url.searchParams.get('taskId') ? Number(url.searchParams.get('taskId')) : null;
 
-    let rows = db.all(
+    let rows = workDb.all(
       `SELECT d.id, d.uuid, d.scope, d.owner_user_id AS ownerUserId, d.project_id AS projectId, d.task_id AS taskId,
               d.uploaded_by AS uploadedBy, d.original_name AS originalName, d.mime_type AS mimeType,
               d.size_bytes AS sizeBytes, d.sha256, d.created_at AS createdAt
        FROM documents d ORDER BY d.id DESC`
     );
-    rows = rows.filter(d => canAccessDocument(db, user, d));
+    rows = rows.filter(d => canAccessDocument(workDb, user, d));
     if (scope) rows = rows.filter(d => d.scope === scope);
     if (ownerUserId) rows = rows.filter(d => d.ownerUserId === ownerUserId);
     if (projectId) rows = rows.filter(d => d.projectId === projectId);
@@ -1417,7 +1775,7 @@ export function createRoutes(db, cfg) {
       taskId = clean.taskId ? Number(clean.taskId) : null;
     }
 
-    const doc = saveEncryptedDocument(db, cfg, user, {
+    const doc = saveEncryptedDocument(workDb, cfg, user, {
       filename,
       buffer,
       scope,
@@ -1442,7 +1800,7 @@ export function createRoutes(db, cfg) {
   route('GET', '/api/documents/:id/download', {}, ({ user, params, res, ip, userAgent }) => {
     const docId = Number(params.id);
     if (!Number.isInteger(docId) || docId <= 0) throw new HttpError(400, 'Некорректный ID документа');
-    const { doc, buffer } = readDecryptedDocument(db, cfg, user, docId);
+    const { doc, buffer } = readDecryptedDocument(workDb, cfg, user, docId);
     const asciiFallback = doc.originalName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
     const utf8Name = encodeURIComponent(doc.originalName);
     db.appendAuditLog({
@@ -1470,7 +1828,7 @@ export function createRoutes(db, cfg) {
   route('DELETE', '/api/documents/:id', {}, ({ user, params, ip, userAgent }) => {
     const docId = Number(params.id);
     if (!Number.isInteger(docId) || docId <= 0) throw new HttpError(400, 'Некорректный ID документа');
-    const doc = deleteStoredDocument(db, cfg, user, docId);
+    const doc = deleteStoredDocument(workDb, cfg, user, docId);
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -1596,13 +1954,14 @@ export function createRoutes(db, cfg) {
       smtpConfigured: isMailConfigured(cfg),
       httpsRedirect: cfg.httpsRedirect,
       sqliteQuickCheck: integrity?.quick_check || 'unknown',
+      dualDb: dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only' },
       migrations,
       updates,
       backupsAvailable: listBackupFiles(cfg).length,
     };
   });
 
-  registerStorageRoutes(route, db, cfg);
+  registerStorageRoutes(route, workDb, cfg);
 
   return routes;
 }

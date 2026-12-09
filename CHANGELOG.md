@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0 — 2026-12-09
+
+- **Dual Database Architecture (SQLite Control DB + MySQL/MariaDB Workspace DB):**
+  - Split persistence cleanly between local SQLite `smarttech.db` (Super Admin & auth credentials, sessions, MFA, `system_settings`, security controls, audit logs, backups, updates) and MySQL/MariaDB (workspace employees, encrypted HR profiles, projects, project members, tasks, comments, `work_logs` work hours, documents, files, folders, shares, storage quotas).
+  - Implemented zero-dependency pure-Node MySQL 8.x/9.x & MariaDB 10.2+/11.x wire client & worker-thread bridge (`src/mysql-wire.mjs`, `src/mysql-db.mjs`, `src/mysql-worker.mjs`, `src/mysql-schema.mjs`, `src/dual-db.mjs`) preserving full cPanel/CloudLinux/Passenger compatibility with zero external `node_modules` required.
+  - Added encrypted MySQL credential storage (`mysql_password_enc` AES-256-GCM in SQLite `system_settings`, key kept separate in `shared/.env`; `DB_PASSWORD` & `ADMIN_PASSWORD` scrubbed from `.env`).
+  - Added resilient MySQL outage handling: if MySQL/MariaDB is unavailable or uninitialized, `createApp` does not crash HTTP 500; Super Admin login, `/setup`, `/api/system/*`, backups, and audit logs continue operating through local SQLite while workspace APIs return controlled HTTP `503` (`WORKSPACE_DB_UNAVAILABLE`).
+- **Independent Setup Wizard, Access Recovery & Work Hours (`work_logs`):**
+  - Added `POST /api/setup/recover-access` + Setup Login recovery tab using `shared/.setup-token` for existing installs (`hasUsers: true`), plus CLI break-glass tool `scripts/setup-access.mjs` (`--reset-password`).
+  - Added `POST /api/setup/mysql/initialize` & `POST /api/setup/mysql/migrate` for idempotent schema setup and zero-loss SQLite -> MySQL migration with row-count verification and post-setup lockdown.
+  - Added Employee Work Hours (`work_logs` migration `006`, `/api/work-logs`, and UI tab) with strict RBAC and anti-IDOR.
+  - Added live MySQL 8.4 end-to-end integration test (`tests/mysql-dual-ci.mjs`) to `mysql-staging` CI job and local wire/outage suite (`tests/dual-db.test.mjs`).
+
 ## 1.3.12 — 2026-12-09
 
 - **Hosting / Passenger Integration Test & Release Verification:**

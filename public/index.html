@@ -52,6 +52,7 @@
     <div class="login-links">
       <button type="button" class="link" id="openForgotBtn">Забыли пароль?</button>
       <button type="button" class="link" id="openResetBtn">У меня есть код сброса из письма</button>
+      <button type="button" class="link" id="openSetupRecoverBtn" hidden>Сброс доступа Super Admin по Setup Token</button>
     </div>
     <div class="login-trust">Защищённый контур · Argon2id · CSRF · 2FA</div>
   </form>
@@ -78,6 +79,29 @@
     <div class="form-error" id="setupBootError"></div>
     <button class="btn primary btn-login" type="submit">Создать Super Admin и продолжить</button>
   </form>
+  <form id="setupRecoverForm" class="login-card" hidden>
+    <div class="brand brand-login">
+      <div class="brand-text">
+        <span>Smart Tech — Setup Recovery</span>
+        <small>Вход в настройку по Setup Token</small>
+      </div>
+    </div>
+    <div class="alert-banner alert-warn">Введите одноразовый Setup Token из файла <code>shared/.setup-token</code> на сервере, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть Dual DB Setup.</div>
+    <label>Setup Token (из shared/.setup-token)
+      <input type="text" name="setupToken" autocomplete="off" placeholder="Скопируйте из shared/.setup-token" required>
+    </label>
+    <label>Email Super Admin (оставьте или уточните)
+      <input type="email" name="email" id="recoverEmailInput" autocomplete="username" placeholder="admin@smarttechllc.am">
+    </label>
+    <label>Новый пароль Super Admin (мин. 10 символов)
+      <input type="password" name="newPassword" autocomplete="new-password" placeholder="••••••••••" required>
+    </label>
+    <div class="form-error" id="setupRecoverError"></div>
+    <button class="btn primary btn-login" type="submit">Восстановить доступ и войти</button>
+    <div class="login-links">
+      <button type="button" class="link" id="backToLoginBtn">Назад ко входу по паролю</button>
+    </div>
+  </form>
 </section>
 
 <div id="app" hidden>
@@ -94,6 +118,7 @@
       <button data-act="nav" data-view="projects">📁 Проекты</button>
       <button data-act="nav" data-view="board">🗂 Доска задач</button>
       <button data-act="nav" data-view="mine">✅ Мои задачи</button>
+      <button data-act="nav" data-view="worklogs" id="navWorkLogs">⏱ Учёт времени</button>
       <button data-act="nav" data-view="files">📂 Файлы</button>
       <button data-act="nav" data-view="team">👥 Команда</button>
       <button data-act="nav" data-view="storage" id="navStorage" hidden>💾 Хранилище</button>
