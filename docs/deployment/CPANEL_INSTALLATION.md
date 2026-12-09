@@ -140,7 +140,7 @@ node /home/CPANEL_USER/repositories/smarttech-pm/scripts/verify-backup.mjs --lat
 # 2. Նախ թարմացրեք repository checkout-ը (cron worker-ն աշխատում է այստեղից)
 cd /home/CPANEL_USER/repositories/smarttech-pm
 git fetch origin --tags
-git checkout v1.4.4
+git checkout v1.4.5
 
 # 3. Տեղադրում (կամ Super Admin → «Обновления» → ստուգել → տեղադրել)
 SMARTTECH_ROOT=/home/CPANEL_USER/employees-app bash scripts/check.sh
@@ -173,7 +173,7 @@ git status --short --untracked-files=no
 
 # 3. Կոդ, կախվածություններ, frontend build (build-ը պարտադիր է, այլապես կմնա հին UI-ը)
 git fetch origin --tags
-git checkout v1.4.4
+git checkout v1.4.5
 npm ci --omit=dev --ignore-scripts
 npm run build
 
@@ -182,7 +182,7 @@ node scripts/migrate.mjs
 
 # 5. Վերագործարկում (կամ cPanel → Setup Node.js App → Restart)
 mkdir -p tmp && touch tmp/restart.txt
-curl -s https://bebest.am/api/v1/health   # "version":"1.4.4"
+curl -s https://bebest.am/api/v1/health   # "version":"1.4.5"
 ```
 
 Rollback v1.3.1-ի (միայն կոդը. տվյալների բազան մնում է սխեմա 5-ում, որը v1.3.1-ը կարող է օգտագործել, թարմացումից հետո գրված տվյալները պահպանվում են).

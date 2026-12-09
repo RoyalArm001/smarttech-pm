@@ -4,6 +4,7 @@
 
 | Version | Branch | Status |
 |---|---|---|
+| `1.4.5` | `main` | Fixed `Incomplete release` during live cPanel upgrades from `v1.3.x` releases while keeping full new-bundle verification |
 | `1.4.4` | `main` | Automatic update offers & one-click/auto-install, installable Mobile PWA & APK download modal, and SQLite+MySQL task assignment notifications across Web and Mobile |
 | `1.4.3` | `main` | EN/AM/RU translation completeness, Dark/Light theme polish, Matrix login canvas backdrop, simplified drag-and-drop & MB quota UI, organized `docs/` structure |
 | `1.4.2` | `main` | Granular per-user module/action permissions + restricted regular user mode, MySQL 8.4 Dual DB migration fix, offline 2FA QR SVG, instant cPanel Git/Release auto-update worker & self-recovery |
@@ -11,7 +12,7 @@
 | `1.1.0` | `main` (`45ba1d4`) | Legacy deployment baseline (lacks RBAC/2FA/PII & backup encryption — upgrade recommended) |
 | `1.0.0` | `v1.0.0` (`3133a30`) | Deprecated initial release |
 
-## Built-In Security Controls (`1.4.4`)
+## Built-In Security Controls (`1.4.5`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account lockout, forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/comment/employee/document anti-IDOR checks.

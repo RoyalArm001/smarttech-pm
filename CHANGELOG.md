@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.5 — 2026-12-09
+
+- **Legacy cPanel Release Upgrade Fix (`lib/release.mjs`, `lib/recovery.mjs`, `tests/deployment.test.mjs`):**
+  - Fixed `Error: Incomplete release` when upgrading existing cPanel installations (e.g. `v1.3.10` / `v1.3.12`) to `v1.4.x`: `verifyInstalled()` now validates already-installed/rollback releases against `baseRequired` + exact SHA-256 receipt integrity (`requireCurrentManifest: false`) instead of requiring files introduced in newer `v1.4.x` releases (`src/mysql-*.mjs`, `src/setup.mjs`, `scripts/setup-access.mjs`), while new incoming release installations still enforce the complete current manifest.
+
 ## 1.4.4 — 2026-12-09
 
 - **Automatic Update Offers & One-Click/Auto-Install (`lib/operations.mjs`, `src/routes.mjs`, `public/app.js`, `public/index.html`):**

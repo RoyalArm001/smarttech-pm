@@ -7,6 +7,7 @@ import os from 'node:os';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { installation, runWorker, syncRuntimeBootstrap } from '../lib/deployment.mjs';
+import { verifyInstalled } from '../lib/recovery.mjs';
 import { enqueue, openOperations, statusOf } from '../lib/operations.mjs';
 import { migrate } from '../lib/schema.mjs';
 import { githubSource, inspect, pack } from '../lib/release.mjs';
@@ -306,4 +307,67 @@ test('dispatch.sh resolves CloudLinux nodevenv node and CRLF shared/node.path in
   // Verify CRLF line endings in shared/node.path are stripped safely.
   fs.writeFileSync(path.join(ctx.shared, 'node.path'), `${process.execPath}\r\n`);
   await execFileAsync('/bin/bash', [path.join(root, 'scripts/dispatch.sh'), 'health'], { env: envMinimal, timeout: 12000 });
+});
+
+test('verifyInstalled and inspect accept valid legacy v1.3.x installed releases lacking newer v1.4.x modules', async t => {
+  const relMod = await import('../lib/release.mjs');
+  const bundle = JSON.parse(pack(root));
+  for (const newerFile of [
+    'scripts/setup-access.mjs',
+    'scripts/cleanup.mjs',
+    'src/dual-db.mjs',
+    'src/setup.mjs',
+    'src/mysql-wire.mjs',
+    'src/mysql-probe.mjs',
+    'src/mysql-db.mjs',
+    'src/mysql-worker.mjs',
+    'src/mysql-schema.mjs',
+    'src/storage.mjs',
+    'src/storage-routes.mjs',
+  ]) {
+    delete bundle.files[newerFile];
+  }
+  for (const name of ['version.json', 'package.json', 'package-lock.json']) {
+    const data = JSON.parse(Buffer.from(bundle.files[name], 'base64'));
+    data.version = '1.3.10';
+    if (name === 'version.json') data.schema = { target: 5, min: 5, max: 5, upgradeFrom: [0, 1, 3, 4, 5], compatibleDowngrade: [4] };
+    if (data.packages) data.packages[''].version = '1.3.10';
+    bundle.files[name] = Buffer.from(JSON.stringify(data)).toString('base64');
+  }
+  const bytes = Buffer.from(JSON.stringify(bundle));
+  const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+  const release = { version: '1.3.10', digest, published: '2026-12-08T00:00:00Z', notes: '' };
+
+  // Installing a brand-new bundle missing current modules must still reject cleanly
+  assert.throws(() => inspect(bytes, release), /Incomplete release/);
+
+  // Re-verifying an older installed release on disk during upgrade must pass SHA-256 verification
+  const legacyParsed = relMod.inspect(bytes, release, { requireCurrentManifest: false });
+  assert.equal(legacyParsed.meta.version, '1.3.10');
+
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-legacy-up-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const ctx = installation(path.join(home, 'employees-app'));
+  const oldId = randomUUID();
+  const relDir = path.join(ctx.releases, oldId);
+  for (const [name, buf] of legacyParsed.files) {
+    const dst = path.join(relDir, name);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.writeFileSync(dst, buf);
+    if (name.startsWith('public/')) {
+      const distDst = path.join(relDir, 'dist', name);
+      fs.mkdirSync(path.dirname(distDst), { recursive: true });
+      fs.writeFileSync(distDst, buf);
+    }
+  }
+  const ops = openOperations(ctx.shared);
+  try {
+    const meta = await verifyInstalled(ctx, oldId, {
+      byVersion: async () => release,
+      download: async () => bytes,
+    }, ops, true);
+    assert.equal(meta.version, '1.3.10');
+  } finally {
+    ops.close();
+  }
 });
