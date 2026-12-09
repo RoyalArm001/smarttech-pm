@@ -61,8 +61,8 @@ git clone git@github-smarttech-pm:RoyalArm001/smarttech-pm.git /home/CPANEL_USER
 3. **cPanel → Setup Node.js App** բաժնում փոխեք հավելվածի կարգավորումները.
    - **Node.js version:** `22.23.5`
    - **Application mode:** `Production`
-   - **Application root:** `/home/CPANEL_USER/employees-app` (կամ `/home/CPANEL_USER/repositories/smarttech-pm` checkout mode-ի համար)
-   - **Application URL:** **`bebest.am`** (և Application URI՝ `/`) — հեռացրեք նախկին ենթադոմենային կամ ենթաուղու կապումները
+   - **Application root:** `/home/CPANEL_USER/employees-app`
+   - **Application URL:** **`bebest.am`** (և Application URI՝ `/`) — հեռացրեք հին `retired.example.invalid` / `the former application subpath` արժեքները
    - **Application startup file:** `app.js`
    - Սեղմեք **Save**։
 
@@ -89,7 +89,7 @@ Public repository-ի դեպքում `GITHUB_TOKEN` պարտադիր չէ (`share
 
 ### Գործող համակարգի վերականգնում
 
-Գործող բազայի և վնասված .env-ի դեպքում նախ կատարեք միայն ախտորոշումը և ստուգեք վերականգնված պատճենը։ [Հրամանները և ստուգման կարգը](PRODUCTION_RECOVERY.md)
+Սկզբում ստուգեք բանալիները, բազան և release-ը։ [Վերականգնման հրամանները](PRODUCTION_RECOVERY.md)
 
 ---
 
@@ -140,7 +140,7 @@ node /home/CPANEL_USER/repositories/smarttech-pm/scripts/verify-backup.mjs --lat
 # 2. Նախ թարմացրեք repository checkout-ը (cron worker-ն աշխատում է այստեղից)
 cd /home/CPANEL_USER/repositories/smarttech-pm
 git fetch origin --tags
-git checkout v1.3.6
+git checkout v1.3.7
 
 # 3. Տեղադրում (կամ Super Admin → «Обновления» → ստուգել → տեղադրել)
 SMARTTECH_ROOT=/home/CPANEL_USER/employees-app bash scripts/check.sh
@@ -173,7 +173,7 @@ git status --short --untracked-files=no
 
 # 3. Կոդ, կախվածություններ, frontend build (build-ը պարտադիր է, այլապես կմնա հին UI-ը)
 git fetch origin --tags
-git checkout v1.3.6
+git checkout v1.3.7
 npm ci --omit=dev --ignore-scripts
 npm run build
 
@@ -182,7 +182,7 @@ node scripts/migrate.mjs
 
 # 5. Վերագործարկում (կամ cPanel → Setup Node.js App → Restart)
 mkdir -p tmp && touch tmp/restart.txt
-curl -s https://bebest.am/api/v1/health   # "version":"1.3.6"
+curl -s https://bebest.am/api/v1/health   # "version":"1.3.7"
 ```
 
 Rollback v1.3.1-ի (միայն կոդը. տվյալների բազան մնում է սխեմա 5-ում, որը v1.3.1-ը կարող է օգտագործել, թարմացումից հետո գրված տվյալները պահպանվում են).

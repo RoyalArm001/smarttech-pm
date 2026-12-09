@@ -1,15 +1,17 @@
 # Changelog
 
-## 1.3.6 — 2026-12-08 (Production Recovery & Diagnostics)
+## 1.3.7 — 2026-12-09
 
-- Preserve the selected release after a failed first health check. Verify installed files, GitHub SHA-256 and schema before recovery or rollback.
-- Validate production configuration before installing. Preserve existing keys and use the configured SQLite path consistently.
-- Add read-only hosting diagnostics, offline secret verification and a staging-only MySQL data transfer workflow.
+- Confirm Apache/Passenger startup, HTTP 500 recovery and Host 421 checks on Node 22.23.5.
+- Restart Passenger after idempotent bootstrap repair, including replacement of a recognized bootstrap.
+- Verify existing published assets on CI retries without overwriting releases.
+- Document the production root layout, hosting settings, diagnostic commands and remaining evidence needed for error 82f68870.
+
 
 ## 1.3.5 — 2026-12-08 (Production Domain Migration to https://bebest.am)
 
 - **Production Domain Migration (`https://bebest.am`):**
-  - Migrated `.env.example`, `scripts/cpanel-install.sh`, `public/index.html`, `mobile/App.js`, and deployment/cPanel docs from the former application addresses to `https://bebest.am` (`bebest.am`, base URI `/`, docroot `$HOME/bebest.am`), keeping `smarttechllc.am` completely isolated and untouched.
+  - Migrated `.env.example`, `scripts/cpanel-install.sh`, `public/index.html`, `mobile/App.js`, and deployment/cPanel docs from legacy `the former subdomain` / `the former subpath` to `https://bebest.am` (`bebest.am`, base URI `/`, docroot `$HOME/bebest.am`), keeping `smarttechllc.am` completely isolated and untouched.
   - Hardened Host/Origin/CORS handling in `src/config.mjs`, `src/http.mjs`, and `src/auth.mjs`: normalized `CORS_ORIGINS` and `ALLOWED_HOSTS` entries, extracted trusted `getRequestHost(cfg, req)` across `421 MISDIRECTED_REQUEST`, CORS preflight, and Cookie CSRF verification while preserving strict Host Header, HTTPS, CORS, CSRF, and CSP protections.
   - Added regression tests covering `bebest.am` Host/CORS/HTTP->HTTPS `308` redirect, trusted proxy `X-Forwarded-Host`, reset link generation, and `421 MISDIRECTED_REQUEST` rejection of legacy/untrusted hosts.
 
@@ -80,7 +82,7 @@ Upgrade notes: update the repository checkout to `v1.3.2` **before** installing 
 - Added versioned forward-only SQLite migrations (`001`–`003`), strict `CHECK` constraints, triggers, and encrypted employee PII profiles (`AES-256-GCM`).
 - Added 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`), anti-IDOR isolation, Argon2id (with Node 22 scrypt2 fallback), TOTP 2FA, rotating refresh tokens, CSRF HMAC protection, and tamper-evident audit logging.
 - Added AES-256-GCM encrypted backups (`STBK1`), integrity verification, retention cleanup, and non-destructive rollback guards.
-- Fixed cPanel Application Root (`employees-app`), active `package.json` sync for Run NPM Install, subdomain HTTPS (`https://bebest.am`), and first-time installer (`scripts/cpanel-install.sh`).
+- Fixed cPanel Application Root (`employees-app`), active `package.json` sync for Run NPM Install, subdomain HTTPS (`https://the former subdomain`), and first-time installer (`scripts/cpanel-install.sh`).
 
 ## 1.1.0 — 2026-12-08
 

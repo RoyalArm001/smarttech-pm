@@ -39,7 +39,12 @@ test('first health failure, idempotent retry, invalid env and authenticated orph
   const pointer=fs.readFileSync(ctx.pointer);
   const id=JSON.parse(pointer).current;
   healthy=true;
+  fs.writeFileSync(path.join(ctx.root,'app.js'), '// Stable CommonJS startup file for cPanel Application Manager\nthrow Error("outdated bootstrap");');
+  const restart=path.join(ctx.root,'tmp','restart.txt');
+  fs.rmSync(restart,{force:true});
   await runWorker(ctx,service,'deploy');
+  assert.ok(fs.existsSync(restart),'idempotent deployment must restart a repaired known bootstrap');
+  assert.deepEqual(fs.readFileSync(path.join(ctx.root,'app.js')),fs.readFileSync(path.join(ctx.releases,id,'app.js')));
   assert.deepEqual(fs.readFileSync(ctx.pointer),pointer);
   assert.equal(fs.readFileSync(file,'utf8'),env);
   assert.equal(fs.existsSync(ctx.dbPath),false);

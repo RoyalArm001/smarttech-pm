@@ -97,6 +97,14 @@ jobs:
           npm run build
           npm run release
           (cd dist && sha256sum smarttech-pm.json > SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md --latest
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            mkdir -p verified-release
+            gh release download "$GITHUB_REF_NAME" --dir verified-release --pattern smarttech-pm.json --pattern SHA256SUMS.txt
+            cmp dist/smarttech-pm.json verified-release/smarttech-pm.json
+            cmp dist/SHA256SUMS.txt verified-release/SHA256SUMS.txt
+            (cd verified-release && sha256sum --check SHA256SUMS.txt)
+          else
+            gh release create "$GITHUB_REF_NAME" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md --latest
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
