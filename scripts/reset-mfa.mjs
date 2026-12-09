@@ -5,7 +5,7 @@
 //   node scripts/reset-mfa.mjs --email=user@example.com            (dry run: shows what would change)
 //   node scripts/reset-mfa.mjs --email=user@example.com --confirm  (resets 2FA, revokes all sessions)
 //
-// Run with the production environment loaded (see CPANEL_INSTALLATION.md, "Database Migration and Backup"):
+// Run with the production environment loaded (see docs/deployment/CPANEL_INSTALLATION.md, "Database Migration and Backup"):
 // set -a; source shared/.env; set +a. In production the user must enrol 2FA again at the next sign-in.
 import { loadConfig } from '../src/config.mjs';
 import { resetUserMfa } from '../src/auth.mjs';

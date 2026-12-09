@@ -4,12 +4,13 @@
 
 | Version | Branch | Status |
 |---|---|---|
+| `1.4.3` | `main` | EN/AM/RU translation completeness, Dark/Light theme polish, Matrix login canvas backdrop, simplified drag-and-drop & MB quota UI, organized `docs/` structure |
 | `1.4.2` | `main` | Granular per-user module/action permissions + restricted regular user mode, MySQL 8.4 Dual DB migration fix, offline 2FA QR SVG, instant cPanel Git/Release auto-update worker & self-recovery |
 | `1.2.0` | `security/database-hardening` | Security, DB, RBAC, 2FA & Encrypted Backup Hardened |
 | `1.1.0` | `main` (`45ba1d4`) | Legacy deployment baseline (lacks RBAC/2FA/PII & backup encryption — upgrade recommended) |
 | `1.0.0` | `v1.0.0` (`3133a30`) | Deprecated initial release |
 
-## Built-In Security Controls (`1.4.2`)
+## Built-In Security Controls (`1.4.3`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account lockout, forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/comment/employee/document anti-IDOR checks.
@@ -26,8 +27,8 @@
 
 ## Detailed Audits & Contracts
 
-- [SECURITY_REPORT.md](SECURITY_REPORT.md) — OWASP Top 10 & API Security Top 10 findings and verification
-- [SECURITY_CONTRACT.md](SECURITY_CONTRACT.md) — Release packaging, DB migration, and rollback safety contract
-- [API_SECURITY.md](API_SECURITY.md) — Endpoint authorization matrix and token/upload specs
-- [DATABASE_REPORT.md](DATABASE_REPORT.md) — SQLite constraints, migrations, and PII encryption
-- [BACKUP_RECOVERY.md](BACKUP_RECOVERY.md) — Encrypted backup verification and non-destructive restore
+- [SECURITY_REPORT.md](docs/security/SECURITY_REPORT.md) — OWASP Top 10 & API Security Top 10 findings and verification
+- [SECURITY_CONTRACT.md](docs/security/SECURITY_CONTRACT.md) — Release packaging, DB migration, and rollback safety contract
+- [API_SECURITY.md](docs/security/API_SECURITY.md) — Endpoint authorization matrix and token/upload specs
+- [DATABASE_REPORT.md](docs/deployment/DATABASE_REPORT.md) — SQLite constraints, migrations, and PII encryption
+- [BACKUP_RECOVERY.md](docs/deployment/BACKUP_RECOVERY.md) — Encrypted backup verification and non-destructive restore

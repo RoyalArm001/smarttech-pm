@@ -72,7 +72,7 @@ In both modes the database, uploads, backups and keys live **outside** the code 
    - **Application URL:** `bebest.am` (base `/`) — ensure no legacy domain or subpath setting remains!
    - **Application startup file:** `app.js`
    - **Environment variables:** `NODE_ENV=production`, `APP_URL=https://bebest.am`, `API_URL=https://bebest.am/api/v1`, `CORS_ORIGINS=https://bebest.am`, `COOKIE_SECURE=1`, `TRUST_PROXY=1`, `TRUSTED_PROXIES=127.0.0.1,::1`, `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, `BACKUP_ENCRYPTION_KEY`, optional `SMTP_*` — full list in `.env.example`
-4. Keep `bebest.am` Document Root clean of conflicting apps; optionally place [deploy/cpanel-security.htaccess](deploy/cpanel-security.htaccess) rules at `/home/CPANEL_USER/bebest.am/.htaccess` (preserving cPanel AutoSSL `.well-known` / Passenger directives).
+4. Keep `bebest.am` Document Root clean of conflicting apps; optionally place [deploy/cpanel-security.htaccess](../../deploy/cpanel-security.htaccess) rules at `/home/CPANEL_USER/bebest.am/.htaccess` (preserving cPanel AutoSSL `.well-known` / Passenger directives).
 
 ---
 
@@ -183,7 +183,7 @@ This is the current production layout: Passenger runs `app.js` → `server.mjs` 
    node scripts/migrate.mjs
    ```
 6. **Restart:** cPanel → Setup Node.js App → *Restart*, or `mkdir -p tmp && touch tmp/restart.txt`.
-7. **Check:** `curl -s https://bebest.am/api/v1/health` shows `"version":"1.4.2"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
+7. **Check:** `curl -s https://bebest.am/api/v1/health` shows `"version":"1.4.3"`; sign in. Privileged accounts without 2FA get the enrolment screen (section 6, step 5).
 8. **Rollback to v1.3.1** (code only — the database stays at schema 5, which v1.3.1 can use; data written after the update is kept):
    ```bash
    node scripts/prepare-rollback.mjs     # revokes restricted 2FA-enrolment sessions; prints the schema

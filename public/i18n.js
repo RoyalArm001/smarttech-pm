@@ -4,7 +4,7 @@
   const entries = [
     ['Smart Tech — Управление проектами', 'Smart Tech — Project Management', 'Smart Tech — Նախագծերի կառավարում'],
     ['Управление проектами и командой', 'Project and team management', 'Նախագծերի և թիմի կառավարում'],
-    ['Управление проектами', 'Project management', 'Նախագծերի կառավարում'],
+    ['Управление проектами', 'Manage projects', 'Նախագծերի կառավարում'],
     ['Рабочее пространство', 'Workspace', 'Աշխատանքային տարածք'],
     ['Email', 'Email', 'Էլ․ փոստ'],
     ['Пароль', 'Password', 'Գաղտնաբառ'],
@@ -28,7 +28,7 @@
     ['Проекты', 'Projects', 'Նախագծեր'],
     ['Доска задач', 'Task board', 'Առաջադրանքների տախտակ'],
     ['Мои задачи', 'My tasks', 'Իմ առաջադրանքները'],
-    ['Учёт времени', 'Time tracking', 'Ժամանակի հաշվառում'],
+    ['Учёт времени', 'Time tracking', 'Աշխատաժամանակի հաշվառում'],
     ['Учёт рабочего времени', 'Work time tracking', 'Աշխատաժամանակի հաշվառում'],
     ['Файлы', 'Files', 'Ֆայլեր'],
     ['Файлы и обмен', 'Files and sharing', 'Ֆայլեր և փոխանակում'],
@@ -57,7 +57,7 @@
     ['HR-менеджер', 'HR Manager', 'HR կառավարիչ'],
     ['Менеджер', 'Manager', 'Կառավարիչ'],
     ['Сотрудник', 'Employee', 'Աշխատակից'],
-    ['Активен', 'Active', 'Ակտիվ'],
+    ['Активен', 'Active', 'Ակտիվ է'],
     ['В отпуске', 'On leave', 'Արձակուրդում է'],
     ['Уволен', 'Terminated', 'Աշխատանքից ազատված է'],
     ['Доступных проектов', 'Available projects', 'Հասանելի նախագծեր'],
@@ -104,10 +104,10 @@
     ['Задач нет', 'No tasks', 'Առաջադրանքներ չկան'],
     ['Участвую', 'I participate', 'Մասնակցում եմ'],
     ['Моя роль', 'My role', 'Իմ դերը'],
-    ['Наблюдатель не может менять статус', 'Watchers cannot change the status', 'Դիտորդները չեն կարող փոխել կարգավիճակը'],
+    ['Наблюдатель не может менять статус', 'Watchers cannot change status', 'Դիտորդները չեն կարող փոխել կարգավիճակը'],
     ['Статус обновлён', 'Status updated', 'Կարգավիճակը թարմացվեց'],
     ['Должность', 'Job title', 'Պաշտոն'],
-    ['Права', 'Role', 'Դեր'],
+    ['Роль', 'Role', 'Դեր'],
     ['Ведёт проектов', 'Projects owned', 'Նախագծերի ղեկավարում'],
     ['Выполнено', 'Completed', 'Կատարված է'],
     ['(отключён)', '(disabled)', '(անջատված)'],
@@ -218,13 +218,12 @@
     ['Удалить', 'Delete', 'Ջնջել'],
     ['Сохранено', 'Saved', 'Պահպանվեց'],
     ['Удалено', 'Deleted', 'Ջնջվեց'],
-    ['Сохранено', 'Saved', 'Պահպանվեց'],
     ['Удалить без возможности восстановления?', 'Delete permanently?', 'Ջնջե՞լ անդառնալիորեն։'],
     ['Заполните поле «', 'Fill in the field “', 'Լրացրեք «'],
     ['Смена пароля', 'Change password', 'Գաղտնաբառի փոփոխություն'],
     ['Требуется смена временного пароля', 'Temporary password change required', 'Պահանջվում է ժամանակավոր գաղտնաբառի փոփոխություն'],
     ['Код подтверждения', 'Verification code', 'Հաստատման կոդ'],
-    ['Сессия истекла, войдите снова', 'Session expired. Please sign in again.', 'Սեսիայի ժամկետն ավարտվել է։ Կրկին մուտք գործեք։'],
+    ['Сессия истекла, войдите снова', 'Session expired, please sign in again', 'Նստաշրջանն ավարտվել է, կրկին մուտք գործեք'],
     ['Ошибка', 'Error', 'Սխալ'],
     ['Создать и проверить', 'Create and verify', 'Ստեղծել և ստուգել'],
     ['Локальный вход Super Admin, безопасность и обновления через ', 'Local Super Admin sign-in, security, and updates through ', 'Super Admin-ի տեղային մուտքը, անվտանգությունն ու թարմացումները՝ '],
@@ -280,22 +279,19 @@
     ['Для Super Admin доступны все разделы системы', 'All system sections are enabled for Super Admin', 'Super Admin-ի համար բոլոր բաժինները միշտ բաց են'],
     ['Обзор (главная)', 'Dashboard (home)', 'Ակնարկ (գլխավոր)'],
     ['Мои задачи и доска', 'My tasks and board', 'Իմ առաջադրանքները և տախտակը'],
-    ['Учёт времени', 'Time tracking', 'Աշխատաժամանակի հաշվառում'],
-    ['Файлы и обмен', 'Files and sharing', 'Ֆայլեր և փոխանակում'],
     ['Просмотр проектов', 'View projects', 'Նախագծերի դիտում'],
     ['Команда (сотрудники)', 'Team directory', 'Թիմ (աշխատակիցներ)'],
     ['Создание задач', 'Create tasks', 'Առաջադրանքների ստեղծում'],
-    ['Управление проектами', 'Manage projects', 'Նախագծերի կառավարում'],
     ['Хранилище и квоты', 'Storage and quotas', 'Պահոց և քվոտաներ'],
     ['Безопасность и аудит', 'Security and audit', 'Անվտանգություն և աուդիտ'],
-    ['Обновления системы · Git · cPanel', 'System Updates · Git · cPanel', 'Համակարգի թարմացումներ · Git · cPanel'],
-    ['Проверить Git и релизы', 'Check Git & releases', 'Ստուգել Git-ը և թողարկումները'],
-    ['Обновить через cPanel (Git + Релиз)', 'Update via cPanel (Git + Release)', 'Թարմացնել cPanel-ով (Git + Թողարկում)'],
+    ['Обновления системы · Git · cPanel', 'System updates · Git · cPanel', 'Համակարգի թարմացումներ · Git · cPanel'],
+    ['Проверить Git и релизы', 'Check Git and releases', 'Ստուգել Git-ը և թողարկումները'],
+    ['Обновить через cPanel (Git + Релиз)', 'Update through cPanel (Git + Release)', 'Թարմացնել cPanel-ով (Git + թողարկում)'],
     ['Установить релиз', 'Install release', 'Տեղադրել թողարկումը'],
-    ['Создать копию', 'Create backup', 'Ստեղծել պատճեն'],
-    ['Откатить версию', 'Rollback version', 'Վերադարձնել տարբերակը'],
+    ['Создать копию', 'Create backup', 'Ստեղծել պահուստային պատճեն'],
+    ['Откатить версию', 'Roll back version', 'Վերադարձնել նախորդ տարբերակին'],
     ['Самовосстановление', 'Self-recovery', 'Ինքնավերականգնում'],
-    ['Посмотреть журнал', 'View logs', 'Դիտել մատյանը'],
+    ['Посмотреть журнал', 'View log', 'Դիտել մատյանը'],
     ['Сохранить расписание', 'Save schedule', 'Պահպանել ժամանակացույցը'],
     ['Расписание автообновления сохранено', 'Auto-update schedule saved', 'Ավտոթարմացման ժամանակացույցը պահպանվեց'],
     ['Нет доступных разделов для вашей учётной записи. Обратитесь к администратору.', 'No sections are enabled for your account. Contact an administrator.', 'Ձեր հաշվի համար հասանելի բաժիններ չկան։ Դիմեք ադմինիստրատորին։'],
@@ -317,14 +313,9 @@
     ['+ Записать часы', '+ Log hours', '+ Գրանցել ժամերը'],
     ['Включить автопроверку обновлений (cPanel Cron)', 'Enable automatic update checks (cPanel Cron)', 'Միացնել թարմացումների ավտոմատ ստուգումը (cPanel Cron)'],
     ['Версии, Git и cPanel обновление', 'Versions, Git, and cPanel updates', 'Տարբերակներ, Git և cPanel թարմացումներ'],
-    ['Проверить Git и релизы', 'Check Git and releases', 'Ստուգել Git-ը և թողարկումները'],
     ['Нажмите «Проверить»', 'Select “Check”', 'Սեղմեք «Ստուգել»'],
     ['Релиз актуален', 'Release is up to date', 'Թողարկումն արդիական է'],
     ['Доступно обновление v', 'Update available v', 'Հասանելի է թարմացում v'],
-    ['Посмотреть журнал', 'View log', 'Դիտել մատյանը'],
-    ['Создать копию', 'Create backup', 'Ստեղծել պահուստային պատճեն'],
-    ['Откатить версию', 'Roll back version', 'Վերադարձնել նախորդ տարբերակին'],
-    ['Самовосстановление', 'Self-recovery', 'Ինքնավերականգնում'],
     ['История операций', 'Operation history', 'Գործողությունների պատմություն'],
     ['Дата и время', 'Date and time', 'Ամսաթիվ և ժամ'],
     ['Инициатор', 'Initiator', 'Նախաձեռնող'],
@@ -339,7 +330,7 @@
     ['Dual Database: SQLite (система/авторизация) + MySQL/MariaDB (рабочие данные)', 'Dual Database: SQLite (system/authentication) + MySQL/MariaDB (workspace data)', 'Dual Database․ SQLite (համակարգ/նույնականացում) + MySQL/MariaDB (աշխատանքային տվյալներ)'],
     ['Только SQLite (без подключения MySQL)', 'SQLite only (without MySQL connection)', 'Միայն SQLite (առանց MySQL կապի)'],
     ['Путь к системной БД SQLite (DB_PATH) *', 'System SQLite database path (DB_PATH) *', 'Համակարգային SQLite ՏԲ-ի ուղին (DB_PATH) *'],
-    ['Ключи шифрования (.env — отдельно от баз данных)', 'Encryption keys (.env — separate from databases)', 'Կոդավորման բանալիներ (.env — առանձին ՏԲ-ներից)'],
+    ['Ключи шифрования (.env — отдельно от баз данных)', 'Encryption keys (.env — separate from databases)', 'Կոդավորման բանալիներ (.env՝ առանձին տվյալների բազաներից)'],
     ['Загрузка параметров системы и баз данных…', 'Loading system and database settings…', 'Համակարգի և ՏԲ կարգավորումները բեռնվում են…'],
     ['Доступно ', 'Available ', 'Հասանելի է '],
     ['Наблюдатели: ', 'Watchers: ', 'Դիտորդներ՝ '],
@@ -354,7 +345,6 @@
     ['Редактировать проект', 'Edit project', 'Խմբագրել նախագիծը'],
     ['Новый проект', 'New project', 'Նոր նախագիծ'],
     ['Начало', 'Start date', 'Սկիզբ'],
-    ['Дедлайн', 'Deadline', 'Վերջնաժամկետ'],
     ['Бюджет, $', 'Budget, $', 'Բյուջե, $'],
     ['Задача', 'Task', 'Առաջադրանք'],
     ['Задача (только просмотр)', 'Task (read only)', 'Առաջադրանք (միայն դիտում)'],
@@ -419,42 +409,29 @@
     ['Сессия завершена', 'Session ended', 'Սեսիան ավարտվեց'],
     ['Сбросить 2FA для ', 'Reset 2FA for ', 'Վերակայե՞լ 2FA-ն՝ '],
     ['? Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново.', '? All employee sessions will end; 2FA must be set up again at next sign-in.', '՞ Աշխատակցի բոլոր սեսիաները կավարտվեն, և հաջորդ մուտքի ժամանակ 2FA-ն պետք է կրկին կարգավորվի։'],
-    ['Нет сотрудников', 'No employees', 'Աշխատակիցներ չկան'],
     ['— не назначено —', '— not assigned —', '— նշանակված չէ —'],
     ['Заполните поле', 'Fill in the field', 'Լրացրեք դաշտը'],
     ['Сначала создайте проект', 'Create a project first', 'Նախ ստեղծեք նախագիծ'],
     ['Пока нет проектов', 'No projects yet', 'Նախագծեր դեռ չկան'],
-    ['Сохранить расписание', 'Save schedule', 'Պահպանել ժամանակացույցը'],
-    ['Расписание автообновления сохранено', 'Auto-update schedule saved', 'Ավտոթարմացման ժամանակացույցը պահպանվեց'],
-    ['Обновить через cPanel (Git + Релиз)', 'Update through cPanel (Git + Release)', 'Թարմացնել cPanel-ով (Git + թողարկում)'],
-    ['Установить релиз', 'Install release', 'Տեղադրել թողարկումը'],
-    ['Проверить Git и релизы', 'Check Git and releases', 'Ստուգել Git-ը և թողարկումները'],
     ['Автоматически устанавливать обновления в выбранное время', 'Automatically install updates at the selected time', 'Ավտոմատ տեղադրել թարմացումները ընտրված ժամին'],
     ['Синхронизировать Git cPanel при обновлении', 'Sync cPanel Git during updates', 'Թարմացման ժամանակ համաժամեցնել cPanel Git-ը'],
     ['Автоматическое самовосстановление при сбое / HTTP 500', 'Automatic recovery on failure / HTTP 500', 'Ավտոմատ վերականգնում խափանման / HTTP 500-ի դեպքում'],
     ['Интервал проверки (мин.)', 'Check interval (min.)', 'Ստուգման միջակայք (րոպե)'],
     ['Любой час', 'Any hour', 'Ցանկացած ժամ'],
     ['Срок доступа (дней, пусто = бессрочно)', 'Access duration (days, blank = unlimited)', 'Հասանելիության ժամկետ (օր, դատարկ = անժամկետ)'],
-    ['Сотрудник', 'Employee', 'Աշխատակից'],
     ['Наблюдатель', 'Watcher', 'Դիտորդ'],
     ['Автор', 'Creator', 'Ստեղծող'],
     ['Соисполнитель', 'Co-assignee', 'Համակատարող'],
-    ['Задача (необязательно)', 'Task (optional)', 'Առաջադրանք (ըստ ցանկության)'],
     ['Запись рабочего времени удалена?', 'Delete this work time entry?', 'Ջնջե՞լ աշխատաժամանակի այս գրառումը։'],
     ['Удалить запись рабочего времени?', 'Delete this work time entry?', 'Ջնջե՞լ աշխատաժամանակի այս գրառումը։'],
     ['Удалить файл навсегда?', 'Delete file permanently?', 'Ջնջե՞լ ֆայլն ընդմիշտ։'],
     ['Удалить комментарий?', 'Delete comment?', 'Ջնջե՞լ մեկնաբանությունը։'],
     ['Файл загружен (дедупликация SHA-256)', 'File uploaded (SHA-256 deduplication)', 'Ֆայլը վերբեռնվեց (SHA-256 կրկնօրինակների հեռացում)'],
-    ['Файл успешно загружен', 'File uploaded successfully', 'Ֆայլը հաջողությամբ վերբեռնվեց'],
-    ['Документ зашифрован и загружен', 'Document encrypted and uploaded', 'Փաստաթուղթը կոդավորվեց և վերբեռնվեց'],
     ['Уровень защиты диска: ', 'Disk protection level: ', 'Սկավառակի պաշտպանության մակարդակը՝ '],
-    ['Восстановление пароля по email не настроено. Обратитесь к администратору или HR.', 'Email password recovery is not configured. Contact an administrator or HR.', 'Էլ․ փոստով գաղտնաբառի վերականգնումը կարգավորված չէ։ Կապվեք ադմինիստրատորի կամ HR-ի հետ։'],
     ['Файл ', 'File ', 'Ֆայլը '],
     [' ещё не настроен. Введите одноразовый Setup Token из ', ' is not configured. Enter the one-time Setup Token from ', ' դեռ կարգավորված չէ։ Մուտքագրեք մեկանգամյա Setup Token-ը՝ '],
     [' (или консоли сервера) и создайте Super Admin для перехода к настройке БД.', ' (or the server console) and create a Super Admin to continue database setup.', ' (կամ սերվերի վահանակից) և ստեղծեք Super Admin՝ ՏԲ կարգավորմանն անցնելու համար։'],
     ['Setup Token (из shared/.setup-token)', 'Setup Token (from shared/.setup-token)', 'Setup Token (shared/.setup-token-ից)'],
-    ['Настройка БД / ENV', 'DB / ENV setup', 'ՏԲ / ENV կարգավորում'],
-    ['Создать Super Admin и продолжить', 'Create Super Admin and continue', 'Ստեղծել Super Admin և շարունակել'],
     ['Сбросить 2FA ', 'Reset 2FA ', 'Վերակայել 2FA-ն '],
     ['Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново.', 'All employee sessions will end; 2FA must be set up again at next sign-in.', 'Աշխատակցի բոլոր սեսիաները կավարտվեն, և հաջորդ մուտքի ժամանակ 2FA-ն պետք է կրկին կարգավորվի։'],
     ['Вместе с проектом будут удалены задачи (', 'The project tasks will also be deleted (', 'Նախագծի հետ միասին կջնջվեն առաջադրանքները ('],
@@ -462,8 +439,6 @@
     ['Ошибка загрузки', 'Upload failed', 'Վերբեռնման սխալ'],
     ['Ошибка скачивания', 'Download failed', 'Ներբեռնման սխալ'],
     ['Ошибка резервного копирования', 'Backup failed', 'Պահուստավորման սխալ'],
-    ['Обновления системы · Git · cPanel', 'System updates · Git · cPanel', 'Համակարգի թարմացումներ · Git · cPanel'],
-    ['Версии, Git и cPanel обновление', 'Versions, Git, and cPanel updates', 'Տարբերակներ, Git և cPanel թարմացումներ'],
     ['GitHub Releases (проверенный пакет)', 'GitHub Releases (verified package)', 'GitHub Releases (ստուգված փաթեթ)'],
     ['Установлена', 'Installed', 'Տեղադրված է'],
     ['Последний релиз', 'Latest release', 'Վերջին թողարկումը'],
@@ -494,14 +469,12 @@
     ['Последняя автопроверка:', 'Last automatic check:', 'Վերջին ավտոմատ ստուգումը՝'],
     ['Последнее автообновление:', 'Last automatic update:', 'Վերջին ավտոթարմացումը՝'],
     ['Час автоустановки (', 'Auto-install hour (', 'Ավտոտեղադրման ժամը ('],
-    ['История операций', 'Operation history', 'Գործողությունների պատմություն'],
     ['Операция', 'Operation', 'Գործողություն'],
     ['Журнал обновлений (локальное время)', 'Update log (local time)', 'Թարմացումների մատյան (տեղական ժամանակ)'],
     ['Системная БД (smarttech.db): Auth, Settings, Security, Updates', 'System DB (smarttech.db): Auth, Settings, Security, Updates', 'Համակարգային ՏԲ (smarttech.db)՝ նույնականացում, կարգավորումներ, անվտանգություն, թարմացումներ'],
     ['Рабочая БД: Сотрудники, Проекты, Задачи, Время, Файлы', 'Workspace DB: Employees, Projects, Tasks, Time, Files', 'Աշխատանքային ՏԲ՝ աշխատակիցներ, նախագծեր, առաջադրանքներ, ժամանակ, ֆայլեր'],
     ['Инициализация MySQL/MariaDB', 'MySQL/MariaDB initialization', 'MySQL/MariaDB նախնականացում'],
     ['Ненастроенных ключей ENV', 'Unconfigured ENV keys', 'Չկարգավորված ENV բանալիներ'],
-    ['Активен', 'Active', 'Ակտիվ է'],
     ['Настройте домен, ключи (', 'Configure the domain and keys (', 'Կարգավորեք դոմենը և բանալիները ('],
     ['), проверьте и инициализируйте MySQL/MariaDB и перенесите рабочие данные без потерь.', '), test and initialize MySQL/MariaDB, and migrate workspace data without loss.', '), ստուգեք և նախնականացրեք MySQL/MariaDB-ը, ապա տեղափոխեք աշխատանքային տվյալներն առանց կորստի։'],
     ['Рабочая БД MySQL/MariaDB временно недоступна (', 'Workspace MySQL/MariaDB is temporarily unavailable (', 'Աշխատանքային MySQL/MariaDB ՏԲ-ն ժամանակավորապես անհասանելի է ('],
@@ -528,7 +501,6 @@
     [', а ключ шифрования ', ', and the encryption key ', ', իսկ կոդավորման բանալին՝ '],
     [' хранится отдельно в ', ' is stored separately in ', ' պահվում է առանձին՝ '],
     [' (0600).', ' (0600).', ' (0600)։'],
-    ['Ключи шифрования (.env — отдельно от баз данных)', 'Encryption keys (.env — separate from databases)', 'Կոդավորման բանալիներ (.env՝ առանձին տվյալների բազաներից)'],
     ['Подтверждаю генерацию новых ключей, если исходный DATA_ENCRYPTION_KEY отсутствует', 'I confirm generating new keys if the original DATA_ENCRYPTION_KEY is missing', 'Հաստատում եմ նոր բանալիների ստեղծումը, եթե սկզբնական DATA_ENCRYPTION_KEY-ը բացակայում է'],
     ['1. Проверить подключение (Test Connection)', '1. Test connection', '1. Ստուգել կապը'],
     ['2. Сохранить настройки и .env', '2. Save settings and .env', '2. Պահպանել կարգավորումներն ու .env-ը'],
@@ -539,17 +511,11 @@
     ['В MySQL/MariaDB', 'In MySQL/MariaDB', 'MySQL/MariaDB-ում'],
     ['Уровень защиты диска:', 'Disk protection level:', 'Սկավառակի պաշտպանության մակարդակը՝'],
     ['Пороги:', 'Thresholds:', 'Շեմեր՝'],
-    ['Состояние диска хостинга (', 'Hosting disk status (', 'Հոսթինգի սկավառակի վիճակը ('],
-    ['Всего места (', 'Total space (', 'Ընդհանուր տարածք ('],
-    ['Занято (', 'Used (', 'Օգտագործված ('],
-    ['Доступно (', 'Available (', 'Հասանելի է ('],
-    ['Всего файлов (', 'Total files (', 'Ընդհանուր ֆայլեր ('],
     ['Файлы на диске (экономия дедуп.: ', 'Files on disk (deduplication savings: ', 'Սկավառակի ֆայլեր (կրկնօրինակների խնայողություն՝ '],
     ['Объём передачи файлов (Upload + Download)', 'File transfer volume (upload + download)', 'Ֆայլերի փոխանցման ծավալը (վերբեռնում + ներբեռնում)'],
     ['За сутки (⬆ ', 'Today (⬆ ', 'Օրվա ընթացքում (⬆ '],
     ['За неделю (⬆ ', 'This week (⬆ ', 'Շաբաթվա ընթացքում (⬆ '],
     ['За месяц (⬆ ', 'This month (⬆ ', 'Ամսվա ընթացքում (⬆ '],
-    ['Использование пространства по сотрудникам', 'Storage usage by employee', 'Պահոցի օգտագործումն ըստ աշխատակիցների'],
     ['За сутки (⬆/⬇)', 'Today (⬆/⬇)', 'Օրվա ընթացքում (⬆/⬇)'],
     ['⬆ нет', '⬆ no', '⬆ ոչ'],
     ['⬇ нет', '⬇ no', '⬇ ոչ'],
@@ -577,6 +543,81 @@
     ['Разрешено скачивание', 'Downloads allowed', 'Ներբեռնումը թույլատրված է'],
     ['Срок хранения (дней, 0=бессрочно)', 'Retention (days, 0 = unlimited)', 'Պահպանման ժամկետը (օր, 0 = անժամկետ)'],
     ['Разрешённые типы файлов', 'Allowed file types', 'Թույլատրված ֆայլերի տեսակները'],
+    ['Миграции', 'Migrations', 'Միգրացիաներ'],
+    ['Б', 'B', 'Բ'],
+    ['ч', 'h', 'ժ'],
+    ['+ Папка', '+ Folder', '+ Պանակ'],
+    ['скачать', 'download', 'ներբեռնել'],
+    ['Время', 'Time', 'Ժամանակ'],
+    ['Логи', 'Logs', 'Մատյաններ'],
+    ['Схема', 'Schema', 'Սխեմա'],
+    ['Тип', 'Type', 'Տեսակ'],
+    ['Уровень', 'Level', 'Մակարդակ'],
+    ['Сообщение', 'Message', 'Հաղորդագրություն'],
+    ['Таблица', 'Table', 'Աղյուսակ'],
+    ['Создана', 'Created', 'Ստեղծված'],
+    ['Комментарии', 'Comments', 'Մեկնաբանություններ'],
+    ['Часы', 'Hours', 'Ժամեր'],
+    ['Проект / Задача', 'Project / Task', 'Նախագիծ / Առաջադրանք'],
+    ['Код 2FA', '2FA code', '2FA կոդ'],
+    ['Настроен', 'Configured', 'Կարգավորված է'],
+    ['Автогенерация', 'Auto-generate', 'Ինքնագեներացում'],
+    ['Зашифрован в SQLite', 'Encrypted in SQLite', 'Կոդավորված է SQLite-ում'],
+    ['Загрузка данных безопасности…', 'Loading security data…', 'Անվտանգության տվյալների բեռնում…'],
+    ['Production URL (домен) *', 'Production URL (domain) *', 'Production URL (դոմեն) *'],
+    ['Архитектура баз данных *', 'Database architecture *', 'Տվյալների բազայի ճարտարապետություն *'],
+    ['Dual Database Architecture · Настройка ENV / SQLite / MySQL', 'Dual Database Architecture · ENV / SQLite / MySQL Setup', 'Dual Database Architecture · ENV / SQLite / MySQL կարգավորում'],
+    ['Dual DB (MySQL недоступна)', 'Dual DB (MySQL unavailable)', 'Dual DB (MySQL-ը հասանելի չէ)'],
+    ['Dual Database Mode активирован', 'Dual Database Mode enabled', 'Dual Database ռեժիմն ակտիվացվեց'],
+    ['Схема MySQL/MariaDB инициализирована', 'MySQL/MariaDB schema initialized', 'MySQL/MariaDB սխեման նախնականացվեց'],
+    ['Файл .env (chmod 600) сохранён и схема MySQL/MariaDB инициализирована. Настраиваем вход…', '.env (chmod 600) saved and MySQL/MariaDB schema initialized. Configuring sign-in…', '.env (chmod 600) ֆայլը պահպանվեց, և MySQL/MariaDB սխեման նախնականացվեց։ Մուտքը կարգավորվում է…'],
+    ['Код 2FA (или Setup Token из shared/.setup-token, если ключ шифрования утерян)', '2FA code (or Setup Token from shared/.setup-token if key is lost)', '2FA կոդ (կամ Setup Token՝ shared/.setup-token-ից, եթե բանալին կորած է)'],
+    ['. Настройте домен, ключи (', '. Configure domain, keys (', '։ Կարգավորեք դոմենը, բանալիները ('],
+    ['Введите одноразовый Setup Token из файла', 'Enter the one-time Setup Token from file', 'Մուտքագրեք մեկանգամյա Setup Token-ը հետևյալ ֆայլից՝'],
+    ['на сервере, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть Dual DB Setup.', 'on the server to set a new Super Admin password, clear any lockout, and open Dual DB Setup.', 'սերվերում՝ Super Admin-ի նոր գաղտնաբառ սահմանելու, արգելափակումը հանելու և Dual DB կարգավորումը բացելու համար։'],
+    ['активен). Выбранный режим:', 'is active). Selected mode:', '-ը ակտիվ է)։ Ընտրված ռեժիմը՝'],
+    ['не удаляется.', 'is not deleted.', '-ը չի ջնջվում։'],
+    ['отсутствует', 'missing', 'բացակայում է'],
+    ['файл', 'file', 'ֆայլ'],
+    ['· Коммитов впереди:', '· Commits ahead:', '· Առաջ անցած commit-ներ՝'],
+    ['· Локальное время:', '· Local time:', '· Տեղական ժամանակ՝'],
+    ['· Последний релиз', '· Latest release', '· Վերջին թողարկումը'],
+    ['· Последняя попытка не удалась: ', '· Last attempt failed: ', '· Վերջին փորձը ձախողվեց․ '],
+    ['· Сервер (UTC):', '· Server (UTC):', '· Սերվեր (UTC)՝'],
+    ['Настройки лимитов', 'Quota settings', 'Սահմանաչափերի կարգավորումներ'],
+    ['Очистить temp / корзину / логи', 'Clean temp / trash / logs', 'Մաքրել ժամանակավոր / աղբարկղ / մատյաններ'],
+    ['Ошибка сети при передаче файла', 'Network error while transferring file', 'Ցանցային սխալ ֆայլի փոխանցման ընթացքում'],
+    ['Быстрая загрузка и передача файлов', 'Fast upload and file transfer', 'Ֆայլերի արագ վերբեռնում և փոխանցում'],
+    ['Не передавать сразу (личный файл)', 'Do not share immediately (private file)', 'Չփոխանցել միանգամից (անձնական ֆայլ)'],
+    ['Перетащите файлы сюда или нажмите «Выбрать файлы»', 'Drag & drop files here or click “Select files”', 'Քաշեք ֆայլերը այստեղ կամ սեղմեք «Ընտրել ֆայլեր»'],
+    ['Выбрать файлы', 'Select files', 'Ընտրել ֆայլեր'],
+    ['Поддерживается выбор нескольких файлов', 'Multi-file selection supported', 'Հնարավոր է ընտրել մի քանի ֆայլ'],
+    ['Выбрано файлов:', 'Selected files:', 'Ընտրված ֆայլեր՝'],
+    ['Макс. размер файла:', 'Max file size:', 'Ֆայլի առավելագույն չափը՝'],
+    ['Разрешённые типы:', 'Allowed types:', 'Թույլատրված տեսակները՝'],
+    ['Загрузка файлов ограничена администратором или достигнут лимит диска.', 'File uploads are restricted by administrator or disk limit reached.', 'Վերբեռնումը սահմանափակված է ադմինի կողմից կամ սկավառակի սահմանաչափը լրացել է։'],
+    ['Файлы загружены и переданы сотруднику', 'Files uploaded and shared with employee', 'Ֆայլերը վերբեռնվեցին և փոխանցվեցին աշխատակցին'],
+    ['Поиск по названию файла', 'Search by filename', 'Որոնել ըստ ֆայլի անվան'],
+    ['Отозвать доступ', 'Revoke access', 'Հետ կանչել հասանելիությունը'],
+    ['Доступ отозван', 'Access revoked', 'Հասանելիությունը հետ կանչվեց'],
+    ['Поиск сотрудника', 'Search employee', 'Որոնել աշխատակցի'],
+    ['Квота (МБ)', 'Quota (MB)', 'Քվոտա (ՄԲ)'],
+    ['Быстрый выбор лимита хранилища по умолчанию (МБ)', 'Quick select default storage limit (MB)', 'Սկզբնական պահոցի սահմանաչափի արագ ընտրություն (ՄԲ)'],
+    ['Быстрый выбор квоты хранилища (МБ)', 'Quick select storage quota (MB)', 'Պահոցի քվոտայի արագ ընտրություն (ՄԲ)'],
+    ['Использовано из', 'Used of', 'Օգտագործված է'],
+    ['Свободно', 'Free', 'Ազատ է'],
+    ['Загружено сегодня', 'Uploaded today', 'Այսօր վերբեռնված'],
+    ['Скачано сегодня', 'Downloaded today', 'Այսօր ներբեռնված'],
+    ['Передать файл:', 'Share file:', 'Փոխանցել ֆայլը՝'],
+    ['Квота:', 'Quota:', 'Քվոտա՝'],
+    ['HR-профиль:', 'HR profile:', 'HR պրոֆիլ՝'],
+    ['50 МБ', '50 MB', '50 ՄԲ'],
+    ['100 МБ', '100 MB', '100 ՄԲ'],
+    ['250 МБ', '250 MB', '250 ՄԲ'],
+    ['500 МБ', '500 MB', '500 ՄԲ'],
+    ['1 ГБ', '1 GB', '1 ԳԲ'],
+    ['2 ГБ', '2 GB', '2 ԳԲ'],
+    ['5 ГБ', '5 GB', '5 ԳԲ'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
@@ -599,21 +640,100 @@
     ? storedTheme
     : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 
+  function trUnits(text) {
+    if (language === 'ru') return text;
+    return String(text)
+      .replace(/(^|[\d\s/(\[-])КБ(?=$|[^А-Яа-яЁё])/g, (_, p) => p + (language === 'am' ? 'ԿԲ' : 'KB'))
+      .replace(/(^|[\d\s/(\[-])МБ(?=$|[^А-Яа-яЁё])/g, (_, p) => p + (language === 'am' ? 'ՄԲ' : 'MB'))
+      .replace(/(^|[\d\s/(\[-])ГБ(?=$|[^А-Яа-яЁё])/g, (_, p) => p + (language === 'am' ? 'ԳԲ' : 'GB'))
+      .replace(/([\d\s])Б(?=$|[^А-Яа-яЁё])/g, (_, p) => p + (language === 'am' ? 'Բ' : 'B'));
+  }
+
   function translate(value) {
     const input = String(value);
     const normalized = input.trim();
     const direct = dictionaries[language]?.[normalized];
-    if (direct) return input.replace(normalized, direct);
+    if (direct) return input.replace(normalized, () => direct);
     if (language === 'ru') return input;
+    if (normalized.endsWith(' *') && dictionaries[language]?.[normalized.slice(0, -2)]) {
+      return input.replace(normalized, () => dictionaries[language][normalized.slice(0, -2)] + ' *');
+    }
+    const unitNum = /^([0-9.,]+)\s*(КБ|МБ|ГБ|Б|ч)$/.exec(normalized);
+    if (unitNum) return input.replace(normalized, () => `${unitNum[1]} ${translate(unitNum[2])}`);
     const missingField = /^Заполните поле «(.+)»$/.exec(normalized);
     if (missingField) return `${translate('Заполните поле')} “${translate(missingField[1])}”`;
     const statusError = /^Ошибка (\d+)$/.exec(normalized);
     if (statusError) return `${language === 'am' ? 'Սխալ' : 'Error'} ${statusError[1]}`;
+    const uploadErr = /^Ошибка загрузки \((\d+)\)$/.exec(normalized);
+    if (uploadErr) return `${language === 'am' ? 'Վերբեռնման սխալ' : 'Upload error'} (${uploadErr[1]})`;
+    const uploadedFiles = /^Загружено файлов:\s*(\d+)$/.exec(normalized);
+    if (uploadedFiles) return `${language === 'am' ? 'Վերբեռնված ֆայլեր՝' : 'Uploaded files:'} ${uploadedFiles[1]}`;
+    const revokedSess = /^Отозвано сессий:\s*(\d+)$/.exec(normalized);
+    if (revokedSess) return `${language === 'am' ? 'Դադարեցված նստաշրջաններ՝' : 'Sessions revoked:'} ${revokedSess[1]}`;
+    const bkOk = /^Backup\s+(.+)\s+создан и проверен$/.exec(normalized);
+    if (bkOk) return language === 'am' ? `${bkOk[1]} պահուստային պատճենը ստեղծվեց և ստուգվեց` : `Backup ${bkOk[1]} created and verified`;
+    const intOk = /^Целостность OK \(пользователей:\s*(\d+)\)$/.exec(normalized);
+    if (intOk) return language === 'am' ? `Ամբողջականությունը OK (օգտատերեր՝ ${intOk[1]})` : `Integrity OK (users: ${intOk[1]})`;
+    const cleaned = /^Очищено:\s*temp=(\d+),\s*корзина=(\d+),\s*логи=(\d+)$/.exec(normalized);
+    if (cleaned) return language === 'am' ? `Մաքրված է՝ temp=${cleaned[1]}, աղբարկղ=${cleaned[2]}, մատյան=${cleaned[3]}` : `Cleaned: temp=${cleaned[1]}, trash=${cleaned[2]}, logs=${cleaned[3]}`;
+    const usedOf = /^Использовано из\s+(.+)$/.exec(normalized);
+    if (usedOf) return `${translate('Использовано из')} ${trUnits(usedOf[1])}`;
+    const freePct = /^Свободно\s+\((.+)\)$/.exec(normalized);
+    if (freePct) return `${translate('Свободно')} (${freePct[1]})`;
+    const upToday = /^Загружено сегодня \/ (.+)$/.exec(normalized);
+    if (upToday) return `${translate('Загружено сегодня')} / ${trUnits(upToday[1])}`;
+    const dlToday = /^Скачано сегодня \/ (.+)$/.exec(normalized);
+    if (dlToday) return `${translate('Скачано сегодня')} / ${trUnits(dlToday[1])}`;
+    const maxFileLine = /^Макс\. размер файла:\s*(.+?)\s*·\s*Разрешённые типы:\s*(.+)$/.exec(normalized);
+    if (maxFileLine) return `${translate('Макс. размер файла:')} ${trUnits(maxFileLine[1])} · ${translate('Разрешённые типы:')} ${maxFileLine[2]}`;
+    const totalPlace = /^Всего места\s*\((.+)\)$/.exec(normalized);
+    if (totalPlace) return `${translate('Всего места (')}${trUnits(totalPlace[1])})`;
+    const usedParen = /^Занято\s*\((.+)\)$/.exec(normalized);
+    if (usedParen) return `${translate('Занято (')}${usedParen[1]})`;
+    const availParen = /^Доступно\s*\((.+)\)$/.exec(normalized);
+    if (availParen) return `${translate('Доступно (')}${availParen[1]})`;
+    const totalFilesBlobs = /^Всего файлов\s*\((\d+)\s+уник\.\s+блоков\)$/.exec(normalized);
+    if (totalFilesBlobs) return language === 'am' ? `Ընդհանուր ֆայլեր (${totalFilesBlobs[1]} ունիկալ բլոկ)` : `Total files (${totalFilesBlobs[1]} unique blobs)`;
+    const dedupDisk = /^Файлы на диске\s*\(экономия дедуп\.:\s*(.+)\)$/.exec(normalized);
+    if (dedupDisk) return language === 'am' ? `Ֆայլեր սկավառակում (կրկն․ խնայում՝ ${trUnits(dedupDisk[1])})` : `Files on disk (dedup saved: ${trUnits(dedupDisk[1])})`;
+    const txSummary = /^За (сутки|неделю|месяц) \(⬆ (.+) \/ ⬇ (.+)\)$/.exec(normalized);
+    if (txSummary) {
+      const period = txSummary[1] === 'сутки'
+        ? (language === 'am' ? 'Օրական' : 'Daily')
+        : txSummary[1] === 'неделю'
+          ? (language === 'am' ? 'Շաբաթական' : 'Weekly')
+          : (language === 'am' ? 'Ամսական' : 'Monthly');
+      return `${period} (⬆ ${trUnits(txSummary[2])} / ⬇ ${trUnits(txSummary[3])})`;
+    }
+    const shareTitle = /^Передать файл:\s*(.+)$/.exec(normalized);
+    if (shareTitle) return `${translate('Передать файл:')} ${shareTitle[1]}`;
+    const quotaTitle = /^Квота:\s*(.+)$/.exec(normalized);
+    if (quotaTitle) return `${translate('Квота:')} ${quotaTitle[1]}`;
+    const hrTitle = /^HR-профиль:\s*(.+)$/.exec(normalized);
+    if (hrTitle) return `${translate('HR-профиль:')} ${hrTitle[1]}`;
+    const listCount = /^(Мои файлы|Корзина|Переданные мне файлы|Журнал рабочего времени|Зашифрованные резервные копии)\s*\((\d+)\)$/.exec(normalized);
+    if (listCount) return `${translate(listCount[1])} (${listCount[2]})`;
+    const auditCnt = /^Журнал аудита безопасности \(последние (\d+)\)$/.exec(normalized);
+    if (auditCnt) return language === 'am' ? `Անվտանգության աուդիտի մատյան (վերջին ${auditCnt[1]})` : `Security audit log (latest ${auditCnt[1]})`;
+    const activeSessCnt = /^Активные сессии \((\d+)\)$/.exec(normalized);
+    if (activeSessCnt) return language === 'am' ? `Ակտիվ նստաշրջաններ (${activeSessCnt[1]})` : `Active sessions (${activeSessCnt[1]})`;
+    const diskStatus = /^Состояние диска хостинга \((.+)\)$/.exec(normalized);
+    if (diskStatus) return `${translate('Состояние диска хостинга (')}${diskStatus[1]})`;
+    const updAvail = /^Доступно обновление v(.+)$/.exec(normalized);
+    if (updAvail) return `${translate('Доступно обновление v')}${updAvail[1]}`;
+    const gitUpd = /^Git имеет обновления \(\+(\d+)\)$/.exec(normalized);
+    if (gitUpd) return language === 'am' ? `Git-ն ունի թարմացումներ (+${gitUpd[1]})` : `Git has updates (+${gitUpd[1]})`;
+    const doneOf = /^(\d+)\s+из\s+(\d+)\s+выполнено$/.exec(normalized);
+    if (doneOf) return language === 'am' ? `${doneOf[1]}-ը ${doneOf[2]}-ից կատարված է` : `${doneOf[1]} of ${doneOf[2]} completed`;
+    const overdueCnt = /^(\d+)\s+просрочено$/.exec(normalized);
+    if (overdueCnt) return language === 'am' ? `${overdueCnt[1]} ուշացած` : `${overdueCnt[1]} overdue`;
+    const migLast = /^Последняя миграция данных SQLite → MySQL\s*\((.+)\)$/.exec(normalized);
+    if (migLast) return language === 'am' ? `Վերջին տվյալների միգրացիան SQLite → MySQL (${migLast[1]})` : `Latest data migration SQLite → MySQL (${migLast[1]})`;
     const taskRemoval = /^Вместе с проектом будут удалены задачи \((\d+)\)\. Продолжить\?$/.exec(normalized);
     if (taskRemoval) return `${translate('Вместе с проектом будут удалены задачи (')}${taskRemoval[1]}${translate('). Продолжить?')}`;
     const mfaReset = /^Сбросить 2FA для (.+)\? Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново\.$/.exec(normalized);
     if (mfaReset) return `${translate('Сбросить 2FA ')}${mfaReset[1]}? ${translate('Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново.')}`;
-    return input;
+    return trUnits(input);
   }
 
   function localize(root) {

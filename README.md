@@ -3,8 +3,8 @@
 Веб-приложение для команды: проекты, задачи на канбан-доске, комментарии, файлы, сотрудники с ролями доступа, HR-профили.
 Сервер написан на Node.js **без внешних runtime-зависимостей**, данные хранятся в SQLite (`node:sqlite`). Есть мобильный клиент (Expo, Android/iOS) в `mobile/`.
 
-Текущая версия: **1.4.2** (домен production: `https://bebest.am`, см. [CHANGELOG](CHANGELOG.md) и [SECURITY_AUDIT_v1.3.2.md](SECURITY_AUDIT_v1.3.2.md)).
-Production: выделенный HTTPS-домен `https://bebest.am`, cPanel + Passenger, постоянный каталог данных вне кода. [Установка на cPanel](CPANEL_INSTALLATION.md) · [Обновления и откат](DEPLOYMENT.md) · [Безопасность API](API_SECURITY.md)
+Текущая версия: **1.4.3** (домен production: `https://bebest.am`, см. [CHANGELOG](CHANGELOG.md) и [аудит безопасности](docs/security/SECURITY_AUDIT_v1.3.2.md)).
+Production: выделенный HTTPS-домен `https://bebest.am`, cPanel + Passenger, постоянный каталог данных вне кода. [Установка на cPanel](docs/deployment/CPANEL_INSTALLATION.md) · [Обновления и откат](docs/deployment/DEPLOYMENT.md) · [Безопасность API](docs/security/API_SECURITY.md) · [Хранилище](docs/deployment/STORAGE_MANAGEMENT.md)
 
 ## Требования
 
@@ -86,7 +86,7 @@ node server.mjs
 ## Резервные копии
 
 - Super Admin / Admin: кнопка «⬇ Зашифр. резервная копия» скачивает зашифрованную копию.
-- CLI: `npm run backup`, проверка — `npm run backup:verify`, восстановление — `npm run restore` (подробно в [BACKUP_RECOVERY.md](BACKUP_RECOVERY.md)).
+- CLI: `npm run backup`, проверка — `npm run backup:verify`, восстановление — `npm run restore` (подробно в [BACKUP_RECOVERY.md](docs/deployment/BACKUP_RECOVERY.md)).
 - Перед каждой миграцией схемы автоматически создаётся зашифрованная копия.
 
 ## Структура
@@ -97,6 +97,7 @@ src/              — HTTP, маршруты API, аутентификация, 
 lib/              — обновления, релизы, откат
 migrations/       — SQL-миграции (только вперёд, с контрольными суммами)
 public/           — веб-клиент
+docs/             — документация по развёртыванию (docs/deployment/) и безопасности (docs/security/)
 mobile/           — мобильный клиент (Expo)
 scripts/          — сборка, резервные копии, развёртывание на cPanel
 tests/            — автотесты (node --test)
@@ -104,4 +105,4 @@ tests/            — автотесты (node --test)
 
 ## API
 
-REST API v1: `/api/v1/…` (старые пути `/api/…` продолжают работать). Веб-клиент использует cookie-сессию + CSRF-токен, мобильный — Bearer access token и ротацию refresh token. Список маршрутов и правила доступа — в [API_SECURITY.md](API_SECURITY.md).
+REST API v1: `/api/v1/…` (старые пути `/api/…` продолжают работать). Веб-клиент использует cookie-сессию + CSRF-токен, мобильный — Bearer access token и ротацию refresh token. Список маршрутов и правила доступа — в [API_SECURITY.md](docs/security/API_SECURITY.md).

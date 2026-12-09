@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.3 — 2026-12-09
+
+- **Complete EN / AM / RU UI Localization (`public/i18n.js`, `public/app.js`, `tests/i18n-ui.test.mjs`):**
+  - Eliminated duplicate translation keys and separated `Роль` (Team column) from `Права` (File share permissions) cleanly across Russian, English, and Armenian.
+  - Added full coverage and dynamic pattern translators for all Setup/Dual-DB messages, Storage/File MB metrics, unit labels (`Б`/`КБ`/`МБ`/`ГБ`/`ч`), session/backup/audit counts, and error/confirmation banners.
+- **Matrix Login Backdrop & Night/Day Theme Polish (`public/matrix.js`, `public/index.html`, `public/app.css`, `scripts/build.mjs`):**
+  - Added CSP-safe `<canvas id="loginMatrix">` digital rain backdrop behind translucent `.login-card` in both Night and Day themes, pausing automatically when `#login` is hidden or `prefers-reduced-motion: reduce` is enabled.
+  - Improved Dark Night theme contrast (`--ok`, `--warn`, `--bad`, `<select><option>` styling, floating switcher backdrop) alongside Day Light clarity.
+- **Simplified Employee File Transfer & MB Management (`public/app.js`, `public/app.css`):**
+  - Added multi-file Drag & Drop upload zone (`#upDropZone`), live batch MB/GB progress bar, filename search filter, one-click colleague fast-share selector during upload (`#upShareTo`), and one-click share revocation (`×`) on shared file chips.
+  - Added clear `МБ` quota readouts, user search (`#storageUserSearch`), and quick MB preset chips (`50 МБ`, `100 МБ`, `250 МБ`, `500 МБ`, `1 ГБ`, `2 ГБ`, `5 ГБ`) inside Admin Storage Settings and Per-User Quota dialogs.
+- **Organized Documentation Layout (`docs/deployment/`, `docs/security/`):**
+  - Moved deployment, recovery, database, storage, and security audit/contract Markdown docs cleanly into `docs/deployment/` and `docs/security/` while preserving `README.md`, `CHANGELOG.md`, and `SECURITY.md` at repository root with updated links.
+
 ## 1.4.2 — 2026-12-09
 
 - **Granular Per-User Permissions & Regular User Mode (`migrations/007_user_permissions.sql`, `src/rbac.mjs`, `src/auth.mjs`, `src/routes.mjs`, `src/storage-routes.mjs`, `public/app.js`, `public/i18n.js`):**
