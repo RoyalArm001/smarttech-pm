@@ -10,10 +10,10 @@
 source "$HOME/nodevenv/employees-app/22/bin/activate"
 repo="$HOME/repositories/smarttech-pm"
 app="$HOME/employees-app"
-audit="$HOME/repositories/smarttech-recovery-1.3.8"
-git -C "$repo" fetch origin tag v1.3.8
+audit="$HOME/repositories/smarttech-recovery-1.3.9"
+git -C "$repo" fetch origin tag v1.3.9
 # Один раз, если каталог audit ещё не создан
-git -C "$repo" worktree add --detach "$audit" v1.3.8
+git -C "$repo" worktree add --detach "$audit" v1.3.9
 cd "$audit"
 SMARTTECH_ROOT="$app" bash scripts/doctor.sh
 ```
@@ -45,15 +45,15 @@ node scripts/env-check.mjs "$app" "$candidate" "/absolute/private/path/to/known.
 
 ## 3. Восстановление указателя и обновление
 
-При отсутствующем active.json диагност выдаёт UUID и версию каждого проверенного кандидата. Выберите релиз, который последний раз действительно работал, по истории задания или доверенному серверному бэкапу. Дата каталога этого не доказывает. Для старых релизов нужен доступ к соответствующему GitHub Release и его asset digest. Для новых доступна проверенная локальная копия. Повреждённый JSON сохраните отдельно для расследования; инструмент восстановления принимает только отсутствующий указатель. При наличии очереди сначала разберите состояние работ и согласуйте действия с оператором.
+Причина исчезновения `active.json`: версии до 1.3.5 удаляли указатель, если первая активация не проходила health check. Начиная с 1.3.9 указатель никогда не удаляется, последний здоровый указатель хранится в `shared/active.json`, а `app.js` запускает этот релиз, если корневой `active.json` утерян.
+
+`deploy.sh`, `update.sh` и `recover.sh` без аргумента восстанавливают отсутствующий `active.json` автоматически: кандидат (последний здоровый, его previous, затем остальные релизы от новых к старым) должен пройти полную SHA-256 проверку файлов, сверку журнала миграций, `integrity_check`/`foreign_key_check` и диапазон схемы. Повреждённые и несовместимые релизы пропускаются; если подходящего нет, ничего не активируется и база не изменяется. Сначала обновите checkout до v1.3.9, иначе выполнится старый код.
 
 ```bash
-# Только после утверждения восстановления. UUID берётся из PASS в doctor.
-SMARTTECH_ROOT="$app" bash scripts/recover.sh VERIFIED_RELEASE_UUID
-SMARTTECH_ROOT="$app" bash scripts/healthcheck.sh
-# После успешной проверки существующего релиза
-SMARTTECH_ROOT="$app" bash scripts/check.sh
-SMARTTECH_ROOT="$app" bash scripts/update.sh
+# Только после утверждения восстановления.
+SMARTTECH_ROOT="$app" bash scripts/recover.sh          # автоматический выбор проверенного релиза
+# или явно: SMARTTECH_ROOT="$app" bash scripts/recover.sh VERIFIED_RELEASE_UUID
+SMARTTECH_ROOT="$app" bash scripts/deploy.sh           # установка последнего релиза (также восстановит указатель)
 SMARTTECH_ROOT="$app" bash scripts/healthcheck.sh
 ```
 

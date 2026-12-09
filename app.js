@@ -23,10 +23,21 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   for (const [key,value] of Object.entries(config)) {
     if (envKeyPattern.test(key)) process.env[key] = value;
   }
-  if (!fs.existsSync(path.join(root,'active.json'))) throw new Error('Missing active.json; run doctor.sh and recover an authenticated release');
-  const active = JSON.parse(fs.readFileSync(path.join(root, 'active.json'), 'utf8'));
+  // active.json is written only by the verified deployment worker. shared/active.json records the last
+  // pointer that passed the HTTPS health check, so a lost root pointer does not take the site down.
+  let pointerFile = path.join(root, 'active.json');
+  if (!fs.existsSync(pointerFile)) {
+    const mirror = path.join(shared, 'active.json');
+    if (!fs.existsSync(mirror)) throw new Error('Missing active.json; run scripts/doctor.sh, then scripts/recover.sh to restore a verified release');
+    console.error('WARNING: Missing active.json; starting the last healthy release from shared/active.json. Run scripts/recover.sh to restore the pointer.');
+    pointerFile = mirror;
+  }
+  const active = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
   if (!/^[a-f0-9-]{36}$/.test(active.current)) {
     throw new Error('Invalid active release pointer');
+  }
+  if (!fs.existsSync(path.join(root, 'releases', active.current, 'server.mjs'))) {
+    throw new Error('Active release files are missing; run scripts/doctor.sh and scripts/recover.sh');
   }
   Object.assign(process.env, {
     NODE_ENV: 'production',

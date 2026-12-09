@@ -18,7 +18,7 @@ import {createEncryptedBackup} from '../src/backup.mjs';
 import {loadConfig} from '../src/config.mjs';
 import {encryptField} from '../src/crypto.mjs';
 import {piiSubkey} from '../src/auth.mjs';
-import {root} from './helpers.mjs';
+import {root,start} from './helpers.mjs';
 const key=()=>randomBytes(32).toString('hex');
 const temp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'sm-recovery-'));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -49,10 +49,12 @@ test('first health failure, idempotent retry, invalid env and authenticated orph
   assert.equal(fs.readFileSync(file,'utf8'),env);
   assert.equal(fs.existsSync(ctx.dbPath),false);
   fs.unlinkSync(ctx.pointer);
-  await assert.rejects(runWorker(ctx,service,'install'),/Missing active pointer/);
   const asset=path.join(ctx.releases,id,'dist','public','index.html');
   const original=fs.readFileSync(asset);
   fs.appendFileSync(asset,'modified');
+  // Automatic restoration refuses a modified release and never invents a pointer.
+  await assert.rejects(runWorker(ctx,service,'install'),/No verified release is compatible[\s\S]*modified/);
+  assert.equal(fs.existsSync(ctx.pointer),false);
   await assert.rejects(runWorker(ctx,service,'recover',id),/modified/);
   assert.equal(fs.existsSync(ctx.pointer),false);
   fs.writeFileSync(asset,original);
@@ -64,6 +66,87 @@ test('first health failure, idempotent retry, invalid env and authenticated orph
   await runWorker(ctx,service,'recover',id);
   assert.equal(JSON.parse(fs.readFileSync(ctx.pointer)).current,id);
   await assert.rejects(runWorker(ctx,service,'recover',id),/already exists/);
+});
+function versioned(version) {
+  const b=JSON.parse(pack(root));
+  for (const name of ['version.json','package.json','package-lock.json']) {
+    const data=JSON.parse(Buffer.from(b.files[name],'base64'));
+    data.version=version; if (data.packages) data.packages[''].version=version;
+    b.files[name]=Buffer.from(JSON.stringify(data)).toString('base64');
+  }
+  const bytes=Buffer.from(JSON.stringify(b));
+  return {bytes,release:{version,digest:'sha256:'+sha(bytes)}};
+}
+test('lost active.json: app.js serves last healthy release, deploy/update restore it, failed updates keep it',async t=>{
+  const ctx=installation(temp());
+  let server;
+  t.after(async()=>{await server?.stop();fs.rmSync(ctx.root,{force:true,recursive:true});});
+  const envFile=path.join(ctx.shared,'.env');
+  const env=['APP_URL=https://bebest.am','TRUST_PROXY=1','ADMIN_EMAIL=qa@example.invalid','ADMIN_PASSWORD='+key(),'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n');
+  fs.writeFileSync(envFile,env,{mode:0o600});
+  const base=JSON.parse(fs.readFileSync(path.join(root,'version.json'))).version;
+  const [maj,min,pat]=base.split('.').map(Number);
+  const v1=versioned(base),v2=versioned(`${maj}.${min}.${pat+1}`);
+  const byVer=new Map([[v1.release.version,v1],[v2.release.version,v2]]);
+  let latest=v1,failNew=false;
+  const versionOf=id=>JSON.parse(fs.readFileSync(path.join(ctx.releases,id,'version.json'))).version;
+  const service={latest:async()=>latest.release,download:async r=>byVer.get(r.version).bytes,byVersion:async v=>byVer.get(v).release,
+    health:async(c,id)=>{if(failNew && versionOf(id)===v2.release.version)throw Error('Health failure fixture');}};
+  const pointer=()=>JSON.parse(fs.readFileSync(ctx.pointer,'utf8'));
+  const mirror=()=>JSON.parse(fs.readFileSync(path.join(ctx.shared,'active.json'),'utf8'));
+  const events=()=>{const ops=openOperations(ctx.shared);try{return ops.prepare('SELECT message FROM events ORDER BY id').all().map(r=>r.message);}finally{ops.close();}};
+
+  // 1. Fresh install records the last healthy pointer outside the application-root files.
+  await runWorker(ctx,service,'deploy');
+  const first=pointer().current;
+  assert.equal(mirror().current,first);
+  assert.equal(mirror().version,base);
+
+  // 2. Reproduce the production incident: active.json removed. app.js still starts the last healthy release.
+  fs.unlinkSync(ctx.pointer);
+  server=await start(path.join(ctx.root,'app.js'),{});
+  const live=await fetch(server.url+'/api/v1/health',{headers:{'X-Forwarded-Proto':'https'}});
+  assert.equal(live.status,200);
+  assert.equal((await live.json()).instance,first);
+  await server.stop();server=undefined;
+
+  // 3. deploy.sh restores active.json from the verified release (no manual UUID needed).
+  await runWorker(ctx,service,'deploy');
+  assert.equal(pointer().current,first);
+  assert.ok(events().some(m=>m.startsWith('Restored active.json to v'+base)));
+
+  // 4. Both pointer files lost and a corrupted extra release present: update.sh (install) skips the
+  //    corrupted directory, restores the verified one and recreates the mirror.
+  fs.unlinkSync(ctx.pointer);fs.unlinkSync(path.join(ctx.shared,'active.json'));
+  const broken=path.join(ctx.releases,'22222222-2222-4222-8222-222222222222');
+  fs.mkdirSync(broken);fs.writeFileSync(path.join(broken,'version.json'),JSON.stringify({version:base}));
+  await runWorker(ctx,service,'install');
+  assert.equal(pointer().current,first);
+  assert.equal(mirror().current,first);
+  fs.rmSync(broken,{recursive:true});
+
+  // 5. A failed update restores the previous pointer; active.json and the healthy mirror never point to nothing.
+  latest=v2;failNew=true;
+  await assert.rejects(runWorker(ctx,service,'deploy'),/previous state restored/);
+  assert.equal(pointer().current,first);
+  assert.equal(mirror().current,first);
+
+  // 6. Successful update moves both pointers forward and keeps the previous release for rollback.
+  failNew=false;
+  await runWorker(ctx,service,'deploy');
+  const second=pointer();
+  assert.equal(versionOf(second.current),v2.release.version);
+  assert.equal(second.previous,first);
+  assert.equal(mirror().current,second.current);
+
+  // 7. Without a schema-compatible verified release nothing is activated and the database is untouched.
+  fs.unlinkSync(ctx.pointer);fs.unlinkSync(path.join(ctx.shared,'active.json'));
+  const db=new DatabaseSync(ctx.dbPath);db.exec('PRAGMA user_version=99');db.close();
+  await assert.rejects(runWorker(ctx,service,'deploy'),/No verified release is compatible/);
+  assert.equal(fs.existsSync(ctx.pointer),false);
+  const check=new DatabaseSync(ctx.dbPath,{readOnly:true});
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version,99);check.close();
+  assert.equal(fs.readFileSync(envFile,'utf8'),env);
 });
 test('diagnostics include committed WAL rows without writing the source files',t=>{
   const dir=temp();t.after(()=>fs.rmSync(dir,{force:true,recursive:true}));

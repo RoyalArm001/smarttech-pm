@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.9 — 2026-12-09
+
+- **Missing `active.json` (production HTTP 500) — root cause fixed:** releases up to 1.3.5 deleted `active.json` when the first activation failed its health check (`switchTo(null)` → `rmSync`). The pointer is now never deleted, and:
+  - `shared/active.json` records the last pointer that passed the HTTPS health check (outside the app-root files, next to `.env` and the database). `app.js` starts that release if the root `active.json` is lost, so the site is not taken down.
+  - `deploy.sh`, `update.sh` and `cpanel-install.sh` restore a missing `active.json` automatically before updating: candidates (last healthy, its previous, then retained releases newest first) must pass the full SHA-256 file check, the migration-ledger check, SQLite `integrity_check`/`foreign_key_check` and the live schema range. Corrupted or incompatible releases are skipped; with none valid nothing is activated and the database is untouched.
+  - `recover.sh` works without a UUID (automatic selection) and still accepts an explicit UUID.
+  - `doctor.sh` reports the last healthy pointer and the exact recovery command.
+- Wait for full app child process exit and isolate outer `npm_*` variables in `tests/environment-parity.test.mjs` (Node 24 Linux CI teardown race).
+- Includes all `1.3.8` fixes (stale Selector env clearing in `app.js`, AutoSSL `.htaccess` exception, `daily-backup`/`cleanup` Cron scripts, parity tests).
+
 ## 1.3.8 — 2026-12-09
 
 - Clear stale CloudLinux Node.js Selector variables in `app.js` when omitted from `shared/.env` (`ADMIN_*`, `ALLOWED_HOSTS`, `CORS_ORIGINS`, etc.), preventing leftover `EXISTING_*` or stale host settings from breaking startup after `.env` repair.
