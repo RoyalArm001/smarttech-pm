@@ -44,6 +44,8 @@ let csrfToken = '';
 let pendingChallengeId = null;
 let setupStatus = null;
 let renderRevision = 0;
+// Incremented whenever a session ends; responses of requests sent in an older session are ignored.
+let sessionEpoch = 0;
 
 // A late response must never replace a newer page or a signed-out session.
 function beginPageLoad(name) {
@@ -53,6 +55,7 @@ function beginPageLoad(name) {
 
 /* ---------- API ---------- */
 async function api(method, url, body) {
+  const epoch = sessionEpoch;
   const token = csrfToken || readCookie('csrf_token');
   const headers = {'X-Requested-With':'fetch'};
   if (token) headers['X-CSRF-Token'] = token;
@@ -66,6 +69,12 @@ async function api(method, url, body) {
   const res = await fetch(url.replace(/^\/api\//, '/api/v1/'), opt);
   let data = null;
   try { data = await res.json(); } catch { /* пустой ответ */ }
+  if (epoch !== sessionEpoch) {
+    // Sent by a session that has ended (logout / another user signed in): never apply it.
+    const stale = new Error('Сессия истекла, войдите снова');
+    stale.stale = true;
+    throw stale;
+  }
   if (res.status === 401 && url !== '/api/login' && url !== '/api/auth/mfa/verify' && url !== '/api/setup/bootstrap' && url !== '/api/setup/status') {
     showLogin();
     throw new Error('Сессия истекла, войдите снова');
@@ -167,7 +176,8 @@ const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < toda
 
 let deferredInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', e => {
-  if (isAppDownloaded()) return;
+  // The browser offers installation only when the app is not installed: forget a stale flag.
+  localStorage.removeItem('smarttech-app-downloaded');
   e.preventDefault();
   deferredInstallPrompt = e;
   updateQuickActionIcons();
@@ -182,7 +192,9 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 
 let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
-let lastSeenNotifId = Number(localStorage.getItem('smarttech-last-notif-id') || 0);
+// Per user: notification ids are global, so a shared key mixed users of one browser.
+let lastSeenNotifId = 0;
+const lastNotifKey = () => `smarttech-last-notif-id-${S.me?.id || 0}`;
 let lastOfferCheckMs = 0;
 let dismissedUpdateKey = localStorage.getItem('smarttech-dismissed-update') || '';
 
@@ -192,7 +204,7 @@ const isNotifActivated = () => Boolean(
   S.me?.id
   && localStorage.getItem(`smarttech-notif-activated-${S.me.id}`) === '1'
   && notifState.preferences?.enabled
-  && (typeof Notification === 'undefined' || Notification.permission !== 'default')
+  && (typeof Notification === 'undefined' || Notification.permission === 'granted')
 );
 
 function updateQuickActionIcons() {
@@ -202,7 +214,7 @@ function updateQuickActionIcons() {
   if ($('#quickDownloadBtn')) $('#quickDownloadBtn').hidden = !activeSession || dlDone;
   if ($('#quickNotifBtn')) $('#quickNotifBtn').hidden = !activeSession || nfDone;
   if ($('#mobileAppBtn')) $('#mobileAppBtn').hidden = !activeSession || dlDone;
-  if ($('#notifBellBtn')) $('#notifBellBtn').hidden = !activeSession || !notifState.unreadCount;
+  if ($('#notifBellBtn')) $('#notifBellBtn').hidden = !activeSession;
   if ($('#mobileDock')) $('#mobileDock').hidden = !S.me;
   if (!S.me) closeMobileSheet();
 }
@@ -221,7 +233,10 @@ syncOnlineStatus();
 /* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
   renderRevision++;
+  sessionEpoch++;
   S.me = null;
+  notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
+  lastSeenNotifId = 0;
   csrfToken = '';
   pendingChallengeId = null;
   $('#mfaStep').hidden = true;
@@ -465,6 +480,7 @@ async function refresh() {
   S = await api('GET', '/api/state');
   if (!Array.isArray(S.workLogs)) S.workLogs = [];
   if (S.me?.csrfToken) csrfToken = S.me.csrfToken;
+  if (S.me?.id) lastSeenNotifId = Math.max(lastSeenNotifId, Number(localStorage.getItem(lastNotifKey()) || 0));
   $('#login').hidden = true; $('#app').hidden = false;
   $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
   const inSetup = Boolean(S.setupMode);
@@ -512,6 +528,10 @@ async function activateTaskNotifications() {
   notifState.preferences = res.preferences;
   localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
   updateQuickActionIcons();
+  if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+    toast('Браузер запретил системные уведомления: разрешите их в настройках сайта. Пока уведомления видны только в приложении.', true);
+    return;
+  }
   toast('Уведомления о задачах включены');
 }
 
@@ -525,6 +545,7 @@ $('#quickDownloadBtn')?.addEventListener('click', async () => {
       updateQuickActionIcons();
       return;
     }
+    if (choice) return;
   }
   openMobileAppModal();
 });
@@ -536,8 +557,10 @@ $('#quickNotifBtn')?.addEventListener('click', async () => {
 
 async function syncNotifications({ notify = false } = {}) {
   if (!S.me || S.setupMode) return;
+  const epoch = sessionEpoch;
   try {
     const res = await api('GET', '/api/notifications?limit=30');
+    if (epoch !== sessionEpoch || !S.me) return;
     notifState = res;
     const bad = $('#notifBadge');
     if (bad) {
@@ -556,7 +579,7 @@ async function syncNotifications({ notify = false } = {}) {
     }
     if (maxId > lastSeenNotifId) {
       lastSeenNotifId = maxId;
-      localStorage.setItem('smarttech-last-notif-id', String(maxId));
+      localStorage.setItem(lastNotifKey(), String(maxId));
     }
   } catch { /* ignore when workspace temporarily unavailable */ }
 }
@@ -748,18 +771,17 @@ async function openMobileAppModal() {
       </div>
       <div class="actions mt-12"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>`;
     $('#mobCloseBtn').onclick = () => $('#dlg').close();
-    const markDownloaded = () => {
-      localStorage.setItem('smarttech-app-downloaded', '1');
-      updateQuickActionIcons();
-    };
-    $('#btnApkDl')?.addEventListener('click', markDownloaded);
-    $('#btnIosDl')?.addEventListener('click', markDownloaded);
+    // A click on a download link or on "install" is not an installation: only the browser's
+    // "appinstalled" event or an accepted install prompt marks the app as installed.
     $('#btnPwaInstall').onclick = async () => {
-      markDownloaded();
       if (deferredInstallPrompt) {
         deferredInstallPrompt.prompt();
-        await deferredInstallPrompt.userChoice.catch(() => {});
+        const choice = await deferredInstallPrompt.userChoice.catch(() => null);
         deferredInstallPrompt = null;
+        if (choice?.outcome === 'accepted') {
+          localStorage.setItem('smarttech-app-downloaded', '1');
+          updateQuickActionIcons();
+        }
       } else {
         toast('Откройте сайт на телефоне и нажмите «Установить приложение» в меню браузера');
       }
@@ -791,10 +813,27 @@ const DOCK_ICONS = {
   menu: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
 };
 
-function closeMobileSheet() {
-  if ($('#mobileSheet')) $('#mobileSheet').hidden = true;
+function closeMobileSheet({ restoreFocus = false } = {}) {
+  const sheet = $('#mobileSheet');
+  const wasOpen = sheet && !sheet.hidden;
+  if (sheet) sheet.hidden = true;
   if ($('#mobileSheetBackdrop')) $('#mobileSheetBackdrop').hidden = true;
+  $('#mobileMenuBtn')?.setAttribute('aria-expanded', 'false');
+  if (wasOpen && restoreFocus) $('#mobileMenuBtn')?.focus();
 }
+// Escape closes the menu sheet; Tab stays inside it while it is open (aria-modal dialog).
+document.addEventListener('keydown', e => {
+  const sheet = $('#mobileSheet');
+  if (!sheet || sheet.hidden) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeMobileSheet({ restoreFocus: true }); return; }
+  if (e.key !== 'Tab') return;
+  const items = [...sheet.querySelectorAll('button:not([disabled]), a[href]')].filter(el => el.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (!sheet.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+});
 
 function renderMobileNavigation() {
   const dock = $('#mobileDock');
@@ -811,13 +850,16 @@ function renderMobileNavigation() {
   for (const b of visibleBtns) {
     if (picked.length < 4 && !picked.includes(b)) picked.push(b);
   }
+  // The open section is always in the dock, so it has an active item (e.g. the task board).
+  const current = visibleBtns.find(b => b.dataset.view === curBase);
+  if (current && !picked.includes(current)) picked[picked.length - 1] = current;
   const shortLabel = txt => AppI18n.translate(txt.replace(/^[^\p{L}\p{N}]+/u, '').trim());
   const dockHtml = picked.map(b => {
     const v = b.dataset.view;
     const lbl = v === 'mine' ? AppI18n.translate('Задачи') : shortLabel(b.textContent);
     const active = curBase === v ? 'active' : '';
     return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}<span>${esc(lbl)}</span></button>`;
-  }).join('') + `<button type="button" id="mobileMenuBtn" data-act="mobile-menu">${dockSvg(DOCK_ICONS.menu)}<span>${esc(AppI18n.translate('Меню'))}</span></button>`;
+  }).join('') + `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${$('#mobileSheet')?.hidden === false}">${dockSvg(DOCK_ICONS.menu)}<span>${esc(AppI18n.translate('Меню'))}</span></button>`;
   dock.innerHTML = dockHtml;
   dock.hidden = false;
 }
@@ -850,14 +892,18 @@ function openMobileSheet() {
       <button type="button" class="btn sm" data-act="profile">${esc(AppI18n.translate('Профиль и 2FA'))}</button>
       <button type="button" class="btn sm" data-act="notifications">${esc(AppI18n.translate('Уведомления о задачах'))}${notifState.unreadCount ? ` (${notifState.unreadCount})` : ''}</button>
       <button type="button" class="btn sm" data-act="password">${esc(AppI18n.translate('Сменить пароль'))}</button>
-      ${!S.setupMode && isAdmin() ? `<button type="button" class="btn sm" data-act="download-backup">${esc(AppI18n.translate('⬇ Зашифр. резервная копия'))}</button>` : ''}
+      ${!S.setupMode && isAdmin() && adminViews.has(base) ? `<button type="button" class="btn sm" data-act="download-backup">${esc(AppI18n.translate('⬇ Зашифр. резервная копия'))}</button>` : ''}
       ${!S.setupMode && !isAppDownloaded() ? `<button type="button" class="btn sm" data-act="mobile-app">${esc(AppI18n.translate('📱 Мобильное приложение'))}</button>` : ''}
       <button type="button" class="btn sm danger full" data-act="logout">${esc(AppI18n.translate('Выйти'))}</button>
     </div>`;
+  sheet.setAttribute('aria-label', AppI18n.translate('Меню'));
   backdrop.hidden = false;
   sheet.hidden = false;
-  backdrop.onclick = closeMobileSheet;
-  $('#mobileSheetClose').onclick = closeMobileSheet;
+  $('#mobileMenuBtn')?.setAttribute('aria-expanded', 'true');
+  backdrop.onclick = () => closeMobileSheet({ restoreFocus: true });
+  $('#mobileSheetClose').setAttribute('aria-label', AppI18n.translate('Закрыть'));
+  $('#mobileSheetClose').onclick = () => closeMobileSheet({ restoreFocus: true });
+  $('#mobileSheetClose').focus();
 }
 
 /* ---------- Навигация ---------- */
@@ -977,24 +1023,24 @@ async function renderSystem() {
           <div class="card">
             <div class="sub">GitHub Releases (проверенный пакет)</div>
             <p class="mt-4">Установлена <b>${esc(info.current)}</b> · Последний релиз <b>${esc(info.latest?.version || 'не проверен')}</b></p>
-            <p class="sub">Дата выпуска: ${when(info.latest?.published)} · Проверка: ${when(info.checkedAt)}</p>
+            <p class="sub"><span>Дата выпуска:</span> ${when(info.latest?.published)} · <span>Проверка:</span> ${when(info.checkedAt)}</p>
             <p class="mt-4">${info.available ? badge('Доступно обновление v' + esc(info.latest.version), 'b-ok') : info.latest ? badge('Релиз актуален', 'b-ok') : badge('Нажмите «Проверить»', 'b-warn')}</p>
           </div>
           <div class="card">
             <div class="sub">cPanel Git-репозиторий</div>
             ${git?.available ? `
-              <p class="mt-4">Ветка <b>${esc(git.branch)}</b>${git.detached ? ' ' + badge('Detached HEAD', 'b-warn') : ''} · Коммит <code>${esc(git.headSha || '—')}</code> → <code>${esc(git.remoteSha || '—')}</code></p>
-              <p class="sub">Тег: <b>${esc(git.latestTag || '—')}</b> · Коммитов впереди: <b>${Number(git.commitsAhead || 0)}</b> · Время: ${when(git.remoteHeadAt)}</p>
-              ${git.remoteHeadMessage ? `<p class="sub">Коммит: ${esc(git.remoteHeadMessage)}</p>` : ''}
+              <p class="mt-4"><span>Ветка</span> <b>${esc(git.branch)}</b>${git.detached ? ' ' + badge('Detached HEAD', 'b-warn') : ''} · <span>Коммит</span> <code>${esc(git.headSha || '—')}</code> → <code>${esc(git.remoteSha || '—')}</code></p>
+              <p class="sub"><span>Тег:</span> <b>${esc(git.latestTag || '—')}</b> · <span>Коммитов впереди:</span> <b>${Number(git.commitsAhead || 0)}</b> · <span>Время:</span> ${when(git.remoteHeadAt)}</p>
+              ${git.remoteHeadMessage ? `<p class="sub"><span>Коммит:</span> ${esc(git.remoteHeadMessage)}</p>` : ''}
               <p class="mt-4">${git.updateAvailable ? badge('Git имеет обновления (+' + Number(git.commitsAhead) + ')', 'b-warn') : badge('Git синхронизирован', 'b-ok')} ${git.dirty ? badge('Есть незафиксированные правки', 'b-bad') : ''}</p>
               ${git.fetchError ? `<p class="sub mt-4">Fetch: ${esc(git.fetchError)}</p>` : ''}
             ` : `<p class="sub mt-4">${esc(git?.reason || 'Нажмите «Проверить Git и релизы» для опроса cPanel Git')}</p>`}
           </div>
         </div>
         ${info.latest?.notes ? `<pre class="code-box mt-8">${esc(info.latest.notes)}</pre>` : ''}
-        <p class="mt-8">Проверенная копия базы: ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.filename ? `<code>${esc(info.backup.filename)}</code>` : ''} ${info.backup?.status === 'failed' ? '· Последняя попытка не удалась: ' + when(info.backup.failedAt) : ''}</p>
+        <p class="mt-8"><span>Проверенная копия базы:</span> ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.filename ? `<code>${esc(info.backup.filename)}</code>` : ''} ${info.backup?.status === 'failed' ? '· <span>' + esc(AppI18n.translate('Последняя попытка не удалась:')) + '</span> ' + when(info.backup.failedAt) : ''}</p>
         <p>Версия для отката: <code>${esc(info.previous || '—')}</code></p>
-        ${rec ? `<p class="mt-4">Самовосстановление (${when(rec.at)}): ${rec.ok ? badge(esc(rec.kind || 'Восстановлено'), 'b-ok') : badge('Ошибка восстановления', 'b-bad')} · ${esc(rec.reason || '')}</p>` : ''}
+        ${rec ? `<p class="mt-4"><span>Самовосстановление</span> (${when(rec.at)}): ${rec.ok ? badge(esc(rec.kind || 'Восстановлено'), 'b-ok') : badge('Ошибка восстановления', 'b-bad')} · ${esc(rec.reason || '')}</p>` : ''}
         <div class="hdr-actions mt-12">
           ${button('check', 'Проверить Git и релизы', pending)}
           ${button('sync', 'Обновить через cPanel (Git + Релиз)', pending, 'primary')}
@@ -1009,7 +1055,7 @@ async function renderSystem() {
       <section class="panel">
         <h2>Расписание автообновления и защита от сбоев</h2>
         <p class="sub">Часовой пояс: <b>${esc(tzLabel)}</b> · Локальное время: <b>${when(info.serverTimeUtc)}</b> · Сервер (UTC): <code>${esc(info.serverTimeUtc || '')}</code></p>
-        <p class="sub mt-4">Последняя автопроверка: ${when(au.lastCheckAt)} · Последнее автообновление: ${when(au.lastAutoUpdateAt)}</p>
+        <p class="sub mt-4"><span>Последняя автопроверка:</span> ${when(au.lastCheckAt)} · <span>Последнее автообновление:</span> ${when(au.lastAutoUpdateAt)}</p>
         <form id="autoUpdateForm" class="mt-12">
           <div class="grid2">
             <label><input type="checkbox" id="auEnabled" ${au.enabled ? 'checked' : ''}> Включить автопроверку обновлений (cPanel Cron)</label>
@@ -1017,7 +1063,7 @@ async function renderSystem() {
             <label><input type="checkbox" id="auSyncGit" ${au.syncGit !== false ? 'checked' : ''}> Синхронизировать Git cPanel при обновлении</label>
             <label><input type="checkbox" id="auSelfHeal" ${au.selfHeal !== false ? 'checked' : ''}> Автоматическое самовосстановление при сбое / HTTP 500</label>
             <div class="field"><label for="auInterval">Интервал проверки (мин.)</label><input id="auInterval" type="number" min="5" max="1440" value="${Number(au.intervalMinutes || 60)}"></div>
-            <div class="field"><label for="auHour">Час автоустановки (${esc(tzLabel)})</label><select id="auHour">${hourOpts}</select></div>
+            <div class="field"><label for="auHour"><span>Час автоустановки</span> (${esc(tzLabel)})</label><select id="auHour">${hourOpts}</select></div>
           </div>
           <div class="hdr-actions mt-8"><button type="submit" class="btn primary">Сохранить расписание</button></div>
         </form>
@@ -1768,7 +1814,7 @@ async function renderFiles() {
         </div>
         <div id="upDropZone" class="dropzone ${qt.canUpload ? '' : 'disabled'}" role="region">
           <div class="dz-title">Перетащите файлы сюда или нажмите «Выбрать файлы»</div>
-          <div class="dz-sub" id="upSelectedInfo">Поддерживается выбор нескольких файлов · до ${esc(fmtBytes(qt.maxFileBytes))} на файл</div>
+          <div class="dz-sub" id="upSelectedInfo"><span>Поддерживается выбор нескольких файлов</span> · <span>Макс. размер файла:</span> <span>${esc(fmtBytes(qt.maxFileBytes))}</span></div>
           <div class="dz-controls">
             <input type="file" id="upFileInput" class="visually-hidden" multiple ${qt.canUpload ? '' : 'disabled'}>
             <button type="button" class="btn" id="upBrowseBtn" ${qt.canUpload ? '' : 'disabled'}>Выбрать файлы</button>

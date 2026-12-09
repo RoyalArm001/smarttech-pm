@@ -44,6 +44,7 @@ import {
   readDecryptedDocument,
   saveEncryptedDocument,
 } from './files.mjs';
+import { savedMysqlPasswordFor } from './dual-db.mjs';
 import { RAW_RESPONSE } from './http.mjs';
 import {
   accessibleProjectIds,
@@ -417,9 +418,9 @@ export function createRoutes(db, cfg, dualDb = null) {
       port: Number(clean.dbPort || saved.port || 3306),
       database: clean.dbName ? str(clean.dbName, 'MySQL DB Name', { max: 128 }) : saved.database,
       user: clean.dbUser ? str(clean.dbUser, 'MySQL User', { max: 128 }) : saved.user,
-      password: (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : saved.password,
       caFile: clean.dbSslCaFile !== undefined ? str(clean.dbSslCaFile, 'DB SSL CA File', { max: 500 }) : saved.caFile,
     };
+    effective.password = (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : savedMysqlPasswordFor(effective, saved);
     const initRes = dualDb.initializeMysql(effective);
     db.appendAuditLog({
       actorUserId: user.id,
@@ -447,10 +448,10 @@ export function createRoutes(db, cfg, dualDb = null) {
       port: Number(clean.dbPort || saved.port || 3306),
       database: clean.dbName ? str(clean.dbName, 'MySQL DB Name', { max: 128 }) : saved.database,
       user: clean.dbUser ? str(clean.dbUser, 'MySQL User', { max: 128 }) : saved.user,
-      password: (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : saved.password,
       caFile: clean.dbSslCaFile !== undefined ? str(clean.dbSslCaFile, 'DB SSL CA File', { max: 500 }) : saved.caFile,
       activate: clean.activate !== false,
     };
+    effective.password = (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : savedMysqlPasswordFor(effective, saved);
     const migRes = dualDb.migrateDataAndActivate(effective);
     cleanupSetupArtifacts(cfg.dataRoot);
     if (effective.activate) dualDb.markSetupLocked();
@@ -1529,7 +1530,7 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
     const afterId = Number(url.searchParams.get('afterId') || 0);
     const unreadOnly = url.searchParams.get('unread') === '1';
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 40)));
+    const limit = Math.min(100, Math.max(1, Math.trunc(Number(url.searchParams.get('limit'))) || 40));
     const where = ['n.user_id = ?'];
     const args = [user.id];
     if (Number.isInteger(afterId) && afterId > 0) {
@@ -1568,6 +1569,7 @@ export function createRoutes(db, cfg, dualDb = null) {
     const rawIds = Array.isArray(clean.ids) ? clean.ids : (clean.id !== undefined ? [clean.id] : []);
     const ids = [...new Set(rawIds.map(Number).filter(n => Number.isInteger(n) && n > 0))];
     if (!ids.length) throw new HttpError(400, 'Укажите ID уведомления');
+    if (ids.length > 500) throw new HttpError(400, 'Не более 500 уведомлений за один запрос');
     const ph = inPlaceholders(ids);
     workDb.run(
       `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (${ph})`,
@@ -1598,70 +1600,47 @@ export function createRoutes(db, cfg, dualDb = null) {
     if (!hasPermission(user, 'worklogs')) {
       throw new HttpError(403, 'Раздел «Учёт времени» отключён для вашей учётной записи');
     }
-    const projectId = url.searchParams.get('projectId') ? Number(url.searchParams.get('projectId')) : null;
-    const taskId = url.searchParams.get('taskId') ? Number(url.searchParams.get('taskId')) : null;
-    const userIdParam = url.searchParams.get('userId') ? Number(url.searchParams.get('userId')) : null;
+    const optionalId = name => {
+      const raw = url.searchParams.get(name);
+      if (raw === null || raw === '') return null;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, `Некорректный параметр ${name}`);
+      return n;
+    };
+    const projectId = optionalId('projectId');
+    const taskId = optionalId('taskId');
+    const userIdParam = optionalId('userId');
 
-    let rows;
-    if (isAdminOrAbove(user)) {
-      rows = workDb.all(
-        `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
-                u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
-                wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
-         FROM work_logs wl
-         JOIN users u ON u.id = wl.user_id
-         JOIN projects p ON p.id = wl.project_id
-         ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`
-      );
-    } else if (user.access === 'manager') {
-      const visible = accessibleProjectIds(workDb, user);
-      const visList = [...visible];
+    // Visibility and filters are applied in SQL before LIMIT, so a filter never misses older matching rows.
+    const where = [];
+    const args = [];
+    if (!isAdminOrAbove(user)) {
+      const visList = user.access === 'manager' ? [...accessibleProjectIds(workDb, user)] : [];
       if (visList.length) {
-        rows = workDb.all(
-          `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
-                  u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
-                  wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
-           FROM work_logs wl
-           JOIN users u ON u.id = wl.user_id
-           JOIN projects p ON p.id = wl.project_id
-           WHERE wl.project_id IN (${inPlaceholders(visList)}) OR wl.user_id = ?
-           ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`,
-          ...visList, user.id
-        );
+        where.push(`(wl.project_id IN (${inPlaceholders(visList)}) OR wl.user_id = ?)`);
+        args.push(...visList, user.id);
       } else {
-        rows = workDb.all(
-          `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
-                  u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
-                  wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
-           FROM work_logs wl
-           JOIN users u ON u.id = wl.user_id
-           JOIN projects p ON p.id = wl.project_id
-           WHERE wl.user_id = ?
-           ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`,
-          user.id
-        );
+        where.push('wl.user_id = ?');
+        args.push(user.id);
       }
-    } else {
-      rows = workDb.all(
-        `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
-                u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
-                wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
-         FROM work_logs wl
-         JOIN users u ON u.id = wl.user_id
-         JOIN projects p ON p.id = wl.project_id
-         WHERE wl.user_id = ?
-         ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`,
-        user.id
-      );
     }
-
-    if (projectId) rows = rows.filter(r => r.projectId === projectId);
-    if (taskId) rows = rows.filter(r => r.taskId === taskId);
+    if (projectId) { where.push('wl.project_id = ?'); args.push(projectId); }
+    if (taskId) { where.push('wl.task_id = ?'); args.push(taskId); }
     if (userIdParam && (isAdminOrAbove(user) || user.access === 'manager' || userIdParam === user.id)) {
-      rows = rows.filter(r => r.userId === userIdParam);
+      where.push('wl.user_id = ?');
+      args.push(userIdParam);
     }
-    return rows;
-  });
+    return workDb.all(
+      `SELECT wl.id, wl.project_id AS projectId, wl.task_id AS taskId, wl.user_id AS userId,
+              u.name AS userName, p.name AS projectName, wl.work_date AS workDate,
+              wl.hours, wl.description, wl.billable, wl.created_at AS createdAt, wl.updated_at AS updatedAt
+       FROM work_logs wl
+       JOIN users u ON u.id = wl.user_id
+       JOIN projects p ON p.id = wl.project_id
+       ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+       ORDER BY wl.work_date DESC, wl.id DESC LIMIT 300`,
+      ...args
+    );  });
 
   route('POST', '/api/work-logs', {}, ({ user, body, ip, userAgent }) => {
     if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не ведёт учёт проектных часов');
@@ -2182,6 +2161,10 @@ export function createRoutes(db, cfg, dualDb = null) {
     if (u.access === 'super_admin' && user.access !== 'super_admin') {
       throw new HttpError(403, 'HR не может редактировать профиль Super Admin');
     }
+    if (uid === user.id && user.access !== 'super_admin') {
+      // Separation of duties: nobody edits their own salary / HR notes. Personal contacts: PUT /api/employees/me.
+      throw new HttpError(403, 'Свой HR-профиль (оклад, HR-заметки, статус) изменяет другой сотрудник HR или Super Admin');
+    }
 
     const allowed = ['department', 'hireDate', 'employmentStatus', 'phone', 'address', 'nationalId', 'emergencyContact', 'salary', 'hrNotes'];
     rejectUnknownFields(body, allowed);
@@ -2259,18 +2242,30 @@ export function createRoutes(db, cfg, dualDb = null) {
     const projectId = url.searchParams.get('projectId') ? Number(url.searchParams.get('projectId')) : null;
     const taskId = url.searchParams.get('taskId') ? Number(url.searchParams.get('taskId')) : null;
 
-    let rows = workDb.all(
+    const where = [];
+    const args = [];
+    if (scope) { where.push('d.scope = ?'); args.push(String(scope)); }
+    if (ownerUserId) { where.push('d.owner_user_id = ?'); args.push(ownerUserId); }
+    if (projectId) { where.push('d.project_id = ?'); args.push(projectId); }
+    if (taskId) { where.push('d.task_id = ?'); args.push(taskId); }
+    for (const v of [ownerUserId, projectId, taskId]) {
+      if (v !== null && (!Number.isInteger(v) || v <= 0)) throw new HttpError(400, 'Некорректный параметр фильтра');
+    }
+    const rows = workDb.all(
       `SELECT d.id, d.uuid, d.scope, d.owner_user_id AS ownerUserId, d.project_id AS projectId, d.task_id AS taskId,
               d.uploaded_by AS uploadedBy, d.original_name AS originalName, d.mime_type AS mimeType,
               d.size_bytes AS sizeBytes, d.sha256, d.created_at AS createdAt
-       FROM documents d ORDER BY d.id DESC`
+       FROM documents d ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY d.id DESC`,
+      ...args
     );
-    rows = rows.filter(d => canAccessDocument(workDb, user, d));
-    if (scope) rows = rows.filter(d => d.scope === scope);
-    if (ownerUserId) rows = rows.filter(d => d.ownerUserId === ownerUserId);
-    if (projectId) rows = rows.filter(d => d.projectId === projectId);
-    if (taskId) rows = rows.filter(d => d.taskId === taskId);
-    return rows;
+    // Access depends only on (scope, owner, project, task): evaluate each distinct combination once instead of
+    // running the project/task permission queries for every document.
+    const decided = new Map();
+    return rows.filter(d => {
+      const key = `${d.scope}|${d.ownerUserId}|${d.projectId}|${d.taskId}`;
+      if (!decided.has(key)) decided.set(key, canAccessDocument(workDb, user, d));
+      return decided.get(key);
+    });
   });
 
   route('POST', '/api/documents', { multipart: true, maxBodyBytes: 15 * 1024 * 1024 }, ({ user, body, multipart, ip, userAgent }) => {

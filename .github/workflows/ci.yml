@@ -88,9 +88,22 @@ jobs:
           DB_USER: verifier
           DB_PASSWORD: ${{ github.run_id }}
           MYSQL_ROOT_PASSWORD: ${{ github.run_id }}
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+      - run: npm ci --ignore-scripts
+      # Test-only tooling, not saved in package.json / package-lock.json.
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.2
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/browser-navigation.mjs
+      - run: node tests/browser-regressions.mjs
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server, mobile, hosting, mysql-staging]
+    needs: [server, mobile, hosting, mysql-staging, browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write
