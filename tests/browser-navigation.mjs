@@ -125,5 +125,5 @@ try {
  }
  assert.deepEqual(errors,[]);
  console.log('PASS desktop widths, RU/EN/AM, section switching, browser history, role guards, mobile navigation; no browser exceptions');
-} finally {await browser?.close();await app.stop();fs.rmSync(dir,{recursive:true,force:true});}
+} finally {await browser?.close();await app.stop();fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
 

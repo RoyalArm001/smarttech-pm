@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.8 — 2026-12-09
+
+Maintenance release after a full audit of v1.4.7. No schema changes, UI redesign or new runtime dependencies; existing data, encryption keys and cPanel/Passenger layout are kept.
+
+- **In-app update — needless reinstall (`lib/autoupdate.mjs`):** "cPanel Git + Release sync" on an installation without a release pointer (`active.json`, e.g. a Git-only checkout) treated the running version as `0.0.0` and downloaded and reinstalled the current release on every sync, even though the job reported "current version". The install now runs only when the release is newer than the running code and the activated release. Regression test: `tests/audit-v148.test.mjs`.
+- **Updates page — operations DB held open (`src/routes.mjs`):** `GET /api/system` kept `operations.db` open while it inspected the Git checkout (a `git` subprocess). The database is now closed first, so polling the Updates page no longer holds the file during worker runs or shutdown (seen as `EBUSY` on Windows).
+- **Mobile build dependencies (`mobile/package.json`):** `glob` and `minimatch` pulled in by the Expo CLI are pinned to fixed versions (npm `overrides`), closing the moderate `minimatch`/`glob` advisories; the Android and iOS bundles still export. The remaining `zod` advisory in `@expo/cli` is build-time only and needs a later Expo major upgrade.
+- **CI (`.github/workflows/ci.yml`):** `actions/checkout` and `actions/setup-node` moved to v5 (Node 24 runtime); GitHub deprecated the Node 20 based v4 actions.
+- **Browser regression test stability (`tests/browser-regressions.mjs`):** fixed delays replaced by waits for the real state, and an intercepted `/api/v1/system` request still in flight when the browser context closes no longer crashes the run.
+- **Documentation (`docs/deployment/BACKUP_RECOVERY.md`):** states that encrypted backups cover the SQLite control database only; the MySQL/MariaDB workspace and uploaded files must be covered by hosting backups.
+
 ## 1.4.7 — 2026-12-09
 
 Fixes for the independent QA audit of v1.4.6 (`docs/qa`, issues QA-01…QA-17). No new features, schema changes or UI redesign; existing data and encryption keys are kept. Regression tests: `tests/bug-audit.test.mjs` (server), `tests/browser-regressions.mjs` and `tests/browser-navigation.mjs` (browser, now run in CI job `browser`), MySQL 8.4 checks in `tests/mysql-dual-ci.mjs`.

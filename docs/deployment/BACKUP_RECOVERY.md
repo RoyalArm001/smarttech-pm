@@ -15,6 +15,7 @@ All backups created by the hardened system are compressed (`gzip`, level 9) and 
   - `N bytes`: AES-256-GCM ciphertext of gzipped SQLite snapshot
 - **Manifest Sidecar (`<backupId>.db.gz.enc.meta.json`):**
   - Records `backupId`, `kind` (`daily`, `pre_update`, `pre_migrate`, `manual`), `createdAt`, `schemaVersion`, `plainSha256`, `bundleSha256`, `plainBytes`, `bundleBytes`, `encrypted: true`.
+- **Scope — SQLite control database only:** these bundles contain `smarttech.db` (Super Admin, authentication, sessions, MFA, system settings, audit and update state). When the MySQL/MariaDB workspace is enabled, the workspace tables (employees, projects, tasks, comments, work logs, files metadata, notifications) live in MySQL and are **not** included. Keep MySQL protected with the hosting provider's database backups (cPanel → Backup / JetBackup, or `mysqldump --single-transaction`) on a schedule at least as frequent as `backup:daily`, and take one manually before each update. Encrypted file blobs in `UPLOADS_DIR` (default `shared/uploads`) are also outside the SQLite bundle and must be covered by the hosting file backup.
 - **Snapshot Atomicity:** Snapshots are created via `VACUUM INTO` into an internal UUID-named temp path under `BACKUPS_DIR/.tmp`, checked immediately via `PRAGMA integrity_check`, packaged atomically via `.tmp` + `rename`, and tracked in `backup_history`.
 
 ---

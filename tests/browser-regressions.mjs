@@ -105,7 +105,8 @@ try {
         window.dispatchEvent(e);
       }, outcome);
       await page.locator('#quickDownloadBtn').click();
-      await page.waitForTimeout(300);
+      if (outcome === 'accepted') await page.waitForFunction(() => localStorage.getItem('smarttech-app-downloaded') === '1', null, { timeout: 15000 });
+      else await page.waitForTimeout(300);
       await page.evaluate(() => document.querySelector('#dlg').open && document.querySelector('#dlg').close());
       assert.equal(await page.evaluate(() => localStorage.getItem('smarttech-app-downloaded')), outcome === 'accepted' ? '1' : null, 'QA-07 ' + outcome);
     }
@@ -154,8 +155,9 @@ try {
     // Render every optional block of the Updates page (Git checkout, recovery, failed backup),
     // whatever this machine's checkout looks like: production and CI show them.
     await page.route('**/api/v1/system', async route => {
-      const response = await route.fetch();
-      const info = await response.json();
+      // The Updates page polls; a request still in flight when the context closes must not crash the run.
+      let response, info;
+      try { response = await route.fetch(); info = await response.json(); } catch { return route.abort().catch(() => {}); }
       await route.fulfill({ response, json: {
         ...info,
         latest: { version: '9.9.9', published: '2026-12-09T08:00:00Z', notes: 'notes' }, available: true, checkedAt: '2026-12-09T09:00:00Z',
@@ -169,13 +171,21 @@ try {
     for (const language of ['en', 'am']) {
       await page.locator('#languageSelect').selectOption(language);
       for (const view of ['files', 'system']) {
+        const loaded = page.waitForResponse(r => new URL(r.url()).pathname.startsWith(view === 'system' ? '/api/v1/system' : '/api/v1/files'));
         await page.evaluate(v => { location.hash = v; }, view);
-        await page.waitForTimeout(800);
-        const text = await page.locator('main').innerText();
-        const russian = [...new Set(text.match(/[А-Яа-яЁё][А-Яа-яЁё ,.:«»()-]{3,}/g) || [])].map(s => s.trim());
+        await loaded;
+        await page.waitForLoadState('networkidle');
+        // The page renders, then the DOM translator runs: wait for the final state instead of a fixed delay.
+        const russianLeft = async () => {
+          const text = await page.locator('main').innerText();
+          return [...new Set(text.match(/[А-Яа-яЁё][А-Яа-яЁё ,.:«»()-]{3,}/g) || [])].map(s => s.trim());
+        };
+        let russian = await russianLeft();
+        for (let i = 0; russian.length && i < 40; i++) { await page.waitForTimeout(100); russian = await russianLeft(); }
         assert.deepEqual(russian, [], `QA-14 ${language} ${view}`);
       }
     }
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
     await context.close();
     console.log('PASS QA-14 EN/AM translations on Files and Updates');
   }
@@ -186,7 +196,7 @@ try {
     const page = await context.newPage();
     await page.goto(origin);
     await login(page, 'employee');
-    await page.waitForTimeout(500);
+    await page.waitForFunction(() => Object.keys(localStorage).some(k => k.startsWith('smarttech-last-notif-id')), null, { timeout: 15000 });
     const keys = await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('smarttech-last-notif-id')));
     assert.deepEqual(keys, ['smarttech-last-notif-id-' + empId], 'QA-16: marker is stored per user, no shared key');
     await context.close();
@@ -195,4 +205,4 @@ try {
 
   assert.deepEqual(errors, []);
   console.log('PASS browser regressions for QA-05..QA-08, QA-14..QA-17; no browser exceptions');
-} finally { await browser?.close(); await app.stop(); fs.rmSync(dir, { recursive: true, force: true }); }
+} finally { await browser?.close(); await app.stop(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }

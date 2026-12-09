@@ -14,5 +14,9 @@
     "expo-secure-store": "56.0.4",
     "react": "19.2.3",
     "react-native": "0.85.3"
+  },
+  "overrides": {
+    "glob": "^15.0.3",
+    "minimatch": "^11.0.12"
   }
 }

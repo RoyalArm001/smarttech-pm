@@ -523,16 +523,19 @@ export function createRoutes(db, cfg, dualDb = null) {
     const opsMod = await loadOpsModule();
     if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
     const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
+    let status;
     try {
-      const status = opsMod.statusOf(opsDb);
-      if (!status.git && cfg.repoRoot) {
-        const gitMod = await loadGitModule().catch(() => null);
-        if (gitMod?.inspectGitRepository) {
-          status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false }).catch(() => null);
-        }
-      }
-      return status;
+      status = opsMod.statusOf(opsDb);
     } finally { opsDb.close(); }
+    // Inspecting the checkout spawns git and may take seconds: do it after the operations DB is closed,
+    // so a page poll never keeps operations.db open while the worker or shutdown needs it.
+    if (!status.git && cfg.repoRoot) {
+      const gitMod = await loadGitModule().catch(() => null);
+      if (gitMod?.inspectGitRepository) {
+        status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false }).catch(() => null);
+      }
+    }
+    return status;
   });
 
   route('GET', '/api/system/offer', { roles: ['super_admin'] }, async ({ url }) => {
