@@ -129,11 +129,12 @@ export function createApp(env = process.env, { skipMigrationBackup = false, allo
   }
   bootstrapInitialData(db, cfg);
   if (cfg.setupMode) {
-    const setupToken = ensureSetupToken(cfg);
+    ensureSetupToken(cfg);
     if (!cfg.isTest) {
       const reasons = [...cfg.setupDetails.placeholderKeys, ...cfg.setupDetails.missingKeys, ...cfg.setupDetails.invalidKeys];
       console.warn(`[SETUP MODE] Активен режим настройки (.env требует завершения: ${reasons.join(', ') || 'отсутствует .env'}).`);
-      console.warn(`[SETUP MODE] Одноразовый Setup Token сохранён в: ${cfg.dataRoot}/.setup-token (${setupToken})`);
+      // Never print the token itself: application logs are readable by more people than shared/.
+      console.warn(`[SETUP MODE] Одноразовый Setup Token сохранён в файле: ${cfg.dataRoot}/.setup-token`);
     }
   }
 

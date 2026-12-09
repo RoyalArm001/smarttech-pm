@@ -35,7 +35,9 @@ try {
   console.log('APP_ROOT:', root);
   console.log('SQLite Control DB:', dbPath);
   if (fs.existsSync(setupTokenFile)) {
-    console.log('Active Setup Token (shared/.setup-token):', fs.readFileSync(setupTokenFile, 'utf8').trim());
+    // The token is not echoed so it cannot end up in terminal logs; read the file directly when needed.
+    const current = fs.readFileSync(setupTokenFile, 'utf8').trim().startsWith('st2_');
+    console.log('Setup Token file:', setupTokenFile, current ? '(view it with: cat shared/.setup-token)' : '(legacy token, rotated automatically at the next Setup Mode start)');
   } else {
     console.log('Setup Token: none (generated automatically when Setup Mode is active)');
   }

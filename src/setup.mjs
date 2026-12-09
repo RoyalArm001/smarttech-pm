@@ -19,16 +19,20 @@ function setupSessionKeyPath(dataRoot) {
   return path.join(dataRoot, '.setup-session.key');
 }
 
+// Tokens written before v1.4.7 were also printed to the application log (stderr.log under
+// Passenger), so they are treated as exposed: only tokens with this prefix are reused.
+const SETUP_TOKEN_PREFIX = 'st2_';
+
 export function ensureSetupToken(cfg) {
   const file = setupTokenPath(cfg.dataRoot);
   ensurePrivateDir(cfg.dataRoot);
   if (fs.existsSync(file)) {
     try {
       const val = fs.readFileSync(file, 'utf8').trim();
-      if (val.length >= 24) return val;
+      if (val.startsWith(SETUP_TOKEN_PREFIX) && val.length >= 24 + SETUP_TOKEN_PREFIX.length) return val;
     } catch { /* regenerate */ }
   }
-  const token = crypto.randomBytes(24).toString('base64url');
+  const token = SETUP_TOKEN_PREFIX + crypto.randomBytes(24).toString('base64url');
   fs.writeFileSync(file, token + '\n', { mode: 0o600 });
   hardenFilePermissions(file);
   return token;
@@ -39,7 +43,8 @@ export function verifySetupToken(cfg, candidate) {
   if (!fs.existsSync(file)) return false;
   const expected = fs.readFileSync(file, 'utf8').trim();
   const actual = String(candidate || '').trim();
-  if (!expected || actual.length !== expected.length) return false;
+  // A legacy (possibly logged) token is never accepted, even if the file was not rotated yet.
+  if (!expected.startsWith(SETUP_TOKEN_PREFIX) || actual.length !== expected.length) return false;
   return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(actual, 'utf8'));
 }
 

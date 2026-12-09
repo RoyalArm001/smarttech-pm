@@ -1530,7 +1530,7 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
     const afterId = Number(url.searchParams.get('afterId') || 0);
     const unreadOnly = url.searchParams.get('unread') === '1';
-    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 40)));
+    const limit = Math.min(100, Math.max(1, Math.trunc(Number(url.searchParams.get('limit'))) || 40));
     const where = ['n.user_id = ?'];
     const args = [user.id];
     if (Number.isInteger(afterId) && afterId > 0) {
@@ -1569,6 +1569,7 @@ export function createRoutes(db, cfg, dualDb = null) {
     const rawIds = Array.isArray(clean.ids) ? clean.ids : (clean.id !== undefined ? [clean.id] : []);
     const ids = [...new Set(rawIds.map(Number).filter(n => Number.isInteger(n) && n > 0))];
     if (!ids.length) throw new HttpError(400, 'Укажите ID уведомления');
+    if (ids.length > 500) throw new HttpError(400, 'Не более 500 уведомлений за один запрос');
     const ph = inPlaceholders(ids);
     workDb.run(
       `UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (${ph})`,

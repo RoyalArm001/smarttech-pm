@@ -1,15 +1,23 @@
 # Changelog
 
-## Unreleased — bug audit (2026-12-09)
+## 1.4.7 — 2026-12-09
 
-Fixes only; no new features, schema changes or UI redesign. Regression tests: `tests/bug-audit.test.mjs`.
+Fixes for the independent QA audit of v1.4.6 (`docs/qa`, issues QA-01…QA-17). No new features, schema changes or UI redesign; existing data and encryption keys are kept. Regression tests: `tests/bug-audit.test.mjs` (server), `tests/browser-regressions.mjs` and `tests/browser-navigation.mjs` (browser, now run in CI job `browser`), MySQL 8.4 checks in `tests/mysql-dual-ci.mjs`.
 
-- **Security — MySQL password disclosure (`src/dual-db.mjs`, `src/routes.mjs`, `src/setup.mjs`):** the stored MySQL password was reused when the host, port or user in the setup forms was changed without re-entering it. A rogue server on the new host could request caching_sha2 full authentication and receive the plaintext password. The saved password is now reused only for the same host, port and user.
-- **Authorization — HR self-service (`src/routes.mjs`):** an HR user could edit their own HR record (salary, HR notes, employment status). Own personal contacts stay editable through `PUT /api/employees/me`.
-- **Authorization — HR documents (`src/files.mjs`):** HR could upload or delete HR and personal documents of a Super Admin and file HR documents about themselves, although the HR profile of a Super Admin was already protected. Document rules now follow the HR profile rules.
-- **Logic — time tracking filters (`src/routes.mjs`):** `GET /api/work-logs?projectId=…|taskId=…|userId=…` filtered only the newest 300 entries, so older entries of the filtered project, task or person were missing. Filters now run in SQL before the limit; invalid filter values return 400.
-- **Performance — documents list (`src/routes.mjs`):** `GET /api/documents` loaded every document and ran project/task permission queries per document. Filters now run in SQL and each distinct scope/project/task is checked once.
-- **Deployment — Git sync (`lib/git.mjs`, `lib/autoupdate.mjs`):** after a fast-forward of a checkout that serves `dist/public`, the web assets were not rebuilt, so browsers got the old frontend with the new backend. The sync now rebuilds them and logs the result.
+**Upgrade note:** a Setup Token created by v1.3.11–v1.4.6 was also printed to the application log and is now treated as exposed. It is no longer accepted and is replaced automatically at the next Setup Mode start; read the new value from `shared/.setup-token`. Consider clearing old Passenger `stderr.log` files that contain `[SETUP MODE]` lines.
+
+- **Security — Setup Token in logs (QA-03, `src/app.mjs`, `src/setup.mjs`, `scripts/setup-access.mjs`):** the token (sufficient to reset the Super Admin in Setup Mode) is no longer written to logs or echoed by `setup-access`; legacy tokens are invalidated and rotated.
+- **Security — MySQL password disclosure (QA-04, `src/dual-db.mjs`, `src/routes.mjs`, `src/setup.mjs`):** the stored MySQL password was reused when host, port or user changed in the setup forms without re-entering it, so a rogue server could request caching_sha2 full authentication and receive it. It is now reused only for the same host, port and user.
+- **Authorization — HR self-service (QA-01, `src/routes.mjs`):** an HR user could change their own HR record, including salary. Own personal contacts stay editable through `PUT /api/employees/me`.
+- **Authorization — HR documents (QA-02, `src/files.mjs`):** HR could upload/delete HR and personal documents of a Super Admin and file HR documents about themselves; document rules now follow the HR profile rules.
+- **Session race (QA-05, `public/app.js`):** a late 401 (or state) response of a request sent by an ended session signed out / overwrote the next user in the same tab. Responses of older sessions are now ignored; notification state is reset at logout.
+- **Notifications (QA-06, QA-10, QA-12, QA-16, QA-17):** denied browser permission is reported as a warning instead of "enabled"; `GET /api/notifications?limit=abc|2.5` returned HTTP 500; `POST /api/notifications/read` with a huge id list returned 500 (now 400 above 500 ids); the last seen notification id is stored per user; the bell stays available without unread items.
+- **PWA installation (QA-07, `public/app.js`):** clicking "install" or a download link no longer counts as an installation; only an accepted install prompt or the browser's `appinstalled` event does, and a new install offer from the browser clears a stale flag.
+- **Time tracking (QA-09, `src/routes.mjs`):** project/task/person filters were applied after the 300-row limit, hiding older entries. Filters now run in SQL; invalid filter ids return 400.
+- **Deployment — Git sync (QA-11, `lib/git.mjs`, `lib/autoupdate.mjs`):** after a fast-forward of a checkout that serves `dist/public`, web assets are rebuilt and the result is logged.
+- **Performance — documents list (QA-13, `src/routes.mjs`):** filters run in SQL and access is evaluated once per scope/project/task instead of per document.
+- **Accessibility & mobile (QA-08, QA-15, `public/app.js`):** the mobile menu sheet closes with Escape, keeps keyboard focus inside and returns it to the menu button (`aria-expanded`); the open section is always in the mobile dock; the encrypted backup action appears only in the Admin area, as on desktop.
+- **Translations (QA-14, `public/app.js`, `public/i18n.js`):** remaining Russian labels on the Files and Updates pages are translated in EN/AM; the Setup page no longer suggests reading the token from the server console.
 ## 1.4.6 — 2026-12-09
 
 - Separated the workspace from the Admin Panel, with an administration overview and a dedicated employee/access editor. The workspace team page is a directory.

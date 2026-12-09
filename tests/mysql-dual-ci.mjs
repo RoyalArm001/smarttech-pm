@@ -195,6 +195,45 @@ test('Real MySQL 8.4 End-to-End Dual Database Initialization, Migration & Full W
   assert.equal(state.json.tasks.length, 2);
   assert.equal(state.json.workLogs.length, 2);
 
+  // v1.4.7: work-log filters run in SQL before LIMIT (same results on MySQL as on SQLite).
+  const wlByProject = await reqJson(url, `/api/v1/work-logs?projectId=${projNew.json.id}`, { headers: hdr, cookie });
+  assert.equal(wlByProject.status, 200, wlByProject.text);
+  assert.deepEqual(wlByProject.json.map(w => w.description), ['Real MySQL row']);
+  const wlByTaskUser = await reqJson(url, `/api/v1/work-logs?taskId=1&userId=1`, { headers: hdr, cookie });
+  assert.equal(wlByTaskUser.status, 200, wlByTaskUser.text);
+  assert.deepEqual(wlByTaskUser.json.map(w => w.description), ['Migration source row']);
+  assert.equal((await reqJson(url, '/api/v1/work-logs?projectId=x', { headers: hdr, cookie })).status, 400);
+
+  // v1.4.7: documents listing filters in SQL on MySQL.
+  const docUp = await reqJson(url, '/api/v1/documents', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { filename: 'spec.txt', dataBase64: Buffer.from('mysql doc').toString('base64'), scope: 'project', projectId: projNew.json.id },
+  });
+  assert.equal(docUp.status, 200, docUp.text);
+  const docsP2 = await reqJson(url, `/api/v1/documents?projectId=${projNew.json.id}`, { headers: hdr, cookie });
+  assert.equal(docsP2.status, 200, docsP2.text);
+  assert.equal(docsP2.json.length, 1);
+  assert.equal((await reqJson(url, '/api/v1/documents?projectId=1', { headers: hdr, cookie })).json.length, 0);
+
+  // v1.4.7: notifications (migration 008) on MySQL; invalid paging no longer yields HTTP 500.
+  const empNotif = app.dualDb.getWorkDb().get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ?', empRes.json.id);
+  assert.equal(Number(empNotif.n), 1, 'task assignment notification stored in MySQL');
+  for (const q of ['limit=abc', 'limit=2.5', 'limit=500']) {
+    const n = await reqJson(url, `/api/v1/notifications?${q}`, { headers: hdr, cookie });
+    assert.equal(n.status, 200, q + ' ' + n.text);
+  }
+  const prefs = await reqJson(url, '/api/v1/notifications/preferences', {
+    method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { enabled: true, notifyAssigned: true, notifyUpdated: false, mobilePlatform: 'web' },
+  });
+  assert.equal(prefs.status, 200, prefs.text);
+  assert.equal(prefs.json.preferences.notifyUpdated, false);
+  const readTooMany = await reqJson(url, '/api/v1/notifications/read', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { ids: Array.from({ length: 501 }, (_, i) => i + 1) },
+  });
+  assert.equal(readTooMany.status, 400);
+
   // Security check: auth hashes & TOTP secrets NEVER copied to MySQL!
   const wdb = app.dualDb.getWorkDb();
   const mysqlUser = wdb.get('SELECT password_hash FROM users WHERE id = 1');

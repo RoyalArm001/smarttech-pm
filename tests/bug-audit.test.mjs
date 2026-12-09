@@ -9,6 +9,7 @@ import path from 'node:path';
 import { syncGitCheckout } from '../lib/git.mjs';
 import { createApp } from '../src/app.mjs';
 import { savedMysqlPasswordFor } from '../src/dual-db.mjs';
+import { ensureSetupToken, verifySetupToken } from '../src/setup.mjs';
 
 function cookieJar(prev, setCookies = []) {
   const map = new Map(String(prev || '').split(';').map(s => s.trim()).filter(Boolean).map(p => [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]));
@@ -92,6 +93,14 @@ test('work-log filters are applied before the 300-row limit', async t => {
   const own = await call(empSession, 'GET', `/api/work-logs?projectId=${old.id}`);
   assert.equal(own.data.length, 1);
   assert.equal((await call(sa, 'GET', '/api/work-logs?projectId=abc')).status, 400);
+
+  // Invalid paging values must not reach SQL as LIMIT NaN (was HTTP 500).
+  for (const q of ['limit=abc', 'limit=0', 'limit=-5', 'limit=1e9', 'limit=2.7']) {
+    const r = await call(sa, 'GET', `/api/notifications?${q}`);
+    assert.equal(r.status, 200, q);
+  }
+  const tooMany = await call(sa, 'POST', '/api/notifications/read', { ids: Array.from({ length: 501 }, (_, i) => i + 1) });
+  assert.equal(tooMany.status, 400);
 });
 
 test('HR cannot edit its own HR profile or manage Super Admin / own HR documents', async t => {
@@ -191,4 +200,38 @@ test('Git fast-forward sync rebuilds dist/public of a production checkout', t =>
   }).then(again => {
     assert.equal(again.rebuild.needed, false, 'no rebuild when nothing changed');
   });
+});
+
+test('Setup Token is never written to the log and legacy (possibly logged) tokens are rotated', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-setuptoken-'));
+  let app;
+  t.after(async () => { await app?.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const tokenFile = path.join(dir, '.setup-token');
+  const legacy = randomBytes(24).toString('base64url'); // v1.4.6 format, printed by v1.3.11-v1.4.6
+  fs.writeFileSync(tokenFile, legacy + '\n');
+
+  // Unit level: a legacy token is not accepted and is replaced.
+  assert.equal(verifySetupToken({ dataRoot: dir }, legacy), false);
+  const fresh = ensureSetupToken({ dataRoot: dir });
+  assert.notEqual(fresh, legacy);
+  assert.match(fresh, /^st2_[A-Za-z0-9_-]{32}$/);
+  assert.equal(verifySetupToken({ dataRoot: dir }, fresh), true);
+  assert.equal(ensureSetupToken({ dataRoot: dir }), fresh, 'a current token is stable across restarts');
+
+  // App level, non-test mode (the mode that logs): boot in Setup Mode and capture every log line.
+  fs.writeFileSync(tokenFile, legacy + '\n');
+  const lines = [];
+  const orig = { warn: console.warn, log: console.log, error: console.error };
+  for (const k of Object.keys(orig)) console[k] = (...a) => lines.push(a.join(' '));
+  try {
+    app = createApp({ NODE_ENV: 'development', SMARTTECH_DATA_DIR: dir, DB_PATH: path.join(dir, 'main.db'), ADMIN_EMAIL: 'sa@audit.test', ADMIN_PASSWORD: 'SuperAdminAudit#2026!', SMARTTECH_SETUP_MODE: '1', SMARTTECH_ALLOW_SETUP: '1' }, { allowSetupMode: true, skipMigrationBackup: true });
+  } finally { Object.assign(console, orig); }
+  assert.equal(app.cfg.setupMode, true);
+  const active = fs.readFileSync(path.join(app.cfg.dataRoot, '.setup-token'), 'utf8').trim();
+  assert.match(active, /^st2_/);
+  const logged = lines.join('\n');
+  assert.match(logged, /Setup Token/, 'the log still points to the token file');
+  assert.ok(!logged.includes(active), 'the active token must not appear in logs');
+  assert.ok(!logged.includes(legacy), 'the legacy token must not appear in logs');
+  assert.equal(verifySetupToken(app.cfg, legacy), false, 'the exposed legacy token is invalidated');
 });
