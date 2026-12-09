@@ -63,12 +63,21 @@ check() {
  [[ "$actual" == "$3" ]] || { echo "FAIL $2 expected $3 received $actual"; sudo tail -40 /var/log/apache2/error.log | grep -E 'AH[0-9]+|Cannot spawn|Missing active|Permission denied|Cannot find module' || true; exit 1; }
  echo "PASS $2 returned $actual"
 }
-check bebest.am /api/v1/health 500
-printf '{"current":"%s","previous":null}\n' "$id" > "$root/active.json"
-sudo systemctl restart apache2
 check bebest.am /api/v1/health 200
-node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1]));if(!r.ok||r.instance!==process.argv[2])process.exit(1)" "$fixture/response" "$id"
+[[ -f "$root/active.json" ]] || { echo "FAIL active.json was not auto-generated"; exit 1; }
+node -e "const fs=require('fs'),r=JSON.parse(fs.readFileSync(process.argv[1],'utf8')),a=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));if(!r.ok||r.instance!==process.argv[3]||a.current!==process.argv[3])process.exit(1)" "$fixture/response" "$root/active.json" "$id"
 check bebest.am / 200
 check bebest.am /.well-known/acme-challenge/test-token 200
 check bebest.am /.env 403
 check wrong.example.invalid /api/v1/health 421
+
+# Setup Mode on Passenger: even without shared/.env and active.json, Passenger boots into /setup instead of HTTP 500
+mv "$root/shared/.env" "$fixture/env.bak"
+rm -f "$root/active.json" "$root/shared/active.json"
+sudo systemctl restart apache2
+check bebest.am /api/v1/health 200
+[[ -f "$root/active.json" ]] || { echo "FAIL active.json was not auto-generated in Setup Mode"; exit 1; }
+node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));if(!r.ok||!r.setupMode||r.instance!==process.argv[2])process.exit(1)" "$fixture/response" "$id"
+check bebest.am / 302
+check bebest.am /setup 200
+mv "$fixture/env.bak" "$root/shared/.env"

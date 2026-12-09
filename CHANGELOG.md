@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.12 — 2026-12-09
+
+- **Hosting / Passenger Integration Test & Release Verification:**
+  - Updated `tests/passenger.sh` to verify that Apache/Phusion Passenger automatically generates `active.json` from a verified release instead of failing HTTP 500, and added end-to-end Setup Mode verification on Passenger (`/api/v1/health` HTTP 200 with `setupMode: true`, `/` -> `302 /setup`, `/setup` HTTP 200) when `shared/.env` and `active.json` are absent.
+
 ## 1.3.11 — 2026-12-09
 
 - **Setup Mode & Zero-HTTP-500 Bootstrap (`app.js`, `src/config.mjs`, `src/setup.mjs`, `src/http.mjs`, `src/auth.mjs`, `src/routes.mjs`):**
