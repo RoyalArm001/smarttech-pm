@@ -18,6 +18,7 @@ import { loadConfig } from '../src/config.mjs';
 import { runMigrations } from '../src/migrate.mjs';
 import { bindMysqlParams, mysqlSql } from '../src/mysql-db.mjs';
 import { connectMysqlWire } from '../src/mysql-wire.mjs';
+import { normalizeMysqlDatetime, sortFoldersParentFirst } from '../src/mysql-schema.mjs';
 
 function reqJson(baseUrl, pathname, { method = 'GET', headers = {}, body, cookie } = {}) {
   return new Promise((resolve, reject) => {
@@ -460,4 +461,21 @@ test('Setup Mode recovery, encrypted MySQL credentials in SQLite, Work Hours API
   const wsWl = await reqJson(url2, '/api/v1/work-logs', { headers: hdr, cookie: c2 });
   assert.equal(wsWl.status, 503);
   assert.equal(wsWl.json.code, 'WORKSPACE_DB_UNAVAILABLE');
+  await app.stop();
+});
+
+test('MySQL migration normalizes ISO datetimes, clears empty strings, and sorts folders parent-before-child', () => {
+  assert.equal(normalizeMysqlDatetime('2026-12-09T17:01:19.123Z'), '2026-12-09 17:01:19');
+  assert.equal(normalizeMysqlDatetime('2026-12-09 17:01:19'), '2026-12-09 17:01:19');
+  assert.equal(normalizeMysqlDatetime('2026-12-09'), '2026-12-09 00:00:00');
+  assert.equal(normalizeMysqlDatetime(''), null);
+  assert.equal(normalizeMysqlDatetime(null), null);
+
+  const shuffled = [
+    { id: 1, parent_id: 5, name: 'Grandchild' },
+    { id: 3, parent_id: 2, name: 'Child-A' },
+    { id: 5, parent_id: 3, name: 'Nested-B' },
+    { id: 2, parent_id: null, name: 'Root' },
+  ];
+  assert.deepEqual(sortFoldersParentFirst(shuffled).map(r => r.id), [2, 3, 5, 1]);
 });

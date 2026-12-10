@@ -85,11 +85,18 @@ const PSTATUS = ['planning', 'active', 'hold', 'done'];
 const TSTATUS = ['todo', 'progress', 'review', 'done'];
 const PRIO = ['low', 'medium', 'high', 'critical'];
 const EMP_STATUS = ['active', 'on_leave', 'terminated'];
+const WORKFLOW_TYPES = ['task', 'ticket'];
+const APPROVAL_ACTIONS = ['submit_manager', 'manager_approve', 'director_approve', 'reject', 'reopen'];
 
 const PROJECT_COLS = `id, name, client, description, status, priority, start_date AS start, deadline,
   owner_id AS ownerId, budget, created_at AS createdAt, updated_at AS updatedAt`;
 const TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
-  due_date AS due, estimate, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
+  due_date AS due, estimate, created_by AS createdBy, workflow_type AS workflowType,
+  approval_stage AS approvalStage, manager_id AS managerId, director_id AS directorId,
+  manager_approved_by AS managerApprovedBy, manager_approved_at AS managerApprovedAt,
+  director_approved_by AS directorApprovedBy, director_approved_at AS directorApprovedAt,
+  approval_note AS approvalNote, checklist_total AS checklistTotal, checklist_done AS checklistDone,
+  created_at AS createdAt, updated_at AS updatedAt`;
 
 export function createRoutes(db, cfg, dualDb = null) {
   const workDb = dualDb ? dualDb.workDb : db;
@@ -1002,19 +1009,19 @@ export function createRoutes(db, cfg, dualDb = null) {
           tasks = allowBoard ? withMembers(workDb.all(
             `SELECT ${TASK_COLS} FROM tasks t
              WHERE t.project_id IN (${ph})
-                OR t.assignee_id = ? OR t.created_by = ?
+                OR t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
              ORDER BY t.id`,
-            ...visList, user.id, user.id, user.id
+            ...visList, user.id, user.id, user.id, user.id, user.id
           )) : [];
         } else {
           projects = [];
           tasks = allowBoard ? withMembers(workDb.all(
             `SELECT ${TASK_COLS} FROM tasks t
-             WHERE t.assignee_id = ? OR t.created_by = ?
+             WHERE t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
              ORDER BY t.id`,
-            user.id, user.id, user.id
+            user.id, user.id, user.id, user.id, user.id
           )) : [];
         }
       }
@@ -1279,10 +1286,62 @@ export function createRoutes(db, cfg, dualDb = null) {
       estimate: num(input.estimate, 'Оценка'),
       coassignees: idList(workDb, input.coassignees, 'Соисполнители'),
       watchers: idList(workDb, input.watchers, 'Наблюдатели'),
+      workflowType: oneOf(input.workflowType, WORKFLOW_TYPES, 'task', 'Тип задачи'),
+      managerId: refId(workDb, input.managerId, 'users', 'Проверяющий менеджер'),
+      directorId: refId(workDb, input.directorId, 'users', 'Утверждающий директор'),
     };
     t.coassignees = t.coassignees.filter(id => id !== t.assigneeId);
     t.watchers = t.watchers.filter(id => id !== t.assigneeId && !t.coassignees.includes(id));
     return t;
+  }
+
+  function listTaskChecklist(taskId) {
+    return workDb.all(
+      `SELECT id, task_id AS taskId, position, title, done, checked_by AS checkedBy, checked_at AS checkedAt,
+              created_by AS createdBy, created_at AS createdAt
+       FROM task_checklist_items WHERE task_id = ? ORDER BY position, id`,
+      taskId
+    ).map(r => ({ ...r, done: Boolean(r.done) }));
+  }
+
+  function syncTaskChecklistSummary(taskId) {
+    const stats = workDb.get(
+      'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS completed FROM task_checklist_items WHERE task_id = ?',
+      taskId
+    );
+    const total = Number(stats?.total || 0);
+    const completed = Number(stats?.completed || 0);
+    workDb.run(
+      'UPDATE tasks SET checklist_total = ?, checklist_done = ?, updated_at = ? WHERE id = ?',
+      total, completed, utcNowSql(), taskId
+    );
+    return { checklistTotal: total, checklistDone: completed };
+  }
+
+  function pickDefaultManagerId(projectId, preferredId = null) {
+    if (preferredId) {
+      const u = workDb.get('SELECT id, active FROM users WHERE id = ?', preferredId);
+      if (u && u.active) return u.id;
+    }
+    const proj = workDb.get('SELECT owner_id AS ownerId FROM projects WHERE id = ?', projectId);
+    if (proj?.ownerId) {
+      const owner = workDb.get('SELECT id, active FROM users WHERE id = ?', proj.ownerId);
+      if (owner && owner.active) return owner.id;
+    }
+    const mgr = workDb.get("SELECT id FROM users WHERE active = 1 AND access IN ('manager','admin','super_admin') ORDER BY CASE access WHEN 'manager' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, id LIMIT 1");
+    return mgr?.id || null;
+  }
+
+  function pickDefaultDirectorId(preferredId = null) {
+    if (preferredId) {
+      const u = workDb.get('SELECT id, access, active FROM users WHERE id = ?', preferredId);
+      if (!u || !u.active || !['super_admin', 'admin'].includes(u.access)) {
+        throw new HttpError(400, 'Утверждающим директором может быть только активный Admin или Super Admin');
+      }
+      return u.id;
+    }
+    const dir = workDb.get("SELECT id FROM users WHERE active = 1 AND access IN ('super_admin','admin') ORDER BY CASE access WHEN 'super_admin' THEN 0 ELSE 1 END, id LIMIT 1");
+    return dir?.id || null;
   }
 
   function getNotifPrefs(userId) {
@@ -1402,10 +1461,13 @@ export function createRoutes(db, cfg, dualDb = null) {
     } catch { /* preserve non-fatal task flow if schema predates 008 */ }
   }
 
-  route('POST', '/api/tasks', {}, ({ user, body }) => {
+  route('POST', '/api/tasks', {}, ({ user, body, ip, userAgent }) => {
     if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
     if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
-    const allowed = ['projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate', 'coassignees', 'watchers'];
+    const allowed = [
+      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
+      'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId', 'checklist', 'submitForApproval',
+    ];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
     const t = validateTaskFields(clean);
@@ -1414,26 +1476,72 @@ export function createRoutes(db, cfg, dualDb = null) {
       throw new HttpError(403, 'Нельзя создавать задачи в чужом проекте');
     }
 
+    const submitForApproval = Boolean(clean.submitForApproval);
+    const workflowType = submitForApproval ? 'ticket' : t.workflowType;
+    const approvalStage = submitForApproval ? 'manager_review' : 'none';
+    const managerId = (submitForApproval || workflowType === 'ticket')
+      ? pickDefaultManagerId(t.projectId, t.managerId)
+      : t.managerId;
+    if (submitForApproval && !managerId) {
+      throw new HttpError(400, 'Выберите проверяющего менеджера для отправки заявки на согласование');
+    }
+    const directorId = t.directorId ? pickDefaultDirectorId(t.directorId) : null;
+
+    let initialChecklist = [];
+    if (clean.checklist !== undefined) {
+      if (!Array.isArray(clean.checklist) || clean.checklist.length > 50) {
+        throw new HttpError(400, 'Чек-лист должен содержать до 50 пунктов');
+      }
+      initialChecklist = clean.checklist
+        .map(item => (typeof item === 'string' ? item : item?.title))
+        .map(s => String(s || '').trim())
+        .filter(Boolean)
+        .map(s => str(s, 'Пункт чек-листа', { required: true, max: 500 }));
+    }
+
+    const nowSql = utcNowSql();
     const id = workDb.tx(() => {
       const r = workDb.run(
-        `INSERT INTO tasks (project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id
+        `INSERT INTO tasks (
+           project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
+           workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
+        workflowType, approvalStage, managerId, directorId, initialChecklist.length, nowSql, nowSql
       );
       const newId = Number(r.lastInsertRowid);
       saveTaskMembers(newId, t);
+      for (const [idx, title] of initialChecklist.entries()) {
+        workDb.run(
+          'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+          newId, idx + 1, title, user.id, nowSql
+        );
+      }
       return newId;
     });
     const proj = workDb.get('SELECT name FROM projects WHERE id = ?', t.projectId);
     sendTaskNotifications({
-      recipientIds: [t.assigneeId, ...t.coassignees, ...t.watchers],
+      recipientIds: [t.assigneeId, ...t.coassignees, ...t.watchers, ...(submitForApproval && managerId ? [managerId] : [])],
       type: 'task_assigned',
-      title: `Назначена задача: ${t.title}`,
+      title: submitForApproval ? `Заявка менеджеру: ${t.title}` : `Назначена задача: ${t.title}`,
       body: `${proj?.name || ''} · ${user.name}`.trim(),
       taskId: id,
       projectId: t.projectId,
       actorUserId: user.id,
     });
+    if (submitForApproval) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'task.approval_submit_manager',
+        targetType: 'task',
+        targetId: id,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: { managerId, directorId },
+      });
+    }
     return getTaskOrThrow(id);
   });
 
@@ -1442,7 +1550,10 @@ export function createRoutes(db, cfg, dualDb = null) {
     if (!canEditTask(workDb, user, cur)) {
       throw new HttpError(403, 'Изменять задачу могут автор, исполнитель, соисполнители или руководитель проекта');
     }
-    const allowed = ['projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate', 'coassignees', 'watchers'];
+    const allowed = [
+      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
+      'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId',
+    ];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
 
@@ -1457,8 +1568,12 @@ export function createRoutes(db, cfg, dualDb = null) {
       estimate: clean.estimate !== undefined ? clean.estimate : cur.estimate,
       coassignees: clean.coassignees !== undefined ? clean.coassignees : cur.coassignees,
       watchers: clean.watchers !== undefined ? clean.watchers : cur.watchers,
+      workflowType: clean.workflowType !== undefined ? clean.workflowType : (cur.workflowType || 'task'),
+      managerId: clean.managerId !== undefined ? clean.managerId : cur.managerId,
+      directorId: clean.directorId !== undefined ? clean.directorId : cur.directorId,
     };
     const t = validateTaskFields(merged);
+    if (t.directorId) pickDefaultDirectorId(t.directorId);
     if (t.projectId !== cur.projectId && !isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
       throw new HttpError(403, 'Нельзя переносить задачу в недоступный проект');
     }
@@ -1466,8 +1581,9 @@ export function createRoutes(db, cfg, dualDb = null) {
     workDb.tx(() => {
       workDb.run(
         `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
-         updated_at=datetime('now') WHERE id=?`,
-        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, params.id
+         workflow_type=?, manager_id=?, director_id=?, updated_at=? WHERE id=?`,
+        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate,
+        t.workflowType, t.managerId, t.directorId, utcNowSql(), params.id
       );
       saveTaskMembers(params.id, t);
     });
@@ -1499,6 +1615,278 @@ export function createRoutes(db, cfg, dualDb = null) {
       });
     }
     return getTaskOrThrow(params.id);
+  });
+
+  route('GET', '/api/tasks/:id/checklist', {}, ({ user, params, ip, userAgent }) => {
+    const task = getTaskOrThrow(params.id);
+    if (!canViewTask(workDb, user, task)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'task_checklist.read_idor_denied',
+        targetType: 'task',
+        targetId: params.id,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+      });
+      throw new HttpError(403, 'Нет доступа к чек-листу этой задачи');
+    }
+    return {
+      items: listTaskChecklist(task.id),
+      checklistTotal: Number(task.checklistTotal || 0),
+      checklistDone: Number(task.checklistDone || 0),
+      approvalStage: task.approvalStage || 'none',
+    };
+  });
+
+  route('POST', '/api/tasks/:id/checklist', {}, ({ user, params, body }) => {
+    const task = getTaskOrThrow(params.id);
+    if (!canEditTask(workDb, user, task)) {
+      throw new HttpError(403, 'Добавлять пункты чек-листа могут участники задачи, менеджер или администратор');
+    }
+    if (['director_review', 'approved'].includes(task.approvalStage) && !['super_admin', 'admin', 'manager'].includes(user.access) && user.id !== task.managerId) {
+      throw new HttpError(403, 'Чек-лист зафиксирован после проверки менеджера; верните заявку на доработку для изменений');
+    }
+    const clean = pickAllowed(body, ['title']);
+    const title = str(clean.title, 'Пункт чек-листа', { required: true, max: 500 });
+    const countRow = workDb.get('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS maxPos FROM task_checklist_items WHERE task_id = ?', task.id);
+    if (Number(countRow?.n || 0) >= 100) {
+      throw new HttpError(400, 'Максимум 100 пунктов чек-листа на одну задачу');
+    }
+    const nowSql = utcNowSql();
+    const summary = workDb.tx(() => {
+      workDb.run(
+        'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+        task.id, Number(countRow?.maxPos || 0) + 1, title, user.id, nowSql
+      );
+      return syncTaskChecklistSummary(task.id);
+    });
+    return { items: listTaskChecklist(task.id), ...summary };
+  });
+
+  route('PUT', '/api/tasks/:id/checklist/:itemId', {}, ({ user, params, body }) => {
+    const task = getTaskOrThrow(params.id);
+    if (!canEditTask(workDb, user, task)) {
+      throw new HttpError(403, 'Изменять пункты чек-листа могут участники задачи, менеджер или администратор');
+    }
+    if (['director_review', 'approved'].includes(task.approvalStage) && !['super_admin', 'admin', 'manager'].includes(user.access) && user.id !== task.managerId) {
+      throw new HttpError(403, 'Чек-лист зафиксирован на этапе утверждения');
+    }
+    const itemId = Number(params.itemId);
+    if (!Number.isInteger(itemId) || itemId <= 0) throw new HttpError(400, 'Некорректный ID пункта');
+    const item = workDb.get('SELECT * FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
+    if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
+    const clean = pickAllowed(body, ['title', 'done', 'position']);
+    const nextTitle = clean.title !== undefined ? str(clean.title, 'Пункт чек-листа', { required: true, max: 500 }) : item.title;
+    const nextDone = clean.done !== undefined ? Boolean(clean.done) : Boolean(item.done);
+    const nextPos = clean.position !== undefined ? Math.max(0, Math.round(Number(clean.position) || 0)) : item.position;
+    const checkedBy = nextDone ? (item.done ? item.checked_by : user.id) : null;
+    const checkedAt = nextDone ? (item.done ? item.checked_at : utcNowSql()) : null;
+    const summary = workDb.tx(() => {
+      workDb.run(
+        'UPDATE task_checklist_items SET title = ?, done = ?, position = ?, checked_by = ?, checked_at = ? WHERE id = ? AND task_id = ?',
+        nextTitle, nextDone ? 1 : 0, nextPos, checkedBy, checkedAt, itemId, task.id
+      );
+      return syncTaskChecklistSummary(task.id);
+    });
+    return { items: listTaskChecklist(task.id), ...summary };
+  });
+
+  route('DELETE', '/api/tasks/:id/checklist/:itemId', {}, ({ user, params }) => {
+    const task = getTaskOrThrow(params.id);
+    if (!canEditTask(workDb, user, task)) {
+      throw new HttpError(403, 'Удалять пункты чек-листа могут участники задачи, менеджер или администратор');
+    }
+    if (['director_review', 'approved'].includes(task.approvalStage) && !['super_admin', 'admin', 'manager'].includes(user.access) && user.id !== task.managerId) {
+      throw new HttpError(403, 'Чек-лист зафиксирован на этапе утверждения');
+    }
+    const itemId = Number(params.itemId);
+    if (!Number.isInteger(itemId) || itemId <= 0) throw new HttpError(400, 'Некорректный ID пункта');
+    const item = workDb.get('SELECT id FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
+    if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
+    const summary = workDb.tx(() => {
+      workDb.run('DELETE FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
+      return syncTaskChecklistSummary(task.id);
+    });
+    return { items: listTaskChecklist(task.id), ...summary };
+  });
+
+  route('POST', '/api/tasks/:id/approval', {}, ({ user, params, body, ip, userAgent }) => {
+    const cur = getTaskOrThrow(params.id);
+    const clean = pickAllowed(body, ['action', 'managerId', 'directorId', 'note', 'markDone']);
+    const action = oneOf(clean.action, APPROVAL_ACTIONS, '', 'Действие согласования');
+    if (!action) throw new HttpError(400, 'Укажите корректное действие согласования');
+    const note = clean.note !== undefined ? str(clean.note, 'Комментарий согласования', { max: 1000 }) : '';
+    const stage = cur.approvalStage || 'none';
+    const nowSql = utcNowSql();
+    const proj = workDb.get('SELECT name FROM projects WHERE id = ?', cur.projectId);
+
+    const isDirectorRole = ['super_admin', 'admin'].includes(user.access);
+    const isManagerActor = ['manager', 'admin', 'super_admin'].includes(user.access) || cur.managerId === user.id;
+
+    let nextStage = stage;
+    let nextWorkflow = cur.workflowType || 'task';
+    let nextManagerId = cur.managerId;
+    let nextDirectorId = cur.directorId;
+    let mgrBy = cur.managerApprovedBy;
+    let mgrAt = cur.managerApprovedAt;
+    let dirBy = cur.directorApprovedBy;
+    let dirAt = cur.directorApprovedAt;
+    let nextStatus = cur.status;
+    let notifyIds = [];
+    let notifTitle = '';
+    let notifBody = '';
+
+    if (action === 'submit_manager') {
+      if (!canEditTask(workDb, user, cur)) {
+        throw new HttpError(403, 'Отправить заявку на согласование может участник задачи или руководитель');
+      }
+      if (!['none', 'rejected'].includes(stage)) {
+        throw new HttpError(409, 'Заявка уже находится на этапе согласования или утверждена');
+      }
+      nextManagerId = pickDefaultManagerId(cur.projectId, clean.managerId !== undefined ? refId(workDb, clean.managerId, 'users', 'Проверяющий менеджер') : cur.managerId);
+      if (!nextManagerId) throw new HttpError(400, 'Выберите проверяющего менеджера');
+      if (clean.directorId !== undefined) {
+        nextDirectorId = clean.directorId ? pickDefaultDirectorId(refId(workDb, clean.directorId, 'users', 'Директор')) : null;
+      }
+      nextWorkflow = 'ticket';
+      nextStage = 'manager_review';
+      mgrBy = null;
+      mgrAt = null;
+      dirBy = null;
+      dirAt = null;
+      if (nextStatus === 'todo') nextStatus = 'progress';
+      notifyIds = [nextManagerId];
+      notifTitle = `На проверку менеджеру: ${cur.title}`;
+      notifBody = `${proj?.name || ''} · Отправил(а): ${user.name}`.trim();
+    } else if (action === 'manager_approve') {
+      if (!isManagerActor) {
+        throw new HttpError(403, 'Проверку пунктов и отправку директору выполняет менеджер или администратор');
+      }
+      if (stage !== 'manager_review') {
+        throw new HttpError(409, 'Задача не находится на этапе проверки менеджера');
+      }
+      const clStats = workDb.get(
+        'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS completed FROM task_checklist_items WHERE task_id = ?',
+        cur.id
+      );
+      const total = Number(clStats?.total || 0);
+      const completed = Number(clStats?.completed || 0);
+      if (total > 0 && completed < total) {
+        throw new HttpError(400, `Отметьте все пункты чек-листа перед отправкой директору (${completed}/${total})`);
+      }
+      nextDirectorId = pickDefaultDirectorId(clean.directorId !== undefined ? refId(workDb, clean.directorId, 'users', 'Директор') : cur.directorId);
+      if (!nextDirectorId) throw new HttpError(400, 'Не найден активный директор (Admin / Super Admin)');
+      nextWorkflow = 'ticket';
+      nextStage = 'director_review';
+      nextManagerId = cur.managerId || user.id;
+      mgrBy = user.id;
+      mgrAt = nowSql;
+      if (['todo', 'progress'].includes(nextStatus)) nextStatus = 'review';
+      notifyIds = [nextDirectorId, cur.createdBy, cur.assigneeId];
+      notifTitle = `На утверждение директору: ${cur.title}`;
+      notifBody = `${proj?.name || ''} · Проверил(а) менеджер: ${user.name}`.trim();
+    } else if (action === 'director_approve') {
+      if (!isDirectorRole) {
+        throw new HttpError(403, 'Финальное утверждение выполняет только Директор (Admin или Super Admin)');
+      }
+      if (!['director_review', 'manager_review'].includes(stage)) {
+        throw new HttpError(409, 'Заявка должна быть на этапе утверждения');
+      }
+      const clStats = workDb.get(
+        'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS completed FROM task_checklist_items WHERE task_id = ?',
+        cur.id
+      );
+      const total = Number(clStats?.total || 0);
+      const completed = Number(clStats?.completed || 0);
+      if (total > 0 && completed < total) {
+        throw new HttpError(400, `В чек-листе остались невыполненные пункты (${completed}/${total})`);
+      }
+      nextWorkflow = 'ticket';
+      nextStage = 'approved';
+      nextDirectorId = user.id;
+      dirBy = user.id;
+      dirAt = nowSql;
+      if (stage === 'manager_review' && !mgrAt) {
+        mgrBy = user.id;
+        mgrAt = nowSql;
+      }
+      if (clean.markDone !== false) nextStatus = 'done';
+      notifyIds = [cur.createdBy, cur.assigneeId, cur.managerId, ...(cur.coassignees || [])];
+      notifTitle = `Утверждено директором: ${cur.title}`;
+      notifBody = `${proj?.name || ''} · Утвердил(а): ${user.name}`.trim();
+    } else if (action === 'reject') {
+      if (stage === 'manager_review' && !isManagerActor) {
+        throw new HttpError(403, 'Вернуть на этапе менеджера может проверяющий менеджер или администратор');
+      }
+      if (stage === 'director_review' && !isDirectorRole) {
+        throw new HttpError(403, 'Вернуть с этапа директора может только Директор (Admin / Super Admin)');
+      }
+      if (!['manager_review', 'director_review'].includes(stage)) {
+        throw new HttpError(409, 'Вернуть на доработку можно только заявку в процессе согласования');
+      }
+      if (!note) throw new HttpError(400, 'Укажите причину возврата на доработку');
+      nextStage = 'rejected';
+      mgrBy = null;
+      mgrAt = null;
+      dirBy = null;
+      dirAt = null;
+      if (nextStatus === 'review') nextStatus = 'todo';
+      notifyIds = [cur.createdBy, cur.assigneeId, ...(stage === 'director_review' && cur.managerId ? [cur.managerId] : [])];
+      notifTitle = `Возвращено на доработку: ${cur.title}`;
+      notifBody = `${user.name}: ${note}`.slice(0, 240);
+    } else if (action === 'reopen') {
+      if (stage === 'approved' && !isDirectorRole) {
+        throw new HttpError(403, 'Переоткрыть утверждённую заявку может только Директор (Admin / Super Admin)');
+      }
+      if (!canEditTask(workDb, user, cur)) {
+        throw new HttpError(403, 'Недостаточно прав для сброса согласования');
+      }
+      nextStage = 'none';
+      mgrBy = null;
+      mgrAt = null;
+      dirBy = null;
+      dirAt = null;
+      if (nextStatus === 'done' || nextStatus === 'review') nextStatus = 'progress';
+    }
+
+    workDb.run(
+      `UPDATE tasks SET
+         workflow_type = ?, approval_stage = ?, manager_id = ?, director_id = ?,
+         manager_approved_by = ?, manager_approved_at = ?, director_approved_by = ?, director_approved_at = ?,
+         approval_note = ?, status = ?, updated_at = ?
+       WHERE id = ?`,
+      nextWorkflow, nextStage, nextManagerId, nextDirectorId,
+      mgrBy, mgrAt, dirBy, dirAt,
+      note || (action === 'reopen' ? '' : cur.approvalNote || ''),
+      nextStatus, nowSql, cur.id
+    );
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: `task.approval_${action}`,
+      targetType: 'task',
+      targetId: cur.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { fromStage: stage, toStage: nextStage, managerId: nextManagerId, directorId: nextDirectorId },
+    });
+
+    if (notifyIds.length && notifTitle) {
+      sendTaskNotifications({
+        recipientIds: notifyIds,
+        type: 'task_updated',
+        title: notifTitle,
+        body: notifBody,
+        taskId: cur.id,
+        projectId: cur.projectId,
+        actorUserId: user.id,
+      });
+    }
+    return getTaskOrThrow(cur.id);
   });
 
   route('DELETE', '/api/tasks/:id', {}, ({ user, params }) => {

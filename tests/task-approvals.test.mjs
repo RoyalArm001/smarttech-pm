@@ -1,0 +1,194 @@
+import './isolated-env.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/app.mjs';
+
+async function reqJson(baseUrl, method, urlPath, { body, bearer } = {}) {
+  const headers = { 'X-Requested-With': 'fetch' };
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* non-json */ }
+  return { status: res.status, text, json };
+}
+
+test('Bitrix-style ticketing: checklist builder, Manager item check -> Director final approval, reject cycle & Anti-IDOR', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-approval-'));
+  const app = createApp({
+    NODE_ENV: 'test',
+    SMARTTECH_DATA_DIR: dir,
+    ADMIN_EMAIL: 'director@st.am',
+    ADMIN_PASSWORD: 'DirectorPassword!2026',
+    PORT: '0',
+  });
+  const addr = await app.start(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const dirLogin = await reqJson(base, 'POST', '/api/v1/login', {
+      body: { email: 'director@st.am', password: 'DirectorPassword!2026', clientType: 'mobile' },
+    });
+    assert.equal(dirLogin.status, 200);
+    const dirToken = dirLogin.json.accessToken;
+    const directorId = dirLogin.json.user.id;
+
+    // Create manager, employee, and outsider users
+    const mkUser = async (name, email, access) => {
+      const r = await reqJson(base, 'POST', '/api/v1/users', {
+        bearer: dirToken,
+        body: { name, title: access, email, access, password: 'UserStrongPass!2026' },
+      });
+      assert.equal(r.status, 200, r.text);
+      app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.json.id);
+      const lg = await reqJson(base, 'POST', '/api/v1/login', {
+        body: { email, password: 'UserStrongPass!2026', clientType: 'mobile' },
+      });
+      assert.equal(lg.status, 200);
+      return { id: r.json.id, token: lg.json.accessToken };
+    };
+
+    const mgr = await mkUser('Manager Anna', 'mgr@st.am', 'manager');
+    const emp = await mkUser('Employee David', 'emp@st.am', 'employee');
+    const outsider = await mkUser('Outsider Bob', 'out@st.am', 'employee');
+
+    // Create project with employee as member
+    const proj = await reqJson(base, 'POST', '/api/v1/projects', {
+      bearer: dirToken,
+      body: { name: 'Office Automation', client: 'Internal', ownerId: mgr.id },
+    });
+    assert.equal(proj.status, 200);
+    const projId = proj.json.id;
+    app.db.run('INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)', projId, emp.id, 'member');
+
+    // 1. Employee opens a ticket with initial checklist items & submits straight to Manager
+    const createTicket = await reqJson(base, 'POST', '/api/v1/tasks', {
+      bearer: emp.token,
+      body: {
+        projectId: projId,
+        title: 'Purchase office monitors',
+        workflowType: 'ticket',
+        managerId: mgr.id,
+        directorId,
+        checklist: ['Compare 27-inch models', 'Confirm invoice amount'],
+        submitForApproval: true,
+      },
+    });
+    assert.equal(createTicket.status, 200, createTicket.text);
+    assert.equal(createTicket.json.workflowType, 'ticket');
+    assert.equal(createTicket.json.approvalStage, 'manager_review');
+    assert.equal(createTicket.json.checklistTotal, 2);
+    assert.equal(createTicket.json.checklistDone, 0);
+    const taskId = createTicket.json.id;
+
+    // 2. Outsider cannot view checklist (Anti-IDOR + audit log)
+    const idorRead = await reqJson(base, 'GET', `/api/v1/tasks/${taskId}/checklist`, { bearer: outsider.token });
+    assert.equal(idorRead.status, 403);
+
+    // 3. Employee cannot self-approve as Manager or Director
+    assert.equal((await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: emp.token,
+      body: { action: 'manager_approve' },
+    })).status, 403);
+    assert.equal((await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: emp.token,
+      body: { action: 'director_approve' },
+    })).status, 403);
+
+    // 4. Manager reviews, adds 3rd checklist item, fails forward until all items are checked
+    const addCl = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/checklist`, {
+      bearer: mgr.token,
+      body: { title: 'Verify warranty terms' },
+    });
+    assert.equal(addCl.status, 200);
+    assert.equal(addCl.json.checklistTotal, 3);
+
+    const incompleteFwd = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: mgr.token,
+      body: { action: 'manager_approve' },
+    });
+    assert.equal(incompleteFwd.status, 400);
+
+    // 5. Manager checks all 3 items and forwards to Director
+    for (const item of addCl.json.items) {
+      const ck = await reqJson(base, 'PUT', `/api/v1/tasks/${taskId}/checklist/${item.id}`, {
+        bearer: mgr.token,
+        body: { done: true },
+      });
+      assert.equal(ck.status, 200);
+    }
+
+    const mgrFwd = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: mgr.token,
+      body: { action: 'manager_approve', directorId, note: 'All 3 quotes verified' },
+    });
+    assert.equal(mgrFwd.status, 200, mgrFwd.text);
+    assert.equal(mgrFwd.json.approvalStage, 'director_review');
+    assert.equal(mgrFwd.json.managerApprovedBy, mgr.id);
+    assert.equal(mgrFwd.json.checklistDone, 3);
+
+    // Non-manager employee cannot tamper checklist once sent to Director
+    assert.equal((await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/checklist`, {
+      bearer: emp.token,
+      body: { title: 'Tamper item' },
+    })).status, 403);
+
+    // 6. Manager cannot perform Director final approval
+    assert.equal((await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: mgr.token,
+      body: { action: 'director_approve' },
+    })).status, 403);
+
+    // 7. Director rejects for revision with required note -> Author resubmits -> Manager forwards -> Director approves!
+    const rejectEmpty = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: dirToken,
+      body: { action: 'reject', note: '' },
+    });
+    assert.equal(rejectEmpty.status, 400);
+
+    const rejectOk = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: dirToken,
+      body: { action: 'reject', note: 'Attach tax invoice' },
+    });
+    assert.equal(rejectOk.status, 200);
+    assert.equal(rejectOk.json.approvalStage, 'rejected');
+
+    const resubmit = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: emp.token,
+      body: { action: 'submit_manager', managerId: mgr.id },
+    });
+    assert.equal(resubmit.status, 200);
+    assert.equal(resubmit.json.approvalStage, 'manager_review');
+
+    const mgrFwd2 = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: mgr.token,
+      body: { action: 'manager_approve', directorId },
+    });
+    assert.equal(mgrFwd2.status, 200);
+
+    const dirApprove = await reqJson(base, 'POST', `/api/v1/tasks/${taskId}/approval`, {
+      bearer: dirToken,
+      body: { action: 'director_approve', note: 'Approved for payment', markDone: true },
+    });
+    assert.equal(dirApprove.status, 200, dirApprove.text);
+    assert.equal(dirApprove.json.approvalStage, 'approved');
+    assert.equal(dirApprove.json.status, 'done');
+    assert.equal(dirApprove.json.directorApprovedBy, directorId);
+
+    // Notifications were delivered to Manager and Employee along the workflow
+    const empNotifs = await reqJson(base, 'GET', '/api/v1/notifications', { bearer: emp.token });
+    assert.equal(empNotifs.status, 200);
+    assert.ok(empNotifs.json.notifications.some(n => n.taskId === taskId && n.title.includes('Утверждено директором')));
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

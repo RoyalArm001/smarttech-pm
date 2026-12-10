@@ -311,7 +311,11 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
 
   const envTargetDir = cfg.sharedDir || cfg.dataRoot;
   const envFile = path.join(envTargetDir, '.env');
-  const existingEnv = fs.existsSync(envFile) ? parseEnv(fs.readFileSync(envFile, 'utf8')) : {};
+  const envExisted = fs.existsSync(envFile);
+  const rawExistingEnv = envExisted ? parseEnv(fs.readFileSync(envFile, 'utf8')) : {};
+  const existingEnv = Object.fromEntries(
+    Object.entries(rawExistingEnv).filter(([, v]) => !isPlaceholderValue(v))
+  );
 
   const pickOrGenerateKey = (suppliedRaw, existingRaw, name) => {
     const supplied = String(suppliedRaw || '').trim();
@@ -327,9 +331,9 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
     return { value: crypto.randomBytes(32).toString('hex'), source: 'generated' };
   };
 
-  const dataKeyEntry = pickOrGenerateKey(payload.dataEncryptionKey, existingEnv.DATA_ENCRYPTION_KEY || existingEnv.SESSION_SECRET, 'DATA_ENCRYPTION_KEY');
-  const authKeyEntry = pickOrGenerateKey(payload.authTokenSecret, existingEnv.AUTH_TOKEN_SECRET || existingEnv.JWT_SECRET, 'AUTH_TOKEN_SECRET');
-  const backupKeyEntry = pickOrGenerateKey(payload.backupEncryptionKey, existingEnv.BACKUP_ENCRYPTION_KEY, 'BACKUP_ENCRYPTION_KEY');
+  const dataKeyEntry = pickOrGenerateKey(payload.dataEncryptionKey, rawExistingEnv.DATA_ENCRYPTION_KEY || rawExistingEnv.SESSION_SECRET, 'DATA_ENCRYPTION_KEY');
+  const authKeyEntry = pickOrGenerateKey(payload.authTokenSecret, rawExistingEnv.AUTH_TOKEN_SECRET || rawExistingEnv.JWT_SECRET, 'AUTH_TOKEN_SECRET');
+  const backupKeyEntry = pickOrGenerateKey(payload.backupEncryptionKey, rawExistingEnv.BACKUP_ENCRYPTION_KEY, 'BACKUP_ENCRYPTION_KEY');
 
   if (new Set([dataKeyEntry.value, authKeyEntry.value, backupKeyEntry.value]).size !== 3) {
     throw new HttpError(400, 'Ключи DATA_ENCRYPTION_KEY, AUTH_TOKEN_SECRET и BACKUP_ENCRYPTION_KEY должны различаться');
@@ -347,15 +351,6 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
         'CONFIRM_NEW_KEYS_REQUIRED'
       );
     }
-  }
-
-  if (fs.existsSync(envFile)) {
-    const bakDir = cfg.backupsDir || path.join(cfg.dataRoot, 'backups');
-    ensurePrivateDir(bakDir);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const bakFile = path.join(bakDir, `env-${stamp}.bak`);
-    fs.copyFileSync(envFile, bakFile);
-    hardenFilePermissions(bakFile);
   }
 
   const isHttpsOrigin = appOrigin.startsWith('https://');
@@ -395,24 +390,15 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
     if (mysqlSettings.caFile) merged.DB_SSL_CA_FILE = mysqlSettings.caFile;
   }
 
-  const lines = [
-    '# Generated/updated by SmartTech PM System & Database Setup',
-    ...Object.entries(merged)
-      .filter(([, v]) => v !== undefined && v !== null)
-      .map(([k, v]) => `${k}=${envFormatValue(v)}`),
-    '',
-  ];
-  ensurePrivateDir(envTargetDir);
-  const tmpEnv = `${envFile}.${crypto.randomUUID()}`;
-  fs.writeFileSync(tmpEnv, lines.join('\n'), { mode: 0o600 });
-  fs.renameSync(tmpEnv, envFile);
-  hardenFilePermissions(envFile);
-
+  const sanitizedProcessEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([, v]) => !isPlaceholderValue(v))
+  );
   const nextEnv = {
-    ...process.env,
+    ...sanitizedProcessEnv,
     ...merged,
     NODE_ENV: cfg.isProduction ? 'production' : cfg.nodeEnv,
     SHARED_DIR: envTargetDir,
+    ...(cfg.sharedDir ? {} : { SMARTTECH_DATA_DIR: cfg.dataRoot }),
     APP_ROOT: cfg.deploymentRoot || cfg.appRoot,
     RELEASE_INSTANCE: cfg.releaseInstance,
   };
@@ -420,136 +406,250 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
   delete nextEnv.DB_PASSWORD;
   delete nextEnv.SMARTTECH_SETUP_MODE;
   delete nextEnv.SMARTTECH_ALLOW_SETUP;
-  const nextCfg = loadConfig(nextEnv);
+
+  let nextCfg;
+  try {
+    nextCfg = loadConfig(nextEnv);
+  } catch (err) {
+    throw err instanceof HttpError
+      ? err
+      : new HttpError(400, `Некорректная конфигурация параметров среды (.env): ${err.message}`);
+  }
 
   const targetDb = dbPath === cfg.dbPath ? db : openDatabase(dbPath);
   let migrationResult;
   try {
-    migrationResult = runMigrations(targetDb, nextCfg, { skipBackup: true });
-    if (passwordInput || !targetDb.get('SELECT COUNT(*) AS n FROM users').n) {
-      const pwHash = await hashPassword(passwordInput);
-      const existingAdmin = targetDb.get('SELECT id, email FROM users WHERE id = ? OR email = ? ORDER BY id LIMIT 1', actorUserId || -1, adminEmail);
-      if (existingAdmin) {
-        targetDb.run(
-          "UPDATE users SET email = ?, password_hash = ?, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
-          adminEmail, pwHash, existingAdmin.id
-        );
-      } else {
-        const res = targetDb.run(
-          "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, ?, ?, ?, 'super_admin', 0)",
-          'Супер Администратор', 'Руководитель системы', adminEmail, pwHash
-        );
-        targetDb.run("INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')", Number(res.lastInsertRowid));
-      }
-    } else if (actorUserId) {
-      targetDb.run("UPDATE users SET email = ?, updated_at = datetime('now') WHERE id = ?", adminEmail, actorUserId);
+    try {
+      migrationResult = runMigrations(targetDb, nextCfg, { skipBackup: true });
+    } catch (err) {
+      throw err instanceof HttpError
+        ? err
+        : new HttpError(409, `Ошибка миграции SQLite: ${err.message}`);
     }
-    targetDb.appendAuditLog({
-      actorUserId: actorUserId || null,
-      actorRole: 'super_admin',
-      action: 'system.setup_saved',
-      targetType: 'config',
-      targetId: dbType,
-      status: 'success',
-      ipAddress: ip,
-      userAgent,
-      details: {
-        appOrigin,
-        dbType,
-        migrationsApplied: migrationResult.appliedCount,
-        keySources: {
-          dataEncryptionKey: dataKeyEntry.source,
-          authTokenSecret: authKeyEntry.source,
-          backupEncryptionKey: backupKeyEntry.source,
+    const targetUsersCount = targetDb.get('SELECT COUNT(*) AS n FROM users')?.n || 0;
+    if (!targetUsersCount && !passwordInput) {
+      throw new HttpError(400, 'В выбранной базе данных нет пользователей; укажите пароль Super Admin');
+    }
+
+    let envBackupFile = null;
+    try {
+      if (envExisted) {
+        const bakDir = nextCfg.backupsDir || cfg.backupsDir || path.join(cfg.dataRoot, 'backups');
+        ensurePrivateDir(bakDir);
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        envBackupFile = path.join(bakDir, `env-${stamp}.bak`);
+        fs.copyFileSync(envFile, envBackupFile);
+        hardenFilePermissions(envBackupFile);
+      }
+      const lines = [
+        '# Generated/updated by SmartTech PM System & Database Setup',
+        ...Object.entries(merged)
+          .filter(([, v]) => v !== undefined && v !== null)
+          .map(([k, v]) => `${k}=${envFormatValue(v)}`),
+        '',
+      ];
+      ensurePrivateDir(envTargetDir);
+      const tmpEnv = `${envFile}.${crypto.randomUUID()}`;
+      fs.writeFileSync(tmpEnv, lines.join('\n'), { mode: 0o600 });
+      fs.renameSync(tmpEnv, envFile);
+      hardenFilePermissions(envFile);
+    } catch (err) {
+      throw err instanceof HttpError
+        ? err
+        : new HttpError(400, `Не удалось сохранить файл .env (${envFile}): ${err.message}`);
+    }
+
+    try {
+      if (passwordInput || !targetUsersCount) {
+        const pwHash = await hashPassword(passwordInput);
+        const existingAdmin = targetDb.get('SELECT id, email FROM users WHERE id = ? OR email = ? ORDER BY id LIMIT 1', actorUserId || -1, adminEmail);
+        if (existingAdmin) {
+          targetDb.run(
+            "UPDATE users SET email = ?, password_hash = ?, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+            adminEmail, pwHash, existingAdmin.id
+          );
+        } else {
+          const res = targetDb.run(
+            "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, ?, ?, ?, 'super_admin', 0)",
+            'Супер Администратор', 'Руководитель системы', adminEmail, pwHash
+          );
+          targetDb.run("INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')", Number(res.lastInsertRowid));
+        }
+      } else if (actorUserId) {
+        targetDb.run("UPDATE users SET email = ?, updated_at = datetime('now') WHERE id = ?", adminEmail, actorUserId);
+      }
+      targetDb.appendAuditLog({
+        actorUserId: actorUserId || null,
+        actorRole: 'super_admin',
+        action: 'system.setup_saved',
+        targetType: 'config',
+        targetId: dbType,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: {
+          appOrigin,
+          dbType,
+          migrationsApplied: migrationResult.appliedCount,
+          keySources: {
+            dataEncryptionKey: dataKeyEntry.source,
+            authTokenSecret: authKeyEntry.source,
+            backupEncryptionKey: backupKeyEntry.source,
+          },
         },
-      },
+      });
+    } catch (err) {
+      if (envBackupFile && fs.existsSync(envBackupFile)) {
+        try { fs.copyFileSync(envBackupFile, envFile); hardenFilePermissions(envFile); } catch { /* ignore */ }
+      } else if (!envExisted) {
+        try { fs.rmSync(envFile, { force: true }); } catch { /* ignore */ }
+      }
+      throw err instanceof HttpError ? err : new HttpError(400, `Ошибка обновления БД SQLite: ${err.message}`);
+    }
+
+    const prevCfgSnapshot = {
+      setupMode: cfg.setupMode,
+      dbType: cfg.dbType,
+      dbPath: cfg.dbPath,
+      dataKey: cfg.dataKey,
+      authSecret: cfg.authSecret,
+      backupKey: cfg.backupKey,
+      appOrigin: cfg.appOrigin,
+      corsOrigins: cfg.corsOrigins,
+      allowedHosts: cfg.allowedHosts,
+      cookieSecure: cfg.cookieSecure,
+      adminEmail: cfg.adminEmail,
+      setupDetails: cfg.setupDetails,
+      mysqlConfig: cfg.mysqlConfig,
+      backupsDir: cfg.backupsDir,
+      uploadsDir: cfg.uploadsDir,
+      logsDir: cfg.logsDir,
+      smtp: cfg.smtp,
+      hostingDiskQuotaBytes: cfg.hostingDiskQuotaBytes,
+    };
+
+    Object.assign(cfg, {
+      setupMode: false,
+      dbType: nextCfg.dbType,
+      dbPath: nextCfg.dbPath,
+      dataKey: nextCfg.dataKey,
+      authSecret: nextCfg.authSecret,
+      backupKey: nextCfg.backupKey,
+      appOrigin: nextCfg.appOrigin,
+      corsOrigins: nextCfg.corsOrigins,
+      allowedHosts: nextCfg.allowedHosts,
+      cookieSecure: nextCfg.cookieSecure,
+      adminEmail: nextCfg.adminEmail,
+      setupDetails: nextCfg.setupDetails,
+      mysqlConfig: nextCfg.mysqlConfig,
+      backupsDir: nextCfg.backupsDir,
+      uploadsDir: nextCfg.uploadsDir,
+      logsDir: nextCfg.logsDir,
+      smtp: nextCfg.smtp,
+      hostingDiskQuotaBytes: nextCfg.hostingDiskQuotaBytes,
     });
+
+    // Save encrypted MySQL settings into local SQLite system_settings
+    let dualInitResult = null;
+    let dualMigrateResult = null;
+    const prevSettingsRow = (dualDb && dualDb.hasSettingsTable())
+      ? db.get('SELECT * FROM system_settings WHERE id = 1') || null
+      : null;
+    try {
+      if (dualDb) {
+        if (mysqlSettings) {
+          dualDb.saveMysqlSettings({
+            dbMode: (payload.activateDualDb && !payload.migrateToMysql) ? 'dual_mysql' : dualDb.getSettings().dbMode,
+            host: mysqlSettings.host,
+            port: mysqlSettings.port,
+            database: mysqlSettings.database,
+            user: mysqlSettings.user,
+            password: mysqlSettings.password,
+            caFile: mysqlSettings.caFile,
+            serverVersion: mysqlSettings.serverVersion,
+            setupCompleted: !payload.initializeMysql && !payload.migrateToMysql,
+          });
+          if (payload.initializeMysql) {
+            dualInitResult = dualDb.initializeMysql(mysqlSettings);
+          }
+          if (payload.migrateToMysql) {
+            dualMigrateResult = dualDb.migrateDataAndActivate({ ...mysqlSettings, activate: true });
+          }
+        } else {
+          dualDb.saveMysqlSettings({ dbMode: 'sqlite_only', setupCompleted: true });
+        }
+        dualDb.markSetupLocked();
+      }
+    } catch (err) {
+      Object.assign(cfg, prevCfgSnapshot);
+      if (prevSettingsRow && dualDb?.hasSettingsTable()) {
+        try {
+          db.run(
+            `UPDATE system_settings SET
+               db_mode = ?, mysql_host = ?, mysql_port = ?, mysql_database = ?, mysql_user = ?,
+               mysql_password_enc = ?, mysql_ssl_ca = ?, mysql_server_version = ?,
+               mysql_initialized_at = ?, mysql_schema_version = ?, last_migrated_at = ?,
+               last_migration_summary = ?, setup_completed_at = ?, setup_locked = ?, updated_at = ?
+             WHERE id = 1`,
+            prevSettingsRow.db_mode, prevSettingsRow.mysql_host, prevSettingsRow.mysql_port,
+            prevSettingsRow.mysql_database, prevSettingsRow.mysql_user, prevSettingsRow.mysql_password_enc,
+            prevSettingsRow.mysql_ssl_ca, prevSettingsRow.mysql_server_version,
+            prevSettingsRow.mysql_initialized_at, prevSettingsRow.mysql_schema_version,
+            prevSettingsRow.last_migrated_at, prevSettingsRow.last_migration_summary,
+            prevSettingsRow.setup_completed_at, prevSettingsRow.setup_locked, prevSettingsRow.updated_at
+          );
+          dualDb.invalidateCache();
+          dualDb.resetMysqlHandle();
+        } catch { /* ignore */ }
+      }
+      if (envBackupFile && fs.existsSync(envBackupFile)) {
+        try { fs.copyFileSync(envBackupFile, envFile); hardenFilePermissions(envFile); } catch { /* ignore */ }
+      } else if (!envExisted) {
+        try { fs.rmSync(envFile, { force: true }); } catch { /* ignore */ }
+      }
+      throw err instanceof HttpError ? err : new HttpError(400, `Ошибка настройки MySQL/MariaDB: ${err.message}`);
+    }
+
+    cleanupSetupArtifacts(cfg.dataRoot);
+
+    const restartTargets = new Set();
+    if (cfg.deploymentRoot) restartTargets.add(path.join(cfg.deploymentRoot, 'tmp', 'restart.txt'));
+    if (cfg.sharedDir && path.basename(cfg.sharedDir) === 'shared') {
+      restartTargets.add(path.join(path.dirname(cfg.sharedDir), 'tmp', 'restart.txt'));
+    }
+    let restartTriggered = false;
+    for (const restartFile of restartTargets) {
+      try {
+        fs.mkdirSync(path.dirname(restartFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(restartFile, new Date().toISOString() + '\n');
+        restartTriggered = true;
+      } catch { /* ignore */ }
+    }
+
+    return {
+      ok: true,
+      envFile,
+      dbType,
+      dbPath,
+      appUrl: appOrigin,
+      migrationsApplied: migrationResult.appliedCount,
+      schemaVersion: migrationResult.currentVersion,
+      keySources: {
+        dataEncryptionKey: dataKeyEntry.source,
+        authTokenSecret: authKeyEntry.source,
+        backupEncryptionKey: backupKeyEntry.source,
+      },
+      mysqlInitialized: Boolean(dualInitResult),
+      mysqlMigrated: Boolean(dualMigrateResult),
+      dualDbMode: dualDb ? dualDb.getSettings().dbMode : 'sqlite_only',
+      restartTriggered,
+      message: dualMigrateResult
+        ? 'Конфигурация .env (chmod 600) сохранена, база MySQL/MariaDB инициализирована и данные перенесены. Dual Database Mode активен.'
+        : dbType === 'mysql'
+          ? 'Файл .env (chmod 600) сохранён, пароль MySQL/MariaDB зашифрован в SQLite. Выполните «Инициализировать БД» и «Перенести данные в MySQL».'
+          : 'Файл .env (chmod 600) сохранён, ключи настроены, база данных готова. Перезапуск приложения инициирован.',
+    };
   } finally {
     if (targetDb !== db) targetDb.close();
   }
-
-  cleanupSetupArtifacts(cfg.dataRoot);
-
-  // Update in-memory configuration FIRST so encrypted MySQL credentials use nextCfg.dataKey cleanly
-  Object.assign(cfg, {
-    setupMode: false,
-    dbType: nextCfg.dbType,
-    dbPath: nextCfg.dbPath,
-    dataKey: nextCfg.dataKey,
-    authSecret: nextCfg.authSecret,
-    backupKey: nextCfg.backupKey,
-    appOrigin: nextCfg.appOrigin,
-    corsOrigins: nextCfg.corsOrigins,
-    allowedHosts: nextCfg.allowedHosts,
-    cookieSecure: nextCfg.cookieSecure,
-    adminEmail: nextCfg.adminEmail,
-    setupDetails: nextCfg.setupDetails,
-    mysqlConfig: nextCfg.mysqlConfig,
-  });
-
-  // Save encrypted MySQL settings into local SQLite system_settings
-  let dualInitResult = null;
-  let dualMigrateResult = null;
-  if (dualDb) {
-    if (mysqlSettings) {
-      dualDb.saveMysqlSettings({
-        dbMode: payload.activateDualDb ? 'dual_mysql' : dualDb.getSettings().dbMode,
-        host: mysqlSettings.host,
-        port: mysqlSettings.port,
-        database: mysqlSettings.database,
-        user: mysqlSettings.user,
-        password: mysqlSettings.password,
-        caFile: mysqlSettings.caFile,
-        serverVersion: mysqlSettings.serverVersion,
-        setupCompleted: !payload.initializeMysql && !payload.migrateToMysql,
-      });
-      if (payload.initializeMysql) {
-        dualInitResult = dualDb.initializeMysql(mysqlSettings);
-      }
-      if (payload.migrateToMysql) {
-        dualMigrateResult = dualDb.migrateDataAndActivate({ ...mysqlSettings, activate: true });
-      }
-    } else {
-      dualDb.saveMysqlSettings({ dbMode: 'sqlite_only', setupCompleted: true });
-    }
-    dualDb.markSetupLocked();
-  }
-
-  const restartTargets = new Set();
-  if (cfg.deploymentRoot) restartTargets.add(path.join(cfg.deploymentRoot, 'tmp', 'restart.txt'));
-  if (cfg.sharedDir && path.basename(cfg.sharedDir) === 'shared') {
-    restartTargets.add(path.join(path.dirname(cfg.sharedDir), 'tmp', 'restart.txt'));
-  }
-  let restartTriggered = false;
-  for (const restartFile of restartTargets) {
-    try {
-      fs.mkdirSync(path.dirname(restartFile), { recursive: true, mode: 0o700 });
-      fs.writeFileSync(restartFile, new Date().toISOString() + '\n');
-      restartTriggered = true;
-    } catch { /* ignore */ }
-  }
-
-  return {
-    ok: true,
-    envFile,
-    dbType,
-    dbPath,
-    appUrl: appOrigin,
-    migrationsApplied: migrationResult.appliedCount,
-    schemaVersion: migrationResult.currentVersion,
-    keySources: {
-      dataEncryptionKey: dataKeyEntry.source,
-      authTokenSecret: authKeyEntry.source,
-      backupEncryptionKey: backupKeyEntry.source,
-    },
-    mysqlInitialized: Boolean(dualInitResult),
-    mysqlMigrated: Boolean(dualMigrateResult),
-    dualDbMode: dualDb ? dualDb.getSettings().dbMode : 'sqlite_only',
-    restartTriggered,
-    message: dualMigrateResult
-      ? 'Конфигурация .env (chmod 600) сохранена, база MySQL/MariaDB инициализирована и данные перенесены. Dual Database Mode активен.'
-      : dbType === 'mysql'
-        ? 'Файл .env (chmod 600) сохранён, пароль MySQL/MariaDB зашифрован в SQLite. Выполните «Инициализировать БД» и «Перенести данные в MySQL».'
-        : 'Файл .env (chmod 600) сохранён, ключи настроены, база данных готова. Перезапуск приложения инициирован.',
-  };
 }

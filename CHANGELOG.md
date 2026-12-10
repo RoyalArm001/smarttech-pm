@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3 — 2026-12-10
+
+- **Office Ticketing, Checklists & Two-Stage Approval Workflow (`migrations/010_task_approvals_and_checklists.sql`, `src/routes.mjs`, `src/rbac.mjs`, `public/app.js`, `mobile/App.js`):**
+  - Added Bitrix-style **Task/Ticket Mode** (`workflowType`: `task` / `ticket`, `#TK-<id>`), interactive **Task Checklists** (`task_checklist_items` + progress counters synced in SQLite and MySQL/MariaDB), and a strict 2-stage **Employee/Author → Manager Checklist Approval → Director Final Approval** pipeline (`POST /api/tasks/:id/approval`).
+  - Added instant **«+ Заявка»** modal with initial checklist builder & submit toggle, **«Ждут меня»** board filter tab, visual 3-step stepper inside task cards, return-for-revision feedback, audit logging, task notifications, EN/AM/RU translations, and mobile 1-tap approval actions.
+- **cPanel User Disk Quota (`src/storage.mjs`):** Added `readLinuxUserQuota()` / `parseLinuxQuotaOutput()` so cPanel/CloudLinux accounts automatically display their actual account disk quota rather than server-wide partition usage when `HOSTING_DISK_QUOTA_BYTES` is unset.
+- **Setup & MySQL Migration Hardening (`src/setup.mjs`, `src/dual-db.mjs`, `src/mysql-schema.mjs`):** Pre-validates `.env` configuration before disk writes, rolls back failed MySQL setup/migrations cleanly without corrupting session state, translates MySQL errors to explicit `4xx`/`503` responses, normalizes ISO timestamps to MySQL `DATETIME`, and topologically orders self-referencing folders.
+
 ## 1.5.2 — 2026-12-10
 
 - Preserves v1.5.1 project task buttons on desktop and phones.

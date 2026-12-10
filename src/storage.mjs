@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
@@ -191,6 +192,46 @@ function dirSizeBytes(targetDir, { excludeNames = new Set() } = {}) {
   return total;
 }
 
+export function parseLinuxQuotaOutput(output) {
+  const tokens = String(output || '').trim().split(/\s+/);
+  for (let i = 0; i <= tokens.length - 4; i++) {
+    if (!tokens[i].startsWith('/')) continue;
+    const rawBlocks = tokens[i + 1];
+    const softKb = Number(tokens[i + 2]);
+    const hardKb = Number(tokens[i + 3]);
+    const overQuota = rawBlocks.endsWith('*');
+    const blocksKb = Number(overQuota ? rawBlocks.slice(0, -1) : rawBlocks);
+    if (Number.isFinite(blocksKb) && blocksKb >= 0 && Number.isFinite(softKb) && Number.isFinite(hardKb)) {
+      const limitKb = softKb > 0 ? softKb : hardKb;
+      if (limitKb > 0) {
+        return {
+          usedBytes: Math.round(blocksKb * 1024),
+          limitBytes: Math.round(limitKb * 1024),
+          overQuota,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function readLinuxUserQuota(targetDir, cfg) {
+  if (cfg.isTest || cfg.simulatedDiskStats || process.platform !== 'linux') return null;
+  for (const args of [['-w', '-f', targetDir], ['-w'], []]) {
+    let raw = '';
+    try {
+      raw = execFileSync('quota', args, { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch (err) {
+      // `quota` exits with code 1 when the user exceeds soft quota while still printing usage to stdout
+      if (err?.status === 1 && err.stdout) raw = String(err.stdout);
+      else continue;
+    }
+    const parsed = parseLinuxQuotaOutput(raw);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 export function getDiskAndStorageStats(db, cfg) {
   const s = getStorageSettings(db);
   ensurePrivateDir(cfg.uploadsDir);
@@ -231,6 +272,7 @@ export function getDiskAndStorageStats(db, cfg) {
 
   const hostingQuota = s.hosting_quota_bytes || cfg.hostingDiskQuotaBytes || null;
   const appFootprint = appStorageBytes + databaseBytes + backupBytes + logsBytes + tempBytes;
+  const linuxQuota = hostingQuota ? null : readLinuxUserQuota(cfg.uploadsDir, cfg);
 
   let totalBytes = fsTotal;
   let availableBytes = fsAvail;
@@ -243,6 +285,11 @@ export function getDiskAndStorageStats(db, cfg) {
     availableBytes = Math.min(fsAvail, quotaAvail);
     usedBytes = Math.max(0, totalBytes - availableBytes);
     quotaSource = 'cpanel_hosting_quota';
+  } else if (linuxQuota) {
+    totalBytes = Math.min(fsTotal, linuxQuota.limitBytes);
+    usedBytes = Math.min(totalBytes, linuxQuota.usedBytes);
+    availableBytes = Math.min(fsAvail, Math.max(0, linuxQuota.limitBytes - linuxQuota.usedBytes));
+    quotaSource = 'cpanel_linux_quota';
   }
 
   const usedPct = totalBytes > 0 ? Number(((usedBytes / totalBytes) * 100).toFixed(2)) : 0;

@@ -266,6 +266,32 @@ test('Real MySQL 8.4 End-to-End Dual Database Initialization, Migration & Full W
   assert.equal((await reqJson(url, '/api/v1/me/preferences', { method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { theme: 'light' } })).status, 200);
   assert.equal(Number(w2.get('SELECT COUNT(*) AS n FROM tasks').n), 2);
 
+  // v1.5.3: Office ticket checklist + two-stage Manager -> Director approval pipeline on MySQL
+  const tkCreate = await reqJson(url, '/api/v1/tasks', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: {
+      projectId: projId, title: 'MySQL Approval Ticket', workflowType: 'ticket',
+      managerId: mgrId, directorId: 1, checklist: ['Verify specs'], submitForApproval: true,
+    },
+  });
+  assert.equal(tkCreate.status, 200, tkCreate.text);
+  assert.equal(tkCreate.json.approvalStage, 'manager_review');
+  const tkCl = await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/checklist`, { headers: hdr, cookie });
+  assert.equal(tkCl.status, 200, tkCl.text);
+  await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/checklist/${tkCl.json.items[0].id}`, {
+    method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { done: true },
+  });
+  const tkMgr = await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/approval`, {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { action: 'manager_approve', directorId: 1 },
+  });
+  assert.equal(tkMgr.status, 200, tkMgr.text);
+  assert.equal(tkMgr.json.approvalStage, 'director_review');
+  const tkDir = await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/approval`, {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { action: 'director_approve', markDone: true },
+  });
+  assert.equal(tkDir.status, 200, tkDir.text);
+  assert.equal(tkDir.json.approvalStage, 'approved');
+
   // Security check: auth hashes & TOTP secrets NEVER copied to MySQL!
   const wdb = app.dualDb.getWorkDb();
   const mysqlUser = wdb.get('SELECT password_hash FROM users WHERE id = 1');

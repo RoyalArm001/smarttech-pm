@@ -330,12 +330,44 @@ export default function App() {
                 const editable = ['super_admin', 'admin', 'manager'].includes(data.me.access)
                   || t.assigneeId === data.me.id
                   || t.createdBy === data.me.id
+                  || t.managerId === data.me.id
+                  || t.directorId === data.me.id
                   || t.coassignees.includes(data.me.id);
+                const stageNames = {
+                  none: null,
+                  manager_review: 'У менеджера',
+                  director_review: 'У директора',
+                  approved: 'Утверждено',
+                  rejected: 'На доработке',
+                };
+                const stLbl = stageNames[t.approvalStage];
+                const isMgr = ['super_admin', 'admin', 'manager'].includes(data.me.access) || t.managerId === data.me.id;
+                const isDir = ['super_admin', 'admin'].includes(data.me.access);
+                const sub = [
+                  t.workflowType === 'ticket' ? `#TK-${t.id}` : null,
+                  data.projects.find(p => p.id === t.projectId)?.name,
+                  statuses[t.status],
+                  stLbl,
+                  t.checklistTotal ? `☑ ${t.checklistDone || 0}/${t.checklistTotal}` : null,
+                  t.due,
+                ].filter(Boolean).join(' · ');
                 return entry(
                   t.title,
-                  [data.projects.find(p => p.id === t.projectId)?.name, statuses[t.status], t.due].filter(Boolean).join(' · '),
+                  sub,
                   editable && (
-                    <View>
+                    <View style={styles.tabs}>
+                      {(t.approvalStage === 'none' || !t.approvalStage || t.approvalStage === 'rejected') && button('Менеджеру', async () => {
+                        await authedCall(session, 'tasks/' + t.id + '/approval', { method: 'POST', body: { action: 'submit_manager' } });
+                        await refresh(session);
+                      }, `sub-${t.id}`)}
+                      {t.approvalStage === 'manager_review' && isMgr && button('Директору →', async () => {
+                        await authedCall(session, 'tasks/' + t.id + '/approval', { method: 'POST', body: { action: 'manager_approve' } });
+                        await refresh(session);
+                      }, `map-${t.id}`)}
+                      {(t.approvalStage === 'director_review' || (t.approvalStage === 'manager_review' && isDir)) && isDir && button('Утвердить ✓', async () => {
+                        await authedCall(session, 'tasks/' + t.id + '/approval', { method: 'POST', body: { action: 'director_approve', markDone: true } });
+                        await refresh(session);
+                      }, `dap-${t.id}`)}
                       {Object.keys(statuses).filter(k => k !== t.status).map(k => button(statuses[k], async () => {
                         await authedCall(session, 'tasks/' + t.id, { method: 'PUT', body: { status: k } });
                         await refresh(session);

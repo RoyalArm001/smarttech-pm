@@ -149,7 +149,10 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   await assert.rejects(runWorker(ctx, services, 'install'), /previous state restored/);
   assert.equal(pointer().current, original);
 
-  release = fixture('1.5.0', m => { m.schema = { min: 9, max: 10, target: 10 }; });
+  release = fixture('1.5.0', m => {
+    const next = (m.schema?.max || 10) + 1;
+    m.schema = { min: next, max: next + 1, target: next + 1 };
+  });
   await runWorker(ctx, services, 'check');
   await assert.rejects(runWorker(ctx, services, 'install'), /prevent safe rollback/);
   assert.equal(pointer().current, original);

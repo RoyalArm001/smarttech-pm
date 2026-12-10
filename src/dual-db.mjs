@@ -203,13 +203,32 @@ export class DualDatabaseManager {
     this.invalidateCache();
   }
 
+  #translateMysqlError(err, actionLabel) {
+    if (err instanceof HttpError) return err;
+    const code = String(err?.code || '');
+    if (MYSQL_UNAVAILABLE_CODES.has(code)) {
+      this.resetMysqlHandle();
+      this.lastError = String(err?.message || 'MySQL/MariaDB unavailable');
+      return new HttpError(
+        503,
+        `${actionLabel}: сервер MySQL/MariaDB временно недоступен (${this.lastError}).`,
+        'WORKSPACE_DB_UNAVAILABLE'
+      );
+    }
+    return new HttpError(400, `${actionLabel}: ${err?.message || 'ошибка операции MySQL/MariaDB'}`, code || undefined);
+  }
+
   openTempMysql(overrideCfg = null) {
     const connCfg = overrideCfg || this.getMysqlConnectionConfig();
     if (!connCfg.database || !connCfg.user) {
       throw new HttpError(400, 'Укажите DB_NAME и DB_USER для подключения к MySQL/MariaDB');
     }
-    const raw = new MysqlDatabase(connCfg, { auditDb: this.controlDb });
-    return wrapMysqlHelpers(raw, this.controlDb);
+    try {
+      const raw = new MysqlDatabase(connCfg, { auditDb: this.controlDb });
+      return wrapMysqlHelpers(raw, this.controlDb);
+    } catch (err) {
+      throw this.#translateMysqlError(err, 'Ошибка подключения к MySQL/MariaDB');
+    }
   }
 
   getActiveMysqlDb() {
@@ -334,6 +353,8 @@ export class DualDatabaseManager {
       this.lastError = null;
       this.lastServerVersion = res.serverVersion || '';
       return res;
+    } catch (err) {
+      throw this.#translateMysqlError(err, 'Ошибка инициализации MySQL/MariaDB');
     } finally {
       wdb.close();
     }
@@ -369,6 +390,8 @@ export class DualDatabaseManager {
       this.lastError = null;
       this.lastServerVersion = res.serverVersion || '';
       return { ...res, dbMode: activate ? 'dual_mysql' : this.getSettings().dbMode };
+    } catch (err) {
+      throw this.#translateMysqlError(err, 'Ошибка миграции данных в MySQL/MariaDB');
     } finally {
       wdb.close();
     }

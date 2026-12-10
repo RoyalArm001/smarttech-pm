@@ -15,6 +15,20 @@ const EMP_STATUS = {active:'Активен', on_leave:'В отпуске', termi
 const PRIO_CLS = {low:'b-mute', medium:'', high:'b-warn', critical:'b-bad'};
 const PSTAT_CLS = {planning:'b-mute', active:'', hold:'b-warn', done:'b-ok'};
 const PRIO_ORDER = {critical:0, high:1, medium:2, low:3};
+const APPROVAL_STAGE_LABEL = {
+  none: 'Обычная',
+  manager_review: 'У менеджера',
+  director_review: 'У директора',
+  approved: 'Утверждено',
+  rejected: 'На доработке',
+};
+const APPROVAL_STAGE_CLS = {
+  none: 'b-mute',
+  manager_review: 'b-warn',
+  director_review: '',
+  approved: 'b-ok',
+  rejected: 'b-bad',
+};
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -110,7 +124,7 @@ let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
 const adminViews = new Set(['admin', 'users', 'storage', 'security', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
-const boardFilter = {project:'', assignee:'', q:''};
+const boardFilter = {project:'', assignee:'', approval:'', q:''};
 const projFilter = {status:'', q:''};
 
 AppI18n.localize(document.body);
@@ -152,8 +166,12 @@ const ROLE_DEFAULT_PERMS = {
 const hasPerm = k => isSuperAdmin() || Boolean(S.me?.permissions?.[k]);
 const canManageUsers = () => ['super_admin', 'admin', 'hr'].includes(S.me?.access);
 const isMgr = () => ['super_admin', 'admin', 'manager'].includes(S.me?.access) || hasPerm('projects_manage');
-const canEditTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.assigneeId === S.me.id || t.createdBy === S.me.id || (t.coassignees || []).includes(S.me.id);
-const isParticipant = (t, uid) => t.assigneeId === uid || (t.coassignees || []).includes(uid);
+const canEditTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.assigneeId === S.me.id || t.createdBy === S.me.id || t.managerId === S.me.id || t.directorId === S.me.id || (t.coassignees || []).includes(S.me.id);
+const isParticipant = (t, uid) => t.assigneeId === uid || t.managerId === uid || t.directorId === uid || (t.coassignees || []).includes(uid);
+const awaitingMyApproval = t => (
+  (t.approvalStage === 'manager_review' && (t.managerId === S.me?.id || ['manager', 'admin', 'super_admin'].includes(S.me?.access)))
+  || (t.approvalStage === 'director_review' && (t.directorId === S.me?.id || isAdmin()))
+);
 const canDeleteTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.createdBy === S.me.id;
 
 function allowedRolesForMe() {
@@ -1332,7 +1350,7 @@ setInterval(() => {
   const editing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (view === 'system' && isSuperAdmin() && !document.hidden && !editing) renderSystem();
 }, 5000);
-const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задача</button>`;
+const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задача</button><button class="btn" data-act="new-ticket">+ Заявка</button>`;
 
 /* ---------- Обзор ---------- */
 function renderDashboard() {
@@ -1465,12 +1483,23 @@ function bindSearch(sel, set, rerender) {
 }
 
 /* ---------- Доска ---------- */
+function approvalBadge(t) {
+  const st = t.approvalStage || 'none';
+  if (st === 'none') return '';
+  return badge(APPROVAL_STAGE_LABEL[st] || st, APPROVAL_STAGE_CLS[st] || '');
+}
+
 function taskCard(t) {
   const a = user(t.assigneeId);
+  const isTicket = t.workflowType === 'ticket' || (t.approvalStage && t.approvalStage !== 'none');
+  const clTot = Number(t.checklistTotal || 0);
+  const clDone = Number(t.checklistDone || 0);
   return `<div class="task" data-act="edit-task" data-id="${t.id}" ${canEditTask(t) ? 'draggable="true"' : ''}>
-    <div class="p">${esc(project(t.projectId)?.name || '')}</div>
+    <div class="p">${isTicket ? `<span class="ticket-code">#TK-${t.id}</span> ` : ''}${esc(project(t.projectId)?.name || '')}</div>
     <div class="t">${esc(t.title)}</div>
     <div class="m">${badge(PRIO[t.priority], PRIO_CLS[t.priority])}
+      ${approvalBadge(t)}
+      ${clTot ? `<span class="badge ${clDone === clTot ? 'b-ok' : 'b-mute'}">☑ ${clDone}/${clTot}</span>` : ''}
       ${t.due ? (isOverdue(t) ? badge('⚠ ' + fmtDate(t.due), 'b-bad') : `<span>📅 ${esc(fmtDate(t.due))}</span>`) : ''}
       ${t.estimate ? `<span>⏱ ${esc(t.estimate)} ч</span>` : ''}
       ${t.watchers?.length ? `<span title="Наблюдатели: ${esc(t.watchers.map(id => user(id)?.name).filter(Boolean).join(', '))}">👁 ${t.watchers.length}</span>` : ''}
@@ -1480,16 +1509,30 @@ function taskCard(t) {
 }
 
 function renderBoard() {
-  setHeader('Доска задач', hasPerm('tasks_manage') ? btnNewTask : '');
+  setHeader('Доска задач', hasPerm('tasks_manage') ? `<div class="hdr-actions">${btnNewTask}</div>` : '');
   const q = boardFilter.q.toLowerCase();
-  const list = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
+  const baseList = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
     && (!boardFilter.assignee || isParticipant(t, Number(boardFilter.assignee)))
-    && (!q || `${t.title} ${t.description}`.toLowerCase().includes(q)));
+    && (!q || `${t.title} ${t.description} #tk-${t.id}`.toLowerCase().includes(q)));
+  const waitCount = baseList.filter(awaitingMyApproval).length;
+  const list = baseList.filter(t => {
+    if (!boardFilter.approval) return true;
+    if (boardFilter.approval === 'mine_wait') return awaitingMyApproval(t);
+    return (t.approvalStage || 'none') === boardFilter.approval;
+  });
   $('#view').innerHTML = `
     <div class="filters">
       <select id="bp"><option value="">Все проекты</option>${S.projects.map(p => `<option value="${p.id}" ${boardFilter.project === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
       <select id="ba"><option value="">Все участники</option>${S.users.map(u => `<option value="${u.id}" ${boardFilter.assignee === String(u.id) ? 'selected' : ''}>${esc(u.name)}${u.active ? '' : ' (отключён)'}</option>`).join('')}</select>
       <input id="bq" placeholder="Поиск задач" value="${esc(boardFilter.q)}">
+    </div>
+    <div class="filters tabs">
+      <button type="button" class="btn sm ${boardFilter.approval === '' ? 'primary' : ''}" data-act="board-approval" data-stage="">Все · ${baseList.length}</button>
+      <button type="button" class="btn sm ${boardFilter.approval === 'mine_wait' ? 'primary' : ''}" data-act="board-approval" data-stage="mine_wait">Ждут меня · ${waitCount}</button>
+      <button type="button" class="btn sm ${boardFilter.approval === 'manager_review' ? 'primary' : ''}" data-act="board-approval" data-stage="manager_review">У менеджера · ${baseList.filter(t => t.approvalStage === 'manager_review').length}</button>
+      <button type="button" class="btn sm ${boardFilter.approval === 'director_review' ? 'primary' : ''}" data-act="board-approval" data-stage="director_review">У директора · ${baseList.filter(t => t.approvalStage === 'director_review').length}</button>
+      <button type="button" class="btn sm ${boardFilter.approval === 'approved' ? 'primary' : ''}" data-act="board-approval" data-stage="approved">Утверждено · ${baseList.filter(t => t.approvalStage === 'approved').length}</button>
+      <button type="button" class="btn sm ${boardFilter.approval === 'rejected' ? 'primary' : ''}" data-act="board-approval" data-stage="rejected">На доработке · ${baseList.filter(t => t.approvalStage === 'rejected').length}</button>
     </div>
     <div class="board">${Object.entries(STATUS_T).map(([st, label]) => {
       const col = list.filter(t => t.status === st).sort((a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9'));
@@ -1519,18 +1562,20 @@ function renderBoard() {
 }
 
 /* ---------- Мои задачи ---------- */
-const MY_ROLES = {assignee:'Исполнитель', coassignee:'Соисполнитель', watcher:'Наблюдатель', creator:'Автор'};
+const MY_ROLES = {assignee:'Исполнитель', coassignee:'Соисполнитель', manager:'Менеджер', director:'Директор', watcher:'Наблюдатель', creator:'Автор'};
 const mineFilter = {role:''};
 function myRoles(t) {
   const me = S.me.id, r = [];
   if (t.assigneeId === me) r.push('assignee');
   if ((t.coassignees || []).includes(me)) r.push('coassignee');
+  if (t.managerId === me) r.push('manager');
+  if (t.directorId === me) r.push('director');
   if ((t.watchers || []).includes(me)) r.push('watcher');
   if (t.createdBy === me) r.push('creator');
   return r;
 }
 function renderMine() {
-  setHeader('Мои задачи', hasPerm('tasks_manage') ? btnNewTask : '');
+  setHeader('Мои задачи', hasPerm('tasks_manage') ? `<div class="hdr-actions">${btnNewTask}</div>` : '');
   const all = S.tasks.map(t => ({t, roles: myRoles(t)})).filter(x => x.roles.length);
   const count = role => all.filter(x => x.roles.includes(role)).length;
   const mine = all.filter(x => mineFilter.role ? x.roles.includes(mineFilter.role) : x.roles.some(r => r !== 'creator'))
@@ -1543,7 +1588,7 @@ function renderMine() {
     <div class="panel">${mine.length ? `<table>
     <tr><th>Задача</th><th>Моя роль</th><th>Статус</th><th>Исполнитель</th><th>Приоритет</th><th>Срок</th></tr>
     ${mine.map(({t, roles}) => `<tr>
-      <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}</div></td>
+      <td><button class="link" data-act="edit-task" data-id="${t.id}">${t.workflowType === 'ticket' ? `<span class="ticket-code">#TK-${t.id}</span> ` : ''}${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}${t.approvalStage && t.approvalStage !== 'none' ? ` · ${approvalBadge(t)}` : ''}${t.checklistTotal ? ` · ☑ ${Number(t.checklistDone || 0)}/${Number(t.checklistTotal)}` : ''}</div></td>
       <td>${roles.map(r => badge(MY_ROLES[r], r === 'watcher' || r === 'creator' ? 'b-mute' : '')).join(' ')}</td>
       <td><select class="w-auto" data-status-of="${t.id}" ${canEditTask(t) ? '' : `disabled title="${esc(AppI18n.translate('Наблюдатель не может менять статус'))}"`}>${Object.entries(STATUS_T).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td>${who(t.assigneeId)}</td>
@@ -2246,22 +2291,45 @@ function editProject(id) {
 const peopleOpts = (selected = []) => S.users.filter(u => u.active || selected.includes(u.id))
   .map(u => ({value:u.id, label:u.name + (u.active ? '' : ' (отключён)')}));
 
+const managerOpts = (currentId = null) => [{value:'', label:'— Авто / Руководитель проекта —'},
+  ...S.users.filter(u => (u.active && ['manager','admin','super_admin'].includes(u.access)) || u.id === currentId)
+    .map(u => ({value:u.id, label:`${u.name} (${ACCESS[u.access] || u.access})`}))];
+const directorOpts = (currentId = null) => [{value:'', label:'— Авто / Директор (Admin) —'},
+  ...S.users.filter(u => (u.active && ['admin','super_admin'].includes(u.access)) || u.id === currentId)
+    .map(u => ({value:u.id, label:`${u.name} (${ACCESS[u.access] || u.access})`}))];
+
 function editTask(id, preset = {}) {
   if (!S.projects.length) { toast(isMgr() ? 'Сначала создайте проект' : 'Пока нет проектов', true); if (isMgr()) go('projects'); return; }
   const t = id ? S.tasks.find(x => x.id === id) : null;
   if (id && !t) return;
   const author = t && user(t.createdBy);
   const curProject = view.startsWith('project/') ? view.split('/')[1] : '';
+  const draftChecklist = [];
+  const initType = t?.workflowType || preset.workflowType || 'task';
+  const defaultMgr = t?.managerId ?? (S.users.find(u => u.active && u.access === 'manager')?.id || '');
+  const defaultDir = t?.directorId ?? '';
   openForm({
-    title: t ? (canEditTask(t) ? 'Задача' : 'Задача (только просмотр)') : 'Новая задача',
+    title: t
+      ? (canEditTask(t) ? `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача` : `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача (только просмотр)`)
+      : (initType === 'ticket' ? 'Новая заявка (тикет согласования)' : 'Новая задача'),
     readOnly: t ? !canEditTask(t) : false,
-    values: t || {projectId: preset.projectId || curProject || boardFilter.project || S.projects[0].id,
-      assigneeId: boardFilter.assignee || S.me.id, coassignees: [], watchers: []},
+    values: t || {
+      projectId: preset.projectId || curProject || boardFilter.project || S.projects[0].id,
+      assigneeId: boardFilter.assignee || S.me.id,
+      workflowType: initType,
+      managerId: defaultMgr,
+      directorId: defaultDir,
+      coassignees: [],
+      watchers: [],
+    },
     fields: [
       {name:'title', label:'Название', required:true, full:true},
       {name:'projectId', label:'Проект', type:'select', options:S.projects.map(p => ({value:p.id, label:p.name}))},
+      {name:'workflowType', label:'Режим задачи', type:'select', options:[{value:'task', label:'Обычная задача'}, {value:'ticket', label:'Заявка (согласование)'}], default:initType},
       {name:'assigneeId', label:'Исполнитель (ответственный)', type:'select', options:userOpts(t?.assigneeId)},
       {name:'status', label:'Статус', type:'select', options:opts(STATUS_T), default:'todo'},
+      {name:'managerId', label:'Проверяющий менеджер', type:'select', options:managerOpts(t?.managerId)},
+      {name:'directorId', label:'Утверждающий директор', type:'select', options:directorOpts(t?.directorId)},
       {name:'priority', label:'Приоритет', type:'select', options:opts(PRIO), default:'medium'},
       {name:'due', label:'Срок', type:'date'},
       {name:'estimate', label:'Оценка, ч', type:'number'},
@@ -2271,18 +2339,160 @@ function editTask(id, preset = {}) {
     ],
     onSave: d => {
       if (d.estimate === '') d.estimate = null;
-      return t ? api('PUT', `/api/tasks/${t.id}`, d) : api('POST', '/api/tasks', d);
+      if (d.managerId === '') d.managerId = null;
+      if (d.directorId === '') d.directorId = null;
+      if (t) return api('PUT', `/api/tasks/${t.id}`, d);
+      if (draftChecklist.length) d.checklist = draftChecklist;
+      if ($('#submitOnCreateChk')?.checked) d.submitForApproval = true;
+      return api('POST', '/api/tasks', d);
     },
     onDelete: t && canDeleteTask(t) && (() => api('DELETE', `/api/tasks/${t.id}`)),
     extra: t ? `<div class="comments">
       <div class="sub mb-8">Создал(а): ${esc(author?.name || '—')} · ${esc(fmtDateTime(t.createdAt))}</div>
+      <div id="approvalWorkflowPanel" class="approval-box"></div>
+      <div id="taskChecklistPanel" class="cl-box"></div>
       <h3>Файлы задачи</h3><div id="tFiles" class="sub mb-8">Загрузка…</div>
       <div class="hdr-actions mb-8"><input type="file" id="tFileInp"><button type="button" class="btn sm" id="tFileBtn">Прикрепить файл</button></div>
       <div id="tUploadProg" class="upload-bar" hidden><progress class="pbar" id="tUploadBar" max="100" value="0"></progress><span id="tUploadPct">0%</span></div>
       <h3>Комментарии</h3><div id="cList" class="sub">Загрузка…</div>
       <div class="c-new"><textarea id="cText" placeholder="Написать комментарий…" maxlength="5000"></textarea>
-      <button type="button" class="btn" id="cSend">Отправить</button></div></div>` : '',
+      <button type="button" class="btn" id="cSend">Отправить</button></div></div>` : `<div class="cl-box">
+      <div class="cl-head"><h3>Чек-лист (пункты проверки)</h3><span id="draftClCnt" class="badge b-mute">0</span></div>
+      <div id="draftClList" class="cl-list"></div>
+      <div class="cl-add"><input id="draftClInp" placeholder="Добавить пункт (напр. Согласовать смету)"><button type="button" class="btn sm" id="draftClAdd">+ Пункт</button></div>
+      <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${initType === 'ticket' ? 'checked' : ''}><span>Сразу отправить менеджеру на проверку</span></label>
+      </div>`,
     afterOpen: t ? () => {
+      let curTask = { ...t };
+      let clItems = [];
+
+      const renderApprovalAndChecklist = () => {
+        const st = curTask.approvalStage || 'none';
+        const mgrUser = curTask.managerApprovedBy ? user(curTask.managerApprovedBy) : user(curTask.managerId);
+        const dirUser = curTask.directorApprovedBy ? user(curTask.directorApprovedBy) : user(curTask.directorId);
+        const total = clItems.length;
+        const done = clItems.filter(x => x.done).length;
+        const isMgrActor = ['manager', 'admin', 'super_admin'].includes(S.me?.access) || curTask.managerId === S.me?.id;
+        const isDirActor = isAdmin();
+        const lockCl = ['director_review', 'approved'].includes(st) && !isMgrActor;
+        const apPanel = $('#approvalWorkflowPanel');
+        if (apPanel) {
+          apPanel.innerHTML = `
+            <div class="approval-head">
+              <h3>Согласование и утверждение</h3>
+              ${badge(APPROVAL_STAGE_LABEL[st] || st, APPROVAL_STAGE_CLS[st] || '')}
+            </div>
+            <div class="stepper">
+              <div class="step-pill ${st === 'none' || st === 'rejected' ? (st === 'rejected' ? 'rejected' : 'active') : 'done'}">
+                <b>1. Заявка</b><span>${esc(user(curTask.createdBy)?.name || '—')}</span>
+              </div>
+              <div class="step-pill ${st === 'manager_review' ? 'active' : (curTask.managerApprovedAt ? 'done' : '')}">
+                <b>2. Менеджер</b><span>${esc(mgrUser?.name || 'Не выбран')}${curTask.managerApprovedAt ? ` · ✓ ${esc(fmtDateTime(curTask.managerApprovedAt))}` : ''}</span>
+              </div>
+              <div class="step-pill ${st === 'director_review' ? 'active' : (st === 'approved' ? 'done' : '')}">
+                <b>3. Директор</b><span>${esc(dirUser?.name || 'Директор')}${curTask.directorApprovedAt ? ` · ✓ ${esc(fmtDateTime(curTask.directorApprovedAt))}` : ''}</span>
+              </div>
+            </div>
+            ${curTask.approvalNote ? `<div class="alert-banner ${st === 'rejected' ? 'alert-bad' : 'alert-warn'}">${esc(curTask.approvalNote)}</div>` : ''}
+            <div class="hdr-actions mt-8">
+              ${(st === 'none' || st === 'rejected') && canEditTask(curTask) ? `<button type="button" class="btn primary sm" id="btnSubmitManager">Отправить менеджеру</button>` : ''}
+              ${st === 'manager_review' && isMgrActor ? `<button type="button" class="btn primary sm" id="btnManagerApprove">✓ Пункты проверены → Директору</button>` : ''}
+              ${(st === 'director_review' || (st === 'manager_review' && isDirActor)) && isDirActor ? `<button type="button" class="btn primary sm" id="btnDirectorApprove">✓ Утвердить (Директор)</button>` : ''}
+              ${['manager_review', 'director_review'].includes(st) && ((st === 'manager_review' && isMgrActor) || (st === 'director_review' && isDirActor)) ? `<button type="button" class="btn sm danger-ghost" id="btnRejectApproval">↩ Вернуть на доработку</button>` : ''}
+              ${(st === 'rejected' || (st === 'approved' && isDirActor)) && canEditTask(curTask) ? `<button type="button" class="btn sm" id="btnReopenApproval">Сбросить в черновик</button>` : ''}
+            </div>`;
+        }
+
+        const clPanel = $('#taskChecklistPanel');
+        if (clPanel) {
+          clPanel.innerHTML = `
+            <div class="cl-head">
+              <h3>Чек-лист задачи</h3>
+              <span class="badge ${total && done === total ? 'b-ok' : 'b-mute'}">${done} / ${total}</span>
+            </div>
+            ${total ? progBar(Math.round((done / total) * 100)) : '<div class="sub">Пунктов пока нет — добавьте шаги проверки ниже.</div>'}
+            <div class="cl-list">
+              ${clItems.map(item => `<div class="cl-item ${item.done ? 'is-done' : ''}">
+                <label><input type="checkbox" data-cl-toggle="${item.id}" ${item.done ? 'checked' : ''} ${lockCl || !canEditTask(curTask) ? 'disabled' : ''}><span>${esc(item.title)}</span></label>
+                ${item.checkedBy ? `<span class="cl-meta">✓ ${esc(user(item.checkedBy)?.name || '')}</span>` : ''}
+                ${!lockCl && canEditTask(curTask) ? `<button type="button" class="link" data-cl-del="${item.id}" title="Удалить">×</button>` : ''}
+              </div>`).join('')}
+            </div>
+            ${!lockCl && canEditTask(curTask) ? `<div class="cl-add">
+              <input id="clNewText" placeholder="Добавить пункт проверки…" maxlength="500">
+              <button type="button" class="btn sm" id="clAddBtn">+ Пункт</button>
+            </div>` : ''}`;
+        }
+
+        document.querySelectorAll('#taskChecklistPanel [data-cl-toggle]').forEach(cb => cb.onchange = async () => {
+          try {
+            const res = await api('PUT', `/api/tasks/${curTask.id}/checklist/${cb.dataset.clToggle}`, { done: cb.checked });
+            clItems = res.items || [];
+            curTask.checklistTotal = res.checklistTotal;
+            curTask.checklistDone = res.checklistDone;
+            renderApprovalAndChecklist();
+            refresh().catch(() => {});
+          } catch (err) { toast(err.message, true); cb.checked = !cb.checked; }
+        });
+        document.querySelectorAll('#taskChecklistPanel [data-cl-del]').forEach(b => b.onclick = async () => {
+          try {
+            const res = await api('DELETE', `/api/tasks/${curTask.id}/checklist/${b.dataset.clDel}`);
+            clItems = res.items || [];
+            curTask.checklistTotal = res.checklistTotal;
+            curTask.checklistDone = res.checklistDone;
+            renderApprovalAndChecklist();
+            refresh().catch(() => {});
+          } catch (err) { toast(err.message, true); }
+        });
+        const addClItem = async () => {
+          const inp = $('#clNewText');
+          const titleText = inp?.value.trim();
+          if (!titleText) return;
+          try {
+            const res = await api('POST', `/api/tasks/${curTask.id}/checklist`, { title: titleText });
+            clItems = res.items || [];
+            curTask.checklistTotal = res.checklistTotal;
+            curTask.checklistDone = res.checklistDone;
+            renderApprovalAndChecklist();
+            $('#clNewText')?.focus();
+            refresh().catch(() => {});
+          } catch (err) { toast(err.message, true); }
+        };
+        $('#clAddBtn')?.addEventListener('click', addClItem);
+        $('#clNewText')?.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addClItem(); } });
+
+        const runTransition = async (action, extraPayload = {}) => {
+          try {
+            const mgrSel = $('#dlgForm [name="managerId"]')?.value;
+            const dirSel = $('#dlgForm [name="directorId"]')?.value;
+            const updated = await api('POST', `/api/tasks/${curTask.id}/approval`, {
+              action,
+              ...(mgrSel ? { managerId: Number(mgrSel) } : {}),
+              ...(dirSel ? { directorId: Number(dirSel) } : {}),
+              ...extraPayload,
+            });
+            curTask = { ...curTask, ...updated };
+            renderApprovalAndChecklist();
+            toast('Статус согласования обновлён');
+            refresh().catch(() => {});
+          } catch (err) { toast(err.message, true); }
+        };
+        $('#btnSubmitManager')?.addEventListener('click', () => runTransition('submit_manager'));
+        $('#btnManagerApprove')?.addEventListener('click', () => runTransition('manager_approve'));
+        $('#btnDirectorApprove')?.addEventListener('click', () => runTransition('director_approve', { markDone: true }));
+        $('#btnRejectApproval')?.addEventListener('click', () => {
+          const reason = prompt(AppI18n.translate('Укажите причину возврата на доработку:'))?.trim();
+          if (reason) runTransition('reject', { note: reason });
+        });
+        $('#btnReopenApproval')?.addEventListener('click', () => runTransition('reopen'));
+      };
+
+      renderApprovalAndChecklist();
+      api('GET', `/api/tasks/${curTask.id}/checklist`).then(res => {
+        clItems = res.items || [];
+        renderApprovalAndChecklist();
+      }).catch(() => {});
+
       loadComments(t.id);
       const loadTaskFiles = async () => {
         try {
@@ -2318,7 +2528,27 @@ function editTask(id, preset = {}) {
         try { await api('POST', `/api/tasks/${t.id}/comments`, {body: text}); $('#cText').value = ''; loadComments(t.id); }
         catch (err) { toast(err.message, true); }
       };
-    } : null,
+    } : () => {
+      const renderDraftCl = () => {
+        $('#draftClCnt').textContent = String(draftChecklist.length);
+        $('#draftClList').innerHTML = draftChecklist.map((text, idx) => `<div class="cl-item"><span>${esc(text)}</span><button type="button" class="link" data-draft-del="${idx}">×</button></div>`).join('');
+        document.querySelectorAll('[data-draft-del]').forEach(b => b.onclick = () => {
+          draftChecklist.splice(Number(b.dataset.draftDel), 1);
+          renderDraftCl();
+        });
+      };
+      const addDraft = () => {
+        const inp = $('#draftClInp');
+        const txt = inp?.value.trim();
+        if (!txt) return;
+        draftChecklist.push(txt);
+        inp.value = '';
+        renderDraftCl();
+        inp.focus();
+      };
+      $('#draftClAdd').onclick = addDraft;
+      $('#draftClInp').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addDraft(); } });
+    },
   });
 }
 
@@ -2966,6 +3196,8 @@ document.addEventListener('click', async e => {
         : (canOpenView(lastWorkspaceView) ? lastWorkspaceView : navigationFallback()));
       break;
     case 'new-task': editTask(undefined, {projectId: el.dataset.project}); break;
+    case 'new-ticket': editTask(undefined, {projectId: el.dataset.project, workflowType: 'ticket'}); break;
+    case 'board-approval': boardFilter.approval = el.dataset.stage || ''; renderBoard(); break;
     case 'open-project': go('project/' + id); break;
     case 'mine-role': mineFilter.role = el.dataset.role; renderMine(); break;
     case 'edit-task': editTask(id); break;

@@ -197,12 +197,12 @@ export function canAccessProject(db, user, projectId) {
          OR EXISTS (
            SELECT 1 FROM tasks t
            WHERE t.project_id = p.id AND (
-             t.assignee_id = ? OR t.created_by = ?
+             t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
              OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
            )
          )
        )`,
-      projectId, user.id, user.id, user.id, user.id, user.id
+      projectId, user.id, user.id, user.id, user.id, user.id, user.id, user.id
     );
     return Boolean(hit);
   }
@@ -214,12 +214,12 @@ export function canAccessProject(db, user, projectId) {
        OR EXISTS (
          SELECT 1 FROM tasks t
          WHERE t.project_id = p.id AND (
-           t.assignee_id = ? OR t.created_by = ?
+           t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
            OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
          )
        )
      )`,
-    projectId, user.id, user.id, user.id, user.id, user.id
+    projectId, user.id, user.id, user.id, user.id, user.id, user.id, user.id
   );
   return Boolean(hit);
 }
@@ -238,12 +238,12 @@ export function accessibleProjectIds(db, user) {
         OR EXISTS (
           SELECT 1 FROM tasks t
           WHERE t.project_id = p.id AND (
-            t.assignee_id = ? OR t.created_by = ?
+            t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
             OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
           )
         )`,
     // Plain positional parameters: node:sqlite in Node 22.13 rejects reused numbered parameters (?1).
-    user.id, user.id, user.id, user.id, user.id
+    user.id, user.id, user.id, user.id, user.id, user.id, user.id
   );
   return new Set(rows.map(r => r.id));
 }
@@ -266,6 +266,8 @@ export function canViewTask(db, user, task) {
   if (
     task.assigneeId === user.id
     || task.createdBy === user.id
+    || task.managerId === user.id
+    || task.directorId === user.id
     || (task.coassignees || []).includes(user.id)
     || (task.watchers || []).includes(user.id)
   ) {
@@ -284,6 +286,8 @@ export function canEditTask(db, user, task) {
   return (
     task.assigneeId === user.id
     || task.createdBy === user.id
+    || task.managerId === user.id
+    || task.directorId === user.id
     || (task.coassignees || []).includes(user.id)
   );
 }

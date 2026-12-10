@@ -2,8 +2,9 @@ import crypto from 'node:crypto';
 import { createEncryptedBackup } from './backup.mjs';
 import { utcNowSql } from './db.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
+import { HttpError } from './validation.mjs';
 
-export const MYSQL_WORKSPACE_SCHEMA_VERSION = '009';
+export const MYSQL_WORKSPACE_SCHEMA_VERSION = '010';
 
 /**
  * DDL statements compatible with BOTH MySQL 8.x/9.x and MariaDB 10.2+/11.x (cPanel standard).
@@ -107,15 +108,48 @@ const WORKSPACE_TABLES_DDL = [
       due_date VARCHAR(32) DEFAULT NULL,
       estimate DOUBLE DEFAULT NULL,
       created_by BIGINT DEFAULT NULL,
+      workflow_type VARCHAR(24) NOT NULL DEFAULT 'task',
+      approval_stage VARCHAR(32) NOT NULL DEFAULT 'none',
+      manager_id BIGINT DEFAULT NULL,
+      director_id BIGINT DEFAULT NULL,
+      manager_approved_by BIGINT DEFAULT NULL,
+      manager_approved_at DATETIME DEFAULT NULL,
+      director_approved_by BIGINT DEFAULT NULL,
+      director_approved_at DATETIME DEFAULT NULL,
+      approval_note VARCHAR(1000) NOT NULL DEFAULT '',
+      checklist_total INT NOT NULL DEFAULT 0,
+      checklist_done INT NOT NULL DEFAULT 0,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       KEY idx_tasks_project (project_id),
       KEY idx_tasks_assignee (assignee_id),
       KEY idx_tasks_created_by (created_by),
+      KEY idx_tasks_approval_stage (approval_stage, manager_id, director_id),
       CONSTRAINT fk_tasks_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
       CONSTRAINT fk_tasks_assignee FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE SET NULL,
-      CONSTRAINT fk_tasks_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+      CONSTRAINT fk_tasks_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_tasks_manager FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_tasks_director FOREIGN KEY (director_id) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'task_checklist_items',
+    sql: `CREATE TABLE IF NOT EXISTS task_checklist_items (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      task_id BIGINT NOT NULL,
+      position INT NOT NULL DEFAULT 0,
+      title VARCHAR(500) NOT NULL,
+      done TINYINT NOT NULL DEFAULT 0,
+      checked_by BIGINT DEFAULT NULL,
+      checked_at DATETIME DEFAULT NULL,
+      created_by BIGINT DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_task_checklist_task (task_id, position, id),
+      CONSTRAINT fk_tci_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+      CONSTRAINT fk_tci_checker FOREIGN KEY (checked_by) REFERENCES users(id) ON DELETE SET NULL,
+      CONSTRAINT fk_tci_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   },
   {
@@ -434,17 +468,91 @@ export function upgradeMysqlWorkspace(wdb) {
   return initializeMysqlWorkspace(wdb, wdb.raw.config?.database || '').schemaVersion;
 }
 
+const TASK_APPROVAL_COLUMNS = [
+  ['workflow_type', "VARCHAR(24) NOT NULL DEFAULT 'task'"],
+  ['approval_stage', "VARCHAR(32) NOT NULL DEFAULT 'none'"],
+  ['manager_id', 'BIGINT DEFAULT NULL'],
+  ['director_id', 'BIGINT DEFAULT NULL'],
+  ['manager_approved_by', 'BIGINT DEFAULT NULL'],
+  ['manager_approved_at', 'DATETIME DEFAULT NULL'],
+  ['director_approved_by', 'BIGINT DEFAULT NULL'],
+  ['director_approved_at', 'DATETIME DEFAULT NULL'],
+  ['approval_note', "VARCHAR(1000) NOT NULL DEFAULT ''"],
+  ['checklist_total', 'INT NOT NULL DEFAULT 0'],
+  ['checklist_done', 'INT NOT NULL DEFAULT 0'],
+];
+
+const MYSQL_DATETIME_COLS = new Set([
+  'created_at', 'updated_at', 'added_at', 'trashed_at', 'expires_at', 'read_at',
+  'manager_approved_at', 'director_approved_at', 'checked_at',
+]);
+
+export function normalizeMysqlDatetime(val) {
+  if (val === undefined || val === null || val === '') return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return s;
+  const iso = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(s);
+  if (iso) return `${iso[1]} ${iso[2]}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s} 00:00:00`;
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 19).replace('T', ' ');
+  }
+  return s;
+}
+
+export function sortFoldersParentFirst(rows) {
+  if (!Array.isArray(rows) || rows.length <= 1) return rows || [];
+  const remaining = new Map(rows.map(r => [r.id, r]));
+  const inserted = new Set();
+  const ordered = [];
+  let progressed = true;
+  while (remaining.size && progressed) {
+    progressed = false;
+    for (const [id, r] of remaining) {
+      if (r.parent_id == null || inserted.has(r.parent_id) || !remaining.has(r.parent_id)) {
+        ordered.push(r);
+        inserted.add(id);
+        remaining.delete(id);
+        progressed = true;
+      }
+    }
+  }
+  for (const r of remaining.values()) ordered.push(r);
+  return ordered;
+}
+
 export function initializeMysqlWorkspace(wdb, databaseName = '') {
   const lockName = 'smarttech-ws-' + crypto.createHash('sha256').update(String(databaseName || 'default')).digest('hex').slice(0, 24);
-  const lockRow = wdb.raw.query('SELECT GET_LOCK(?, 20) AS acquired', [lockName])[0];
-  if (lockRow?.acquired !== 1) {
-    throw new Error('Another MySQL/MariaDB initialization is already running');
+  let lockAcquired = false;
+  try {
+    const lockRow = wdb.raw.query('SELECT GET_LOCK(?, 20) AS acquired', [lockName])[0];
+    const acquired = lockRow?.acquired === null || lockRow?.acquired === undefined ? null : Number(lockRow.acquired);
+    if (acquired === 0) {
+      throw new HttpError(409, 'Другая инициализация MySQL/MariaDB уже выполняется');
+    }
+    lockAcquired = acquired === 1;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    lockAcquired = false;
   }
   try {
     let createdOrVerified = 0;
     for (const tbl of WORKSPACE_TABLES_DDL) {
       wdb.raw.query(tbl.sql);
       createdOrVerified++;
+    }
+    // Ensure additive columns exist on pre-existing MySQL tasks tables from v1.4/v1.5
+    const existingTaskCols = new Set(
+      wdb.raw.query(
+        "SELECT COLUMN_NAME AS name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tasks'"
+      ).map(r => String(r.name || '').toLowerCase())
+    );
+    for (const [colName, colDef] of TASK_APPROVAL_COLUMNS) {
+      if (!existingTaskCols.has(colName)) {
+        wdb.raw.query(`ALTER TABLE tasks ADD COLUMN ${mysqlIdentifier(colName)} ${colDef}`);
+      }
     }
     wdb.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
 
@@ -460,7 +568,7 @@ export function initializeMysqlWorkspace(wdb, databaseName = '') {
     }
     const fkErrors = wdb.raw.foreignKeyErrors();
     if (fkErrors.length) {
-      throw new Error(`MySQL foreign key check failed: ${fkErrors.map(e => e.table).join(', ')}`);
+      throw new HttpError(400, `Проверка внешних ключей MySQL не пройдена: ${fkErrors.map(e => e.table).join(', ')}`);
     }
     return {
       ok: true,
@@ -469,7 +577,9 @@ export function initializeMysqlWorkspace(wdb, databaseName = '') {
       serverVersion: wdb.raw.serverVersion || '',
     };
   } finally {
-    try { wdb.raw.query('SELECT RELEASE_LOCK(?)', [lockName]); } catch { /* ignore */ }
+    if (lockAcquired) {
+      try { wdb.raw.query('SELECT RELEASE_LOCK(?)', [lockName]); } catch { /* ignore */ }
+    }
   }
 }
 
@@ -504,7 +614,18 @@ const MIGRATION_SPECS = [
     table: 'tasks',
     pk: ['id'],
     autoInc: true,
-    cols: ['id', 'project_id', 'title', 'description', 'status', 'priority', 'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at'],
+    cols: [
+      'id', 'project_id', 'title', 'description', 'status', 'priority', 'assignee_id', 'due_date', 'estimate',
+      'created_by', 'workflow_type', 'approval_stage', 'manager_id', 'director_id', 'manager_approved_by',
+      'manager_approved_at', 'director_approved_by', 'director_approved_at', 'approval_note', 'checklist_total',
+      'checklist_done', 'created_at', 'updated_at',
+    ],
+  },
+  {
+    table: 'task_checklist_items',
+    pk: ['id'],
+    autoInc: true,
+    cols: ['id', 'task_id', 'position', 'title', 'done', 'checked_by', 'checked_at', 'created_by', 'created_at'],
   },
   {
     table: 'task_members',
@@ -544,7 +665,7 @@ const MIGRATION_SPECS = [
     pk: ['id'],
     autoInc: true,
     cols: ['id', 'owner_id', 'parent_id', 'name', 'created_at'],
-    readSql: 'SELECT id, owner_id, parent_id, name, created_at FROM folders ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END, id',
+    sortRows: sortFoldersParentFirst,
   },
   {
     table: 'file_blobs',
@@ -618,6 +739,7 @@ export function migrateSqliteToMysql(controlDb, wdb, cfg) {
   const initRes = initializeMysqlWorkspace(wdb, wdb.raw.config?.database || '');
   const summary = {};
 
+  const autoIncTables = [];
   wdb.tx(() => {
     for (const spec of MIGRATION_SPECS) {
       if (!sqliteTableExists(controlDb, spec.table)) {
@@ -626,7 +748,8 @@ export function migrateSqliteToMysql(controlDb, wdb, cfg) {
       }
       const cols = spec.insertCols || spec.cols;
       const readSql = spec.readSql || `SELECT ${spec.cols.join(', ')} FROM ${spec.table}`;
-      const rows = controlDb.all(readSql);
+      const rawRows = controlDb.all(readSql);
+      const rows = spec.sortRows ? spec.sortRows(rawRows) : rawRows;
       const qCols = cols.map(c => mysqlIdentifier(c)).join(', ');
       const placeholders = cols.map(() => '?').join(', ');
       const updateCols = spec.updateCols || cols.filter(c => !spec.pk.includes(c));
@@ -636,26 +759,30 @@ export function migrateSqliteToMysql(controlDb, wdb, cfg) {
       const sql = `INSERT INTO ${mysqlIdentifier(spec.table)} (${qCols}) VALUES (${placeholders}) ${upsertClause}`;
 
       for (const r of rows) {
-        const vals = spec.mapRow ? spec.mapRow(r) : cols.map(c => (r[c] === undefined ? null : r[c]));
+        const rawVals = spec.mapRow ? spec.mapRow(r) : cols.map(c => (r[c] === undefined ? null : r[c]));
+        const vals = rawVals.map((v, idx) => (MYSQL_DATETIME_COLS.has(cols[idx]) ? normalizeMysqlDatetime(v) : v));
         wdb.run(sql, ...vals);
       }
 
-      if (spec.autoInc) {
-        const maxId = wdb.get(`SELECT COALESCE(MAX(id), 0) AS m FROM ${mysqlIdentifier(spec.table)}`)?.m || 0;
-        wdb.raw.query(`ALTER TABLE ${mysqlIdentifier(spec.table)} AUTO_INCREMENT = ${Number(maxId) + 1}`);
-      }
+      if (spec.autoInc) autoIncTables.push(spec.table);
 
       const targetCount = wdb.get(`SELECT COUNT(*) AS n FROM ${mysqlIdentifier(spec.table)}`)?.n || 0;
       if (targetCount < rows.length) {
-        throw new Error(`Migration verification mismatch on ${spec.table}: expected >= ${rows.length}, got ${targetCount}`);
+        throw new HttpError(500, `Ошибка проверки миграции таблицы ${spec.table}: ожидалось >= ${rows.length}, получено ${targetCount}`);
       }
       summary[spec.table] = { sourceRows: rows.length, migratedRows: rows.length, targetRows: targetCount };
     }
   });
 
+  // Sync AUTO_INCREMENT outside transaction so MySQL DDL implicit commit cannot split data inserts
+  for (const tbl of autoIncTables) {
+    const maxId = wdb.get(`SELECT COALESCE(MAX(id), 0) AS m FROM ${mysqlIdentifier(tbl)}`)?.m || 0;
+    wdb.raw.query(`ALTER TABLE ${mysqlIdentifier(tbl)} AUTO_INCREMENT = ${Number(maxId) + 1}`);
+  }
+
   const fkErrors = wdb.raw.foreignKeyErrors();
   if (fkErrors.length) {
-    throw new Error(`Post-migration MySQL foreign key verification failed: ${fkErrors.map(e => e.table).join(', ')}`);
+    throw new HttpError(400, `Нарушение внешних ключей MySQL после миграции: ${fkErrors.map(e => e.table).join(', ')}`);
   }
 
   // Record completion cleanly in local controlDb without removing any SQLite data

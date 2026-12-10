@@ -418,3 +418,61 @@ test('Setup Mode preserves existing encrypted DB, verifies original DATA_ENCRYPT
 function pathToFileURLSafe(p) {
   return new URL('file:///' + path.resolve(p).replace(/\\/g, '/')).href;
 }
+
+test('Setup save rejects invalid existing env (e.g. broken SMTP) with 400 instead of 500 and preserves previous .env', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-setup-guard-'));
+  const shared = path.join(dir, 'shared');
+  fs.mkdirSync(shared, { recursive: true });
+  for (const d of ['data', 'backups', 'uploads', 'documents', 'logs']) fs.mkdirSync(path.join(shared, d), { recursive: true });
+  const dbPath = path.join(shared, 'data', 'smarttech.db');
+
+  const { createApp } = await import('../src/app.mjs');
+  const app = createApp({
+    NODE_ENV: 'production',
+    SHARED_DIR: shared,
+    SMARTTECH_DATA_DIR: path.join(shared, 'data'),
+    TRUST_PROXY: '1',
+    TRUSTED_PROXIES: '127.0.0.1,::1',
+    PORT: '0',
+  }, { allowSetupMode: true });
+  const addr = await app.start(0, '127.0.0.1');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    const hdr = { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' };
+    const setupToken = fs.readFileSync(path.join(shared, 'data', '.setup-token'), 'utf8').trim();
+    const bs = await reqJson(baseUrl, '/api/v1/setup/bootstrap', {
+      method: 'POST',
+      headers: hdr,
+      body: { setupToken, name: 'Admin', email: 'admin@bebest.am', password: 'StrongPassword!1234' },
+    });
+    assert.equal(bs.status, 200, bs.text);
+    const cookie = mergeCookies('', bs.headers['set-cookie']);
+    const csrf = bs.json.csrfToken;
+
+    const brokenEnvText = 'NODE_ENV=production\nSMTP_HOST=localhost\nUPDATE_HMAC_SECRET=EXISTING_placeholder\nDATA_ENCRYPTION_KEY=EXISTING_k\n';
+    fs.writeFileSync(path.join(shared, '.env'), brokenEnvText, { mode: 0o600 });
+
+    const saveBad = await reqJson(baseUrl, '/api/v1/setup/save', {
+      method: 'POST',
+      headers: { ...hdr, 'X-CSRF-Token': csrf },
+      cookie,
+      body: { appUrl: 'https://bebest.am', adminEmail: 'admin@bebest.am', dbType: 'sqlite', dbPath },
+    });
+    assert.equal(saveBad.status, 400, saveBad.text);
+    assert.match(saveBad.json.error, /SMTP_FROM/);
+    assert.equal(fs.readFileSync(path.join(shared, '.env'), 'utf8'), brokenEnvText);
+
+    fs.writeFileSync(path.join(shared, '.env'), 'NODE_ENV=production\nUPDATE_HMAC_SECRET=EXISTING_placeholder\nDATA_ENCRYPTION_KEY=EXISTING_k\n', { mode: 0o600 });
+    const saveOk = await reqJson(baseUrl, '/api/v1/setup/save', {
+      method: 'POST',
+      headers: { ...hdr, 'X-CSRF-Token': csrf },
+      cookie,
+      body: { appUrl: 'https://bebest.am', adminEmail: 'admin@bebest.am', dbType: 'sqlite', dbPath },
+    });
+    assert.equal(saveOk.status, 200, saveOk.text);
+    assert.equal(saveOk.json.ok, true);
+  } finally {
+    await app.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

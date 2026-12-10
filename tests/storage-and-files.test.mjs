@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.mjs';
-import { runStorageCleanup } from '../src/storage.mjs';
+import { parseLinuxQuotaOutput, runStorageCleanup } from '../src/storage.mjs';
 
 function mkTempDir(name) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `smarttech-stg-${name}-`));
@@ -294,4 +294,18 @@ test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('parseLinuxQuotaOutput extracts real cPanel account disk usage and quota limits cleanly', () => {
+  const unwrapped = `Disk quotas for user acct (uid 1001):\n     Filesystem  blocks   quota   limit   grace\n/dev/nvme0n1p1 10276045* 25600000 25600000`;
+  const r1 = parseLinuxQuotaOutput(unwrapped);
+  assert.equal(r1.usedBytes, 10276045 * 1024);
+  assert.equal(r1.limitBytes, 25600000 * 1024);
+  assert.equal(r1.overQuota, true);
+
+  const wrapped = `Disk quotas for user acct (uid 1001):\n  Filesystem  blocks  quota  limit\n  /dev/sda1\n             1048576 25600000 30720000`;
+  const r2 = parseLinuxQuotaOutput(wrapped);
+  assert.equal(r2.usedBytes, 1048576 * 1024);
+  assert.equal(r2.limitBytes, 25600000 * 1024);
+  assert.equal(r2.overQuota, false);
 });

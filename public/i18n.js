@@ -789,6 +789,44 @@
     ['⚙ Настроить', '⚙ Customize', '⚙ Կարգավորել'],
     ['Все блоки обзора скрыты.', 'All overview blocks are hidden.', 'Ակնարկի բոլոր բլոկները թաքցված են։'],
     ['Открыть задачи проекта', 'Open project tasks', 'Բացել նախագծի առաջադրանքները'],
+    ['У менеджера', 'With manager', 'Մենեջերի մոտ'],
+    ['У директора', 'With director', 'Տնօրենի մոտ'],
+    ['Утверждено', 'Approved', 'Հաստատված է'],
+    ['На доработке', 'Needs revision', 'Լրամշակման մեջ'],
+    ['+ Заявка', '+ Ticket', '+ Հայտ'],
+    ['Ждут меня', 'Awaiting me', 'Սպասում են ինձ'],
+    ['Директор', 'Director', 'Տնօրեն'],
+    ['— Авто / Руководитель проекта —', '— Auto / Project lead —', '— Ավտո / Նախագծի ղեկավար —'],
+    ['— Авто / Директор (Admin) —', '— Auto / Director (Admin) —', '— Ավտո / Տնօրեն (Ադմին) —'],
+    ['Новая заявка (тикет согласования)', 'New ticket (approval request)', 'Նոր հայտ (հաստատման թիքետ)'],
+    ['Режим задачи', 'Task mode', 'Առաջադրանքի ռեժիմ'],
+    ['Обычная задача', 'Standard task', 'Սովորական առաջադրանք'],
+    ['Заявка (согласование)', 'Ticket (approval)', 'Հայտ (հաստատում)'],
+    ['Проверяющий менеджер', 'Reviewing manager', 'Ստուգող մենեջեր'],
+    ['Утверждающий директор', 'Approving director', 'Հաստատող տնօրեն'],
+    ['Чек-лист (пункты проверки)', 'Checklist (review items)', 'Ստուգացանկ (կետեր)'],
+    ['Добавить пункт (напр. Согласовать смету)', 'Add item (e.g. Approve budget)', 'Ավելացնել կետ (օր.՝ Հաստատել նախահաշիվը)'],
+    ['+ Пункт', '+ Item', '+ Կետ'],
+    ['Сразу отправить менеджеру на проверку', 'Submit to manager immediately for review', 'Միանգամից ուղարկել մենեջերին՝ ստուգման'],
+    ['Согласование и утверждение', 'Approval workflow', 'Համաձայնեցում և հաստատում'],
+    ['1. Заявка', '1. Request', '1. Հայտ'],
+    ['2. Менеджер', '2. Manager', '2. Մենեջեր'],
+    ['3. Директор', '3. Director', '3. Տնօրեն'],
+    ['Не выбран', 'Not selected', 'Ընտրված չէ'],
+    ['Отправить менеджеру', 'Send to manager', 'Ուղարկել մենեջերին'],
+    ['✓ Пункты проверены → Директору', '✓ Checklist verified → Director', '✓ Կետերը ստուգված են → Տնօրենին'],
+    ['✓ Утвердить (Директор)', '✓ Approve (Director)', '✓ Հաստատել (Տնօրեն)'],
+    ['↩ Вернуть на доработку', '↩ Return for revision', '↩ Վերադարձնել լրամշակման'],
+    ['Сбросить в черновик', 'Reset to draft', 'Վերադարձնել սևագիր'],
+    ['Чек-лист задачи', 'Task checklist', 'Առաջադրանքի ստուգացանկ'],
+    ['Пунктов пока нет — добавьте шаги проверки ниже.', 'No items yet — add verification steps below.', 'Կետեր դեռ չկան — ավելացրեք ստուգման քայլերը ստորև։'],
+    ['Добавить пункт проверки…', 'Add checklist item…', 'Ավելացնել ստուգման կետ…'],
+    ['Статус согласования обновлён', 'Approval status updated', 'Հաստատման կարգավիճակը թարմացվեց'],
+    ['Укажите причину возврата на доработку:', 'Enter the reason for returning:', 'Նշեք լրամշակման վերադարձնելու պատճառը՝'],
+    ['На проверку менеджеру:', 'For manager review:', 'Մենեջերի ստուգման համար՝'],
+    ['На утверждение директору:', 'For director approval:', 'Տնօրենի հաստատման համար՝'],
+    ['Утверждено директором:', 'Approved by director:', 'Հաստատվել է տնօրենի կողմից՝'],
+    ['Возвращено на доработку:', 'Returned for revision:', 'Վերադարձվել է լրամշակման՝'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
@@ -894,8 +932,14 @@
     if (quotaTitle) return `${translate('Квота:')} ${quotaTitle[1]}`;
     const hrTitle = /^HR-профиль:\s*(.+)$/.exec(normalized);
     if (hrTitle) return `${translate('HR-профиль:')} ${hrTitle[1]}`;
-    const notifTitle = /^(Назначена задача:|Обновлена задача:|Новый комментарий:)\s*(.+)$/.exec(normalized);
+    const notifTitle = /^(Назначена задача:|Обновлена задача:|Новый комментарий:|На проверку менеджеру:|На утверждение директору:|Утверждено директором:|Возвращено на доработку:)\s*(.+)$/.exec(normalized);
     if (notifTitle) return `${translate(notifTitle[1])} ${notifTitle[2]}`;
+    const tkHead = /^(#TK-\d+)\s+(.+)$/.exec(normalized);
+    if (tkHead) return `${tkHead[1]} ${translate(tkHead[2])}`;
+    const countDot = /^([^\d·]+?)\s*·\s*(\d+)$/.exec(normalized);
+    if (countDot && dictionaries[language]?.[countDot[1].trim()]) {
+      return `${translate(countDot[1].trim())} · ${countDot[2]}`;
+    }
     const listCount = /^(Мои файлы|Корзина|Переданные мне файлы|Журнал рабочего времени|Зашифрованные резервные копии)\s*\((\d+)\)$/.exec(normalized);
     if (listCount) return `${translate(listCount[1])} (${listCount[2]})`;
     const auditCnt = /^Журнал аудита безопасности \(последние (\d+)\)$/.exec(normalized);
