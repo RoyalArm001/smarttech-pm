@@ -6,6 +6,7 @@ import { hashPasswordSync } from './crypto.mjs';
 import { openDatabase } from './db.mjs';
 import { DualDatabaseManager } from './dual-db.mjs';
 import { createRequestHandler } from './http.mjs';
+import { cleanupExpiredIntegrationStates } from './integrations-store.mjs';
 import { runMigrations } from './migrate.mjs';
 import { createRoutes } from './routes.mjs';
 import { ensureSetupToken } from './setup.mjs';
@@ -168,6 +169,7 @@ export function createApp(env = process.env, { skipMigrationBackup = false, allo
 
   const cleanupTimer = setInterval(() => {
     try { cleanupExpiredAuthState(db); } catch { /* ignore */ }
+    try { cleanupExpiredIntegrationStates(db); } catch { /* ignore */ }
   }, 3600_000);
   cleanupTimer.unref();
 

@@ -19,6 +19,7 @@ const filesToCheck = [
   'public/matrix.js',
   'public/qr.js',
   'public/sw.js',
+  'public/integrations.js',
   'public/app.js',
   'public/maintenance.js',
 ];

@@ -129,11 +129,26 @@ const projFilter = {status:'', q:''};
 
 AppI18n.localize(document.body);
 AppI18n.updateControls();
-$('#languageSelect').addEventListener('change', e => {
-  AppI18n.setLanguage(e.target.value);
-  if (S.me && !S.setupMode && !S.workspaceUnavailable) savePrefs({language: e.target.value}).catch(err => toast(err.message, true));
-  if (S.me) render();
-});
+const TOPBAR_STORAGE_KEY = 'smarttech-topbar-hidden';
+function applyTopBarState(hidden, { persist = false } = {}) {
+  if (hidden) document.documentElement.dataset.topbar = 'hidden';
+  else delete document.documentElement.dataset.topbar;
+  if ($('#topBarHideBtn')) $('#topBarHideBtn').setAttribute('aria-expanded', String(!hidden));
+  if ($('#topBarShowBtn')) $('#topBarShowBtn').setAttribute('aria-expanded', String(!hidden));
+  if (persist) {
+    try { localStorage.setItem(TOPBAR_STORAGE_KEY, hidden ? '1' : '0'); } catch { /* ignore */ }
+  }
+}
+try { applyTopBarState(localStorage.getItem(TOPBAR_STORAGE_KEY) === '1'); } catch { /* ignore */ }
+
+function selectLanguage(lang) {
+  if (!lang || AppI18n.language === lang) return;
+  AppI18n.setLanguage(lang);
+  syncSidebarTooltips();
+  labelMobileTables();
+  if (S.me && !S.setupMode && !S.workspaceUnavailable) savePrefs({language: lang}).catch(err => toast(err.message, true));
+  if (S.me) { renderMe(); render(); }
+}
 $('#themeToggle').addEventListener('click', () => {
   const next = AppI18n.currentTheme() === 'dark' ? 'light' : 'dark';
   AppI18n.setTheme(next);
@@ -227,6 +242,8 @@ function updateQuickActionIcons() {
   const nfDone = isNotifActivated();
   if ($('#quickNotifBtn')) $('#quickNotifBtn').hidden = !activeSession || nfDone;
   if ($('#notifBellBtn')) $('#notifBellBtn').hidden = !activeSession;
+  if ($('#topBarBrand')) $('#topBarBrand').hidden = !S.me;
+  if ($('#topProfileBtn')) $('#topProfileBtn').hidden = !S.me || Boolean(S.setupMode);
   if ($('#mobileDock')) $('#mobileDock').hidden = !S.me;
   if (!S.me) closeMobileSheet();
 }
@@ -244,6 +261,7 @@ syncOnlineStatus();
 
 /* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
+  window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
   renderRevision++;
   renderedBase = '';
   sessionEpoch++;
@@ -656,9 +674,10 @@ function openNotificationsModal() {
     const enabled = Boolean(notifState.preferences?.enabled);
     const list = notifState.notifications || [];
     const browserPerm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+    const showStatusCard = !(enabled && (browserPerm === 'granted' || browserPerm === 'unsupported'));
     f.innerHTML = `
       <h2>Уведомления о задачах</h2>
-      <div class="card">
+      ${showStatusCard ? `<div class="card">
         <div class="notif-head">
           <div>
             <b>Статус уведомлений:</b> ${enabled ? badge('Включены', 'b-ok') : badge('Выключены', 'b-mute')}
@@ -669,7 +688,7 @@ function openNotificationsModal() {
             ${notifState.unreadCount ? '<button type="button" class="btn sm" id="btnReadAllNotif">Прочитать все</button>' : ''}
           </div>
         </div>
-      </div>
+      </div>` : ''}
       <div class="notif-list">
         ${list.length ? list.map(n => `
           <div class="notif-item ${n.readAt ? '' : 'unread'}">
@@ -685,9 +704,12 @@ function openNotificationsModal() {
           </div>
         `).join('') : '<div class="empty">Пока нет новых уведомлений о задачах</div>'}
       </div>
-      <div class="actions mt-12"><button type="button" class="btn" id="notifCloseBtn">Закрыть</button></div>`;
+      <div class="actions mt-12">
+        ${!showStatusCard && notifState.unreadCount ? '<button type="button" class="btn sm" id="btnReadAllNotif">Прочитать все</button>' : ''}
+        <button type="button" class="btn" id="notifCloseBtn">Закрыть</button>
+      </div>`;
     $('#notifCloseBtn').onclick = () => $('#dlg').close();
-    $('#btnToggleNotifPref').onclick = async () => {
+    if ($('#btnToggleNotifPref')) $('#btnToggleNotifPref').onclick = async () => {
       const next = !enabled;
       try {
         if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
@@ -735,23 +757,24 @@ function openNotificationsModal() {
 }
 
 function dockSvg(inner) {
-  return `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+  return `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 }
 const DOCK_ICONS = {
-  dashboard: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
-  projects: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
-  board: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M15 4v16"/>',
-  mine: '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
-  worklogs: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>',
-  files: '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/>',
-  team: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
-  admin: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
-  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/>',
-  storage: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/>',
-  security: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-  setup: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
-  system: '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
-  menu: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
+  dashboard: '<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V19a2 2 0 0 0 2 2h3.5v-6h3v6H17a2 2 0 0 0 2-2V9.5"/>',
+  projects: '<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M3 10.5h18"/>',
+  board: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="M15 4v16"/><path d="M5.5 8.5h1"/><path d="M11.5 11.5h1"/>',
+  mine: '<circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.4 4.8-5.1"/>',
+  worklogs: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3.2 2"/>',
+  files: '<path d="M14 2.5H7a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7.5L14 2.5z"/><path d="M14 2.5v5h5"/><path d="M8.5 13h7"/><path d="M8.5 16.5h4.5"/>',
+  chat: '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>',
+  team: '<path d="M16.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H7.2a3.7 3.7 0 0 0-3.7 3.7v1.8"/><circle cx="10" cy="7.5" r="3.5"/><path d="M20.5 20.5v-1.7a3.3 3.3 0 0 0-2.5-3.2"/><path d="M15.2 4.3a3.3 3.3 0 0 1 0 6.4"/>',
+  admin: '<path d="M12 2.5l7.5 3.2v5.8c0 4.9-3.2 8.7-7.5 10-4.3-1.3-7.5-5.1-7.5-10V5.7L12 2.5z"/><path d="M9.2 12.2l2 2 3.8-4"/>',
+  users: '<path d="M15.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H6.7A3.7 3.7 0 0 0 3 18.7v1.8"/><circle cx="9.2" cy="7.5" r="3.5"/><path d="M19 8v6"/><path d="M16 11h6"/>',
+  storage: '<ellipse cx="12" cy="5.5" rx="8.5" ry="3"/><path d="M3.5 5.5v13c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3v-13"/><path d="M3.5 12c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3"/>',
+  security: '<rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.8" r="1.2"/>',
+  setup: '<path d="M4 20v-6"/><path d="M4 10V4"/><path d="M12 20v-8"/><path d="M12 8V4"/><path d="M20 20v-4"/><path d="M20 12V4"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/>',
+  system: '<path d="M20.5 4.5v5h-5"/><path d="M3.5 19.5v-5h5"/><path d="M19.8 14a8 8 0 0 1-14 2.5L3.5 14.5"/><path d="M4.2 10a8 8 0 0 1 14-2.5l2.3 2"/>',
+  menu: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><rect x="14" y="14" width="6" height="6" rx="2"/>',
 };
 
 function closeMobileSheet({ restoreFocus = false } = {}) {
@@ -795,13 +818,15 @@ function renderMobileNavigation() {
   const current = visibleBtns.find(b => b.dataset.view === curBase);
   if (current && !picked.includes(current)) picked[picked.length - 1] = current;
   const shortLabel = txt => AppI18n.translate(txt.replace(/^[^\p{L}\p{N}]+/u, '').trim());
-  const dockHtml = picked.map(b => {
+  const itemHtml = picked.map(b => {
     const v = b.dataset.view;
     const lbl = v === 'mine' ? AppI18n.translate('Задачи') : shortLabel(b.textContent);
     const active = curBase === v ? 'active' : '';
-    return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}<span>${esc(lbl)}</span></button>`;
-  }).join('') + `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${$('#mobileSheet')?.hidden === false}">${dockSvg(DOCK_ICONS.menu)}<span>${esc(AppI18n.translate('Меню'))}</span></button>`;
-  dock.innerHTML = dockHtml;
+    return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}"><span class="dock-ico">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}</span><span>${esc(lbl)}</span></button>`;
+  });
+  const menuHtml = `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${$('#mobileSheet')?.hidden === false}"><span class="dock-ico">${dockSvg(DOCK_ICONS.menu)}</span><span>${esc(AppI18n.translate('Меню'))}</span></button>`;
+  itemHtml.splice(Math.ceil(itemHtml.length / 2), 0, menuHtml);
+  dock.innerHTML = itemHtml.join('');
   dock.hidden = false;
 }
 
@@ -851,6 +876,7 @@ function canOpenView(name) {
   if (base === 'unavailable') return true;
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
   if (base === 'settings') return !S.workspaceUnavailable; // personal settings: every signed-in user
+  if (base === 'chat') return !S.workspaceUnavailable && ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
   if (S.workspaceUnavailable && !['admin', 'setup', 'system', 'security'].includes(base)) return false;
   if (['setup', 'system'].includes(base)) return isSuperAdmin();
   if (base === 'admin') return ['users', 'storage', 'security', 'setup', 'system'].some(canOpenView);
@@ -864,6 +890,47 @@ function navigationFallback() {
   if (S.workspaceUnavailable) return canOpenView('admin') ? 'admin' : 'unavailable';
   return ['dashboard', 'mine', 'projects', 'board', 'worklogs', 'files', 'team', 'admin'].find(canOpenView) || 'unavailable';
 }
+const SIDEBAR_STORAGE_KEY = 'smarttech-sidebar-collapsed';
+function syncSidebarTooltips() {
+  const collapsed = $('#app')?.dataset.sidebar === 'collapsed';
+  const toggleBtn = $('#sidebarToggleBtn');
+  if (toggleBtn) {
+    const toggleLabel = AppI18n.translate(collapsed ? 'Развернуть меню' : 'Свернуть меню');
+    toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    toggleBtn.title = toggleLabel;
+    toggleBtn.setAttribute('aria-label', toggleLabel);
+  }
+  document.querySelectorAll('#sidebar #nav button, #sidebar .area-switcher button, #sidebar .side-btn').forEach(btn => {
+    const text = (btn.querySelector('.nav-lbl, .area-lbl')?.textContent || btn.textContent || '').trim();
+    if (collapsed && text) {
+      btn.title = text;
+      btn.setAttribute('aria-label', text);
+    } else {
+      btn.removeAttribute('title');
+      btn.removeAttribute('aria-label');
+    }
+  });
+  const meEl = $('#me');
+  if (meEl) {
+    if (collapsed && S.me) {
+      meEl.title = `${S.me.name} · ${AppI18n.translate(ACCESS[S.me.access] || S.me.access)}`;
+    } else {
+      meEl.removeAttribute('title');
+    }
+  }
+}
+function applySidebarState(collapsed, { persist = false } = {}) {
+  const appEl = $('#app');
+  if (!appEl) return;
+  if (collapsed) appEl.dataset.sidebar = 'collapsed';
+  else delete appEl.dataset.sidebar;
+  if (persist) {
+    try { localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0'); } catch { /* ignore */ }
+  }
+  syncSidebarTooltips();
+}
+try { applySidebarState(localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'); } catch { /* ignore */ }
+
 function syncNavigation() {
   if (!canOpenView(view)) view = navigationFallback();
   const base = view.split('/')[0], admin = adminViews.has(base);
@@ -894,15 +961,51 @@ function syncNavigation() {
     settingsBtn.classList.toggle('active', base === 'settings');
     if (base === 'settings') settingsBtn.setAttribute('aria-current', 'page'); else settingsBtn.removeAttribute('aria-current');
   }
+  syncSidebarTooltips();
 }
 function go(v) { closeMobileSheet(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); }
 window.addEventListener('hashchange', () => { const next = location.hash.slice(1) || navigationFallback(); if (next !== view) { view = next; closeMobileSheet(); render(); } });
+
+let labelingMobileTables = false;
+function labelMobileTables(root = $('#view')) {
+  if (!root || labelingMobileTables) return;
+  labelingMobileTables = true;
+  try {
+    root.querySelectorAll('.panel table').forEach(table => {
+      const headerRow = table.querySelector('tr');
+      const ths = headerRow ? [...headerRow.querySelectorAll(':scope > th')] : [];
+      if (!ths.length) return;
+      headerRow.classList.add('m-thead');
+      const labels = ths.map(th => AppI18n.translate(th.textContent.trim()));
+      table.classList.add('m-cards');
+      table.querySelectorAll('tr').forEach(tr => {
+        if (tr === headerRow) return;
+        [...tr.querySelectorAll(':scope > td')].forEach((td, i) => {
+          const lbl = labels[i] || '';
+          const isLead = i === 0 && Boolean(lbl) && Boolean(td.querySelector('.who, button.link, a.link, b'));
+          td.classList.toggle('m-lead', isLead);
+          td.classList.toggle('m-actions', !lbl);
+          if (lbl && !isLead) td.dataset.label = lbl;
+          else td.removeAttribute('data-label');
+          td.classList.toggle('m-empty', !lbl && !td.textContent.trim() && !td.querySelector('button,a,select,input'));
+        });
+      });
+    });
+  } finally {
+    labelingMobileTables = false;
+  }
+}
+if ($('#view') && typeof MutationObserver !== 'undefined') {
+  new MutationObserver(() => labelMobileTables()).observe($('#view'), { childList: true, subtree: true });
+}
 
 function render() {
   if (!S.me) return;
   renderRevision++;
   syncNavigation();
   const [base, arg] = view.split('/');
+  if (base !== 'chat' && view !== 'settings/integrations') window.SmartTechIntegrations?.stopAllTimers();
+  else if (base !== 'chat') window.SmartTechIntegrations?.stopChatSync();
   renderMobileNavigation();
   // A new section must not show the previous section's content under its own header while it loads.
   if (base !== renderedBase) {
@@ -919,6 +1022,7 @@ function render() {
   if (base === 'setup') return renderSetup();
   if (base === 'project') return renderProject(Number(arg));
   if (base === 'settings') return renderSettings(arg);
+  if (base === 'chat' && window.SmartTechIntegrations) return window.SmartTechIntegrations.renderChat();
   ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage, security:renderSecurity}[base] || renderDashboard)();
 }
 function renderAdmin() {
@@ -1392,7 +1496,7 @@ function renderDashboard() {
     </div>` : ''}
     <div class="${showTeam && showDeadlines ? 'two' : ''}">
       ${showDeadlines ? `<div class="panel"><h2>Ближайшие сроки</h2>
-        ${upcoming.length ? `<table>${upcoming.map(t => `<tr>
+        ${upcoming.length ? `<table><tr><th>Задача</th><th>Исполнитель</th><th>Срок</th></tr>${upcoming.map(t => `<tr>
           <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}</div></td>
           <td>${who(t.assigneeId)}</td><td>${dueCell(t)}</td></tr>`).join('')}</table>`
         : '<div class="empty">Нет открытых задач со сроками</div>'}
@@ -1772,6 +1876,9 @@ function openShareModal(fileId, fileName) {
 
 async function renderFiles() {
   if (view !== 'files') return;
+  if (window.SmartTechIntegrations && window.SmartTechIntegrations.getFilesSource() !== 'internal') {
+    return window.SmartTechIntegrations.renderExternalFilesTab(renderFiles);
+  }
   const isCurrent = beginPageLoad('files');
   setHeader('Файлы и обмен', `<div class="hdr-actions">
     <button class="btn" id="btnNewFolder">+ Папка</button>
@@ -1797,6 +1904,7 @@ async function renderFiles() {
     const sharedList = data.sharedWithMe.filter(f => !fq || `${f.originalName} ${f.ownerName || ''} ${f.shareNote || ''}`.toLowerCase().includes(fq));
 
     $('#view').innerHTML = `
+      ${window.SmartTechIntegrations ? window.SmartTechIntegrations.filesSourceBarHtml() : ''}
       ${srvWarn}
       <div class="panel">
         <h2>Моё дисковое пространство</h2>
@@ -1871,6 +1979,7 @@ async function renderFiles() {
         </tr>`).join('')}</table>` : '<div class="empty">Вам пока не передавали файлы</div>'}
       </div>` : ''}`;
 
+    window.SmartTechIntegrations?.bindFilesSourceBar($('#view'), renderFiles);
     $('#btnToggleTrash').onclick = () => { fileFilter.status = fileFilter.status === 'trashed' ? 'active' : 'trashed'; renderFiles(); };
     $('#filterFolder').onchange = e => { fileFilter.folderId = e.target.value; renderFiles(); };
     bindSearch('#fileSearch', v => fileFilter.q = v, renderFiles);
@@ -2829,7 +2938,7 @@ function applyPreferences(p) {
   AppI18n.setLayout('accent', p.accent);
   AppI18n.setLayout('density', p.density);
   AppI18n.setLayout('width', p.contentWidth);
-  if (AppI18n.language !== p.language) AppI18n.setLanguage(p.language);
+  if (AppI18n.language !== p.language) { AppI18n.setLanguage(p.language); syncSidebarTooltips(); labelMobileTables(); }
 }
 
 /** Called by refresh(): applies the account's settings; workspace defaults and the start page once per sign-in. */
@@ -2904,6 +3013,14 @@ function setMyAvatarVersion(v) {
 function renderMe() {
   if (!S.me) return;
   $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span>${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
+  const topProf = $('#topProfileBtn');
+  if (topProf) {
+    topProf.innerHTML = avatarHtml(S.me);
+    const profTip = `${S.me.name} · ${AppI18n.translate('Мой профиль')}`;
+    topProf.title = profTip;
+    topProf.setAttribute('aria-label', profTip);
+  }
+  syncSidebarTooltips();
 }
 
 /** Square 256×256 JPEG from the chosen picture (centre crop); never uploads the original file. */
@@ -2943,6 +3060,7 @@ const SETTINGS_SECTIONS = [
   ['dashboard', 'Обзор', '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>'],
   ['notifications', 'Уведомления', '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'],
   ['workspace', 'Рабочее пространство', '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'],
+  ['integrations', 'Интеграции', '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'],
 ];
 const tr = text => esc(AppI18n.translate(text));
 const setRow = (label, hint, control) => `<div class="set-row"><div class="set-label"><b>${tr(label)}</b>${hint ? `<span>${tr(hint)}</span>` : ''}</div>${control}</div>`;
@@ -2959,7 +3077,11 @@ async function renderSettings(section) {
   const isCurrent = beginPageLoad(view);
   const nav = `<nav class="settings-nav" aria-label="${tr('Настройки')}">${SETTINGS_SECTIONS.map(([k, label, icon]) =>
     `<button type="button" data-act="nav" data-view="settings/${k}" ${k === sec ? 'aria-current="page"' : ''}>${dockSvg(icon)}<span>${tr(label)}</span></button>`).join('')}</nav>`;
-  const shell = body => { $('#view').innerHTML = `<div class="settings-layout">${nav}<div class="settings-section" id="settingsSection">${body}</div></div>`; };
+  const shell = body => {
+    $('#view').innerHTML = `<div class="settings-layout">${nav}<div class="settings-section" id="settingsSection">${body}</div></div>`;
+    const activeTab = $('#view .settings-nav button[aria-current="page"]');
+    if (activeTab?.scrollIntoView) activeTab.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  };
   const p = prefs();
   try {
     if (sec === 'profile') {
@@ -3130,6 +3252,9 @@ async function renderSettings(section) {
         ${canOpenView('projects') ? setRow('Проекты по умолчанию', 'Фильтр статуса при входе', selectControl('workspace.projectsStatus', [['', 'Все статусы'], ...Object.entries(STATUS_P)], w.projectsStatus, 'Проекты по умолчанию')) : ''}
         ${canOpenView('worklogs') ? setRow('Часы в новой записи', 'Значение по умолчанию в учёте времени', selectControl('workspace.worklogHours', [[0.5, '0.5 ч'], [1, '1 ч'], [2, '2 ч'], [4, '4 ч'], [8, '8 ч']], w.worklogHours, 'Часы в новой записи')) : ''}
         </section>`);
+    } else if (sec === 'integrations' && window.SmartTechIntegrations) {
+      await window.SmartTechIntegrations.renderIntegrationsSettings({ shell, isCurrent });
+      return;
     }
     bindSettingsControls(sec);
   } catch (err) {
@@ -3191,6 +3316,15 @@ document.addEventListener('click', async e => {
       catch (err) { toast(err.message, true); el.disabled = false; }
       break;
     }
+    case 'toggle-topbar':
+      applyTopBarState(document.documentElement.dataset.topbar !== 'hidden', { persist: true });
+      break;
+    case 'set-lang':
+      selectLanguage(el.dataset.lang);
+      break;
+    case 'toggle-sidebar':
+      applySidebarState($('#app')?.dataset.sidebar !== 'collapsed', { persist: true });
+      break;
     case 'nav': go(el.dataset.view); break;
     case 'switch-area':
       go(el.dataset.area === 'admin'
@@ -3225,7 +3359,7 @@ document.addEventListener('click', async e => {
 });
 
 setInterval(() => {
-  const busy = $('#dlg').open || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  const busy = $('#dlg').open || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || view === 'chat' || view === 'settings/integrations';
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
 }, 30000);
 
@@ -3240,6 +3374,26 @@ function refreshOnResume() {
 }
 document.addEventListener('visibilitychange', refreshOnResume);
 window.addEventListener('pageshow', event => { if (event.persisted) refreshOnResume(); });
+
+window.SmartTechIntegrations?.init({
+  api,
+  esc,
+  tr,
+  toast,
+  fmtBytes,
+  fmtDateTime,
+  avatarHtml,
+  badge,
+  setHeader,
+  beginPageLoad,
+  go,
+  getMe: () => S.me,
+  getView: () => view,
+  isOnline: () => navigator.onLine !== false,
+  openForm,
+  showBrowserNotification,
+});
+if (location.hash.slice(1)) view = location.hash.slice(1);
 
 (async () => {
   try {

@@ -68,7 +68,7 @@ try {
    }
    console.log('PASS delayed page responses and errors');
    for(const language of ['ru','en','am']) {
-    await page.locator('#languageSelect').selectOption(language);
+    await page.locator(`#languageSwitcher [data-lang="${language}"]`).click();
     for(const width of [1920,1366,1024,800]) {
      await page.setViewportSize({width,height:768});
      await page.locator('#areaSwitcher [data-area=admin]').click();await page.locator('#adminNav [data-view=admin]').click();

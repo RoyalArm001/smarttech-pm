@@ -3,16 +3,22 @@
     "name": "Smart Tech PM",
     "slug": "smarttech-pm",
     "version": "1.2.0",
+    "icon": "./assets/icon.png",
     "platforms": [
       "android",
       "ios"
     ],
     "android": {
       "package": "com.royalarm.smarttechpm",
-      "versionCode": 2
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0f172a"
+      }
     },
     "ios": {
       "bundleIdentifier": "com.royalarm.smarttechpm",
+      "icon": "./assets/icon.png",
       "buildNumber": "2"
     },
     "plugins": [

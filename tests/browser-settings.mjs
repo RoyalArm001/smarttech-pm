@@ -180,7 +180,7 @@ try {
     assert.equal(root.accent, 'teal');
     assert.equal(root.density, 'compact');
     assert.equal(root.lang, 'en');
-    assert.equal(await page.locator('#languageSelect').inputValue(), 'en');
+    assert.equal(await page.locator('#languageSwitcher [data-lang="en"]').getAttribute('aria-pressed'), 'true');
     await open(page, 'board');
     assert.equal(await page.locator('#ba').inputValue(), String(ids.employee), 'board opens filtered to my tasks');
     await open(page, 'settings/notifications');

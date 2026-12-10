@@ -6,6 +6,7 @@ import { parseEnv } from 'node:util';
 import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
+import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import {
   attachDeviceCookie,
   attachWebAuthCookies,
@@ -3004,6 +3005,7 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   registerStorageRoutes(route, workDb, cfg);
+  registerIntegrationRoutes(route, { db, workDb, cfg });
 
   return routes;
 }

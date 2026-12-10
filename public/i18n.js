@@ -73,6 +73,12 @@
     ['Профиль и 2FA', 'Profile and 2FA', 'Պրոֆիլ և 2FA'],
     ['Сменить пароль', 'Change password', 'Փոխել գաղտնաբառը'],
     ['⬇ Зашифр. резервная копия', '⬇ Encrypted backup', '⬇ Կոդավորված պահուստային պատճեն'],
+    ['Зашифр. резервная копия', 'Encrypted backup', 'Կոդավորված պահուստային պատճեն'],
+    ['Свернуть меню', 'Collapse menu', 'Փակել մենյուն'],
+    ['Развернуть меню', 'Expand menu', 'Բացել մենյուն'],
+    ['Свернуть панель', 'Hide top bar', 'Թաքցնել վերին վահանակը'],
+    ['Показать панель', 'Show top bar', 'Ցույց տալ վերին վահանակը'],
+    ['Мой профиль', 'My profile', 'Իմ պրոֆիլը'],
     ['Выйти', 'Sign out', 'Ելք'],
     ['Планирование', 'Planned', 'Պլանավորվում է'],
     ['В работе', 'In progress', 'Ընթացքում է'],
@@ -827,6 +833,92 @@
     ['На утверждение директору:', 'For director approval:', 'Տնօրենի հաստատման համար՝'],
     ['Утверждено директором:', 'Approved by director:', 'Հաստատվել է տնօրենի կողմից՝'],
     ['Возвращено на доработку:', 'Returned for revision:', 'Վերադարձվել է լրամշակման՝'],
+    ['Личные', 'Direct', 'Անձնական'],
+    ['Группы', 'Groups', 'Խմբեր'],
+    ['Публичный', 'Public', 'Հանրային'],
+    ['В Talk', 'Send to Talk', 'Ուղարկել Talk'],
+    ['Подключить Nextcloud', 'Connect Nextcloud', 'Միացնել Nextcloud'],
+    ['Поделиться в Nextcloud Talk', 'Share to Nextcloud Talk', 'Կիսվել Nextcloud Talk-ում'],
+    ['Отправлено в Nextcloud Talk', 'Sent to Nextcloud Talk', 'Ուղարկվել է Nextcloud Talk'],
+    ['Без изменения прав доступа', 'Permissions unchanged', 'Թույլտվությունները չեն փոխվում'],
+    ['Чат работает через Nextcloud Talk', 'Chat is powered by Nextcloud Talk', 'Չատն աշխատում է Nextcloud Talk-ով'],
+    ['Nextcloud Talk не установлен', 'Nextcloud Talk is not installed', 'Nextcloud Talk-ը տեղադրված չէ'],
+    ['Nextcloud Talk временно недоступен', 'Nextcloud Talk is temporarily unavailable', 'Nextcloud Talk-ը ժամանակավորապես անհասանելի է'],
+    ['Nextcloud Talk · все сообщения хранятся в Nextcloud', 'Nextcloud Talk · all messages stored in Nextcloud', 'Nextcloud Talk · բոլոր հաղորդագրությունները պահվում են Nextcloud-ում'],
+    ['Выберите беседу Nextcloud Talk слева или создайте новую.', 'Select a Nextcloud Talk conversation or start a new one.', 'Ընտրեք Nextcloud Talk զրույցը ձախից կամ ստեղծեք նորը։'],
+    ['Эта комната открыта только для чтения.', 'This conversation is read-only.', 'Այս սենյակը միայն ընթերցման համար է։'],
+    ['Если браузер ограничивает встроенный предпросмотр Google, нажмите «Открыть у провайдера».', 'If your browser blocks embedded Google preview, click "Open in provider".', 'Եթե դիտարկիչը սահմանափակում է Google նախադիտումը, սեղմեք «Բացել պրովայդերում»։'],
+    ['Чат', 'Chat', 'Չատ'],
+    ['Чаты', 'Chats', 'Չատեր'],
+    ['Интеграции', 'Integrations', 'Ինտեգրացիաներ'],
+    ['Настроить интеграции', 'Configure integrations', 'Կարգավորել ինտեգրացիաները'],
+    ['Перейти в Настройки → Интеграции', 'Open Settings → Integrations', 'Անցնել Կարգավորումներ → Ինտեգրացիաներ'],
+    ['Подключено', 'Connected', 'Միացված է'],
+    ['Не подключено', 'Not connected', 'Միացված չէ'],
+    ['Требуется вход', 'Sign-in required', 'Պահանջվում է մուտք'],
+    ['Отключить', 'Disconnect', 'Անջատել'],
+    ['Подключить', 'Connect', 'Միացնել'],
+    ['Подключить заново', 'Reconnect', 'Կրկին միացնել'],
+    ['Проверить подключение', 'Test connection', 'Ստուգել միացումը'],
+    ['Войти через Nextcloud', 'Sign in with Nextcloud', 'Մուտք գործել Nextcloud-ով'],
+    ['Подключить Google Drive', 'Connect Google Drive', 'Միացնել Google Drive'],
+    ['Подключить через пароль приложения Nextcloud', 'Connect with Nextcloud App Password', 'Միացնել Nextcloud հավելվածի գաղտնաբառով'],
+    ['HTTPS-адрес сервера Nextcloud', 'Nextcloud server HTTPS URL', 'Nextcloud սերվերի HTTPS հասցե'],
+    ['Логин или email Nextcloud', 'Nextcloud username or email', 'Nextcloud մուտքանուն կամ էլ. փոստ'],
+    ['Пароль приложения', 'App password', 'Հավելվածի գաղտնաբառ'],
+    ['Сохранить подключение', 'Save connection', 'Պահպանել միացումը'],
+    ['Способ входа', 'Auth method', 'Մուտքի եղանակ'],
+    ['Ожидание подтверждения в Nextcloud…', 'Waiting for Nextcloud confirmation…', 'Սպասվում է հաստատման Nextcloud-ում…'],
+    ['Открыть страницу входа', 'Open login page', 'Բացել մուտքի էջը'],
+    ['Проверить сейчас', 'Check now', 'Ստուգել հիմա'],
+    ['Без публичных ссылок', 'No public links', 'Առանց հանրային հղումների'],
+    ['Только чтение', 'Read-only', 'Միայն ընթերցում'],
+    ['Источник файлов', 'File source', 'Ֆայլերի աղբյուր'],
+    ['Файлы Smart Tech', 'Smart Tech Files', 'Smart Tech ֆայլեր'],
+    ['Выбрать в Google Picker', 'Select in Google Picker', 'Ընտրել Google Picker-ով'],
+    ['В чат', 'Share to chat', 'Ուղարկել չատ'],
+    ['Поделиться файлом в чат', 'Share file to chat', 'Կիսվել ֆայլով չատում'],
+    ['Выберите чат', 'Select chat', 'Ընտրեք չատը'],
+    ['Открыть у провайдера', 'Open in provider', 'Բացել պրովայդերում'],
+    ['Поиск файлов…', 'Search files…', 'Որոնել ֆայլեր…'],
+    ['Поиск в Google Drive…', 'Search Google Drive…', 'Որոնել Google Drive-ում…'],
+    ['Файлов не найдено', 'No files found', 'Ֆայլեր չեն գտնվել'],
+    ['Загрузить ещё', 'Load more', 'Բեռնել ավելին'],
+    ['Мой диск', 'My Drive', 'Իմ սկավառակը'],
+    ['Новый внутренний чат', 'New internal chat', 'Նոր ներքին չատ'],
+    ['Новая комната Nextcloud Talk', 'New Nextcloud Talk room', 'Նոր Nextcloud Talk սենյակ'],
+    ['Личный чат (1 на 1)', 'Direct chat (1-on-1)', 'Անձնական չատ (1-ը 1-ի)'],
+    ['Групповой чат', 'Group chat', 'Խմբային չատ'],
+    ['Личная беседа (1 на 1)', 'Direct conversation (1-on-1)', 'Անձնական զրույց (1-ը 1-ի)'],
+    ['Групповая комната', 'Group room', 'Խմբային սենյակ'],
+    ['Внутренние', 'Internal', 'Ներքին'],
+    ['Talk + Связь', 'Talk linked', 'Talk կապված'],
+    ['Связать с Talk', 'Link to Talk', 'Կապել Talk-ի հետ'],
+    ['Отвязать Talk', 'Unlink Talk', 'Անջատել Talk-ից'],
+    ['Синхронизировать', 'Sync', 'Համաժամեցնել'],
+    ['Поиск чатов…', 'Search chats…', 'Որոնել չատեր…'],
+    ['Чатов пока нет', 'No chats yet', 'Չատեր դեռ չկան'],
+    ['Нет сообщений', 'No messages', 'Հաղորդագրություններ չկան'],
+    ['Сообщений пока нет. Напишите первым!', 'No messages yet. Say hello!', 'Հաղորդագրություններ դեռ չկան։ Գրեք առաջինը։'],
+    ['Загрузить ранние сообщения', 'Load earlier messages', 'Բեռնել նախորդ հաղորդագրությունները'],
+    ['Выберите беседу слева или создайте новый чат.', 'Select a conversation or start a new chat.', 'Ընտրեք զրույցը ձախից կամ ստեղծեք նոր չատ։'],
+    ['Напишите сообщение…', 'Write a message…', 'Գրեք հաղորդագրություն…'],
+    ['Ответить', 'Reply', 'Պատասխանել'],
+    ['Архив', 'History', 'Պատմություն'],
+    ['Файл PM', 'PM File', 'PM ֆայլ'],
+    ['Открыть / проверить доступ', 'Open / verify access', 'Բացել / ստուգել հասանելիությունը'],
+    ['доступ подтверждён', 'access verified', 'հասանելիությունը հաստատված է'],
+    ['защищённая ссылка', 'secure reference', 'պաշտպանված հղում'],
+    ['Запросить / открыть', 'Request / open', 'Հարցնել / բացել'],
+    ['Повторить', 'Retry', 'Կրկնել'],
+    ['Nextcloud успешно подключён', 'Nextcloud connected', 'Nextcloud-ը հաջողությամբ միացվել է'],
+    ['Nextcloud отключён', 'Nextcloud disconnected', 'Nextcloud-ն անջատվել է'],
+    ['Google Drive успешно подключён', 'Google Drive connected', 'Google Drive-ը հաջողությամբ միացվել է'],
+    ['Google Drive отключён', 'Google Drive disconnected', 'Google Drive-ն անջատվել է'],
+    ['Ссылка на файл отправлена в чат', 'File reference sent to chat', 'Ֆայլի հղումն ուղարկվել է չատ'],
+    ['Nextcloud Talk · основное хранилище', 'Nextcloud Talk · primary storage', 'Nextcloud Talk · հիմնական պահոց'],
+    ['Синхронизация с Talk:', 'Synced with Talk:', 'Համաժամեցում Talk-ի հետ՝'],
+    ['Подключить Nextcloud Talk в настройках →', 'Connect Nextcloud Talk in settings →', 'Միացնել Nextcloud Talk-ը կարգավորումներում →'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
@@ -1025,17 +1117,33 @@
   }
 
   function updateControls() {
-    const languageSelect = document.getElementById('languageSelect');
-    if (languageSelect) {
-      languageSelect.value = language;
-      languageSelect.setAttribute('aria-label', translate('Language'));
+    const languageSwitcher = document.getElementById('languageSwitcher');
+    if (languageSwitcher) languageSwitcher.setAttribute('aria-label', translate('Language'));
+    for (const btn of document.querySelectorAll('#languageSwitcher [data-lang]')) {
+      const active = btn.getAttribute('data-lang') === language;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.classList?.toggle('active', active);
     }
     const preferences = document.getElementById('preferences');
     if (preferences) preferences.setAttribute('aria-label', translate('Preferences'));
+    const hideBtn = document.getElementById('topBarHideBtn');
+    if (hideBtn) {
+      const lbl = translate('Свернуть панель');
+      hideBtn.title = lbl;
+      hideBtn.setAttribute('aria-label', lbl);
+    }
+    const showBtn = document.getElementById('topBarShowBtn');
+    if (showBtn) {
+      const lbl = translate('Показать панель');
+      showBtn.title = lbl;
+      showBtn.setAttribute('aria-label', lbl);
+    }
     const themeButton = document.getElementById('themeToggle');
     if (themeButton) {
       const dark = currentTheme() === 'dark';
-      themeButton.textContent = translate(dark ? '☀ Day' : '🌙 Night');
+      themeButton.innerHTML = dark
+        ? '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>'
+        : '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z"/></svg>';
       themeButton.title = translate(dark ? 'Switch to day mode' : 'Switch to night mode');
       themeButton.setAttribute('aria-label', themeButton.title);
     }

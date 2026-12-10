@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.6 — 2026-12-10
+
+- **Nextcloud Talk (Exclusive Chat), Nextcloud Files & Read-Only Google Drive (`migrations/011_user_integrations.sql`, `src/integrations-*.mjs`, `public/integrations.js`):**
+  - Added independent per-employee connections in **Settings → Integrations** via official Nextcloud Login Flow v2 (plus optional App Password) and Google OAuth 2.0 PKCE (`S256`) with AES-256-GCM per-user AAD encrypted token storage.
+  - Added `#chat` powered exclusively by Nextcloud Talk (zero local chat messaging database; historical task `comments` untouched) supporting authorized rooms, paginated history, replies, Nextcloud attachments, read markers, incremental sync, and a clean connect prompt when disconnected or during upstream outages.
+  - Added Nextcloud Files browsing, WebDAV search, sandboxed preview/download, and Talk room sharing (`shareType=10`, read-only permissions, no public links or server copies), plus strictly read-only Google Drive browsing, search, optional Google Picker, preview modal, and link sharing into Talk.
+- **Brand Identity & Responsive UI/UX (`public/logo.svg`, `public/index.html`, `public/app.js`, `public/app.css`, `public/i18n.js`, `mobile/app.json`, `mobile/assets/`):**
+  - Updated the Web, Login, PWA, iOS, and Android logo/icons to the interlocking midnight-blue & cyan/white ribbon mark, added a collapsible desktop sidebar, hideable top bar with inline SVG language flags & profile shortcut, centered mobile dock, responsive mobile card-tables, refined desktop/mobile Settings layout, and hidden notifications status banner when already active.
+
 ## 1.5.5 — 2026-12-10
 
 - **MariaDB 10.11 / Schema v009 Login & Database Upgrade Resilience (`src/mysql-schema.mjs`, `src/dual-db.mjs`, `src/rbac.mjs`, `src/routes.mjs`, `public/app.js`):**

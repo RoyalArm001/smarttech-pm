@@ -194,6 +194,84 @@ function loadOrCreateSetupSessionKey(dataDir) {
   return fresh;
 }
 
+function loadIntegrationsConfig(env, { nodeEnv, appOrigin }) {
+  const allowLocalInTest = nodeEnv === 'test' && env.SMARTTECH_TEST_ALLOW_LOCAL_INTEGRATIONS === '1';
+  const normalizeBaseUrl = raw => {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'https:' && !(allowLocalInTest && u.protocol === 'http:' && isLoopbackHost(u.hostname))) {
+        return '';
+      }
+      if (u.username || u.password || u.search || u.hash) return '';
+      return (u.origin + u.pathname).replace(/\/+$/, '');
+    } catch {
+      return '';
+    }
+  };
+  const nextcloudAllowedHosts = new Set(
+    String(env.NEXTCLOUD_ALLOWED_HOSTS || '')
+      .split(',')
+      .map(raw => {
+        const s = raw.trim().toLowerCase();
+        if (!s) return '';
+        if (s.includes('://')) {
+          try { return new URL(s).hostname.toLowerCase(); } catch { return ''; }
+        }
+        return s.replace(/\/.*$/, '').replace(/:\d+$/, '');
+      })
+      .filter(Boolean)
+  );
+  const nextcloudBaseUrl = normalizeBaseUrl(env.NEXTCLOUD_BASE_URL);
+  const clientId = String(env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = isPlaceholderValue(env.GOOGLE_CLIENT_SECRET) ? '' : String(env.GOOGLE_CLIENT_SECRET || '').trim();
+  const apiKey = isPlaceholderValue(env.GOOGLE_API_KEY) ? '' : String(env.GOOGLE_API_KEY || '').trim();
+  const appId = String(env.GOOGLE_APP_ID || '').trim();
+  const rawRedirect = normalizeBaseUrl(env.GOOGLE_REDIRECT_URI);
+  const redirectUri = rawRedirect || (appOrigin ? `${appOrigin}/api/v1/integrations/google/callback` : '');
+  const defaultScopes = ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/drive.readonly'];
+  const allowedDriveScopes = new Set([
+    'openid',
+    'email',
+    'profile',
+    'https://www.googleapis.com/auth/drive.readonly',
+    'https://www.googleapis.com/auth/drive.metadata.readonly',
+  ]);
+  const requestedScopes = String(env.GOOGLE_DRIVE_SCOPES || '')
+    .split(/[\s,]+/)
+    .map(s => s.trim())
+    .filter(s => allowedDriveScopes.has(s));
+  const hasDriveReadScope = requestedScopes.some(s => s.startsWith('https://www.googleapis.com/auth/drive.'));
+  const scopes = requestedScopes.length && hasDriveReadScope ? [...new Set(requestedScopes)] : defaultScopes;
+
+  const google = {
+    configured: Boolean(clientId && clientSecret),
+    clientId,
+    apiKey,
+    appId,
+    pickerEnabled: Boolean(clientId && clientSecret && apiKey),
+    redirectUri,
+    scopes,
+    authUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_OAUTH_AUTH_URL)) || 'https://accounts.google.com/o/oauth2/v2/auth',
+    tokenUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_OAUTH_TOKEN_URL)) || 'https://oauth2.googleapis.com/token',
+    revokeUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_OAUTH_REVOKE_URL)) || 'https://oauth2.googleapis.com/revoke',
+    userInfoUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_OAUTH_USERINFO_URL)) || 'https://www.googleapis.com/oauth2/v3/userinfo',
+    apiBaseUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_DRIVE_API_BASE_URL)) || 'https://www.googleapis.com',
+  };
+  Object.defineProperty(google, 'clientSecret', { value: clientSecret, enumerable: false });
+
+  return {
+    allowLocalInTest,
+    nextcloud: {
+      defaultBaseUrl: nextcloudBaseUrl,
+      allowedHosts: nextcloudAllowedHosts,
+      allowAppPassword: env.NEXTCLOUD_ALLOW_APP_PASSWORD !== '0',
+    },
+    google,
+  };
+}
+
 export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
   const nodeEnv = (env.NODE_ENV || 'development').trim().toLowerCase();
   const isProduction = nodeEnv === 'production';
@@ -445,6 +523,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     hostingDiskQuotaBytes,
     simulatedDiskStats,
     smtp: loadSmtpConfig(env),
+    integrations: loadIntegrationsConfig(env, { nodeEnv, appOrigin }),
     backupRetentionDaily: Math.max(3, Number(env.BACKUP_RETENTION_DAILY) || 14),
     backupRetentionPreUpdate: Math.max(5, Number(env.BACKUP_RETENTION_PRE_UPDATE) || 30),
     backupRetentionManual: Math.max(3, Number(env.BACKUP_RETENTION_MANUAL) || 14),

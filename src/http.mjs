@@ -102,15 +102,19 @@ class BoundedRateLimiter {
 }
 
 export function applySecurityHeaders(cfg, req, res) {
-  res.setHeader(
-    'Content-Security-Policy',
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-  );
+  const googleConfigured = Boolean(cfg.integrations?.google?.configured);
+  const pickerOn = Boolean(cfg.integrations?.google?.pickerEnabled);
+  const csp = pickerOn
+    ? "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self'; img-src 'self' data: https://*.googleusercontent.com https://drive-thirdparty.googleusercontent.com; connect-src 'self' https://www.googleapis.com https://docs.google.com; frame-src 'self' https://docs.google.com https://accounts.google.com https://drive.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    : googleConfigured
+      ? "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://*.googleusercontent.com https://drive-thirdparty.googleusercontent.com; frame-src 'self' https://docs.google.com https://drive.google.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+      : "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+  res.setHeader('Content-Security-Policy', csp);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Opener-Policy', googleConfigured ? 'same-origin-allow-popups' : 'same-origin');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   if (cfg.cookieSecure) {
@@ -281,7 +285,7 @@ export const RAW_RESPONSE = Symbol('raw');
 
 export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
-  for (const name of ['index.html', 'app.js', 'app.css', 'i18n.js', 'maintenance.js', 'sw.js']) {
+  for (const name of ['index.html', 'app.js', 'integrations.js', 'app.css', 'i18n.js', 'maintenance.js', 'sw.js']) {
     const file = path.join(cfg.publicDir, name);
     if (fs.existsSync(file)) buildHash.update(fs.readFileSync(file));
   }

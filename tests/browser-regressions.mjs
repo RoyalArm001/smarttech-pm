@@ -135,7 +135,7 @@ try {
     await page.goto(origin);
     await login(page, 'super_admin');
     for (const language of ['en', 'am']) {
-      await page.locator('#languageSelect').selectOption(language);
+      await page.locator(`#languageSwitcher [data-lang="${language}"]`).click();
       for (const view of ['files', 'system']) {
         const loaded = page.waitForResponse(r => new URL(r.url()).pathname.startsWith(view === 'system' ? '/api/v1/system' : '/api/v1/files'));
         await page.evaluate(v => { location.hash = v; }, view);
