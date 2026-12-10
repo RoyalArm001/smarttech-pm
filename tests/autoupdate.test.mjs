@@ -156,6 +156,8 @@ test('cPanel Git update detection, fast-forward sync, ISO timestamps and auto-up
     selfHeal: true,
     lastCheckAt: '2026-12-09T20:00:00Z',
   });
+  // Allow immediate login/API verification below without sleeping 60s for the maintenance hold window.
+  ops.prepare("UPDATE jobs SET created=datetime('now','-2 minutes'),finished=datetime('now','-1 minute') WHERE state IN ('done','failed')").run();
   ops.close();
   assert.equal(savedCfg.timezoneOffsetMin, 240);
   const dueInside = autoUpdateScheduleDue(savedCfg, new Date('2026-12-09T23:15:00Z'));

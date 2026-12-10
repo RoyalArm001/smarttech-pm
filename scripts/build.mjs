@@ -20,6 +20,7 @@ const filesToCheck = [
   'public/qr.js',
   'public/sw.js',
   'public/app.js',
+  'public/maintenance.js',
 ];
 
 for (const name of filesToCheck) {

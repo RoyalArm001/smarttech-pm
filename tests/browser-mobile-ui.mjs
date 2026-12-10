@@ -78,7 +78,7 @@ try {
     console.log('PASS PWA icons and iOS web-app metadata');
   }
 
-  // iPhone: login without page zoom, layout, tables, avatars, read-only task card, resume refresh, install hint.
+  // iPhone: login without page zoom, layout, tables, avatars, read-only task card, resume refresh.
   {
     const context = await browser.newContext({ ...iphone, locale: 'ru-RU' });
     const page = await context.newPage();
@@ -130,12 +130,8 @@ try {
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await stateReq;
 
-    // iOS has no install prompt: the hint names Safari's Share sheet.
-    await page.evaluate(() => document.querySelector('[data-act="mobile-app"]')?.click() ?? document.querySelector('#mobileAppBtn')?.click());
-    await page.locator('#btnPwaInstall').click();
-    await page.waitForFunction(() => /Safari/.test(document.querySelector('#toast').textContent));
     await context.close();
-    console.log('PASS iPhone: login zoom, layout, tables, avatars, task card, resume refresh, install hint');
+    console.log('PASS iPhone: login zoom, layout, tables, avatars, task card, resume refresh');
   }
 
   // Android, Super Admin: admin dock icons are distinct; switching sections never shows the previous page.

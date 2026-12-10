@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { admitRequest, readMaintenance } from '../lib/maintenance.mjs';
+import { version } from '../lib/operations.mjs';
 import { authenticateRequest, verifyCookieCsrf } from './auth.mjs';
 import { isLoopbackHost, normalizeIp } from './config.mjs';
 import { HttpError } from './validation.mjs';
@@ -260,10 +263,16 @@ export function serveStaticFile(cfg, req, res, url) {
     throw new HttpError(404, 'Не найдено');
   }
 
-  const buf = fs.readFileSync(resolvedReal);
+  let buf = fs.readFileSync(resolvedReal);
+  if (path.extname(resolvedReal) === '.html' && cfg.webBuildId) {
+    const html = buf.toString('utf8')
+      .replace('</head>', `<meta name="app-build" content="${cfg.webBuildId}"></head>`)
+      .replace(/((?:src|href)="\/[^"?]+\.(?:js|css))"/g, `$1?v=${cfg.webBuildId}"`);
+    buf = Buffer.from(html);
+  }
   res.writeHead(200, {
     'Content-Type': MIME[path.extname(resolvedReal).toLowerCase()] || 'application/octet-stream',
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-store, max-age=0',
   });
   res.end(req.method === 'HEAD' ? undefined : buf);
 }
@@ -271,10 +280,19 @@ export function serveStaticFile(cfg, req, res, url) {
 export const RAW_RESPONSE = Symbol('raw');
 
 export function createRequestHandler({ db, cfg, routes }) {
+  const buildHash = createHash('sha256').update(version);
+  for (const name of ['index.html', 'app.js', 'app.css', 'i18n.js', 'maintenance.js', 'sw.js']) {
+    const file = path.join(cfg.publicDir, name);
+    if (fs.existsSync(file)) buildHash.update(fs.readFileSync(file));
+  }
+  cfg.webBuildId = buildHash.digest('hex').slice(0, 24);
+  const shared = cfg.deploymentRoot ? (cfg.sharedDir || path.join(cfg.deploymentRoot, 'shared')) : null;
   const globalLimiter = new BoundedRateLimiter(60_000, 300);
+  const maintenanceLimiter = new BoundedRateLimiter(60_000, 6000);
   const sensitiveLimiter = new BoundedRateLimiter(15 * 60_000, 40);
 
   return async (req, res) => {
+    let releaseRequest;
     const corsOk = applySecurityHeaders(cfg, req, res);
     const ip = getClientIp(cfg, req);
 
@@ -312,7 +330,27 @@ export function createRequestHandler({ db, cfg, routes }) {
         if (!corsOk) {
           throw new HttpError(403, 'Cross-origin запрос отклонён политикой CORS');
         }
+        if (url.pathname === '/api/maintenance' && req.method === 'GET') {
+          maintenanceLimiter.check(`m:${ip}`);
+          const status = shared ? readMaintenance(shared) : { active: false, id: null };
+          let ready = true;
+          if (shared && cfg.releaseInstance !== 'development') {
+            try {
+              const pointer = JSON.parse(fs.readFileSync(path.join(cfg.deploymentRoot, 'active.json'), 'utf8'));
+              ready = pointer.current === cfg.releaseInstance;
+            } catch { ready = false; }
+          }
+          return sendJson(res, 200, { ...status, ready, version, build: cfg.webBuildId });
+        }
         globalLimiter.check(`g:${ip}`);
+        if (shared && url.pathname !== '/api/health') {
+          const admission = admitRequest(shared);
+          if (admission.status.active) {
+            res.setHeader('Retry-After', '2');
+            return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: admission.status });
+          }
+          releaseRequest = admission.release;
+        }
         if (url.pathname.startsWith('/api/login') || url.pathname.startsWith('/api/mobile/login') || url.pathname.startsWith('/api/auth/')) {
           sensitiveLimiter.check(`s:${ip}`);
         }
@@ -422,6 +460,16 @@ export function createRequestHandler({ db, cfg, routes }) {
         error: status === 500 ? 'Внутренняя ошибка сервера' : err.message,
         ...(err instanceof HttpError && err.code ? { code: err.code } : {}),
       });
+    } finally {
+      if (releaseRequest) {
+        const release = () => {
+          try { releaseRequest?.(); }
+          catch { console.error('[MAINTENANCE] Could not clear completed request lease'); }
+          finally { releaseRequest = null; }
+        };
+        if (res.writableFinished || res.destroyed) release();
+        else { res.once('finish', release); res.once('close', release); }
+      }
     }
   };
 }

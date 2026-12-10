@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2 — 2026-12-10
+
+- Preserves v1.5.1 project task buttons on desktop and phones.
+- Shows a compact version list on the Updates page, with links to GitHub release tags instead of long release notes.
+- Removes the mobile-app QR/install dialog and its navigation buttons; 2FA QR enrollment remains available.
+- Prevents narrow mobile headings from splitting words. The Files page shows personal storage quotas without presenting the server's disk capacity as the user's allowance.
+- Adds a shared maintenance pause for install/sync/rollback operations: new application requests are blocked while existing requests drain, and clients show translated progress with a minimum one-minute pause. Longer updates stay paused until completion and health verification.
+- Adds fresh asset fingerprints, no-store responses and network-only PWA shell loading; open clients reload after a verified update. The overlay is available to clients after they first load this version; already-open older clients do not contain the new UI code.
+- Includes focused maintenance tests. Production deployment and production health are not asserted by this release.
+
 ## 1.5.1 — 2026-12-10
 
 - **Projects:** each project row has a «Задачи» button (and the done/total count is a link) that opens the task board filtered to that project. On phones the button also sits under the project name, so it is reachable without scrolling the table sideways. Shown only to users who can open the board. Regression check in `tests/browser-mobile-ui.mjs` (desktop and iPhone).

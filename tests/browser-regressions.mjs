@@ -84,40 +84,6 @@ try {
     console.log('PASS QA-06/QA-17 notification permission states');
   }
 
-  // QA-07: clicking "install" / a download link is not an installation.
-  {
-    const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
-    const page = await context.newPage();
-    page.on('pageerror', e => errors.push('QA-07: ' + e.message));
-    await page.goto(origin);
-    await login(page, 'employee');
-    await page.locator('#quickDownloadBtn').click();
-    await page.locator('#btnPwaInstall').click();
-    await page.waitForTimeout(300);
-    assert.equal(await page.evaluate(() => localStorage.getItem('smarttech-app-downloaded')), null, 'QA-07: no install flag without installation');
-    await page.evaluate(() => document.querySelector('#dlg').open && document.querySelector('#dlg').close());
-    assert.equal(await page.locator('#quickDownloadBtn').isVisible(), true);
-    // Dismissed prompt: still not installed. Accepted prompt / appinstalled: installed.
-    for (const outcome of ['dismissed', 'accepted']) {
-      await page.evaluate(o => {
-        const e = new Event('beforeinstallprompt', { cancelable: true });
-        e.prompt = () => {}; e.userChoice = Promise.resolve({ outcome: o });
-        window.dispatchEvent(e);
-      }, outcome);
-      await page.locator('#quickDownloadBtn').click();
-      if (outcome === 'accepted') await page.waitForFunction(() => localStorage.getItem('smarttech-app-downloaded') === '1', null, { timeout: 15000 });
-      else await page.waitForTimeout(300);
-      await page.evaluate(() => document.querySelector('#dlg').open && document.querySelector('#dlg').close());
-      assert.equal(await page.evaluate(() => localStorage.getItem('smarttech-app-downloaded')), outcome === 'accepted' ? '1' : null, 'QA-07 ' + outcome);
-    }
-    assert.equal(await page.locator('#quickDownloadBtn').isVisible(), false);
-    // A later install offer from the browser means the app is not installed any more.
-    await page.evaluate(() => { const e = new Event('beforeinstallprompt', { cancelable: true }); e.prompt = () => {}; e.userChoice = new Promise(() => {}); window.dispatchEvent(e); });
-    assert.equal(await page.locator('#quickDownloadBtn').isVisible(), true);
-    await context.close();
-    console.log('PASS QA-07 install state follows the browser');
-  }
-
   // QA-08 / QA-15: mobile menu sheet keyboard access, dock active item, backup only in Admin.
   {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });

@@ -19,11 +19,6 @@
 </head>
 <body>
 <div id="preferences" aria-label="Preferences">
-  <button type="button" class="btn sm icon-btn" id="quickDownloadBtn" title="Скачать / установить приложение" aria-label="Скачать / установить приложение" hidden>
-    <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
-    </svg>
-  </button>
   <button type="button" class="btn sm icon-btn icon-accent" id="quickNotifBtn" title="Включить уведомления о задачах" aria-label="Включить уведомления о задачах" hidden>
     <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <path d="M10.27 21a2 2 0 0 0 3.46 0"/><path d="M15 8h6"/><path d="M18 5v6"/><path d="M20 14.46a9 9 0 0 0 .74.87A1 1 0 0 1 20 17H4a1 1 0 0 1-.74-1.67C4.59 13.96 6 12.5 6 8a6 6 0 0 1 8.75-5.33"/>
@@ -168,7 +163,6 @@
     <div class="side-foot">
       <div class="me" id="me"></div>
       <button type="button" class="btn sm" id="settingsBtn" data-act="nav" data-view="settings">⚙ Настройки</button>
-      <button class="btn sm" id="mobileAppBtn" data-act="mobile-app">📱 Мобильное приложение</button>
       <button class="btn sm" id="backupBtn" data-act="download-backup" hidden>⬇ Зашифр. резервная копия</button>
       <button class="btn sm danger-ghost" data-act="logout">Выйти</button>
     </div>
@@ -187,6 +181,7 @@
 
 <dialog id="dlg"><form id="dlgForm" novalidate></form></dialog>
 <div id="toast" role="status"></div>
+<script src="/maintenance.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

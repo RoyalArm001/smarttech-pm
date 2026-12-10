@@ -67,9 +67,9 @@ test('Matrix animation, PWA manifest/SW, update offer, notifications and easy fi
   assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
   assert.match(html, /id="updateOfferBanner"/);
   assert.match(html, /id="notifBellBtn"/);
-  assert.match(html, /id="quickDownloadBtn"/);
+  assert.doesNotMatch(html, /id="quickDownloadBtn"/);
   assert.match(html, /id="quickNotifBtn"/);
-  assert.match(html, /id="mobileAppBtn"/);
+  assert.doesNotMatch(html, /id="mobileAppBtn"/);
   assert.match(html, /id="mobileDock"/);
   assert.match(html, /id="mobileSheet"/);
   assert.match(html, /id="offlineBanner"/);
@@ -81,7 +81,7 @@ test('Matrix animation, PWA manifest/SW, update offer, notifications and easy fi
   assert.match(appJs, /#upDropZone/);
   assert.match(appJs, /#upShareTo/);
   assert.match(appJs, /data-preset-field/);
-  assert.match(appJs, /openMobileAppModal/);
+  assert.doesNotMatch(appJs, /openMobileAppModal|data-act="mobile-app"/);
   assert.match(appJs, /openNotificationsModal/);
   assert.match(appJs, /updateQuickActionIcons/);
   assert.match(appJs, /renderMobileNavigation/);

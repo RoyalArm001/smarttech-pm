@@ -69,6 +69,10 @@ async function api(method, url, body) {
   const res = await fetch(url.replace(/^\/api\//, '/api/v1/'), opt);
   let data = null;
   try { data = await res.json(); } catch { /* пустой ответ */ }
+  if (data?.code === 'UPDATE_IN_PROGRESS') window.SmartTechMaintenance?.observe(data.maintenance);
+  if (res.ok && method === 'POST' && /^\/api\/system\/(sync|install|rollback|recover)$/.test(url)) {
+    window.SmartTechMaintenance?.check();
+  }
   if (epoch !== sessionEpoch) {
     // Sent by a session that has ended (logout / another user signed in): never apply it.
     const stale = new Error('Сессия истекла, войдите снова');
@@ -178,21 +182,8 @@ const progBar = v => `<div class="prog"><progress class="pbar" value="${Number(v
 const dueCell = t => isOverdue(t) ? badge('⚠ ' + fmtDate(t.due), 'b-bad') : esc(fmtDate(t.due));
 const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < today() ? badge('⚠ ' + fmtDate(p.deadline), 'b-bad') : esc(fmtDate(p.deadline));
 
-let deferredInstallPrompt = null;
-window.addEventListener('beforeinstallprompt', e => {
-  // The browser offers installation only when the app is not installed: forget a stale flag.
-  localStorage.removeItem('smarttech-app-downloaded');
-  e.preventDefault();
-  deferredInstallPrompt = e;
-  updateQuickActionIcons();
-});
-window.addEventListener('appinstalled', () => {
-  localStorage.setItem('smarttech-app-downloaded', '1');
-  deferredInstallPrompt = null;
-  updateQuickActionIcons();
-});
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
 }
 
 let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
@@ -206,17 +197,6 @@ const lastNotifKey = () => `smarttech-last-notif-id-${S.me?.id || 0}`;
 let lastOfferCheckMs = 0;
 let dismissedUpdateKey = localStorage.getItem('smarttech-dismissed-update') || '';
 
-const isIosDevice = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const isAndroidDevice = () => /Android/i.test(navigator.userAgent);
-// iOS has no install prompt (beforeinstallprompt): the only way is Safari's Share sheet.
-function installHint() {
-  if (isStandaloneApp()) return 'Приложение уже установлено и открыто с главного экрана';
-  if (isIosDevice()) return 'iPhone / iPad: откройте сайт в Safari → «Поделиться» → «На экран Домой»';
-  if (isAndroidDevice()) return 'Android Chrome: меню ⋮ → «Установить приложение» или «Добавить на главный экран»';
-  return 'Откройте сайт на телефоне и нажмите «Установить приложение» в меню браузера';
-}
-const isStandaloneApp = () => (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
-const isAppDownloaded = () => isStandaloneApp() || localStorage.getItem('smarttech-app-downloaded') === '1';
 const isNotifActivated = () => Boolean(
   S.me?.id
   && localStorage.getItem(`smarttech-notif-activated-${S.me.id}`) === '1'
@@ -226,11 +206,8 @@ const isNotifActivated = () => Boolean(
 
 function updateQuickActionIcons() {
   const activeSession = Boolean(S.me && !S.setupMode);
-  const dlDone = isAppDownloaded();
   const nfDone = isNotifActivated();
-  if ($('#quickDownloadBtn')) $('#quickDownloadBtn').hidden = !activeSession || dlDone;
   if ($('#quickNotifBtn')) $('#quickNotifBtn').hidden = !activeSession || nfDone;
-  if ($('#mobileAppBtn')) $('#mobileAppBtn').hidden = !activeSession || dlDone;
   if ($('#notifBellBtn')) $('#notifBellBtn').hidden = !activeSession;
   if ($('#mobileDock')) $('#mobileDock').hidden = !S.me;
   if (!S.me) closeMobileSheet();
@@ -557,21 +534,6 @@ async function activateTaskNotifications() {
   toast('Уведомления о задачах включены');
 }
 
-$('#quickDownloadBtn')?.addEventListener('click', async () => {
-  if (deferredInstallPrompt) {
-    deferredInstallPrompt.prompt();
-    const choice = await deferredInstallPrompt.userChoice.catch(() => null);
-    deferredInstallPrompt = null;
-    if (choice?.outcome === 'accepted') {
-      localStorage.setItem('smarttech-app-downloaded', '1');
-      updateQuickActionIcons();
-      return;
-    }
-    if (choice) return;
-  }
-  openMobileAppModal();
-});
-
 $('#quickNotifBtn')?.addEventListener('click', async () => {
   try { await activateTaskNotifications(); }
   catch (err) { toast(err.message, true); }
@@ -754,73 +716,6 @@ function openNotificationsModal() {
   syncNotifications().then(draw).catch(() => {});
 }
 
-async function openMobileAppModal() {
-  const f = $('#dlgForm');
-  f.innerHTML = '<h2>Мобильное приложение и уведомления</h2><div class="empty">Загрузка…</div><div class="actions"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>';
-  $('#mobCloseBtn').onclick = () => $('#dlg').close();
-  $('#dlg').showModal();
-  try {
-    const [info] = await Promise.all([
-      api('GET', '/api/mobile/info'),
-      syncNotifications().catch(() => {}),
-    ]);
-    const originUrl = info.appUrl || location.origin;
-    const qrSvg = window.SmartTechQR?.renderSvg ? window.SmartTechQR.renderSvg(originUrl, 'QR-код мобильного приложения') : '';
-    const enabled = Boolean(notifState.preferences?.enabled);
-    const androidHref = info.android?.downloadUrl || info.android?.storeUrl;
-    const iosHref = info.ios?.downloadUrl || info.ios?.storeUrl;
-    f.innerHTML = `
-      <h2>Мобильное приложение и уведомления о задачах</h2>
-      <div class="mobile-qr-card">
-        ${qrSvg ? `<div class="mfa-qr-wrap">${qrSvg}</div>` : ''}
-        <div>
-          <div class="title"><b>Шаг 1. Скачайте или установите приложение на телефон</b></div>
-          <p class="sub mt-4">Отсканируйте QR-код камерой телефона или откройте: <code>${esc(originUrl)}</code></p>
-          <div class="hdr-actions mt-8">
-            <button type="button" class="btn sm primary" id="btnPwaInstall">📲 Установить приложение на телефон</button>
-            ${androidHref ? `<a class="btn sm" id="btnApkDl" href="${esc(androidHref)}" target="_blank" rel="noopener">⬇ Скачать Android APK</a>` : ''}
-            ${iosHref ? `<a class="btn sm" id="btnIosDl" href="${esc(iosHref)}" target="_blank" rel="noopener">⬇ iOS App</a>` : ''}
-          </div>
-          <p class="sub mt-8" id="pwaInstallHint">Android Chrome: меню ⋮ → «Установить приложение» · iPhone Safari: «Поделиться» → «На экран Домой».</p>
-        </div>
-      </div>
-      <div class="card mt-12">
-        <b>Шаг 2. Включите уведомления, чтобы сразу получать задачи</b>
-        <p class="sub mt-4">После входа в приложение включите уведомления, и все новые назначенные задачи будут приходить сразу на устройство.</p>
-        <div class="hdr-actions mt-8">
-          <button type="button" class="btn sm ${enabled ? '' : 'primary'}" id="btnMobEnableNotif">${enabled ? '✅ Уведомления включены' : '🔔 Включить уведомления о задачах'}</button>
-        </div>
-      </div>
-      <div class="actions mt-12"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>`;
-    $('#mobCloseBtn').onclick = () => $('#dlg').close();
-    // A click on a download link or on "install" is not an installation: only the browser's
-    // "appinstalled" event or an accepted install prompt marks the app as installed.
-    $('#btnPwaInstall').onclick = async () => {
-      if (deferredInstallPrompt) {
-        deferredInstallPrompt.prompt();
-        const choice = await deferredInstallPrompt.userChoice.catch(() => null);
-        deferredInstallPrompt = null;
-        if (choice?.outcome === 'accepted') {
-          localStorage.setItem('smarttech-app-downloaded', '1');
-          updateQuickActionIcons();
-        }
-      } else {
-        toast(installHint());
-      }
-      openMobileAppModal();
-    };
-    $('#btnMobEnableNotif').onclick = async () => {
-      try {
-        await activateTaskNotifications();
-        openMobileAppModal();
-      } catch (err) { toast(err.message, true); }
-    };
-  } catch (err) {
-    f.innerHTML = `<h2>Мобильное приложение</h2><div class="form-error">${esc(err.message)}</div><div class="actions"><button type="button" class="btn" id="mobCloseBtn">Закрыть</button></div>`;
-    $('#mobCloseBtn').onclick = () => $('#dlg').close();
-  }
-}
-
 function dockSvg(inner) {
   return `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 }
@@ -920,7 +815,6 @@ function openMobileSheet() {
       ${canOpenView('settings') ? `<button type="button" class="btn sm ${curBase === 'settings' ? 'active' : ''}" data-act="nav" data-view="settings">${esc(AppI18n.translate('⚙ Настройки'))}</button>` : ''}
       <button type="button" class="btn sm" data-act="notifications">${esc(AppI18n.translate('Уведомления о задачах'))}${notifState.unreadCount ? ` (${notifState.unreadCount})` : ''}</button>
       ${!S.setupMode && isAdmin() && adminViews.has(base) ? `<button type="button" class="btn sm" data-act="download-backup">${esc(AppI18n.translate('⬇ Зашифр. резервная копия'))}</button>` : ''}
-      ${!S.setupMode && !isAppDownloaded() ? `<button type="button" class="btn sm" data-act="mobile-app">${esc(AppI18n.translate('📱 Мобильное приложение'))}</button>` : ''}
       <button type="button" class="btn sm danger full" data-act="logout">${esc(AppI18n.translate('Выйти'))}</button>
     </div>`;
   sheet.setAttribute('aria-label', AppI18n.translate('Меню'));
@@ -1024,6 +918,23 @@ function renderAdmin() {
     <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${icon}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span aria-hidden="true">→</span></button>`).join('')}</div>`;
 }
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions; }
+function renderReleaseVersions(info) {
+  const versions = new Map();
+  const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+  for (const match of String(info.latest?.notes || '').matchAll(/^##\s+\[?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=[\s\]]|$)[^\r\n]*?(\d{4}-\d{2}-\d{2})?\s*$/gm)) {
+    versions.set(match[1], match[2] || '');
+  }
+  for (const value of [info.latest?.version, info.current, info.previous]) {
+    const version = String(value || '').replace(/^v/, '');
+    if (versionPattern.test(version) && !versions.has(version)) versions.set(version, '');
+  }
+  if (!versions.size) return '';
+  const tr = text => esc(AppI18n.translate(text));
+  const releasesUrl = 'https://github.com/RoyalArm001/smarttech-pm/releases';
+  return `<div class="release-versions mt-8"><h3>${tr('История версий')}</h3>
+    <ul>${[...versions].map(([version, date]) => `<li><a href="${releasesUrl}/tag/v${encodeURIComponent(version)}" target="_blank" rel="noopener noreferrer"><strong>v${esc(version)}</strong>${date ? `<time datetime="${esc(date)}">${esc(date)}</time>` : ''}<span>${tr('Подробнее на GitHub')} ↗</span></a></li>`).join('')}</ul>
+    <a class="sub" href="${releasesUrl}" target="_blank" rel="noopener noreferrer">${tr('Все версии на GitHub')} ↗</a></div>`;
+}
 async function renderSystem() {
   if (view !== 'system') return;
   const isCurrent = beginPageLoad('system');
@@ -1077,7 +988,7 @@ async function renderSystem() {
             ` : `<p class="sub mt-4">${esc(git?.reason || 'Нажмите «Проверить Git и релизы» для опроса cPanel Git')}</p>`}
           </div>
         </div>
-        ${info.latest?.notes ? `<pre class="code-box mt-8">${esc(info.latest.notes)}</pre>` : ''}
+        ${renderReleaseVersions(info)}
         <p class="mt-8"><span>Проверенная копия базы:</span> ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.filename ? `<code>${esc(info.backup.filename)}</code>` : ''} ${info.backup?.status === 'failed' ? '· <span>' + esc(AppI18n.translate('Последняя попытка не удалась:')) + '</span> ' + when(info.backup.failedAt) : ''}</p>
         <p>Версия для отката: <code>${esc(info.previous || '—')}</code></p>
         ${rec ? `<p class="mt-4"><span>Самовосстановление</span> (${when(rec.at)}): ${rec.ok ? badge(esc(rec.kind || 'Восстановлено'), 'b-ok') : badge('Ошибка восстановления', 'b-bad')} · ${esc(rec.reason || '')}</p>` : ''}
@@ -1827,10 +1738,8 @@ async function renderFiles() {
     if (!isCurrent()) return;
     const qt = data.quota;
     const srv = data.serverStorage;
-    const srvWarn = srv.protectionLevel !== 'ok'
-      ? `<div class="alert-banner ${['upload_blocked', 'critical'].includes(srv.protectionLevel) ? 'alert-bad' : 'alert-warn'}">
-          Состояние диска сервера: ${esc(srv.protectionLevel)} (${esc(srv.usedPct)}%) · Доступно ${esc(fmtMbGb(srv.availableBytes))}
-        </div>`
+    const srvWarn = ['upload_blocked', 'critical'].includes(srv?.protectionLevel)
+      ? `<div class="alert-banner alert-warn">${esc(AppI18n.translate('Загрузка временно недоступна. Обратитесь к администратору.'))}</div>`
       : '';
 
     const taskOpts = S.tasks.map(t => `<option value="${t.id}">${esc(t.title)} (${esc(project(t.projectId)?.name || '')})</option>`).join('');
@@ -3068,7 +2977,6 @@ document.addEventListener('click', async e => {
     case 'edit-user': editUser(id); break;
     case 'hr-profile': openHrProfile(id); break;
     case 'profile': go('settings/profile'); break;
-    case 'mobile-app': openMobileAppModal(); break;
     case 'notifications': openNotificationsModal(); break;
     case 'password': changePassword(); break;
     case 'download-backup': downloadEncryptedBackup(); break;
