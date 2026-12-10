@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
+import { registerSettingsRoutes } from './settings-routes.mjs';
 import {
   attachDeviceCookie,
   attachWebAuthCookies,
@@ -921,6 +922,9 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   /* ==================== Scoped State ==================== */
+  // Personal settings and profile photos (own account only); see settings-routes.mjs.
+  const settings = registerSettingsRoutes(route, workDb, db);
+
   route('GET', '/api/state', { allowDuringSetup: true }, ({ auth, user }) => {
     const dualStatus = dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only', configured: false, connected: false };
     if (cfg.setupMode) {
@@ -944,14 +948,29 @@ export function createRoutes(db, cfg, dualDb = null) {
         ? new Map(controlUsers.map(r => [r.id, r.permissions_json || null]))
         : null;
       const allowTeam = fullUsers || hasPermission(user, 'team');
+      // Profile photo versions and my own settings row come with the same query (no extra round trips). Every
+      // placeholder is the caller's id. Without the v1.5.0 tables (workspace not upgraded yet) the plain query runs.
+      const userSql = fullUsers
+        ? 'SELECT u.id, u.name, u.title, u.email, u.access, u.active{X} FROM users u{J} ORDER BY u.active DESC, u.name'
+        : allowTeam
+          ? 'SELECT u.id, u.name, u.title, CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email, u.access, u.active{X} FROM users u{J} ORDER BY u.active DESC, u.name'
+          : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active{X} FROM users u{J} WHERE u.id = ?';
+      const placeholders = sql => Array((sql.match(/\?/g) || []).length).fill(user.id);
       let rawUsers;
-      if (fullUsers) {
-        rawUsers = workDb.all('SELECT id, name, title, email, access, active FROM users ORDER BY active DESC, name');
-      } else if (allowTeam) {
-        rawUsers = workDb.all('SELECT id, name, title, CASE WHEN id = ? THEN email ELSE NULL END AS email, access, active FROM users ORDER BY active DESC, name', user.id);
-      } else {
-        rawUsers = workDb.all('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
+      let extras = true;
+      try {
+        const sql = userSql
+          .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
+          .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
+        rawUsers = workDb.all(sql, ...placeholders(sql));
+      } catch {
+        extras = false;
+        const sql = userSql.replace('{X}', '').replace('{J}', '');
+        rawUsers = workDb.all(sql, ...placeholders(sql));
       }
+      const meRow = rawUsers.find(u => Number(u.id) === Number(user.id));
+      const myPrefs = extras && meRow ? settings.prefsFromRow(meRow) : settings.readPrefsRow(user.id);
+      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, ...u }) => ({ ...u, avatarVersion: Number(av || 0) }));
       const users = rawUsers.map(u => (fullUsers
         ? {
             ...u,
@@ -1034,7 +1053,14 @@ export function createRoutes(db, cfg, dualDb = null) {
       }
 
       return {
-        me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
+        me: {
+          ...user,
+          superAdmin: user.access === 'super_admin',
+          csrfToken: auth.csrfCookie || undefined,
+          preferences: myPrefs.preferences,
+          preferencesStored: myPrefs.stored,
+          avatarVersion: meRow ? Number(meRow.avatar_version || 0) : 0,
+        },
         users,
         projects,
         tasks,
@@ -2480,7 +2506,7 @@ export function createRoutes(db, cfg, dualDb = null) {
       trustProxy: cfg.trustProxy,
       requireMfaForPrivileged: cfg.requireMfaForPrivileged,
       privilegedUsersWithoutMfa: db.get(
-        "SELECT COUNT(*) AS n FROM users WHERE active = 1 AND mfa_enabled = 0 AND access IN ('super_admin', 'admin', 'hr')"
+        "SELECT COUNT(*) AS n FROM users WHERE active = 1 AND mfa_enabled = 0 AND access IN ('super_admin', 'admin')"
       ).n,
       smtpConfigured: isMailConfigured(cfg),
       httpsRedirect: cfg.httpsRedirect,

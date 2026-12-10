@@ -234,6 +234,38 @@ test('Real MySQL 8.4 End-to-End Dual Database Initialization, Migration & Full W
   });
   assert.equal(readTooMany.status, 400);
 
+  // v1.5.0: personal settings and profile photos on MySQL (own account, joined into /api/state).
+  const setPrefs = await reqJson(url, '/api/v1/me/preferences', {
+    method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { theme: 'dark', accent: 'green', dashboard: { team: false }, workspace: { worklogHours: 4 } },
+  });
+  assert.equal(setPrefs.status, 200, setPrefs.text);
+  const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+  const avatarUp = await reqJson(url, '/api/v1/me/avatar', { method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { image: tinyPng } });
+  assert.equal(avatarUp.status, 200, avatarUp.text);
+  let st2 = await reqJson(url, '/api/v1/state', { headers: hdr, cookie });
+  assert.equal(st2.status, 200, st2.text);
+  assert.equal(st2.json.me.preferences.accent, 'green');
+  assert.equal(st2.json.me.preferences.workspace.worklogHours, 4);
+  assert.equal(st2.json.me.preferencesStored, true);
+  assert.equal(st2.json.me.avatarVersion, 1);
+  assert.equal(st2.json.users.find(u => u.id === 1).avatarVersion, 1);
+  // An installation initialized before v1.5.0: /api/state keeps working without the new tables, and the additive
+  // upgrade creates them (CREATE TABLE IF NOT EXISTS) without touching existing rows.
+  const { upgradeMysqlWorkspace, MYSQL_WORKSPACE_SCHEMA_VERSION } = await import('../src/mysql-schema.mjs');
+  const w2 = app.dualDb.getWorkDb();
+  w2.raw.query('DROP TABLE user_avatars');
+  w2.raw.query('DROP TABLE user_preferences');
+  w2.run('DELETE FROM work_schema_migrations WHERE version = ?', MYSQL_WORKSPACE_SCHEMA_VERSION);
+  st2 = await reqJson(url, '/api/v1/state', { headers: hdr, cookie });
+  assert.equal(st2.status, 200, 'state without v1.5.0 tables: ' + st2.text);
+  assert.equal(st2.json.me.preferences.theme, 'system');
+  assert.equal(st2.json.tasks.length, 2);
+  assert.equal(upgradeMysqlWorkspace(w2), MYSQL_WORKSPACE_SCHEMA_VERSION);
+  assert.equal(upgradeMysqlWorkspace(w2), null, 'second run is a no-op');
+  assert.equal((await reqJson(url, '/api/v1/me/preferences', { method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { theme: 'light' } })).status, 200);
+  assert.equal(Number(w2.get('SELECT COUNT(*) AS n FROM tasks').n), 2);
+
   // Security check: auth hashes & TOTP secrets NEVER copied to MySQL!
   const wdb = app.dualDb.getWorkDb();
   const mysqlUser = wdb.get('SELECT password_hash FROM users WHERE id = 1');

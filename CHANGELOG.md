@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.5.0 — 2026-12-10
+
+Personal settings for every employee and voluntary 2FA. Database schema 9 adds two tables (`migrations/009_user_settings.sql`; MySQL/MariaDB workspaces get them automatically on the first connection after the update). Existing data, keys and 2FA enrolments are kept; rolling back to 1.4.9 keeps all data (the new tables are ignored there).
+
+- **2FA / TOTP:** mandatory enrolment right after sign-in now applies only to Super Admin and Admin. HR, managers and employees can turn 2FA on (and off) themselves under Settings → Security. Accounts that already use 2FA keep it: every sign-in still asks for the code. The security overview counts only Super Admin/Admin accounts without 2FA.
+- **Settings section** (sidebar «⚙ Настройки», phone menu), one page with sections on desktop and a swipeable section strip on phones:
+  - Profile: profile photo upload, replacement and removal (PNG/JPEG/WebP, cropped to 256×256 in the browser, stored server-side, shown in the menu, task cards and team lists; SVG and other formats are refused); personal phone, emergency contact and address. Name, job title, role and permissions remain read-only (managed by administrators/HR).
+  - Security and 2FA: password change, 2FA setup/replacement/disable (disable only where 2FA is not mandatory), active sessions, sign out everywhere.
+  - Appearance: light, dark or system theme (follows the device), six accent colours, normal or compact density.
+  - Language and layout: interface language, start page after sign-in, full-width or centred page.
+  - Overview: show/hide key figures, projects, deadlines and team load; "only my tasks" for figures and deadlines.
+  - Notifications: task notifications, new assignments, task changes, browser permission.
+  - Workspace: default task board filter (all / mine), default project status filter, default hours for new time entries.
+- **Saved per account:** settings are stored on the server (`GET/PUT /api/me/preferences`, strictly validated, own account only) and applied on every device after sign-in; the quick theme and language controls in the toolbar save there too. Profile photos: `PUT/DELETE /api/me/avatar`, `GET /api/users/:id/avatar` (signed-in users, `nosniff`, sandbox CSP). Settings and photo versions arrive with `/api/state` without extra queries.
+- **Fixes:** the profile window opened as a long modal mixing profile, 2FA and sessions; it is replaced by the Settings page. The Overview page has a "Customize" shortcut.
+- Tests: `tests/personal-settings.test.mjs` (2FA policy per role, settings validation and isolation, photo upload/limits/serving), `tests/browser-settings.mjs` (phone and desktop, every section, persistence across devices; CI job `browser`), MySQL checks in `tests/mysql-dual-ci.mjs`.
 ## 1.4.9 — 2026-12-10
 
 UI/UX and functional audit on phones (iPhone 13, Pixel 7, 360 px), tablet and desktop (1280, 1366, 1920) for all roles, every section, dialogs and the mobile menu, in real Chromium. No redesign, schema or API changes; data and keys are kept. Regression test: `tests/browser-mobile-ui.mjs` (runs in CI job `browser`; every check fails on v1.4.8).

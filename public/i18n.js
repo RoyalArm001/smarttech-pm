@@ -686,6 +686,89 @@
     ['Меню', 'Menu', 'Մենյու'],
     ['Нет подключения к интернету — приложение работает онлайн', 'No internet connection — the app requires online access', 'Ինտերնետ կապ չկա — հավելվածն աշխատում է առցանց'],
     ['🔔 Уведомления о задачах', '🔔 Task notifications', '🔔 Առաջադրանքների ծանուցումներ'],
+    ['⚙ Настройки', '⚙ Settings', '⚙ Կարգավորումներ'],
+    ['Настройки', 'Settings', 'Կարգավորումներ'],
+    ['Профиль', 'Profile', 'Պրոֆիլ'],
+    ['Безопасность и 2FA', 'Security and 2FA', 'Անվտանգություն և 2FA'],
+    ['Оформление', 'Appearance', 'Արտաքին տեսք'],
+    ['Язык и макет', 'Language and layout', 'Լեզու և դասավորություն'],
+    ['Уведомления', 'Notifications', 'Ծանուցումներ'],
+    ['Заменить фото', 'Replace photo', 'Փոխել լուսանկարը'],
+    ['Загрузить фото', 'Upload photo', 'Վերբեռնել լուսանկար'],
+    ['Удалить фото', 'Remove photo', 'Հեռացնել լուսանկարը'],
+    ['Удалить фото профиля?', 'Remove the profile photo?', 'Հեռացնե՞լ պրոֆիլի լուսանկարը'],
+    ['Фото профиля обновлено', 'Profile photo updated', 'Պրոֆիլի լուսանկարը թարմացվեց'],
+    ['Фото профиля удалено', 'Profile photo removed', 'Պրոֆիլի լուսանկարը հեռացվեց'],
+    ['PNG, JPEG или WebP. Фото обрезается до квадрата и уменьшается до 256×256.', 'PNG, JPEG or WebP. The photo is cropped to a square and scaled to 256×256.', 'PNG, JPEG կամ WebP։ Լուսանկարը կտրվում է քառակուսու և փոքրացվում մինչև 256×256։'],
+    ['Эл. почта', 'Email', 'Էլ. փոստ'],
+    ['Имя, должность, роль и права доступа меняет администратор или HR.', 'Your name, job title, role and access rights are managed by an administrator or HR.', 'Անունը, պաշտոնը, դերը և մուտքի իրավունքները փոխում է ադմինիստրատորը կամ HR-ը։'],
+    ['Контактные данные', 'Contact details', 'Կոնտակտային տվյալներ'],
+    ['Профиль сохранён', 'Profile saved', 'Պրոֆիլը պահպանվեց'],
+    ['Выберите изображение PNG, JPEG или WebP', 'Choose a PNG, JPEG or WebP image', 'Ընտրեք PNG, JPEG կամ WebP պատկեր'],
+    ['Файл слишком большой: максимум 15 МБ', 'The file is too large: 15 MB maximum', 'Ֆայլը չափազանց մեծ է՝ առավելագույնը 15 ՄԲ'],
+    ['Не удалось прочитать изображение', 'Could not read the image', 'Չհաջողվեց կարդալ պատկերը'],
+    ['Не удалось уменьшить изображение', 'Could not scale the image down', 'Չհաջողվեց փոքրացնել պատկերը'],
+    ['Пароль для входа', 'Sign-in password', 'Մուտքի գաղտնաբառ'],
+    ['Двухфакторная аутентификация (2FA / TOTP)', 'Two-factor authentication (2FA / TOTP)', 'Երկգործոն նույնականացում (2FA / TOTP)'],
+    ['Для вашей роли 2FA обязательна. Её можно заменить на новое устройство, но не отключить.', '2FA is mandatory for your role. You can move it to a new device but not turn it off.', 'Ձեր դերի համար 2FA-ն պարտադիր է։ Այն կարելի է տեղափոխել նոր սարք, բայց ոչ անջատել։'],
+    ['Необязательно, но рекомендуется: при входе понадобится код из приложения-аутентификатора (Google Authenticator, Microsoft Authenticator и др.).', 'Optional but recommended: signing in will ask for a code from an authenticator app (Google Authenticator, Microsoft Authenticator, etc.).', 'Պարտադիր չէ, բայց խորհուրդ է տրվում․ մուտքի ժամանակ կպահանջվի կոդ նույնականացման հավելվածից (Google Authenticator, Microsoft Authenticator և այլն)։'],
+    ['Включить 2FA', 'Turn on 2FA', 'Միացնել 2FA'],
+    ['Выйти со всех устройств, включая это?', 'Sign out on all devices, including this one?', 'Դուրս գա՞լ բոլոր սարքերից, ներառյալ այս մեկը'],
+    ['Тема', 'Theme', 'Թեմա'],
+    ['Как в системе — следует светлому или тёмному режиму устройства', 'System follows the light or dark mode of your device', 'Համակարգային՝ հետևում է սարքի լուսավոր կամ մութ ռեժիմին'],
+    ['Светлая', 'Light', 'Լուսավոր'],
+    ['Тёмная', 'Dark', 'Մութ'],
+    ['Как в системе', 'System', 'Համակարգային'],
+    ['Акцентный цвет', 'Accent colour', 'Շեշտադրման գույն'],
+    ['Кнопки, ссылки и выделение в рабочем пространстве', 'Buttons, links and highlights in the workspace', 'Կոճակներ, հղումներ և ընդգծումներ աշխատանքային տարածքում'],
+    ['Синий', 'Blue', 'Կապույտ'],
+    ['Фиолетовый', 'Violet', 'Մանուշակագույն'],
+    ['Зелёный', 'Green', 'Կանաչ'],
+    ['Бирюзовый', 'Teal', 'Փիրուզագույն'],
+    ['Оранжевый', 'Orange', 'Նարնջագույն'],
+    ['Малиновый', 'Rose', 'Մորեգույն'],
+    ['Плотность', 'Density', 'Խտություն'],
+    ['Компактная показывает больше строк на экране', 'Compact fits more rows on the screen', 'Կոմպակտը էկրանին ավելի շատ տող է ցույց տալիս'],
+    ['Обычная', 'Comfortable', 'Սովորական'],
+    ['Компактная', 'Compact', 'Կոմպակտ'],
+    ['Язык интерфейса', 'Interface language', 'Ինտերֆեյսի լեզու'],
+    ['Стартовая страница', 'Start page', 'Մեկնարկային էջ'],
+    ['Открывается после входа', 'Opens after sign-in', 'Բացվում է մուտքից հետո'],
+    ['Ширина страницы', 'Page width', 'Էջի լայնություն'],
+    ['На широких экранах', 'On wide screens', 'Լայն էկրաններում'],
+    ['Во всю ширину', 'Full width', 'Ամբողջ լայնությամբ'],
+    ['По центру', 'Centred', 'Կենտրոնում'],
+    ['Какие блоки показывать на главной странице', 'Which blocks to show on the home page', 'Որ բլոկները ցույց տալ գլխավոր էջում'],
+    ['Показатели', 'Key figures', 'Ցուցանիշներ'],
+    ['Карточки с числом задач и проектов', 'Cards with task and project counts', 'Առաջադրանքների և նախագծերի քանակով քարտեր'],
+    ['Таблица проектов с прогрессом', 'Project table with progress', 'Նախագծերի աղյուսակ առաջընթացով'],
+    ['Только мои задачи', 'Only my tasks', 'Միայն իմ առաջադրանքները'],
+    ['Показатели и сроки только по задачам, где я участник', 'Figures and deadlines only for tasks I take part in', 'Ցուցանիշներ և ժամկետներ միայն այն առաջադրանքների համար, որտեղ ես մասնակից եմ'],
+    ['Открыть обзор', 'Open overview', 'Բացել ակնարկը'],
+    ['В приложении и на телефоне', 'In the app and on the phone', 'Հավելվածում և հեռախոսում'],
+    ['Новые назначения', 'New assignments', 'Նոր նշանակումներ'],
+    ['Когда мне назначают задачу', 'When a task is assigned to me', 'Երբ ինձ առաջադրանք են նշանակում'],
+    ['Изменения в моих задачах', 'Changes to my tasks', 'Փոփոխություններ իմ առաջադրանքներում'],
+    ['Статус, сроки и комментарии', 'Status, deadlines and comments', 'Կարգավիճակ, ժամկետներ և մեկնաբանություններ'],
+    ['Уведомления браузера', 'Browser notifications', 'Դիտարկիչի ծանուցումներ'],
+    ['Разрешены', 'Allowed', 'Թույլատրված են'],
+    ['Заблокированы в настройках браузера', 'Blocked in the browser settings', 'Արգելափակված են դիտարկիչի կարգավորումներում'],
+    ['Браузер не поддерживает', 'Not supported by the browser', 'Դիտարկիչը չի աջակցում'],
+    ['Не запрошены', 'Not requested yet', 'Դեռ չեն հայցվել'],
+    ['Разрешить', 'Allow', 'Թույլատրել'],
+    ['Центр уведомлений', 'Notification centre', 'Ծանուցումների կենտրոն'],
+    ['Доска задач по умолчанию', 'Default task board', 'Առաջադրանքների տախտակ ըստ նախնականի'],
+    ['Фильтр при входе', 'Filter after sign-in', 'Զտիչ մուտքից հետո'],
+    ['Все задачи', 'All tasks', 'Բոլոր առաջադրանքները'],
+    ['Только мои', 'Only mine', 'Միայն իմը'],
+    ['Проекты по умолчанию', 'Default projects filter', 'Նախագծերի զտիչ ըստ նախնականի'],
+    ['Фильтр статуса при входе', 'Status filter after sign-in', 'Կարգավիճակի զտիչ մուտքից հետո'],
+    ['Часы в новой записи', 'Hours in a new entry', 'Ժամեր նոր գրառման մեջ'],
+    ['Значение по умолчанию в учёте времени', 'Default value in time tracking', 'Նախնական արժեք ժամանակի հաշվառման մեջ'],
+    ['Настройки сохранены', 'Settings saved', 'Կարգավորումները պահպանվեցին'],
+    ['Настроить обзор', 'Customize overview', 'Կարգավորել ակնարկը'],
+    ['⚙ Настроить', '⚙ Customize', '⚙ Կարգավորել'],
+    ['Все блоки обзора скрыты.', 'All overview blocks are hidden.', 'Ակնարկի բոլոր բլոկները թաքցված են։'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
@@ -703,10 +786,22 @@
   const attributeSources = new WeakMap();
   const storedLanguage = localStorage.getItem('smarttech-language');
   let language = supported.has(storedLanguage) ? storedLanguage : 'ru';
-  const storedTheme = localStorage.getItem('smarttech-theme');
-  document.documentElement.dataset.theme = storedTheme === 'light' || storedTheme === 'dark'
-    ? storedTheme
-    : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  // Theme choice: 'light', 'dark' or 'system' (follows the device). Accent, density and content width are applied
+  // before the first paint from the last values of this device; the account's saved settings follow after sign-in.
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  let themeChoice = ['light', 'dark', 'system'].includes(localStorage.getItem('smarttech-theme')) ? localStorage.getItem('smarttech-theme') : 'system';
+  const resolveTheme = () => (themeChoice === 'system' ? (systemDark.matches ? 'dark' : 'light') : themeChoice);
+  document.documentElement.dataset.theme = resolveTheme();
+  const LAYOUT_ATTRS = { accent: ['blue', 'violet', 'green', 'teal', 'orange', 'rose'], density: ['comfortable', 'compact'], width: ['full', 'centered'] };
+  for (const [attr, values] of Object.entries(LAYOUT_ATTRS)) {
+    const v = localStorage.getItem('smarttech-' + attr);
+    if (values.includes(v)) document.documentElement.dataset[attr] = v;
+  }
+  systemDark.addEventListener?.('change', () => {
+    if (themeChoice !== 'system') return;
+    document.documentElement.dataset.theme = resolveTheme();
+    updateControls();
+  });
 
   function trUnits(text) {
     if (language === 'ru') return text;
@@ -883,10 +978,18 @@
   }
 
   function setTheme(theme) {
-    if (theme !== 'light' && theme !== 'dark') return;
-    document.documentElement.dataset.theme = theme;
+    if (!['light', 'dark', 'system'].includes(theme)) return;
+    themeChoice = theme;
+    document.documentElement.dataset.theme = resolveTheme();
     localStorage.setItem('smarttech-theme', theme);
     updateControls();
+  }
+
+  /** Accent colour, density and content width: data attributes on <html>, remembered on this device. */
+  function setLayout(attr, value) {
+    if (!LAYOUT_ATTRS[attr]?.includes(value)) return;
+    document.documentElement.dataset[attr] = value;
+    localStorage.setItem('smarttech-' + attr, value);
   }
 
   document.documentElement.lang = language === 'am' ? 'hy' : language;
@@ -906,6 +1009,8 @@
     localize,
     setLanguage,
     setTheme,
+    setLayout,
+    get themeChoice() { return themeChoice; },
     currentTheme,
     updateControls,
   };
