@@ -194,10 +194,20 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
 // Per user: notification ids are global, so a shared key mixed users of one browser.
 let lastSeenNotifId = 0;
+let renderedBase = ''; // section currently drawn in #view
 const lastNotifKey = () => `smarttech-last-notif-id-${S.me?.id || 0}`;
 let lastOfferCheckMs = 0;
 let dismissedUpdateKey = localStorage.getItem('smarttech-dismissed-update') || '';
 
+const isIosDevice = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroidDevice = () => /Android/i.test(navigator.userAgent);
+// iOS has no install prompt (beforeinstallprompt): the only way is Safari's Share sheet.
+function installHint() {
+  if (isStandaloneApp()) return 'Приложение уже установлено и открыто с главного экрана';
+  if (isIosDevice()) return 'iPhone / iPad: откройте сайт в Safari → «Поделиться» → «На экран Домой»';
+  if (isAndroidDevice()) return 'Android Chrome: меню ⋮ → «Установить приложение» или «Добавить на главный экран»';
+  return 'Откройте сайт на телефоне и нажмите «Установить приложение» в меню браузера';
+}
 const isStandaloneApp = () => (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
 const isAppDownloaded = () => isStandaloneApp() || localStorage.getItem('smarttech-app-downloaded') === '1';
 const isNotifActivated = () => Boolean(
@@ -233,6 +243,7 @@ syncOnlineStatus();
 /* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
   renderRevision++;
+  renderedBase = '';
   sessionEpoch++;
   S.me = null;
   notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
@@ -783,7 +794,7 @@ async function openMobileAppModal() {
           updateQuickActionIcons();
         }
       } else {
-        toast('Откройте сайт на телефоне и нажмите «Установить приложение» в меню браузера');
+        toast(installHint());
       }
       openMobileAppModal();
     };
@@ -810,6 +821,12 @@ const DOCK_ICONS = {
   worklogs: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>',
   files: '<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/>',
   team: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  admin: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/>',
+  storage: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/>',
+  security: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  setup: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  system: '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
   menu: '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
 };
 
@@ -958,6 +975,11 @@ function render() {
   syncNavigation();
   const [base, arg] = view.split('/');
   renderMobileNavigation();
+  // A new section must not show the previous section's content under its own header while it loads.
+  if (base !== renderedBase) {
+    renderedBase = base;
+    $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${esc(AppI18n.translate('Загрузка…'))}</div>`;
+  }
   if (base === 'admin') return renderAdmin();
   if (base === 'unavailable') {
     setHeader('Рабочее пространство');
@@ -1796,7 +1818,7 @@ async function renderFiles() {
         <h2>Моё дисковое пространство</h2>
         <div class="cards">
           <div class="stat"><div class="v">${esc(fmtBytes(qt.usedBytes))}</div><div class="l">Использовано из ${esc(fmtBytes(qt.maxStorageBytes))}</div><div class="mb-sub">${esc(fmtMb(qt.usedBytes))} / ${esc(fmtMb(qt.maxStorageBytes))}</div></div>
-          <div class="stat"><div class="v">${esc(fmtBytes(qt.freeBytes))}</div><div class="l">Свободно (${esc(qt.usedPct)}%)</div><div class="mb-sub">${esc(fmtMb(qt.freeBytes))}</div></div>
+          <div class="stat"><div class="v">${esc(fmtBytes(qt.freeBytes))}</div><div class="l">Свободно (${esc(Math.max(0, Math.round((100 - Number(qt.usedPct || 0)) * 10) / 10))}%)</div><div class="mb-sub">${esc(fmtMb(qt.freeBytes))}</div></div>
           <div class="stat"><div class="v">${esc(fmtBytes(qt.dailyUploadUsed))}</div><div class="l">Загружено сегодня / ${esc(fmtBytes(qt.dailyUploadBytes))}</div></div>
           <div class="stat"><div class="v">${esc(fmtBytes(qt.dailyDownloadUsed))}</div><div class="l">Скачано сегодня / ${esc(fmtBytes(qt.dailyDownloadBytes))}</div></div>
         </div>
@@ -2243,6 +2265,13 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
   };
   dlg.showModal();
   if (!readOnly) f.querySelector('input,select,textarea')?.focus();
+  else {
+    // showModal() focuses the first enabled control, which in a read-only card is far down the form
+    // (e.g. the comment box): keep the card at its title instead.
+    const heading = f.querySelector('h2');
+    if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+  }
+  dlg.scrollTop = 0; f.scrollTop = 0;
   afterOpen?.();
 }
 
@@ -2747,6 +2776,18 @@ setInterval(() => {
   const busy = $('#dlg').open || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
 }, 30000);
+
+// Phones suspend timers in the background: bring tasks, notifications and the session state up to date
+// as soon as the app (or an installed PWA, also when restored from the back/forward cache) is shown again.
+let lastResumeRefresh = 0;
+function refreshOnResume() {
+  if (!S.me || document.visibilityState !== 'visible' || $('#dlg').open) return;
+  if (Date.now() - lastResumeRefresh < 15000) return;
+  lastResumeRefresh = Date.now();
+  refresh().catch(() => {});
+}
+document.addEventListener('visibilitychange', refreshOnResume);
+window.addEventListener('pageshow', event => { if (event.persisted) refreshOnResume(); });
 
 (async () => {
   try {

@@ -101,6 +101,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser-navigation.mjs
       - run: node tests/browser-regressions.mjs
+      - run: node tests/browser-mobile-ui.mjs
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [server, mobile, hosting, mysql-staging, browser]

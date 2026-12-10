@@ -1,0 +1,178 @@
+// Mobile / desktop UI regressions of the v1.4.8 UI audit (opt-in like the other browser tests):
+// install Playwright in a test environment and run from the repository root.
+// PLAYWRIGHT_MODULE and CHROME_EXECUTABLE can point to an existing test installation.
+import './isolated-env.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { createApp } from '../src/app.mjs';
+import { hashPasswordSync } from '../src/crypto.mjs';
+const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mobile-ui-'));
+const password = 'MobileUi#2026!x';
+const app = createApp({ NODE_ENV: 'test', HOST: '127.0.0.1', PORT: '0', SMARTTECH_DATA_DIR: dir, ADMIN_EMAIL: 'super_admin@example.invalid', ADMIN_PASSWORD: password, DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), AUTH_TOKEN_SECRET: randomBytes(32).toString('hex'), BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('hex') });
+const ids = {};
+for (const [role, name] of [['manager', 'Марк Менеджер'], ['employee', 'Ева Сотрудник']]) {
+  ids[role] = Number(app.db.run('INSERT INTO users(name,email,password_hash,access) VALUES(?,?,?,?)', name, role + '@example.invalid', hashPasswordSync(password), role).lastInsertRowid);
+}
+const pid = Number(app.db.run("INSERT INTO projects(name,status,priority,owner_id) VALUES('Очень длинное название проекта для проверки переноса строк','active','high',?)", ids.manager).lastInsertRowid);
+for (const r of ['manager', 'employee']) app.db.run('INSERT INTO project_members(project_id,user_id,role) VALUES(?,?,?)', pid, ids[r], r === 'manager' ? 'lead' : 'member');
+for (let i = 1; i <= 6; i++) {
+  app.db.run("INSERT INTO tasks(project_id,title,status,priority,assignee_id,due_date,created_by) VALUES(?,?,?,?,?,'2026-12-01',?)", pid, `Задача ${i}`, ['todo', 'progress', 'review'][i % 3], 'medium', ids.manager, ids.manager);
+  app.db.run("INSERT INTO work_logs(project_id,user_id,work_date,hours,description,billable) VALUES(?,?,'2026-12-01',2,'Длинное описание выполненной работы для проверки таблицы',1)", pid, ids.employee);
+}
+const addr = await app.start(0, '127.0.0.1');
+const origin = 'http://127.0.0.1:' + addr.port;
+const errors = [];
+let browser;
+
+async function login(page, role) {
+  await page.goto(origin);
+  await page.locator('#loginForm input[name=email]').fill(role + '@example.invalid');
+  await page.locator('#loginPassword').fill(password);
+  await page.locator('#loginForm button[type=submit]').click();
+  await page.locator('#app').waitFor({ state: 'visible' });
+  await page.waitForLoadState('networkidle');
+}
+async function open(page, view) {
+  await page.evaluate(v => { location.hash = v; }, view);
+  await page.waitForFunction(() => !document.querySelector('#view [aria-busy=true]'));
+  await page.waitForLoadState('networkidle');
+}
+function pngSize(buf) {
+  assert.equal(buf.subarray(1, 4).toString(), 'PNG');
+  return [buf.readUInt32BE(16), buf.readUInt32BE(20)];
+}
+
+try {
+  browser = await chromium.launch({ headless: true, ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE } : {}) });
+  const iphone = { ...devices['iPhone 13'] }; delete iphone.defaultBrowserType;
+  const pixel = { ...devices['Pixel 7'] }; delete pixel.defaultBrowserType;
+
+  // PWA installability on Android and iOS: PNG icons, maskable icon, apple-touch-icon, iOS web-app meta.
+  {
+    const manifest = await (await fetch(origin + '/manifest.webmanifest')).json();
+    const png = manifest.icons.filter(i => i.type === 'image/png');
+    for (const [sizes, purpose] of [['192x192', 'any'], ['512x512', 'any'], ['512x512', 'maskable']]) {
+      const icon = png.find(i => i.sizes === sizes && i.purpose === purpose);
+      assert.ok(icon, `manifest PNG icon ${sizes} ${purpose}`);
+      const res = await fetch(origin + icon.src);
+      assert.equal(res.status, 200); assert.equal(res.headers.get('content-type'), 'image/png');
+      assert.deepEqual(pngSize(Buffer.from(await res.arrayBuffer())), sizes.split('x').map(Number));
+    }
+    assert.ok(!manifest.icons.some(i => /any maskable|maskable any/.test(i.purpose || '')), 'no combined "any maskable" purpose');
+    const html = await (await fetch(origin + '/')).text();
+    assert.match(html, /<link rel="apple-touch-icon" href="\/apple-touch-icon.png">/);
+    assert.match(html, /name="apple-mobile-web-app-capable" content="yes"/);
+    assert.match(html, /viewport-fit=cover/);
+    const touch = await fetch(origin + '/apple-touch-icon.png');
+    assert.equal(touch.status, 200);
+    assert.deepEqual(pngSize(Buffer.from(await touch.arrayBuffer())), [180, 180]);
+    console.log('PASS PWA icons and iOS web-app metadata');
+  }
+
+  // iPhone: login without page zoom, layout, tables, avatars, read-only task card, resume refresh, install hint.
+  {
+    const context = await browser.newContext({ ...iphone, locale: 'ru-RU' });
+    const page = await context.newPage();
+    page.on('pageerror', e => errors.push('iphone: ' + e.message));
+    await page.goto(origin);
+    const fonts = await page.$$eval('#loginForm input', els => els.filter(e => e.offsetParent).map(e => parseFloat(getComputedStyle(e).fontSize)));
+    assert.ok(fonts.length >= 2 && fonts.every(s => s >= 16), 'iOS: login fields >= 16px so Safari does not zoom: ' + fonts);
+    assert.equal(await page.locator('#loginForm input[name=email]').getAttribute('autocapitalize'), 'off');
+    await login(page, 'employee');
+
+    const cards = await page.$$eval('#view .cards .stat', els => els.slice(0, 2).map(e => { const b = e.getBoundingClientRect(); return { top: Math.round(b.top), w: b.width }; }));
+    assert.equal(cards[0].top, cards[1].top, 'stat tiles: two per row on phones');
+    assert.ok(cards[0].w < 0.6 * 390);
+    for (const view of ['dashboard', 'board', 'mine', 'worklogs', 'files', 'team']) {
+      await open(page, view);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1, `${view}: no horizontal page scroll (${overflow}px)`);
+    }
+    await open(page, 'worklogs');
+    const dateLines = await page.$eval('#view table tr:nth-child(2) td', td => { const r = document.createRange(); r.selectNodeContents(td); return new Set([...r.getClientRects()].map(x => Math.round(x.top))).size; });
+    assert.ok(dateLines <= 2, 'worklogs: the date is not broken into one word per line');
+    await open(page, 'board');
+    // Initials must fit inside the circle (stacked avatars on task cards have a 2px border).
+    const avatars = await page.$$eval('.task .avatar', els => els.filter(e => e.offsetParent).map(e => { const r = document.createRange(); r.selectNodeContents(e); const t = r.getBoundingClientRect(), b = e.getBoundingClientRect(), bw = parseFloat(getComputedStyle(e).borderLeftWidth); return Math.max(b.left + bw - t.left, t.right - (b.right - bw)); }));
+    assert.ok(avatars.length && avatars.every(d => d <= 0), 'avatar initials fit their circle');
+
+    await open(page, 'files');
+    assert.match(await page.locator('#view .stat .l', { hasText: 'Свободно' }).innerText(), /\(100%\)/, 'free space percentage of an empty quota');
+
+    // A task the employee cannot edit opens at its title, not scrolled to the comment box.
+    await open(page, 'board');
+    await page.locator('.task').first().click();
+    await page.locator('#dlg[open]').waitFor();
+    await page.waitForTimeout(200);
+    const top = await page.evaluate(() => { const d = document.querySelector('#dlg'); const h = d.querySelector('h2').getBoundingClientRect(); return { scroll: d.scrollTop + d.querySelector('form').scrollTop, hTop: h.top, dTop: d.getBoundingClientRect().top }; });
+    assert.equal(top.scroll, 0, 'read-only task card starts at the top');
+    assert.ok(top.hTop >= top.dTop, 'task title visible');
+    await page.evaluate(() => document.querySelector('#dlg').close());
+
+    // Touch: checkboxes are at least 20px.
+    await page.locator('#topActions button.primary').first().click();
+    await page.locator('#dlg[open]').waitFor();
+    const boxes = await page.$$eval('#dlg input[type=checkbox]', els => els.map(e => e.offsetWidth)); // layout size, not the open animation's transform
+    assert.ok(boxes.length && boxes.every(w => w >= 20), 'touch checkboxes >= 20px: ' + boxes);
+    await page.evaluate(() => document.querySelector('#dlg').close());
+
+    // Returning to the app refreshes state at once (timers are suspended in the background).
+    const stateReq = page.waitForRequest(r => new URL(r.url()).pathname === '/api/v1/state', { timeout: 5000 });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await stateReq;
+
+    // iOS has no install prompt: the hint names Safari's Share sheet.
+    await page.evaluate(() => document.querySelector('[data-act="mobile-app"]')?.click() ?? document.querySelector('#mobileAppBtn')?.click());
+    await page.locator('#btnPwaInstall').click();
+    await page.waitForFunction(() => /Safari/.test(document.querySelector('#toast').textContent));
+    await context.close();
+    console.log('PASS iPhone: login zoom, layout, tables, avatars, task card, resume refresh, install hint');
+  }
+
+  // Android, Super Admin: admin dock icons are distinct; switching sections never shows the previous page.
+  {
+    const context = await browser.newContext({ ...pixel, locale: 'ru-RU' });
+    const page = await context.newPage();
+    page.on('pageerror', e => errors.push('android: ' + e.message));
+    await login(page, 'super_admin');
+    await open(page, 'storage');
+    const icons = await page.$$eval('#mobileDock button:not(:last-child) svg', els => els.map(e => e.innerHTML));
+    assert.equal(new Set(icons).size, icons.length, 'admin dock items have their own icons');
+    await open(page, 'setup');
+    assert.equal(await page.locator('#btnTestDbConn').count(), 1);
+    let release;
+    const gate = new Promise(r => { release = r; });
+    await page.route('**/api/v1/system', async route => { await gate; await route.continue().catch(() => {}); });
+    await page.evaluate(() => { location.hash = 'system'; });
+    await page.waitForFunction(() => /Обновления|Updates/.test(document.querySelector('#title').textContent));
+    assert.equal(await page.locator('#btnTestDbConn').count(), 0, 'Updates page must not show the setup form while it loads');
+    assert.equal(await page.locator('#view [aria-busy=true]').count(), 1);
+    release();
+    await page.waitForFunction(() => !document.querySelector('#view [aria-busy=true]'));
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await context.close();
+    console.log('PASS Android: admin dock icons, no stale section content');
+  }
+
+  // Desktop keeps its layout: stat tiles in one row, sidebar visible, no dock.
+  {
+    const context = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: 'ru-RU' });
+    const page = await context.newPage();
+    page.on('pageerror', e => errors.push('desktop: ' + e.message));
+    await login(page, 'employee');
+    const tops = await page.$$eval('#view .cards .stat', els => new Set(els.map(e => Math.round(e.getBoundingClientRect().top))).size);
+    assert.equal(tops, 1, 'desktop: stat tiles in one row');
+    assert.equal(await page.locator('#app>aside').isVisible(), true);
+    assert.equal(await page.locator('#mobileDock').isVisible(), false);
+    await context.close();
+    console.log('PASS desktop layout unchanged');
+  }
+
+  assert.deepEqual(errors, []);
+  console.log('PASS mobile/desktop UI regressions; no browser exceptions');
+} finally { await browser?.close(); await app.stop(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
