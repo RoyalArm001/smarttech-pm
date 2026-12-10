@@ -17,7 +17,12 @@ function makeTestEnv(dir) {
     HOST: '127.0.0.1',
     PORT: '0',
     SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'smarttech.db'),
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'cfg_only_placeholder',
+    DB_USER: 'root',
+    DB_PASSWORD: 'cfg-password',
     BACKUPS_DIR: path.join(dir, 'backups'),
     UPLOADS_DIR: path.join(dir, 'uploads'),
     LOGS_DIR: path.join(dir, 'logs'),
@@ -94,16 +99,17 @@ async function verifyUpgradeAndRollback(sourceDbPath, label) {
   try {
     const env = makeTestEnv(dir);
     const cfg = loadConfig(env);
+    const sqlitePath = path.join(dir, 'smarttech.db');
 
     //Snapshot source safely via read-only VACUUM INTO so WAL rows are captured without modifying source files
     const srcRo = new DatabaseSync(sourceDbPath, { readOnly: true });
     try {
-      srcRo.prepare('VACUUM INTO ?').run(cfg.dbPath);
+      srcRo.prepare('VACUUM INTO ?').run(sqlitePath);
     } finally {
       srcRo.close();
     }
 
-    const beforeDb = openDatabase(cfg.dbPath);
+    const beforeDb = openDatabase(sqlitePath);
     let baselineCounts;
     let beforeVersion;
     try {
@@ -141,7 +147,7 @@ async function verifyUpgradeAndRollback(sourceDbPath, label) {
     const backupFile = path.join(cfg.backupsDir, backups[0]);
 
     // Simulate an extra backup right before rollback, add an integration row on v11, then roll back to pre-migration v7
-    const postDb = openDatabase(cfg.dbPath);
+    const postDb = openDatabase(sqlitePath);
     try {
       const firstUser = postDb.get('SELECT id FROM users ORDER BY id LIMIT 1');
       if (firstUser) {
@@ -157,13 +163,14 @@ async function verifyUpgradeAndRollback(sourceDbPath, label) {
     }
 
     const rolledBack = restoreEncryptedBackup(backupFile, cfg, {
+      legacySqliteTarget: sqlitePath,
       confirm: true,
       preserveNewerEmployees: true,
       forceOverwrite: true,
     });
     assert.equal(rolledBack.ok, true);
 
-    const verifyRb = openDatabase(cfg.dbPath);
+    const verifyRb = openDatabase(sqlitePath);
     try {
       assert.equal(verifyRb.get('PRAGMA user_version').user_version, 7, `${label}: rollback restores schema 7`);
       assert.equal(verifyRb.get('PRAGMA integrity_check').integrity_check, 'ok');

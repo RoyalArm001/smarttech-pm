@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 
 async function reqJson(baseUrl, method, urlPath, { body, bearer } = {}) {
@@ -21,14 +22,21 @@ async function reqJson(baseUrl, method, urlPath, { body, bearer } = {}) {
   return { status: res.status, text, json };
 }
 
-test('Bitrix-style ticketing: checklist builder, Manager item check -> Director final approval, reject cycle & Anti-IDOR', async () => {
+test('Bitrix-style ticketing: checklist builder, Manager item check -> Director final approval, reject cycle & Anti-IDOR', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-approval-'));
+  const mysql = createTestMysqlDb('appr');
   const app = createApp({
     NODE_ENV: 'test',
+    ...mysql.env,
     SMARTTECH_DATA_DIR: dir,
     ADMIN_EMAIL: 'director@st.am',
     ADMIN_PASSWORD: 'DirectorPassword!2026',
     PORT: '0',
+  });
+  t.after(async () => {
+    await app.stop();
+    mysql.drop();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
   const addr = await app.start(0, '127.0.0.1');
   const base = `http://127.0.0.1:${addr.port}`;
@@ -190,7 +198,12 @@ test('Bitrix-style ticketing: checklist builder, Manager item check -> Director 
 
     // Legacy 009 DB resilience: /api/state and task creation keep working without HTTP 500 if 010 DDL hasn't run yet
     app.db.run('DROP TABLE task_checklist_items');
-    app.db.run('DROP INDEX IF EXISTS idx_tasks_approval_stage');
+    for (const fk of app.db.all(
+      "SELECT CONSTRAINT_NAME AS c FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tasks' AND REFERENCED_TABLE_NAME IS NOT NULL AND COLUMN_NAME IN ('manager_id', 'director_id', 'manager_approved_by', 'director_approved_by')"
+    )) {
+      app.db.run(`ALTER TABLE tasks DROP FOREIGN KEY ${fk.c}`);
+    }
+    app.db.run('DROP INDEX idx_tasks_approval_stage ON tasks');
     for (const col of [
       'workflow_type', 'approval_stage', 'manager_id', 'director_id',
       'manager_approved_by', 'manager_approved_at', 'director_approved_by',

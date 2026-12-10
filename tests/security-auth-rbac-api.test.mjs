@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { generateTotpCode, verifyPassword } from '../src/crypto.mjs';
 import { assertSafeOutboundUrl } from '../src/validation.mjs';
@@ -42,13 +43,14 @@ function mergeCookies(setCookieHeaders) {
 
 test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-IDOR, OWASP Controls', async () => {
   const dir = mkTempDir('api');
+  const mysql = createTestMysqlDb('sec_api');
   const adminPw = 'SuperAdmin#2026!';
   const app = createApp({
     NODE_ENV: 'test',
     HOST: '127.0.0.1',
     PORT: '0',
     SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'db', 'smarttech.db'),
+    ...mysql.env,
     BACKUPS_DIR: path.join(dir, 'backups'),
     UPLOADS_DIR: path.join(dir, 'uploads'),
     LOGS_DIR: path.join(dir, 'logs'),
@@ -177,7 +179,8 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     assert.equal(adminSys.status, 403);
     const saSys = await reqJson(baseUrl, 'GET', '/api/admin/system/status', { cookies: saCookies });
     assert.equal(saSys.status, 200);
-    assert.equal(saSys.data.sqliteQuickCheck, 'ok');
+    assert.equal(saSys.data.dbQuickCheck, 'ok');
+    assert.equal(saSys.data.dbEngine, 'mysql');
 
     // HR can edit employee encrypted PII, CANNOT promote to admin or delete projects
     const hrUpdateEmp1 = await reqJson(baseUrl, 'PUT', `/api/employees/${uEmp1.id}`, {
@@ -535,6 +538,7 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     assert.equal(assertSafeOutboundUrl('https://api.github.com/repos/RoyalArm001/smarttech-pm'), 'https://api.github.com/repos/RoyalArm001/smarttech-pm');
   } finally {
     await app.stop();
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

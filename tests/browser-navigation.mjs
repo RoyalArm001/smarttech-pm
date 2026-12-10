@@ -6,13 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
+import {createTestMysqlDb} from './helpers.mjs';
 import {createApp} from '../src/app.mjs';
 import {hashPasswordSync} from '../src/crypto.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 fs.mkdirSync('tmp/ui-audit',{recursive:true});
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'smarttech-desktop-'));
+const mysql=createTestMysqlDb('bnav');
 const password='LocalBrowser#2026!';
-const app=createApp({NODE_ENV:'test',HOST:'127.0.0.1',PORT:'0',SMARTTECH_DATA_DIR:dir,ADMIN_EMAIL:'super_admin@example.invalid',ADMIN_PASSWORD:password,DATA_ENCRYPTION_KEY:randomBytes(32).toString('hex'),AUTH_TOKEN_SECRET:randomBytes(32).toString('hex'),BACKUP_ENCRYPTION_KEY:randomBytes(32).toString('hex')});
+const app=createApp({NODE_ENV:'test',HOST:'127.0.0.1',PORT:'0',SMARTTECH_DATA_DIR:dir,...mysql.env,ADMIN_EMAIL:'super_admin@example.invalid',ADMIN_PASSWORD:password,DATA_ENCRYPTION_KEY:randomBytes(32).toString('hex'),AUTH_TOKEN_SECRET:randomBytes(32).toString('hex'),BACKUP_ENCRYPTION_KEY:randomBytes(32).toString('hex')});
 for(const role of ['admin','hr','manager','employee']) app.db.run('INSERT INTO users(name,email,password_hash,access) VALUES(?,?,?,?)',role,role+'@example.invalid',hashPasswordSync(password),role);
 const addr=await app.start(0,'127.0.0.1'),origin='http://127.0.0.1:'+addr.port;
 let browser;
@@ -114,11 +116,9 @@ try {
    assert.equal(await page.locator('#adminNav [data-view]:visible').count(),1);
    assert.ok(await page.locator('#areaSwitcher [data-area=workspace]').isDisabled());
    await page.unroute('**/api/v1/state');
-   await page.route('**/api/v1/state',async route=>{const response=await route.fetch();const state=await response.json();await route.fulfill({response,json:{...state,workspaceUnavailable:true}});});
-   await page.reload();await page.locator('#setupConfigForm').waitFor();
-   await page.evaluate(()=>location.hash='dashboard');await page.locator('.admin-grid').waitFor();
-   assert.equal(await page.locator('#adminNav [data-view=users]').isVisible(),false);
-   console.log('PASS Setup Mode and database outage navigation fixtures');
+   await page.reload();await page.locator('#view .panel').first().waitFor();
+   await page.evaluate(()=>location.hash='dashboard');await page.waitForFunction(()=>location.hash==='#dashboard');
+   console.log('PASS Setup Mode navigation and single-MySQL recovery fixture');
   }
   if(role==='employee') {
    await page.route('**/api/v1/state',async route=>{const response=await route.fetch();const state=await response.json();state.me.permissions={};await route.fulfill({response,json:state});});
@@ -132,5 +132,5 @@ try {
  }
  assert.deepEqual(errors,[]);
  console.log('PASS desktop widths, RU/EN/AM, section switching, browser history, role guards, mobile navigation; no browser exceptions');
-} finally {await browser?.close();await app.stop();fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}
+} finally {await browser?.close().catch(()=>{});await app.stop();mysql.drop();try{fs.rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:200});}catch(e){if(process.platform!=='win32')throw e;}}
 

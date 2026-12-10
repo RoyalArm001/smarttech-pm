@@ -31,11 +31,10 @@ function detectSetupNeeded(envExists, config) {
   if (!isUsableSecret(config.AUTH_TOKEN_SECRET || config.JWT_SECRET)) return true;
   if (!isUsableSecret(config.BACKUP_ENCRYPTION_KEY)) return true;
   if (!String(config.APP_URL || '').trim()) return true;
-  if (String(config.DB_TYPE || '').trim().toLowerCase() === 'mysql') {
-    for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER']) {
-      const v = String(config[k] || '').trim();
-      if (!v || /^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(v)) return true;
-    }
+  if (String(config.DB_TYPE || 'mysql').trim().toLowerCase() !== 'mysql') return true;
+  for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASSWORD']) {
+    const v = String(config[k] || '').trim();
+    if (!v || /^(EXISTING_|REPLACE_|CHANGE_ME|YOUR_)/i.test(v)) return true;
   }
   return false;
 }
@@ -46,18 +45,22 @@ function writeAtomic(file, text) {
   fs.renameSync(tmp, file);
 }
 
-function findNewestValidRelease(root, shared, dbPath, { excludeIds = [] } = {}) {
+function findNewestValidRelease(root, shared, { excludeIds = [] } = {}) {
   const excluded = new Set(excludeIds.filter(Boolean));
   const releasesDir = path.join(root, 'releases');
   if (!fs.existsSync(releasesDir)) return null;
   const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const semverRe = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
   let schemaVer = null;
-  if (fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0) {
+  const opsDbPath = path.join(shared, 'operations.db');
+  if (fs.existsSync(opsDbPath)) {
     try {
       const { DatabaseSync } = require('node:sqlite');
-      const probe = new DatabaseSync(dbPath, { readOnly: true });
-      try { schemaVer = probe.prepare('PRAGMA user_version').get()?.user_version ?? null; } finally { probe.close(); }
+      const ops = new DatabaseSync(opsDbPath, { readOnly: true });
+      try {
+        const row = ops.prepare("SELECT value FROM settings WHERE key = 'mysqlSchemaVersion'").get();
+        if (row?.value) schemaVer = Number(JSON.parse(row.value)) || null;
+      } finally { ops.close(); }
     } catch { schemaVer = null; }
   }
 
@@ -111,8 +114,7 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
 
   // The account-private file is authoritative for application settings, even if Selector retained old values.
   const config = envExists ? require('node:util').parseEnv(fs.readFileSync(envFile, 'utf8')) : {};
-  if (config.DB_PATH && !path.isAbsolute(config.DB_PATH)) throw new Error('Use an absolute DB_PATH in shared/.env');
-  const envKeyPattern = /^(APP_|API_|DB_|SMARTTECH_|BACKUP|UPLOAD|LOGS_|ADMIN_|AUTH_|ACCESS_|SESSION_|JWT_|REFRESH_|DATA_|COOKIE_|TRUST|CORS_|ALLOWED_|HTTPS_|REQUIRE_|SMTP_|UPDATE_|HOSTING_|ANDROID_|IOS_|SUPER_)/;
+  const envKeyPattern = /^(APP_|API_|DB_|SMARTTECH_|BACKUP|UPLOAD|LOGS_|ADMIN_|AUTH_|ACCESS_|SESSION_|JWT_|REFRESH_|DATA_|COOKIE_|TRUST|CORS_|ALLOWED_|HTTPS_|REQUIRE_|SMTP_|UPDATE_|HOSTING_|ANDROID_|IOS_|SUPER_|SETUP_|NEXTCLOUD_|GOOGLE_)/;
   for (const key of Object.keys(process.env)) {
     if (envKeyPattern.test(key) && !key.startsWith('SMARTTECH_TEST_') && !/^SMARTTECH_(ROOT|REPO|DOCROOT)$/.test(key) && !(key in config)) {
       delete process.env[key];
@@ -126,7 +128,6 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
-  const dbPath = config.DB_PATH || path.join(shared, 'data', 'smarttech.db');
   const loadValidPointer = file => {
     if (!fs.existsSync(file)) return null;
     try {
@@ -149,7 +150,7 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
       active = { current: mirror.current, previous: mirror.previous || null };
       writeAtomic(rootPointerPath, JSON.stringify(active));
     } else {
-      const autoCandidate = findNewestValidRelease(root, shared, dbPath);
+      const autoCandidate = findNewestValidRelease(root, shared);
       if (autoCandidate) {
         console.error(`WARNING: Missing active.json; auto-generated active.json for verified release v${autoCandidate.version} (${autoCandidate.id}).`);
         active = { current: autoCandidate.id, previous: null };
@@ -166,15 +167,11 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   }
 
   const setupNeeded = detectSetupNeeded(envExists, config);
-  if (!setupNeeded && !fs.existsSync(dbPath)) {
-    throw new Error('Configured production database is missing; verify DB_PATH before restart');
-  }
 
   Object.assign(process.env, {
     NODE_ENV: 'production',
     APP_ROOT: root,
     SHARED_DIR: shared,
-    DB_PATH: dbPath,
     RELEASE_INSTANCE: active.current,
   });
   if (setupNeeded) {
@@ -195,7 +192,7 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
       else if (prevPtr && !prevPtr.invalid && !prevPtr.missingFiles && prevPtr.current !== failedId) fallbackId = prevPtr.current;
     }
     if (!fallbackId) {
-      const candidate = findNewestValidRelease(root, shared, dbPath, { excludeIds: [failedId] });
+      const candidate = findNewestValidRelease(root, shared, { excludeIds: [failedId] });
       if (candidate) fallbackId = candidate.id;
     }
     if (!fallbackId) return null;

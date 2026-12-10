@@ -101,12 +101,15 @@ set -a; source /home/CPANEL_USER/employees-app/shared/.env; set +a
 export SHARED_DIR=/home/CPANEL_USER/employees-app/shared
 export DB_PATH=/home/CPANEL_USER/employees-app/shared/data/smarttech.db
 
-# Ստուգված գաղտնագրված backup (AES-256-GCM)
-node /home/CPANEL_USER/repositories/smarttech-pm/scripts/backup.mjs --kind=manual
+# Ստուգված MySQL→SQLite գաղտնագրված backup (AES-256-GCM)
+node /home/CPANEL_USER/repositories/smarttech-pm/scripts/backup.mjs --kind=weekly
 node /home/CPANEL_USER/repositories/smarttech-pm/scripts/verify-backup.mjs --latest
 
-# Forward-only SQLite միգրացիա (ավտոմատ pre-migrate backup-ով)
+# MySQL/MariaDB սխեմայի նախնականացում և թարմացում (schema v012)
 node /home/CPANEL_USER/repositories/smarttech-pm/scripts/migrate.mjs
+
+# (Կամավոր) Legacy SQLite տվյալների միգրացիա MySQL-ի մեջ (dry-run → կիրառում)
+node /home/CPANEL_USER/repositories/smarttech-pm/scripts/migrate-sqlite-to-mysql.mjs --sqlite=/home/CPANEL_USER/employees-app/shared/data/smarttech.db --dry-run
 ```
 
 ---
@@ -116,7 +119,7 @@ node /home/CPANEL_USER/repositories/smarttech-pm/scripts/migrate.mjs
 ```cron
 * * * * * SMARTTECH_ROOT=/home/CPANEL_USER/employees-app /bin/bash /home/CPANEL_USER/repositories/smarttech-pm/scripts/cron.sh >> /home/CPANEL_USER/employees-app/shared/logs/cron.log 2>&1
 15 3 * * * SMARTTECH_ROOT=/home/CPANEL_USER/employees-app /bin/bash /home/CPANEL_USER/repositories/smarttech-pm/scripts/cleanup.sh >> /home/CPANEL_USER/employees-app/shared/logs/cleanup.log 2>&1
-30 2 * * * . /home/CPANEL_USER/employees-app/shared/.env && SHARED_DIR=/home/CPANEL_USER/employees-app/shared DB_PATH=/home/CPANEL_USER/employees-app/shared/data/smarttech.db "$(cat /home/CPANEL_USER/employees-app/shared/node.path)" /home/CPANEL_USER/repositories/smarttech-pm/scripts/backup.mjs --kind=daily >> /home/CPANEL_USER/employees-app/shared/logs/backup.log 2>&1
+30 2 * * 0 . /home/CPANEL_USER/employees-app/shared/.env && SHARED_DIR=/home/CPANEL_USER/employees-app/shared "$(cat /home/CPANEL_USER/employees-app/shared/node.path)" /home/CPANEL_USER/repositories/smarttech-pm/scripts/backup.mjs --kind=weekly >> /home/CPANEL_USER/employees-app/shared/logs/backup.log 2>&1
 ```
 
 ---

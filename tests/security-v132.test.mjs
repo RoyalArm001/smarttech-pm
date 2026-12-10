@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { generateTotpCode } from '../src/crypto.mjs';
@@ -32,7 +33,12 @@ function baseEnv(dir, extra = {}) {
     HOST: '127.0.0.1',
     PORT: '0',
     SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'db', 'smarttech.db'),
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'cfg_only_placeholder',
+    DB_USER: 'root',
+    DB_PASSWORD: 'cfg-password',
     BACKUPS_DIR: path.join(dir, 'backups'),
     UPLOADS_DIR: path.join(dir, 'uploads'),
     LOGS_DIR: path.join(dir, 'logs'),
@@ -47,7 +53,9 @@ function baseEnv(dir, extra = {}) {
 
 async function boot(name, extra = {}, { env = null, dir = null } = {}) {
   const d = dir || tmpDir(name);
-  const e = env || baseEnv(d, extra);
+  const ownsMysql = !env;
+  const mysql = ownsMysql ? createTestMysqlDb('v132') : null;
+  const e = env || baseEnv(d, { ...mysql.env, ...extra });
   const app = createApp(e, { skipMigrationBackup: true });
   const addr = await app.start(0, '127.0.0.1');
   return {
@@ -56,7 +64,11 @@ async function boot(name, extra = {}, { env = null, dir = null } = {}) {
     env: e,
     base: `http://127.0.0.1:${addr.port}`,
     async stop() { await app.stop(); },
-    async close() { await app.stop(); fs.rmSync(d, { recursive: true, force: true }); },
+    async close() {
+      await app.stop();
+      if (mysql) mysql.drop();
+      fs.rmSync(d, { recursive: true, force: true });
+    },
   };
 }
 
@@ -336,7 +348,8 @@ test('Login protection: distributed attack cannot lock out Super Admin; trusted 
 /* ------------------------------------------------------------------ */
 test('Mandatory MFA for privileged roles: restricted session only, no refresh token, existing sessions restricted, safe enrolment', async () => {
   const dir = tmpDir('mandatory');
-  const env = baseEnv(dir, { REQUIRE_MFA_FOR_PRIVILEGED: '0' });
+  const mysql = createTestMysqlDb('v132m');
+  const env = baseEnv(dir, { ...mysql.env, REQUIRE_MFA_FOR_PRIVILEGED: '0' });
   let ctx = await boot('mandatory', {}, { env, dir });
   try {
     const sa = await webLogin(ctx.base, SA_EMAIL, SA_PW);
@@ -546,7 +559,7 @@ test('Proxy headers: X-Forwarded-* trusted only from trusted peers; Host allow-l
     });
     assert.equal(normalizedAllowed.status, 200);
 
-    const cfgReset = loadConfig({ ...domEnv, SMARTTECH_DATA_DIR: dom.app.cfg.dataRoot, DATA_ENCRYPTION_KEY: 'a'.repeat(64), AUTH_TOKEN_SECRET: 'b'.repeat(64), BACKUP_ENCRYPTION_KEY: 'c'.repeat(64) });
+    const cfgReset = loadConfig({ ...dom.env, DATA_ENCRYPTION_KEY: 'a'.repeat(64), AUTH_TOKEN_SECRET: 'b'.repeat(64), BACKUP_ENCRYPTION_KEY: 'c'.repeat(64) });
     assert.equal(cfgReset.appOrigin, 'https://bebest.am');
     assert.ok(cfgReset.corsOrigins.has('https://bebest.am'));
     assert.ok(cfgReset.allowedHosts.has('bebest.am'));
@@ -743,12 +756,14 @@ test('Migration 005 upgrades a v1.3.1 (schema 4) database without data loss and 
   try {
     const env = baseEnv(dir);
     const cfg = loadConfig(env);
+    const sqlitePath = path.join(dir, 'db', 'smarttech.db');
+    fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
     const oldMigrations = path.join(dir, 'migrations-v131');
     fs.mkdirSync(oldMigrations);
     for (const f of fs.readdirSync(cfg.migrationsDir).filter(f => /^00[1-4]_/.test(f))) {
       fs.copyFileSync(path.join(cfg.migrationsDir, f), path.join(oldMigrations, f));
     }
-    let db = openDatabase(cfg.dbPath);
+    let db = openDatabase(sqlitePath);
     try {
       const r4 = runMigrations(db, { ...cfg, migrationsDir: oldMigrations }, { skipBackup: true });
       assert.equal(r4.currentVersion, '004');
@@ -758,7 +773,7 @@ test('Migration 005 upgrades a v1.3.1 (schema 4) database without data loss and 
       db.close();
     }
 
-    db = openDatabase(cfg.dbPath);
+    db = openDatabase(sqlitePath);
     try {
       const r5 = runMigrations(db, cfg);
       assert.equal(r5.currentVersion, '011');

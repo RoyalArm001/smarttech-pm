@@ -6,9 +6,10 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createTestMysqlDb } from './helpers.mjs';
 import { syncGitCheckout } from '../lib/git.mjs';
 import { createApp } from '../src/app.mjs';
-import { savedMysqlPasswordFor } from '../src/dual-db.mjs';
+import { savedMysqlPasswordFor } from '../src/mysql-db.mjs';
 import { ensureSetupToken, verifySetupToken } from '../src/setup.mjs';
 
 function cookieJar(prev, setCookies = []) {
@@ -23,10 +24,11 @@ function cookieJar(prev, setCookies = []) {
 
 async function startApp(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-bugaudit-'));
+  const mysql = createTestMysqlDb('bugaudit');
   const pw = 'SuperAdminAudit#2026!';
   const app = createApp({
     NODE_ENV: 'test',
-    DB_PATH: path.join(dir, 'main.db'),
+    ...mysql.env,
     SHARED_DIR: dir,
     ADMIN_EMAIL: 'sa@audit.test',
     ADMIN_PASSWORD: pw,
@@ -36,6 +38,7 @@ async function startApp(t) {
   });
   t.after(async () => {
     await app.stop();
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const addr = await app.start(0, '127.0.0.1');
@@ -224,7 +227,7 @@ test('Setup Token is never written to the log and legacy (possibly logged) token
   const orig = { warn: console.warn, log: console.log, error: console.error };
   for (const k of Object.keys(orig)) console[k] = (...a) => lines.push(a.join(' '));
   try {
-    app = createApp({ NODE_ENV: 'development', SMARTTECH_DATA_DIR: dir, DB_PATH: path.join(dir, 'main.db'), ADMIN_EMAIL: 'sa@audit.test', ADMIN_PASSWORD: 'SuperAdminAudit#2026!', SMARTTECH_SETUP_MODE: '1', SMARTTECH_ALLOW_SETUP: '1' }, { allowSetupMode: true, skipMigrationBackup: true });
+    app = createApp({ NODE_ENV: 'development', SMARTTECH_DATA_DIR: dir, ADMIN_EMAIL: 'sa@audit.test', ADMIN_PASSWORD: 'SuperAdminAudit#2026!', SMARTTECH_SETUP_MODE: '1', SMARTTECH_ALLOW_SETUP: '1' }, { allowSetupMode: true, skipMigrationBackup: true });
   } finally { Object.assign(console, orig); }
   assert.equal(app.cfg.setupMode, true);
   const active = fs.readFileSync(path.join(app.cfg.dataRoot, '.setup-token'), 'utf8').trim();

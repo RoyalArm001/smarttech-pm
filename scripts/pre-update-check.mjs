@@ -4,8 +4,8 @@ import path from 'node:path';
 import { createEncryptedBackup } from '../src/backup.mjs';
 import { ensurePrivateDir, loadConfig } from '../src/config.mjs';
 import { sha256Hex } from '../src/crypto.mjs';
-import { openDatabase } from '../src/db.mjs';
-import { runMigrations } from '../src/migrate.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { initializeMysqlSchema } from '../src/mysql-schema.mjs';
 
 function parseArg(name) {
   const prefix = `--${name}=`;
@@ -14,7 +14,7 @@ function parseArg(name) {
 }
 
 const cfg = loadConfig(process.env);
-const lockPath = path.join(path.dirname(cfg.dbPath), 'update.lock');
+const lockPath = path.join(cfg.sharedDir || cfg.dataRoot, 'update.lock');
 ensurePrivateDir(path.dirname(lockPath));
 
 const releaseArtifact = parseArg('artifact');
@@ -57,9 +57,9 @@ try {
   fs.writeFileSync(fd, JSON.stringify({ updateId, pid: process.pid, startedAt: new Date().toISOString(), authorizedBy }));
   fs.closeSync(fd);
 
-  const db = openDatabase(cfg.dbPath);
+  const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
   try {
-    runMigrations(db, cfg, { skipBackup: true });
+    initializeMysqlSchema(db, cfg.mysqlConfig.database);
     const userCount = db.get('SELECT COUNT(*) AS n FROM users').n;
     const actor = db.get(
       "SELECT id, access FROM users WHERE email = ? AND access = 'super_admin' AND active = 1",

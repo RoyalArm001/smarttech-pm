@@ -993,7 +993,7 @@ label.chk input{width:auto;margin:0}
 /* Distinct workspace and administration navigation; desktop sidebar stays reachable. */
 .nav-group{display:flex;flex-direction:column;gap:3px;min-width:0}
 .area-switcher{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--panel-alt);border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
-.area-switcher button{display:inline-flex;align-items:center;justify-content:center;gap:6px;font:inherit;font-size:12px;font-weight:600;line-height:1.4;min-width:0;overflow-wrap:anywhere;padding:8px 6px;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;transition:background .16s ease,color .16s ease,padding .2s ease}
+.area-switcher button{display:inline-flex;align-items:center;justify-content:center;gap:4px;font:inherit;font-size:11px;font-weight:600;line-height:1.4;min-width:0;overflow-wrap:normal;word-break:normal;hyphens:none;padding:8px 4px;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;transition:background .16s ease,color .16s ease,padding .2s ease}
 .area-ico{width:14px;height:14px;flex-shrink:0}
 .area-switcher button[aria-pressed="true"]{background:var(--accent);color:#fff;box-shadow:var(--shadow-sm)}
 .area-switcher button:disabled{opacity:.45;cursor:not-allowed}

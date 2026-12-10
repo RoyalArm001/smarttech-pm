@@ -1,359 +1,584 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
-import { decryptBuffer, deriveSubkey, encryptBuffer, sha256Hex } from './crypto.mjs';
+import { decryptBuffer, encryptBuffer, sha256Hex } from './crypto.mjs';
+import { utcNowSql } from './db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from './mysql-db.mjs';
+import { restoreSqliteSnapshotIntoMysql } from './mysql-migrate.mjs';
+import { exportMysqlToSqliteSnapshot } from './sqlite-backup.mjs';
 
-const BACKUP_MAGIC = Buffer.from('STBK1', 'ascii');
-const BACKUP_AAD = 'smarttech-backup-v1';
+const BACKUP_MAGIC = Buffer.from('STBK1', 'ascii'); // 5 bytes
+export const WEEKLY_BACKUP_INTERVAL_MS = 7 * 86_400_000;
+export const WEEKLY_RETENTION_MS = 28 * 86_400_000;
+export const WEEKLY_MIN_KEEP = 4;
 
-function backupSubkey(cfg) {
-  return deriveSubkey(cfg.backupKey, 'backup-encryption-v1');
+function stamp() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
-function safeTempPath(dir, prefix, ext = '.db') {
-  ensurePrivateDir(dir);
-  const name = `${prefix}-${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
-  return path.join(dir, name);
+export function isBackupValidFormat(filePath) {
+  return fs.existsSync(filePath) && fs.statSync(filePath).size > 33;
 }
 
-function cleanupSqliteSidecars(dbPath) {
-  for (const suffix of ['-wal', '-shm']) {
-    fs.rmSync(dbPath + suffix, { force: true });
+function readMeta(metaPath) {
+  if (!fs.existsSync(metaPath)) return {};
+  try {
+    return JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  } catch {
+    return {};
   }
 }
 
+/**
+ * Exports the live database (MySQL primary, via temporary standalone SQLite `smarttech.db`) into a
+ * gzip-compressed AES-256-GCM encrypted backup archive (`<id>.db.gz.enc` + `<id>.meta.json`).
+ * Verifies the archive before recording it as verified or running retention pruning.
+ */
 export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = null, verifyAfter = true } = {}) {
-  if (!['daily', 'pre_update', 'pre_migrate', 'manual'].includes(kind)) {
-    throw new Error(`Invalid backup kind: ${kind}`);
-  }
   ensurePrivateDir(cfg.backupsDir);
   const tmpDir = path.join(cfg.backupsDir, '.tmp');
-  const tmpDb = safeTempPath(tmpDir, 'snapshot');
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupId = `bk-${kind}-${stamp}-${crypto.randomBytes(4).toString('hex')}`;
-  const outFile = path.join(cfg.backupsDir, `${backupId}.db.gz.enc`);
-  const metaFile = `${outFile}.meta.json`;
+  ensurePrivateDir(tmpDir);
+
+  const backupId = `smarttech-${kind}-${stamp()}-${crypto.randomBytes(3).toString('hex')}`;
+  const tmpDb = path.join(tmpDir, `${backupId}.smarttech.db`);
+  const tmpEnc = path.join(tmpDir, `${backupId}.db.gz.enc`);
+  const finalEnc = path.join(cfg.backupsDir, `${backupId}.db.gz.enc`);
+  const metaPath = path.join(cfg.backupsDir, `${backupId}.meta.json`);
+
+  let plainBuf = null;
+  let schemaVersion = 12;
+  let tableCounts = null;
+  const sourceEngine = db.engine === 'mysql' ? 'mysql' : 'sqlite';
 
   try {
-    // 1. Atomic consistent SQLite snapshot (note: tmpDb path is strictly internal UUID-based)
-    db.raw.exec(`VACUUM INTO '${tmpDb.replace(/'/g, "''")}'`);
-
-    // 2. Verify snapshot DB integrity before compressing/encrypting
-    const snap = new DatabaseSync(tmpDb, { readOnly: true });
-    let schemaVersion = '000';
-    try {
-      const check = snap.prepare('PRAGMA integrity_check').get();
-      if (!check || check.integrity_check !== 'ok') {
-        throw new Error(`Snapshot integrity_check failed: ${JSON.stringify(check)}`);
+    if (db.engine === 'mysql') {
+      const snapRes = exportMysqlToSqliteSnapshot(db, tmpDb);
+      schemaVersion = 12;
+      tableCounts = snapRes.tableCounts;
+    } else {
+      // Explicit SQLite snapshot path (used by migration-007-to-011 pre-upgrade snapshots only)
+      db.raw.exec(`VACUUM INTO '${tmpDb.replace(/'/g, "''")}'`);
+      const snap = new DatabaseSync(tmpDb, { readOnly: true });
+      try {
+        const check = snap.prepare('PRAGMA integrity_check').get();
+        if (check?.integrity_check !== 'ok') {
+          throw new Error(`Snapshot SQLite integrity_check failed: ${check?.integrity_check}`);
+        }
+        schemaVersion = snap.prepare('PRAGMA user_version').get().user_version || 0;
+      } finally {
+        snap.close();
       }
-      const hasMig = snap.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get();
-      if (hasMig) {
-        const row = snap.prepare('SELECT MAX(version) AS v FROM schema_migrations').get();
-        schemaVersion = row?.v || '000';
-      }
-    } finally {
-      snap.close();
     }
 
-    const plainBuf = fs.readFileSync(tmpDb);
-    const plainSha256 = sha256Hex(plainBuf);
+    plainBuf = fs.readFileSync(tmpDb);
     const compressed = zlib.gzipSync(plainBuf, { level: 9 });
-    const { iv, tag, encrypted } = encryptBuffer(compressed, backupSubkey(cfg), BACKUP_AAD);
-    const bundle = Buffer.concat([BACKUP_MAGIC, iv, tag, encrypted]);
-    const bundleSha256 = sha256Hex(bundle);
+    const aad = `${backupId}|v${schemaVersion}|${sourceEngine}`;
+    const { iv, tag, encrypted } = encryptBuffer(compressed, cfg.backupKey, aad);
+    const out = Buffer.concat([BACKUP_MAGIC, iv, tag, encrypted]);
 
-    const tmpOut = `${outFile}.tmp`;
-    fs.writeFileSync(tmpOut, bundle, { mode: 0o600 });
-    fs.renameSync(tmpOut, outFile);
-    hardenFilePermissions(outFile);
+    fs.writeFileSync(tmpEnc, out, { mode: 0o600 });
+    fs.renameSync(tmpEnc, finalEnc);
+    hardenFilePermissions(finalEnc);
 
+    const encSha = sha256Hex(out);
+    const plainSha = sha256Hex(plainBuf);
     const meta = {
       backupId,
       kind,
-      createdAt: new Date().toISOString(),
+      format: 'sqlite_enc_v1',
+      sourceEngine,
+      sqliteEntryName: 'smarttech.db',
       schemaVersion,
-      plainSha256,
-      bundleSha256,
-      plainBytes: plainBuf.length,
-      bundleBytes: bundle.length,
-      encrypted: true,
+      createdAt: new Date().toISOString(),
+      createdBy,
+      backupId,
+      kind,
+      format: 'sqlite_enc_v1',
+      filePath: finalEnc,
+      sha256: encSha,
+      plainSha256: plainSha,
+      sizeBytes: out.length,
+      plainSizeBytes: plainBuf.length,
+      aad,
+      verified: false,
+      ...(tableCounts ? { tableCounts } : {}),
     };
-    const tmpMeta = `${metaFile}.tmp`;
-    fs.writeFileSync(tmpMeta, JSON.stringify(meta, null, 2), { mode: 0o600 });
-    fs.renameSync(tmpMeta, metaFile);
-    hardenFilePermissions(metaFile);
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), { mode: 0o600 });
+    hardenFilePermissions(metaPath);
 
     let verified = false;
-    let verifiedAt = null;
     if (verifyAfter) {
-      const v = verifyEncryptedBackup(outFile, cfg);
-      if (!v.ok) throw new Error(`Backup verification failed: ${v.error}`);
+      const ver = verifyEncryptedBackup(finalEnc, cfg);
+      if (!ver.ok) {
+        fs.rmSync(finalEnc, { force: true });
+        fs.rmSync(metaPath, { force: true });
+        throw new Error(`Post-backup verification failed: ${ver.error}`);
+      }
       verified = true;
-      verifiedAt = new Date().toISOString();
+      meta.verified = true;
+      meta.verifiedAt = new Date().toISOString();
+      fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), { mode: 0o600 });
+      hardenFilePermissions(metaPath);
     }
 
-    const hasHistory = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_history'"));
+    const nowSql = utcNowSql();
+    const hasHistory = db.engine === 'mysql'
+      ? Boolean(db.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'backup_history'"))
+      : Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_history'"));
     if (hasHistory) {
-      db.run(
-        `INSERT INTO backup_history (backup_id, kind, file_path, sha256, size_bytes, encrypted, verified, schema_version, created_by, verified_at)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
-        backupId,
-        kind,
-        outFile,
-        bundleSha256,
-        bundle.length,
-        verified ? 1 : 0,
-        schemaVersion,
-        createdBy,
-        verifiedAt
-      );
+      if (db.engine === 'mysql') {
+        db.run(
+          `INSERT INTO backup_history (backup_id, kind, file_path, sha256, size_bytes, encrypted, verified, schema_version, created_by, created_at, verified_at, format, notes)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 'sqlite_enc_v1', ?)`,
+          backupId, kind, finalEnc, encSha, out.length, verified ? 1 : 0, String(schemaVersion), createdBy, nowSql, verified ? nowSql : null, `engine=${sourceEngine}`
+        );
+      } else {
+        db.run(
+          `INSERT INTO backup_history (backup_id, kind, file_path, sha256, size_bytes, encrypted, verified, schema_version, created_by, created_at, verified_at)
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+          backupId, kind, finalEnc, encSha, out.length, verified ? 1 : 0, String(schemaVersion), createdBy, nowSql, verified ? nowSql : null
+        );
+      }
     }
 
-    const pruned = applyRetentionPolicy(cfg, kind);
+    // Prune expired backups ONLY AFTER the replacement backup succeeded and passed verification.
+    if (verified) {
+      applyRetentionPolicy(cfg, kind, {
+        db,
+        replacementVerified: true,
+        replacementBackupId: backupId,
+      });
+    }
 
     return {
       backupId,
       kind,
-      filePath: outFile,
-      metaPath: metaFile,
-      sha256: bundleSha256,
-      plainSha256,
-      sizeBytes: bundle.length,
+      format: 'sqlite_enc_v1',
+      filePath: finalEnc,
+      filePath: finalEnc,
+      metaPath,
+      sha256: encSha,
+      plainSha256: plainSha,
+      sizeBytes: out.length,
       schemaVersion,
       verified,
-      pruned,
+      sourceEngine,
     };
   } finally {
+    if (plainBuf) plainBuf.fill(0);
     fs.rmSync(tmpDb, { force: true });
-    cleanupSqliteSidecars(tmpDb);
+    fs.rmSync(tmpEnc, { force: true });
   }
 }
 
-export function decryptBackupToBuffer(bundlePath, cfg) {
-  const resolved = path.resolve(bundlePath);
-  if (!fs.existsSync(resolved)) throw new Error(`Backup file not found: ${resolved}`);
-  const bundle = fs.readFileSync(resolved);
-  if (bundle.length < BACKUP_MAGIC.length + 12 + 16 + 1) {
-    throw new Error('Backup file is truncated or invalid');
+export function decryptBackupToBuffer(encPath, cfg) {
+  const abs = path.resolve(encPath);
+  const raw = fs.readFileSync(abs);
+  if (raw.length < 34 || !raw.subarray(0, 5).equals(BACKUP_MAGIC)) {
+    throw new Error('Неверный формат зашифрованной резервной копии');
   }
-  if (!bundle.subarray(0, BACKUP_MAGIC.length).equals(BACKUP_MAGIC)) {
-    throw new Error('Invalid backup magic header');
+  const metaPath = abs.replace(/\.db\.gz\.enc$/, '.meta.json');
+  const meta = readMeta(metaPath);
+  if (meta.sha256 && sha256Hex(raw) !== meta.sha256) {
+    throw new Error('Нарушена контрольная сумма SHA-256 архива резервной копии');
   }
-
-  const metaPath = `${resolved}.meta.json`;
-  let meta = null;
-  if (fs.existsSync(metaPath)) {
-    meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    if (meta.bundleSha256 && sha256Hex(bundle) !== meta.bundleSha256) {
-      throw new Error('Backup bundle SHA-256 mismatch (file tampered or corrupted)');
-    }
-  }
-
-  const ivStart = BACKUP_MAGIC.length;
-  const tagStart = ivStart + 12;
-  const ctStart = tagStart + 16;
-  const iv = bundle.subarray(ivStart, tagStart);
-  const tag = bundle.subarray(tagStart, ctStart);
-  const ciphertext = bundle.subarray(ctStart);
-
-  const compressed = decryptBuffer(ciphertext, iv, tag, backupSubkey(cfg), BACKUP_AAD);
+  const iv = raw.subarray(5, 17);
+  const tag = raw.subarray(17, 33);
+  const ciphertext = raw.subarray(33);
+  const aad = meta.aad || '';
+  const compressed = decryptBuffer(ciphertext, iv, tag, cfg.backupKey, aad);
   const plainBuf = zlib.gunzipSync(compressed);
-  if (meta?.plainSha256 && sha256Hex(plainBuf) !== meta.plainSha256) {
-    throw new Error('Decrypted SQLite SHA-256 mismatch');
+  if (meta.plainSha256 && sha256Hex(plainBuf) !== meta.plainSha256) {
+    plainBuf.fill(0);
+    throw new Error('Нарушена контрольная сумма расшифрованной SQLite БД (plainSha256 mismatch)');
   }
-  return { plainBuf, meta };
+  return { plainBuf, meta, metaPath, rawSha256: sha256Hex(raw) };
 }
 
-export function verifyEncryptedBackup(bundlePath, cfg, db = null) {
-  const tmpDir = path.join(cfg.backupsDir, '.tmp');
-  const tmpDb = safeTempPath(tmpDir, 'verify');
+export function verifyEncryptedBackup(encPath, cfg, db = null) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-verify-'));
+  const probeDbPath = path.join(scratch, 'smarttech.db');
+  let plainBuf = null;
   try {
-    const { plainBuf, meta } = decryptBackupToBuffer(bundlePath, cfg);
-    fs.writeFileSync(tmpDb, plainBuf, { mode: 0o600 });
-    const snap = new DatabaseSync(tmpDb, { readOnly: true });
+    const dec = decryptBackupToBuffer(encPath, cfg);
+    plainBuf = dec.plainBuf;
+    const { meta } = dec;
+    if (!plainBuf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) {
+      return { ok: false, error: 'Расшифрованный файл не является SQLite БД' };
+    }
+    fs.writeFileSync(probeDbPath, plainBuf, { mode: 0o600 });
+    const snap = new DatabaseSync(probeDbPath, { readOnly: true });
+    let counts = {};
+    let schemaVersion = 0;
+    let tableList = [];
     try {
       const check = snap.prepare('PRAGMA integrity_check').get();
-      if (!check || check.integrity_check !== 'ok') {
-        return { ok: false, error: `SQLite integrity_check failed: ${JSON.stringify(check)}` };
+      if (check?.integrity_check !== 'ok') {
+        return { ok: false, error: `PRAGMA integrity_check=${check?.integrity_check}` };
       }
-      const tables = new Set(
-        snap.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name)
-      );
-      for (const required of ['users', 'projects', 'tasks']) {
-        if (!tables.has(required)) {
-          return { ok: false, error: `Missing core table '${required}' in backup` };
-        }
+      const fkErrs = snap.prepare('PRAGMA foreign_key_check').all();
+      if (fkErrs.length > 0) {
+        return { ok: false, error: `PRAGMA foreign_key_check failed on ${fkErrs[0].table}` };
       }
-      const userCount = snap.prepare('SELECT COUNT(*) AS n FROM users').get().n;
-      const projectCount = snap.prepare('SELECT COUNT(*) AS n FROM projects').get().n;
-      const taskCount = snap.prepare('SELECT COUNT(*) AS n FROM tasks').get().n;
-      if (db && meta?.backupId) {
-        const hasHistory = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_history'"));
-        if (hasHistory) {
-          db.run(
-            "UPDATE backup_history SET verified = 1, verified_at = datetime('now') WHERE backup_id = ?",
-            meta.backupId
-          );
-        }
-      }
-      return {
-        ok: true,
-        backupId: meta?.backupId || path.basename(bundlePath),
-        schemaVersion: meta?.schemaVersion || 'unknown',
-        counts: { users: userCount, projects: projectCount, tasks: taskCount },
+      schemaVersion = snap.prepare('PRAGMA user_version').get().user_version || 0;
+      tableList = snap.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .all()
+        .map(r => r.name);
+      const countTbl = name => (tableList.includes(name) ? Number(snap.prepare(`SELECT COUNT(*) AS n FROM "${name}"`).get()?.n || 0) : 0);
+      counts = {
+        users: countTbl('users'),
+        projects: countTbl('projects'),
+        tasks: countTbl('tasks'),
+        work_logs: countTbl('work_logs'),
+        audit_logs: countTbl('audit_logs'),
+        files: countTbl('files'),
+        documents: countTbl('documents'),
       };
+      if (meta.tableCounts) {
+        for (const [t, exp] of Object.entries(meta.tableCounts)) {
+          if (tableList.includes(t) && countTbl(t) !== Number(exp)) {
+            return { ok: false, error: `Row count mismatch for ${t}: expected ${exp}` };
+          }
+        }
+      }
     } finally {
       snap.close();
     }
-  } catch (err) {
-    return { ok: false, error: err.message };
-  } finally {
-    fs.rmSync(tmpDb, { force: true });
-    cleanupSqliteSidecars(tmpDb);
-  }
-}
 
-export function applyRetentionPolicy(cfg, kind) {
-  const maxDays = kind === 'pre_update'
-    ? cfg.backupRetentionPreUpdate
-    : kind === 'manual'
-      ? cfg.backupRetentionManual
-      : cfg.backupRetentionDaily;
-  const minKeep = 3;
-  if (!fs.existsSync(cfg.backupsDir)) return [];
-
-  const prefix = `bk-${kind}-`;
-  const files = fs.readdirSync(cfg.backupsDir)
-    .filter(f => f.startsWith(prefix) && f.endsWith('.db.gz.enc'))
-    .map(f => {
-      const full = path.join(cfg.backupsDir, f);
-      const st = fs.statSync(full);
-      return { name: f, full, mtimeMs: st.mtimeMs };
-    })
-    .sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-  const cutoffMs = Date.now() - maxDays * 86_400_000;
-  const deleted = [];
-  for (let i = minKeep; i < files.length; i++) {
-    if (files[i].mtimeMs < cutoffMs) {
-      fs.rmSync(files[i].full, { force: true });
-      fs.rmSync(`${files[i].full}.meta.json`, { force: true });
-      deleted.push(files[i].name);
-    }
-  }
-  return deleted;
-}
-
-export function listBackupFiles(cfg) {
-  if (!fs.existsSync(cfg.backupsDir)) return [];
-  return fs.readdirSync(cfg.backupsDir)
-    .filter(f => f.endsWith('.db.gz.enc'))
-    .map(f => {
-      const full = path.join(cfg.backupsDir, f);
-      const metaPath = `${full}.meta.json`;
-      let meta = {};
-      if (fs.existsSync(metaPath)) {
-        try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch { /* ignore */ }
+    if (db && meta.backupId) {
+      const hasHistory = db.engine === 'mysql'
+        ? Boolean(db.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'backup_history'"))
+        : Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='backup_history'"));
+      if (hasHistory) {
+        db.run(
+          'UPDATE backup_history SET verified = 1, verified_at = ? WHERE backup_id = ?',
+          utcNowSql(), meta.backupId
+        );
       }
-      const st = fs.statSync(full);
-      return {
-        fileName: f,
-        filePath: full,
-        backupId: meta.backupId || f.replace(/\.db\.gz\.enc$/, ''),
-        kind: meta.kind || 'unknown',
-        createdAt: meta.createdAt || st.mtime.toISOString(),
-        schemaVersion: meta.schemaVersion || '',
-        sizeBytes: st.size,
-        sha256: meta.bundleSha256 || '',
-      };
-    })
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-export function restoreEncryptedBackup(bundlePath, cfg, {
-  confirm = false,
-  preserveNewerEmployees = true,
-  forceOverwrite = false,
-} = {}) {
-  if (!confirm) {
-    throw new Error('Restore aborted: explicit confirmation (--confirm) is required.');
-  }
-
-  const verification = verifyEncryptedBackup(bundlePath, cfg);
-  if (!verification.ok) {
-    throw new Error(`Restore aborted: backup verification failed (${verification.error})`);
-  }
-
-  const { plainBuf, meta } = decryptBackupToBuffer(bundlePath, cfg);
-  const tmpDir = path.join(cfg.backupsDir, '.tmp');
-  const tmpRestore = safeTempPath(tmpDir, 'restore');
-  let preRestoreBackup = null;
-  let preservedEmployees = [];
-
-  try {
-    fs.writeFileSync(tmpRestore, plainBuf, { mode: 0o600 });
-
-    if (fs.existsSync(cfg.dbPath)) {
-      const liveDb = new DatabaseSync(cfg.dbPath);
-      try {
-        // Check if live DB has employees created after the backup snapshot
-        if (preserveNewerEmployees) {
-          const snapDb = new DatabaseSync(tmpRestore, { readOnly: true });
-          try {
-            const snapMaxUser = snapDb.prepare('SELECT COALESCE(MAX(id), 0) AS maxId FROM users').get().maxId;
-            const newer = liveDb.prepare('SELECT id, name, email, access, created_at FROM users WHERE id > ?').all(snapMaxUser);
-            if (newer.length > 0 && !forceOverwrite) {
-              throw new Error(
-                `Restore blocked to prevent data loss: live database contains ${newer.length} newer employee record(s) (id > ${snapMaxUser}). Export/migrate them or pass --force-overwrite after taking a backup.`
-              );
-            }
-            preservedEmployees = newer;
-          } finally {
-            snapDb.close();
-          }
-        }
-
-        // Take safety pre-restore snapshot of current live DB before overwriting
-        const safetyHelpers = {
-          raw: liveDb,
-          get: (sql, ...p) => liveDb.prepare(sql).get(...p),
-          run: (sql, ...p) => liveDb.prepare(sql).run(...p),
-        };
-        preRestoreBackup = createEncryptedBackup(safetyHelpers, cfg, { kind: 'manual', verifyAfter: true });
-      } finally {
-        liveDb.close();
-      }
-    }
-
-    ensurePrivateDir(path.dirname(cfg.dbPath));
-    cleanupSqliteSidecars(cfg.dbPath);
-    const stagedTarget = `${cfg.dbPath}.restoring`;
-    fs.copyFileSync(tmpRestore, stagedTarget);
-    fs.renameSync(stagedTarget, cfg.dbPath);
-    hardenFilePermissions(cfg.dbPath);
-
-    // Verify restored database opens and passes integrity checks
-    const restored = new DatabaseSync(cfg.dbPath, { readOnly: true });
-    try {
-      const ic = restored.prepare('PRAGMA integrity_check').get();
-      if (!ic || ic.integrity_check !== 'ok') {
-        throw new Error(`Restored DB integrity check failed: ${JSON.stringify(ic)}`);
-      }
-    } finally {
-      restored.close();
     }
 
     return {
       ok: true,
-      restoredFrom: meta?.backupId || path.basename(bundlePath),
-      preRestoreBackupId: preRestoreBackup?.backupId || null,
-      newerEmployeesCount: preservedEmployees.length,
-      counts: verification.counts,
+      backupId: meta.backupId || path.basename(encPath, '.db.gz.enc'),
+      kind: meta.kind || 'unknown',
+      sourceEngine: meta.sourceEngine || 'mysql',
+      schemaVersion: meta.schemaVersion || schemaVersion,
+      sqliteSchemaVersion: schemaVersion,
+      tables: tableList.length,
+      counts,
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  } finally {
+    if (plainBuf) plainBuf.fill(0);
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export function listBackupFiles(cfg) {
+  ensurePrivateDir(cfg.backupsDir);
+  return fs.readdirSync(cfg.backupsDir)
+    .filter(f => f.endsWith('.db.gz.enc'))
+    .map(f => {
+      const filePath = path.join(cfg.backupsDir, f);
+      const st = fs.statSync(filePath);
+      const meta = readMeta(filePath.replace(/\.db\.gz\.enc$/, '.meta.json'));
+      const inferredKind = f.includes('-pre_update-')
+        ? 'pre_update'
+        : f.includes('-weekly-')
+          ? 'weekly'
+          : f.includes('-daily-')
+            ? 'daily'
+            : f.includes('-pre_migrate-')
+              ? 'pre_migrate'
+              : f.includes('-pre_restore-')
+                ? 'pre_restore'
+                : 'manual';
+      return {
+        fileName: f,
+        filePath,
+        backupId: meta.backupId || f.replace(/\.db\.gz\.enc$/, ''),
+        kind: meta.kind || inferredKind,
+        format: meta.format || 'sqlite_enc_v1',
+        sourceEngine: meta.sourceEngine || 'mysql',
+        createdAt: meta.createdAt || st.mtime.toISOString(),
+        mtimeMs: meta.createdAt ? (Date.parse(meta.createdAt) || st.mtimeMs) : st.mtimeMs,
+        schemaVersion: meta.schemaVersion ?? null,
+        verified: meta.verified !== undefined ? Boolean(meta.verified) : null,
+        sizeBytes: st.size,
+        sha256: meta.sha256 || null,
+      };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+}
+
+/**
+ * Checks whether an automatic 7-day weekly backup is due.
+ */
+export function shouldCreateWeeklyBackup(cfg, nowMs = Date.now()) {
+  const weekly = listBackupFiles(cfg).filter(b => (b.kind === 'weekly' || b.kind === 'daily') && b.verified !== false);
+  if (!weekly.length) {
+    return { needed: true, lastBackupAt: null, ageDays: null, latestCount: 0 };
+  }
+  const latest = weekly[0];
+  const ageMs = Math.max(0, nowMs - latest.mtimeMs);
+  return {
+    needed: ageMs >= WEEKLY_BACKUP_INTERVAL_MS,
+    lastBackupAt: latest.createdAt,
+    ageDays: Number((ageMs / 86_400_000).toFixed(2)),
+    latestCount: weekly.length,
+  };
+}
+
+/**
+ * Creates a weekly SQLite recovery backup if 7+ days have elapsed since the latest verified weekly backup.
+ */
+export function ensureWeeklyBackup(db, cfg, { createdBy = null, force = false, nowMs = Date.now() } = {}) {
+  const status = shouldCreateWeeklyBackup(cfg, nowMs);
+  if (!force && !status.needed) {
+    return { ok: true, created: false, skipped: true, ...status };
+  }
+  const bk = createEncryptedBackup(db, cfg, { kind: 'weekly', createdBy, verifyAfter: true });
+  return { ok: true, created: true, skipped: false, backup: bk, ...bk };
+}
+
+function getLatestCompletedUpdateInfo(db, cfg) {
+  if (db) {
+    try {
+      const hasTbl = db.engine === 'mysql'
+        ? Boolean(db.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'system_updates'"))
+        : Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='system_updates'"));
+      if (hasTbl) {
+        const row = db.get(
+          "SELECT update_id, backup_id, started_at, finished_at FROM system_updates WHERE status = 'completed' ORDER BY id DESC LIMIT 1"
+        );
+        if (row) {
+          return {
+            backupId: row.backup_id || null,
+            completedMs: Date.parse(row.finished_at || row.started_at || '') || 0,
+          };
+        }
+      }
+    } catch { /* fallback below */ }
+  }
+  const sharedDir = cfg.sharedDir || cfg.dataRoot;
+  const opsPath = sharedDir ? path.join(sharedDir, 'operations.db') : '';
+  if (opsPath && fs.existsSync(opsPath)) {
+    try {
+      const ops = new DatabaseSync(opsPath, { readOnly: true });
+      try {
+        const row = ops.prepare("SELECT finished, created FROM jobs WHERE action IN ('install', 'deploy') AND state = 'done' ORDER BY id DESC LIMIT 1").get();
+        if (row) {
+          return {
+            backupId: null,
+            completedMs: Date.parse(String(row.finished || row.created || '').replace(' ', 'T') + (String(row.finished || '').includes('Z') ? '' : 'Z')) || 0,
+          };
+        }
+      } finally {
+        ops.close();
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+/**
+ * Deletes expired backups ONLY AFTER a replacement backup has been successfully created and verified.
+ * - `weekly` / `daily`: 28-day (4-week) retention preserving at least the latest 4 verified weekly backups.
+ * - `pre_update`: preserved until at least the next successful update completes (plus minimum 2 backups).
+ * - `manual` / `pre_migrate` / `pre_restore`: preserves minimum 4 copies / 28 days.
+ */
+export function applyRetentionPolicy(
+  cfgArg,
+  kindArg = 'weekly',
+  optsArg = {}
+) {
+  let cfg = cfgArg;
+  let kind = kindArg;
+  let opts = optsArg;
+  // Support callers passing (db, cfg, opts) as well as canonical (cfg, kind, opts)
+  if (cfgArg && !cfgArg.backupsDir && typeof kindArg === 'object' && kindArg?.backupsDir) {
+    cfg = kindArg;
+    opts = { db: cfgArg, ...(optsArg && typeof optsArg === 'object' ? optsArg : {}) };
+    kind = opts.kind || 'weekly';
+  }
+  const { db = null, replacementVerified = false, replacementBackupId = null, nowMs = Date.now() } = opts || {};
+  if (!replacementVerified) {
+    return { deleted: [], count: 0, kind };
+  }
+
+  const all = listBackupFiles(cfg);
+  const removed = [];
+
+  if (kind === 'weekly' || kind === 'daily') {
+    const periodic = all.filter(b => b.kind === 'weekly' || b.kind === 'daily');
+    const maxAgeMs = Math.max(7, Number(cfg.backupRetentionWeeklyDays || 28)) * 86_400_000;
+    const minKeep = Math.max(WEEKLY_MIN_KEEP, Number(cfg.backupRetentionWeeklyCount || WEEKLY_MIN_KEEP));
+    // Verify at least the newest replacement is marked verified before deleting anything
+    const hasVerifiedReplacement = replacementBackupId
+      ? periodic.some(b => b.backupId === replacementBackupId && b.verified !== false)
+      : periodic.some(b => b.verified !== false);
+    if (!hasVerifiedReplacement) return { deleted: [], count: 0, kind };
+
+    const victims = [];
+    for (let i = minKeep; i < periodic.length; i++) {
+      const item = periodic[i];
+      if (item.backupId === replacementBackupId) continue;
+      if (nowMs - item.mtimeMs > maxAgeMs) {
+        victims.push(item);
+      }
+    }
+    for (const v of victims) {
+      fs.rmSync(v.filePath, { force: true });
+      fs.rmSync(v.filePath.replace(/\.db\.gz\.enc$/, '.meta.json'), { force: true });
+      removed.push(v.fileName);
+    }
+    return { deleted: removed, count: removed.length, kind };
+  }
+
+  if (kind === 'pre_update') {
+    const preUpdates = all.filter(b => b.kind === 'pre_update');
+    const minKeep = Math.max(2, Number(cfg.backupRetentionPreUpdate || 4));
+    const latestCompleted = getLatestCompletedUpdateInfo(db, cfg);
+    for (let i = minKeep; i < preUpdates.length; i++) {
+      const item = preUpdates[i];
+      if (item.backupId === replacementBackupId) continue;
+      if (latestCompleted?.backupId && item.backupId === latestCompleted.backupId) continue;
+      // Never delete a pre-update backup unless a successful update completed strictly after it
+      if (!latestCompleted || latestCompleted.completedMs <= item.mtimeMs) continue;
+      fs.rmSync(item.filePath, { force: true });
+      fs.rmSync(item.filePath.replace(/\.db\.gz\.enc$/, '.meta.json'), { force: true });
+      removed.push(item.fileName);
+    }
+    return { deleted: removed, count: removed.length, kind };
+  }
+
+  const sameKind = all.filter(b => b.kind === kind);
+  const keepCount = Math.max(4, Number(cfg.backupRetentionManual || 14));
+  const maxAgeMs = 28 * 86_400_000;
+  for (let i = keepCount; i < sameKind.length; i++) {
+    const item = sameKind[i];
+    if (item.backupId === replacementBackupId) continue;
+    if (nowMs - item.mtimeMs > maxAgeMs) {
+      fs.rmSync(item.filePath, { force: true });
+      fs.rmSync(item.filePath.replace(/\.db\.gz\.enc$/, '.meta.json'), { force: true });
+      removed.push(item.fileName);
+    }
+  }
+  return { deleted: removed, count: removed.length, kind };
+}
+
+/**
+ * Decrypts, verifies, and restores a `.db.gz.enc` recovery archive back into live MySQL/MariaDB.
+ * Creates and verifies a `pre_restore` safety backup of live MySQL BEFORE applying changes.
+ * Refuses to overwrite newer employees unless `forceOverwrite: true` is explicitly passed.
+ */
+export function restoreEncryptedBackup(
+  encPath,
+  cfg,
+  { db = null, liveDb = null, confirm = false, preserveNewerEmployees = true, forceOverwrite = false, legacySqliteTarget = false } = {}
+) {
+  if (!confirm) {
+    throw new Error('Восстановление требует явного подтверждения (--confirm)');
+  }
+
+  const ver = verifyEncryptedBackup(encPath, cfg);
+  if (!ver.ok) {
+    throw new Error(`Восстановление отклонено: резервная копия не прошла проверку (${ver.error})`);
+  }
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-restore-'));
+  const restoredSqlitePath = path.join(scratch, 'smarttech.db');
+  let plainBuf = null;
+  let ownedMysql = null;
+  let snapDb = null;
+
+  try {
+    const dec = decryptBackupToBuffer(encPath, cfg);
+    plainBuf = dec.plainBuf;
+    const { meta } = dec;
+
+    fs.writeFileSync(restoredSqlitePath, plainBuf, { mode: 0o600 });
+    snapDb = new DatabaseSync(restoredSqlitePath, { readOnly: true });
+    const ic = snapDb.prepare('PRAGMA integrity_check').get();
+    if (ic?.integrity_check !== 'ok') {
+      throw new Error(`Restored SQLite snapshot failed integrity_check: ${ic?.integrity_check}`);
+    }
+    if (legacySqliteTarget) {
+      snapDb.close();
+      snapDb = null;
+    }
+
+    // Explicit legacy SQLite target override ONLY (e.g., low-level v7->v11 migration unit tests)
+    if (legacySqliteTarget) {
+      const targetPath = path.resolve(cfg.dbPath);
+      const targetDir = path.dirname(targetPath);
+      ensurePrivateDir(targetDir);
+      let safetyPath = null;
+      if (fs.existsSync(targetPath)) {
+        safetyPath = path.join(cfg.backupsDir, `pre-restore-safety-${stamp()}.db`);
+        fs.copyFileSync(targetPath, safetyPath);
+        hardenFilePermissions(safetyPath);
+      }
+      const staged = path.join(targetDir, `.restore-${process.pid}.db`);
+      fs.writeFileSync(staged, plainBuf, { mode: 0o600 });
+      fs.rmSync(`${targetPath}-wal`, { force: true });
+      fs.rmSync(`${targetPath}-shm`, { force: true });
+      fs.renameSync(staged, targetPath);
+      hardenFilePermissions(targetPath);
+      return {
+        ok: true,
+        restoredFrom: meta.backupId || path.basename(encPath),
+        safetyBackup: safetyPath,
+        usersCount: ver.counts?.users || 0,
+      };
+    }
+
+    // Standard MySQL-exclusive live restoration
+    let mysqlDb = liveDb || db;
+    if (!mysqlDb || mysqlDb.engine !== 'mysql') {
+      if (!cfg.mysqlConfig?.database || !cfg.mysqlConfig?.user) {
+        snapDb.close();
+        throw new Error('Для восстановления в MySQL/MariaDB настройте DB_HOST, DB_NAME, DB_USER, DB_PASSWORD');
+      }
+      ownedMysql = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+      mysqlDb = ownedMysql;
+    }
+
+    let preRestoreBackup = null;
+    let safetyBackupId = null;
+    const hasUsers = Boolean(
+      mysqlDb.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'users'")
+    );
+    if (hasUsers && cfg.backupKey) {
+      const safety = createEncryptedBackup(mysqlDb, cfg, { kind: 'pre_restore', verifyAfter: true });
+      preRestoreBackup = safety.filePath;
+      safetyBackupId = safety.backupId;
+    }
+
+    const restoreRes = restoreSqliteSnapshotIntoMysql(snapDb, mysqlDb, {
+      preserveNewerEmployees,
+      forceOverwrite,
+    });
+
+    return {
+      ok: true,
+      restoredFrom: meta.backupId || path.basename(encPath),
+      safetyBackup: preRestoreBackup,
+      safetyBackupId,
+      schemaVersion: restoreRes.schemaVersion,
+      serverVersion: restoreRes.serverVersion,
+      usersCount: restoreRes.usersCount,
+      counts: restoreRes.counts,
     };
   } finally {
-    fs.rmSync(tmpRestore, { force: true });
+    try { snapDb?.close(); } catch { /* ignore */ }
+    if (ownedMysql) ownedMysql.close();
+    if (plainBuf) plainBuf.fill(0);
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 }

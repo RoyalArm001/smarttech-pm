@@ -1,664 +1,872 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { parseEnv } from 'node:util';
-import { ensurePrivateDir, hardenFilePermissions, isPlaceholderValue, isSubpath, loadConfig } from './config.mjs';
-import { decryptField, deriveSubkey, hashPassword } from './crypto.mjs';
-import { openDatabase } from './db.mjs';
-import { runMigrations } from './migrate.mjs';
-import { savedMysqlPasswordFor } from './dual-db.mjs';
+import {
+  APP_ROOT,
+  ensurePrivateDir,
+  hardenFilePermissions,
+  inspectEnvReadiness,
+  isPlaceholderValue,
+  isSubpath,
+  loadConfig,
+} from './config.mjs';
+import { mfaSubkey, piiSubkey } from './auth.mjs';
+import { decryptField, hashPassword, hashPasswordSync, verifyPassword } from './crypto.mjs';
+import { utcNowSql } from './db.mjs';
+import {
+  decryptMysqlPassword,
+  encryptMysqlPassword,
+  MYSQL_UNAVAILABLE_CODES,
+  MysqlDatabase,
+  savedMysqlPasswordFor,
+  translateMysqlError,
+  wrapMysqlHelpers,
+} from './mysql-db.mjs';
+import { migrateSqliteToMysql } from './mysql-migrate.mjs';
 import { probeMysqlConnection } from './mysql-probe.mjs';
-import { emailStr, HttpError, str, validatePassword } from './validation.mjs';
+import { initializeMysqlSchema } from './mysql-schema.mjs';
+import { HttpError, emailStr, str } from './validation.mjs';
 
-function setupTokenPath(dataRoot) {
-  return path.join(dataRoot, '.setup-token');
-}
-
-function setupSessionKeyPath(dataRoot) {
-  return path.join(dataRoot, '.setup-session.key');
-}
-
-// Tokens written before v1.4.7 were also printed to the application log (stderr.log under
-// Passenger), so they are treated as exposed: only tokens with this prefix are reused.
 const SETUP_TOKEN_PREFIX = 'st2_';
 
+export function setupTokenPath(cfg) {
+  const dir = cfg.sharedDir || cfg.dataRoot;
+  return path.join(dir, '.setup-token');
+}
+
+function setupStatePath(cfg) {
+  const dir = cfg.sharedDir || cfg.dataRoot;
+  return path.join(dir, '.setup-state.json');
+}
+
 export function ensureSetupToken(cfg) {
-  const file = setupTokenPath(cfg.dataRoot);
-  ensurePrivateDir(cfg.dataRoot);
-  if (fs.existsSync(file)) {
-    try {
-      const val = fs.readFileSync(file, 'utf8').trim();
-      if (val.startsWith(SETUP_TOKEN_PREFIX) && val.length >= 24 + SETUP_TOKEN_PREFIX.length) return val;
-    } catch { /* regenerate */ }
+  if (cfg.setupMode === false) return null;
+  const p = setupTokenPath(cfg);
+  ensurePrivateDir(path.dirname(p));
+  if (fs.existsSync(p)) {
+    const cur = fs.readFileSync(p, 'utf8').trim();
+    if (cur.startsWith(SETUP_TOKEN_PREFIX) && cur.length >= 24) {
+      hardenFilePermissions(p);
+      return cur;
+    }
   }
-  const token = SETUP_TOKEN_PREFIX + crypto.randomBytes(24).toString('base64url');
-  fs.writeFileSync(file, token + '\n', { mode: 0o600 });
-  hardenFilePermissions(file);
-  return token;
+  const tok = `${SETUP_TOKEN_PREFIX}${crypto.randomBytes(24).toString('base64url')}`;
+  fs.writeFileSync(p, `${tok}\n`, { mode: 0o600 });
+  hardenFilePermissions(p);
+  return tok;
 }
 
-export function verifySetupToken(cfg, candidate) {
-  const file = setupTokenPath(cfg.dataRoot);
-  if (!fs.existsSync(file)) return false;
-  const expected = fs.readFileSync(file, 'utf8').trim();
-  const actual = String(candidate || '').trim();
-  // A legacy (possibly logged) token is never accepted, even if the file was not rotated yet.
-  if (!expected.startsWith(SETUP_TOKEN_PREFIX) || actual.length !== expected.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(actual, 'utf8'));
+export function verifySetupToken(cfg, presented) {
+  const raw = String(presented || '').trim();
+  if (!raw.startsWith(SETUP_TOKEN_PREFIX) || raw.length < 24) return false;
+  const p = setupTokenPath(cfg);
+  if (!fs.existsSync(p)) return false;
+  const expected = fs.readFileSync(p, 'utf8').trim();
+  if (!expected.startsWith(SETUP_TOKEN_PREFIX)) return false;
+  const a = Buffer.from(raw, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
-export function cleanupSetupArtifacts(dataRoot) {
-  for (const file of [setupTokenPath(dataRoot), setupSessionKeyPath(dataRoot)]) {
-    try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+export function clearSetupArtifacts(cfg) {
+  for (const p of [setupTokenPath(cfg), setupStatePath(cfg)]) {
+    if (fs.existsSync(p)) {
+      fs.rmSync(p, { force: true });
+    }
   }
 }
 
 export function hasEncryptedRecords(db) {
-  const hasTable = name => Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", name));
-  let mfaCount = 0;
-  let piiCount = 0;
-  let docCount = 0;
-  let fileCount = 0;
-  if (hasTable('users')) {
-    mfaCount = db.get('SELECT COUNT(*) AS n FROM users WHERE mfa_secret_enc IS NOT NULL OR mfa_pending_secret_enc IS NOT NULL')?.n || 0;
+  if (!db || db.engine === 'setup_memory') {
+    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0 };
   }
-  if (hasTable('employee_profiles')) {
-    piiCount = db.get(
-      "SELECT COUNT(*) AS n FROM employee_profiles WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%' OR emergency_contact_enc LIKE 'enc:v1:%' OR national_id_enc LIKE 'enc:v1:%' OR salary_enc LIKE 'enc:v1:%' OR hr_notes_enc LIKE 'enc:v1:%'"
-    )?.n || 0;
+  try {
+    let profiles = 0;
+    let mfaUsers = 0;
+    let integrations = 0;
+    const hasTable = name => Boolean(
+      db.get('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', name)
+    );
+    if (hasTable('employee_profiles')) {
+      profiles = Number(
+        db.get(
+          `SELECT COUNT(*) AS n FROM employee_profiles
+           WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%'
+              OR national_id_enc LIKE 'enc:v1:%' OR emergency_contact_enc LIKE 'enc:v1:%'
+              OR salary_enc LIKE 'enc:v1:%' OR hr_notes_enc LIKE 'enc:v1:%'`
+        )?.n || 0
+      );
+    }
+    if (hasTable('users')) {
+      mfaUsers = Number(
+        db.get("SELECT COUNT(*) AS n FROM users WHERE mfa_secret_enc LIKE 'enc:v1:%' OR mfa_pending_secret_enc LIKE 'enc:v1:%'")?.n || 0
+      );
+    }
+    if (hasTable('user_integrations')) {
+      integrations = Number(
+        db.get("SELECT COUNT(*) AS n FROM user_integrations WHERE access_secret_enc LIKE 'enc:v1:%' OR refresh_secret_enc LIKE 'enc:v1:%'")?.n || 0
+      );
+    }
+    return { any: profiles + mfaUsers + integrations > 0, profiles, mfaUsers, integrations };
+  } catch {
+    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0 };
   }
-  if (hasTable('documents')) docCount = db.get('SELECT COUNT(*) AS n FROM documents')?.n || 0;
-  if (hasTable('files')) fileCount = db.get("SELECT COUNT(*) AS n FROM files WHERE status <> 'deleted'")?.n || 0;
-  return {
-    any: mfaCount + piiCount + docCount + fileCount > 0,
-    mfaCount,
-    piiCount,
-    docCount,
-    fileCount,
+}
+
+/**
+ * In-memory / shared-state setup handle used ONLY in Setup Mode before MySQL connection
+ * parameters have been saved. Never touches or creates a live SQLite application database.
+ */
+export function createPreDbSetupHandle(cfg) {
+  const stateFile = setupStatePath(cfg);
+  const setupLog = path.join(cfg.logsDir || cfg.sharedDir || cfg.dataRoot, 'setup-audit.log');
+  ensurePrivateDir(path.dirname(stateFile));
+  ensurePrivateDir(path.dirname(setupLog));
+
+  let state = { admin: null, sessions: [], rateLimits: {} };
+  if (fs.existsSync(stateFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        state = {
+          admin: parsed.admin || null,
+          sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+          rateLimits: parsed.rateLimits && typeof parsed.rateLimits === 'object' ? parsed.rateLimits : {},
+        };
+      }
+    } catch { /* start fresh setup state */ }
+  }
+  if (!state.admin && cfg.adminEmail && cfg.adminPassword) {
+    state.admin = {
+      id: 1,
+      name: 'Супер Администратор',
+      title: 'Руководитель системы',
+      email: cfg.adminEmail,
+      password_hash: hashPasswordSync(cfg.adminPassword),
+      access: 'super_admin',
+      active: 1,
+      must_change_password: 0,
+      mfa_enabled: 0,
+      mfa_secret_enc: null,
+      mfa_pending_secret_enc: null,
+      mfa_pending_expires_at: null,
+      mfa_last_used_step: null,
+      permissions_json: null,
+    };
+  }
+
+  const persist = () => {
+    fs.writeFileSync(stateFile, JSON.stringify(state), { mode: 0o600 });
+    hardenFilePermissions(stateFile);
   };
-}
 
-function tryVerifyExistingDataKey(db, rawKeyHexOrStr) {
-  let keyMaterial;
-  if (/^[0-9a-fA-F]{64,}$/.test(rawKeyHexOrStr) && rawKeyHexOrStr.length % 2 === 0) {
-    keyMaterial = Buffer.from(rawKeyHexOrStr, 'hex');
-  } else if (/^[A-Za-z0-9+/_-]{43,}={0,2}$/.test(rawKeyHexOrStr)) {
-    keyMaterial = Buffer.from(rawKeyHexOrStr.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-  } else {
-    keyMaterial = crypto.createHash('sha256').update(Buffer.from(rawKeyHexOrStr, 'utf8')).digest();
+  function setupError() {
+    return new HttpError(503, 'База данных MySQL/MariaDB ещё не настроена. Завершите настройку через /setup.', 'SETUP_REQUIRED');
   }
-  const hasTable = name => Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", name));
-  if (hasTable('employee_profiles')) {
-    const piiSub = deriveSubkey(keyMaterial, 'employee-pii-v1');
-    const row = db.get("SELECT user_id, phone_enc, address_enc FROM employee_profiles WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%' LIMIT 1");
-    if (row) {
-      const sample = String(row.phone_enc || '').startsWith('enc:v1:') ? row.phone_enc : row.address_enc;
-      try { decryptField(sample, piiSub, `emp:${row.user_id}`); return true; } catch { return false; }
-    }
-  }
-  if (hasTable('users')) {
-    const mfaSub = deriveSubkey(keyMaterial, 'mfa-totp-secret-v1');
-    const row = db.get('SELECT id, mfa_secret_enc FROM users WHERE mfa_secret_enc IS NOT NULL LIMIT 1');
-    if (row) {
-      try { decryptField(row.mfa_secret_enc, mfaSub, `user:${row.id}`); return true; } catch { return false; }
-    }
-  }
-  return true;
-}
 
-function envFormatValue(val) {
-  const s = String(val ?? '');
-  if (!s) return '';
-  if (/[\s#"'$`\\]/.test(s)) {
-    return '"' + s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n') + '"';
-  }
-  return s;
-}
-
-function isUsableSecretString(raw) {
-  const s = String(raw || '').trim();
-  if (!s || isPlaceholderValue(s)) return false;
-  if (/^[0-9a-fA-F]{64,}$/.test(s) && s.length % 2 === 0) return true;
-  if (/^[A-Za-z0-9+/_-]{43,}={0,2}$/.test(s)) {
-    const buf = Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-    if (buf.length >= 32) return true;
-  }
-  return Buffer.byteLength(s, 'utf8') >= 32;
+  return {
+    engine: 'setup_memory',
+    isSetupMemory: true,
+    serverVersion: '',
+    isConnected: () => false,
+    ping() { throw setupError(); },
+    recordExists: () => false,
+    clearStmtCache: () => {},
+    getSeededAdmin() { return state.admin ? { ...state.admin } : null; },
+    setAdmin({ id = 1, name, title = 'Руководитель системы', email, passwordHash }) {
+      state.admin = {
+        id,
+        name,
+        title,
+        email: email.toLowerCase(),
+        password_hash: passwordHash,
+        access: 'super_admin',
+        active: 1,
+        must_change_password: 0,
+        mfa_enabled: 0,
+        mfa_secret_enc: null,
+        mfa_pending_secret_enc: null,
+        mfa_pending_expires_at: null,
+        mfa_last_used_step: null,
+        permissions_json: null,
+      };
+      persist();
+      return state.admin;
+    },
+    get(sql, ...params) {
+      const s = String(sql).trim();
+      if (/FROM users WHERE email = \?/i.test(s)) {
+        const target = String(params[0] || '').trim().toLowerCase();
+        return state.admin && state.admin.email === target ? { ...state.admin } : undefined;
+      }
+      if (/FROM users WHERE id = \?/i.test(s)) {
+        return state.admin && Number(state.admin.id) === Number(params[0]) ? { ...state.admin } : undefined;
+      }
+      if (/SELECT COUNT\(\*\) AS n FROM users/i.test(s)) {
+        return { n: state.admin ? 1 : 0 };
+      }
+      if (/FROM login_rate_limits WHERE bucket_key = \?/i.test(s)) {
+        return state.rateLimits[String(params[0])] || undefined;
+      }
+      if (/FROM sessions s JOIN users u ON u\.id = s\.user_id\s+WHERE s\.token_hash = \?/i.test(s)) {
+        const hit = state.sessions.find(x => x.token_hash === params[0]);
+        if (!hit || !state.admin) return undefined;
+        return {
+          sid: hit.id,
+          revokedAt: hit.revoked_at || null,
+          exp: hit.expires_at,
+          lastUsedAt: hit.last_used_at,
+          mfaRestricted: hit.mfa_restricted || 0,
+          id: state.admin.id,
+          name: state.admin.name,
+          title: state.admin.title,
+          email: state.admin.email,
+          access: state.admin.access,
+          active: 1,
+          mfaEnabled: 0,
+          mustChangePassword: 0,
+          permissionsJson: null,
+        };
+      }
+      if (/FROM sessions s JOIN users u ON u\.id = s\.user_id\s+WHERE s\.id = \? AND s\.user_id = \?/i.test(s)) {
+        const hit = state.sessions.find(x => x.id === params[0] && x.user_id === params[1]);
+        if (!hit || !state.admin) return undefined;
+        return {
+          sid: hit.id,
+          revokedAt: hit.revoked_at || null,
+          exp: hit.expires_at,
+          clientType: hit.client_type,
+          mfaRestricted: hit.mfa_restricted || 0,
+          id: state.admin.id,
+          name: state.admin.name,
+          title: state.admin.title,
+          email: state.admin.email,
+          access: state.admin.access,
+          active: 1,
+          mfaEnabled: 0,
+          mustChangePassword: 0,
+          permissionsJson: null,
+        };
+      }
+      if (/FROM trusted_devices/i.test(s)) return undefined;
+      if (/FROM security_notifications/i.test(s)) return undefined;
+      return undefined;
+    },
+    all(sql) {
+      if (/FROM users/i.test(String(sql))) {
+        return state.admin ? [{ ...state.admin }] : [];
+      }
+      return [];
+    },
+    run(sql, ...params) {
+      const s = String(sql).trim();
+      if (/^INSERT INTO login_rate_limits/i.test(s)) {
+        const [bucket_key, first_attempt_at, updated_at] = params;
+        state.rateLimits[bucket_key] = { bucket_key, attempts: 1, first_attempt_at, blocked_until: null, updated_at };
+        persist();
+        return { changes: 1, lastInsertRowid: 0 };
+      }
+      if (/^UPDATE login_rate_limits SET attempts/i.test(s)) {
+        const [now, key] = params;
+        if (state.rateLimits[key]) {
+          state.rateLimits[key].attempts++;
+          state.rateLimits[key].updated_at = now;
+          persist();
+        }
+        return { changes: 1, lastInsertRowid: 0 };
+      }
+      if (/^UPDATE login_rate_limits SET blocked_until/i.test(s)) {
+        const [until, now, key] = params;
+        if (state.rateLimits[key]) {
+          state.rateLimits[key].blocked_until = until;
+          state.rateLimits[key].updated_at = now;
+          persist();
+        }
+        return { changes: 1, lastInsertRowid: 0 };
+      }
+      if (/^DELETE FROM login_rate_limits/i.test(s)) {
+        if (params.length === 1) delete state.rateLimits[String(params[0])];
+        else state.rateLimits = {};
+        persist();
+        return { changes: 1, lastInsertRowid: 0 };
+      }
+      if (/^INSERT INTO sessions/i.test(s)) {
+        const [
+          id, token_hash, token_family, refresh_token_hash, user_id, client_type,
+          ip_address, user_agent, created_at, last_used_at, expires_at, refresh_expires_at, mfa_restricted,
+        ] = params;
+        state.sessions.push({
+          id, token_hash, token_family, refresh_token_hash, user_id, client_type,
+          ip_address, user_agent, created_at, last_used_at, expires_at, refresh_expires_at,
+          revoked_at: null, revoked_reason: null, mfa_restricted,
+        });
+        persist();
+        return { changes: 1, lastInsertRowid: 0 };
+      }
+      if (/^UPDATE sessions SET last_used_at/i.test(s)) {
+        const sid = params[params.length - 1];
+        const hit = state.sessions.find(x => x.id === sid);
+        if (hit) {
+          hit.last_used_at = params[0];
+          if (params.length === 3) hit.expires_at = params[1];
+          persist();
+        }
+        return { changes: hit ? 1 : 0, lastInsertRowid: 0 };
+      }
+      if (/^UPDATE sessions SET revoked_at/i.test(s)) {
+        const now = params[0];
+        const sid = params[params.length - 1];
+        for (const x of state.sessions) {
+          if (x.id === sid || x.user_id === sid) {
+            x.revoked_at = now;
+          }
+        }
+        persist();
+        return { changes: 1, lastInsertRowid: 0 };
+      }
+      if (/^INSERT INTO trusted_devices/i.test(s)) {
+        return { changes: 1, lastInsertRowid: 1 };
+      }
+      return { changes: 0, lastInsertRowid: 0 };
+    },
+    tx(fn) { return fn(); },
+    appendAuditLog(entry) {
+      try {
+        fs.appendFileSync(setupLog, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + '\n', { mode: 0o600 });
+      } catch { /* ignore audit write in read-only edge */ }
+    },
+    close() {},
+  };
 }
 
 export async function recoverSuperAdminAccess(db, cfg, { setupToken, email, newPassword, ip = '', userAgent = '' }) {
   if (!cfg.setupMode) {
-    throw new HttpError(403, 'Восстановление по Setup Token доступно только в Setup Mode');
+    throw new HttpError(403, 'Восстановление через Setup Token доступно только в активном Setup Mode', 'SETUP_LOCKED');
   }
   if (!verifySetupToken(cfg, setupToken)) {
-    db.appendAuditLog({ action: 'system.setup_recover_denied', status: 'denied', ipAddress: ip, userAgent });
-    throw new HttpError(403, 'Неверный Setup Token. Проверьте файл shared/.setup-token на сервере.');
+    throw new HttpError(403, 'Неверный Setup Token из shared/.setup-token');
+  }
+  const cleanPw = str(newPassword, 'Новый пароль', { required: true, min: 10, max: 128 });
+  const normEmail = email ? emailStr(email) : '';
+
+  if (db.isSetupMemory) {
+    const existing = db.getSeededAdmin();
+    const targetEmail = normEmail || existing?.email || cfg.adminEmail;
+    const pwHash = await hashPassword(cleanPw);
+    const admin = db.setAdmin({
+      id: existing?.id || 1,
+      name: existing?.name || 'Супер Администратор',
+      email: targetEmail,
+      passwordHash: pwHash,
+    });
+    db.appendAuditLog({ actorUserId: admin.id, actorRole: 'super_admin', action: 'setup.super_admin_recovered', status: 'success', ipAddress: ip, userAgent });
+    return { id: admin.id, name: admin.name, email: admin.email, access: 'super_admin' };
   }
 
-  let target = null;
-  const suppliedEmail = email ? emailStr(email) : '';
-  if (suppliedEmail) {
-    target = db.get("SELECT id, name, title, email, access, active, mfa_enabled FROM users WHERE email = ? AND access = 'super_admin'", suppliedEmail);
+  let target = db.get("SELECT id, name, email, access FROM users WHERE access = 'super_admin' ORDER BY id LIMIT 1");
+  if (normEmail) {
+    const byEmail = db.get("SELECT id, name, email, access FROM users WHERE lower(email) = ? AND access = 'super_admin'", normEmail);
+    if (byEmail) target = byEmail;
   }
   if (!target) {
-    target = db.get("SELECT id, name, title, email, access, active, mfa_enabled FROM users WHERE access = 'super_admin' ORDER BY id LIMIT 1");
-  }
-  if (!target) {
-    throw new HttpError(404, 'Учётная запись Super Admin не найдена');
+    const anySaEmail = normEmail || cfg.adminEmail;
+    const pwHash = await hashPassword(cleanPw);
+    const createdId = db.tx(() => {
+      const r = db.run(
+        "INSERT INTO users (name, title, email, password_hash, access, active, must_change_password) VALUES ('Супер Администратор', 'Руководитель системы', ?, ?, 'super_admin', 1, 0)",
+        anySaEmail, pwHash
+      );
+      const id = Number(r.lastInsertRowid);
+      db.run("INSERT IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')", id);
+      return id;
+    });
+    db.appendAuditLog({ actorUserId: createdId, actorRole: 'super_admin', action: 'setup.super_admin_created', status: 'success', ipAddress: ip, userAgent });
+    return { id: createdId, name: 'Супер Администратор', email: anySaEmail, access: 'super_admin' };
   }
 
-  const nextEmail = suppliedEmail || target.email;
-  const emailConflict = db.get('SELECT id FROM users WHERE email = ? AND id <> ?', nextEmail, target.id);
-  if (emailConflict) {
-    throw new HttpError(409, 'Этот Email уже занят другой учётной записью');
-  }
-
-  const validPw = validatePassword(newPassword, 'Новый пароль Super Admin', { emailHint: nextEmail });
-  const pwHash = await hashPassword(validPw);
-
+  const finalEmail = normEmail || target.email;
+  const pwHash = await hashPassword(cleanPw);
+  const nowSql = utcNowSql();
   db.tx(() => {
     db.run(
-      "UPDATE users SET email = ?, password_hash = ?, active = 1, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
-      nextEmail, pwHash, target.id
+      'UPDATE users SET email = ?, password_hash = ?, active = 1, must_change_password = 0, password_changed_at = ?, updated_at = ? WHERE id = ?',
+      finalEmail, pwHash, nowSql, nowSql, target.id
     );
-    // Clear rate limits for this account and IP so the operator is never locked out of Setup Mode
-    if (ip) db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', `ip:${ip}`);
-    db.run('DELETE FROM login_rate_limits WHERE bucket_key LIKE ? OR bucket_key = ?', `%:${target.email}`, `acct:${target.email}`);
-    db.run('DELETE FROM login_rate_limits WHERE bucket_key LIKE ? OR bucket_key = ?', `%:${nextEmail}`, `acct:${nextEmail}`);
+    db.run('DELETE FROM login_rate_limits');
   });
-
   db.appendAuditLog({
     actorUserId: target.id,
     actorRole: 'super_admin',
-    action: 'system.setup_access_recovered',
+    action: 'setup.super_admin_recovered',
     targetType: 'user',
     targetId: target.id,
     status: 'success',
     ipAddress: ip,
     userAgent,
   });
+  return { id: target.id, name: target.name, email: finalEmail, access: target.access };
+}
 
+function resolveSavedPassword(cfg, db = null, rawEnv = {}) {
+  const host = String(rawEnv.DB_HOST || cfg.mysqlConfig?.host || '127.0.0.1').trim();
+  const port = Number(rawEnv.DB_PORT || cfg.mysqlConfig?.port || 3306);
+  const user = String(rawEnv.DB_USER || cfg.mysqlConfig?.user || '').trim();
+  let password = '';
+  if (rawEnv.DB_PASSWORD && !isPlaceholderValue(rawEnv.DB_PASSWORD)) {
+    password = rawEnv.DB_PASSWORD;
+  } else if (cfg.mysqlConfig?.password) {
+    password = cfg.mysqlConfig.password;
+  } else if (db && !db.isSetupMemory && db.engine === 'mysql') {
+    try {
+      const sRow = db.get('SELECT mysql_password_enc FROM system_settings WHERE id = 1');
+      if (sRow?.mysql_password_enc) password = decryptMysqlPassword(cfg, sRow.mysql_password_enc);
+    } catch { /* key mismatch */ }
+  }
+  return { host, port, user, password };
+}
+
+export async function testDatabaseConnection(cfg, input = {}, db = null) {
+  const rawType = String(input.dbType || 'mysql').trim().toLowerCase();
+  if (rawType === 'sqlite' || rawType === 'sqlite_only') {
+    throw new HttpError(400, 'SQLite больше не поддерживается как основная БД приложения. Выберите MySQL / MariaDB.');
+  }
+  const host = str(input.dbHost ?? cfg.mysqlConfig?.host ?? 'localhost', 'DB_HOST', { required: true, max: 255 });
+  const port = Number(input.dbPort ?? cfg.mysqlConfig?.port ?? 3306);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new HttpError(400, 'Некорректный порт MySQL/MariaDB');
+  }
+  const database = str(input.dbName ?? cfg.mysqlConfig?.database ?? '', 'DB_NAME', { required: true, max: 128 });
+  const user = str(input.dbUser ?? cfg.mysqlConfig?.user ?? '', 'DB_USER', { required: true, max: 128 });
+  const caFile = input.dbSslCaFile !== undefined ? str(input.dbSslCaFile, 'DB_SSL_CA_FILE', { max: 512 }) : (cfg.mysqlConfig?.caFile || '');
+
+  const saved = resolveSavedPassword(cfg, db);
+  const password = input.dbPassword !== undefined && input.dbPassword !== ''
+    ? String(input.dbPassword)
+    : savedMysqlPasswordFor({ host, port, user }, saved);
+
+  let probe;
+  try {
+    probe = await probeMysqlConnection({
+      host,
+      port,
+      user,
+      password,
+      database,
+      caFile,
+    });
+  } catch (err) {
+    throw translateSetupMysqlError(err);
+  }
   return {
-    id: target.id,
-    name: target.name,
-    title: target.title,
-    email: nextEmail,
-    access: 'super_admin',
-    mfaEnabled: Boolean(target.mfa_enabled),
-    mustChangePassword: false,
+    dbType: 'mysql',
+    ...probe,
   };
 }
 
-export async function testDatabaseConnection(cfg, input, dualDb = null) {
-  const dbType = String(input.dbType || 'sqlite').trim().toLowerCase();
-  if (dbType === 'mysql' || dbType === 'dual_mysql') {
-    const saved = dualDb ? dualDb.getMysqlConnectionConfig() : {};
-    const host = str(input.dbHost || saved.host || 'localhost', 'MySQL Host', { required: true, max: 255 });
-    const port = Number(input.dbPort || saved.port || 3306);
-    const database = str(input.dbName || saved.database, 'MySQL DB Name', { required: true, max: 128 });
-    const user = str(input.dbUser || saved.user, 'MySQL User', { required: true, max: 128 });
-    const password = (input.dbPassword !== undefined && input.dbPassword !== '')
-      ? String(input.dbPassword)
-      : savedMysqlPasswordFor({ host, port, user }, saved);
-    const caFile = str(input.dbSslCaFile || saved.caFile || '', 'DB SSL CA File', { max: 500 });
-    try {
-      const res = await probeMysqlConnection({ host, port, user, password, database, caFile });
-      return {
-        ...res,
-        message: `Подключение к ${res.engine === 'mariadb' ? 'MariaDB' : 'MySQL'} (${res.serverVersion}) успешно: база "${res.database}" доступна (таблиц: ${res.tableCount}).`,
-      };
-    } catch (err) {
-      throw err instanceof HttpError ? err : new HttpError(400, `Ошибка подключения к MySQL/MariaDB: ${err.message}`);
-    }
-  }
-
-  if (dbType !== 'sqlite') {
-    throw new HttpError(400, 'Поддерживаются только SQLite или MySQL/MariaDB');
-  }
-
-  const rawPath = String(input.dbPath || cfg.dbPath || '').trim();
-  if (!rawPath || !path.isAbsolute(rawPath)) {
-    throw new HttpError(400, 'Укажите абсолютный путь к файлу SQLite (DB_PATH)');
-  }
-  const targetPath = path.resolve(rawPath);
-  if (cfg.isProduction && isSubpath(targetPath, cfg.appRoot)) {
-    throw new HttpError(400, 'В production файл SQLite должен находиться вне каталога кода приложения');
-  }
-
+function readExistingEnvMap(sharedDir) {
+  const envFile = path.join(sharedDir, '.env');
+  if (!fs.existsSync(envFile)) return {};
   try {
-    ensurePrivateDir(path.dirname(targetPath));
-    const existed = fs.existsSync(targetPath);
-    const probeDb = new DatabaseSync(targetPath);
-    try {
-      probeDb.exec('PRAGMA busy_timeout=5000;');
-      const integrity = probeDb.prepare('PRAGMA integrity_check').get()?.integrity_check;
-      if (integrity !== 'ok') throw new Error('SQLite integrity_check failed');
-      const schemaVersion = probeDb.prepare('PRAGMA user_version').get()?.user_version || 0;
-      const hasUsers = Boolean(probeDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").get());
-      const usersCount = hasUsers ? (probeDb.prepare('SELECT COUNT(*) AS n FROM users').get()?.n || 0) : 0;
-      return {
-        ok: true,
-        engine: 'sqlite',
-        dbPath: targetPath,
-        existed,
-        integrity,
-        schemaVersion,
-        usersCount,
-        message: existed
-          ? `Подключение к SQLite успешно: схема v${schemaVersion}, пользователей: ${usersCount}, integrity=ok`
-          : `Каталог SQLite доступен для записи: новая база будет создана по пути ${targetPath}`,
-      };
-    } finally {
-      probeDb.close();
-    }
-  } catch (err) {
-    throw err instanceof HttpError ? err : new HttpError(400, `Ошибка подключения к SQLite: ${err.message}`);
+    return parseEnv(fs.readFileSync(envFile, 'utf8'));
+  } catch {
+    return {};
   }
 }
 
+function pickKeyHex(submitted, existingEnvVal, cfgBuf) {
+  const cleanSub = typeof submitted === 'string' ? submitted.trim() : '';
+  if (cleanSub) {
+    if (isPlaceholderValue(cleanSub)) throw new HttpError(400, 'Секретный ключ не должен содержать placeholder (EXISTING_/REPLACE_)');
+    return { hex: cleanSub, source: 'provided' };
+  }
+  const cleanEx = typeof existingEnvVal === 'string' ? existingEnvVal.trim() : '';
+  if (cleanEx && !isPlaceholderValue(cleanEx) && cleanEx.length >= 32) {
+    return { hex: cleanEx, source: 'existing' };
+  }
+  if (cfgBuf && Buffer.isBuffer(cfgBuf) && cfgBuf.length >= 32) {
+    return { hex: cfgBuf.toString('hex'), source: 'existing' };
+  }
+  return { hex: crypto.randomBytes(32).toString('hex'), source: 'generated' };
+}
+
+function assertDataKeyMatchesExistingMysqlRecords(mysqlDb, validatedCfg, { source, confirmNewKeys }) {
+  const enc = hasEncryptedRecords(mysqlDb);
+  if (!enc.any) return;
+  if (source === 'generated' && !confirmNewKeys) {
+    throw new HttpError(
+      400,
+      'База данных уже содержит зашифрованные данные. Укажите исходный DATA_ENCRYPTION_KEY.',
+      'CONFIRM_NEW_KEYS_REQUIRED'
+    );
+  }
+  if (source === 'generated' && confirmNewKeys) return;
+
+  const sampleProfile = mysqlDb.get(
+    `SELECT user_id, phone_enc, address_enc, national_id_enc, emergency_contact_enc, salary_enc, hr_notes_enc
+     FROM employee_profiles
+     WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%'
+        OR national_id_enc LIKE 'enc:v1:%' OR emergency_contact_enc LIKE 'enc:v1:%'
+        OR salary_enc LIKE 'enc:v1:%' OR hr_notes_enc LIKE 'enc:v1:%'
+     LIMIT 1`
+  );
+  if (sampleProfile) {
+    const val = ['phone_enc', 'address_enc', 'national_id_enc', 'emergency_contact_enc', 'salary_enc', 'hr_notes_enc']
+      .map(col => sampleProfile[col])
+      .find(v => typeof v === 'string' && v.startsWith('enc:v1:'));
+    if (val) {
+      try {
+        decryptField(val, piiSubkey(validatedCfg), `emp:${sampleProfile.user_id}`);
+      } catch {
+        if (!confirmNewKeys) {
+          throw new HttpError(400, 'Указанный DATA_ENCRYPTION_KEY не расшифровывает существующие данные сотрудников.', 'INVALID_DATA_ENCRYPTION_KEY');
+        }
+      }
+      return;
+    }
+  }
+  const sampleMfa = mysqlDb.get(
+    "SELECT id, mfa_secret_enc FROM users WHERE mfa_secret_enc LIKE 'enc:v1:%' LIMIT 1"
+  );
+  if (sampleMfa?.mfa_secret_enc) {
+    try {
+      decryptField(sampleMfa.mfa_secret_enc, mfaSubkey(validatedCfg), `user:${sampleMfa.id}`);
+    } catch {
+      if (!confirmNewKeys) {
+        throw new HttpError(400, 'Указанный DATA_ENCRYPTION_KEY не расшифровывает существующие ключи 2FA.', 'INVALID_DATA_ENCRYPTION_KEY');
+      }
+    }
+  }
+}
+
+function serializeEnvFile(entries) {
+  const lines = [];
+  for (const [k, v] of Object.entries(entries)) {
+    if (v === undefined || v === null) continue;
+    const val = String(v).replace(/[\r\n]/g, '');
+    if (/[\s#"'$]/.test(val)) {
+      lines.push(`${k}="${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+    } else {
+      lines.push(`${k}=${val}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+/**
+ * Validates, initializes/upgrades the live MySQL/MariaDB database, optionally migrates legacy SQLite data,
+ * persists locked single-DB configuration to `shared/.env` + MySQL `system_settings`, and triggers Passenger reload.
+ * Preserves existing records, passwords, encryption keys, and unrelated `.env` configuration.
+ */
 export async function applySetupConfiguration(
   db,
   cfg,
-  payload,
-  { actorUserId, ip, userAgent, dualDb = null, confirmSystemSettingsChange = false }
+  payload = {},
+  { actorUserId = null, ip = '', userAgent = '' } = {}
 ) {
-  if (!cfg.setupMode && !confirmSystemSettingsChange) {
-    throw new HttpError(403, 'Для изменения системных настроек требуется явное подтверждение Super Admin');
+  if (!cfg.setupMode && !payload.confirmSystemSettingsChange) {
+    throw new HttpError(
+      400,
+      'Конфигурация базы данных уже закреплена. Для изменения подтвердите действие Super Admin (confirmSystemSettingsChange).'
+    );
   }
 
-  const rawType = String(payload.dbType || 'sqlite').trim().toLowerCase();
-  const dbType = rawType === 'dual_mysql' ? 'mysql' : rawType;
-  if (!['sqlite', 'mysql'].includes(dbType)) throw new HttpError(400, 'Недопустимый тип БД (выберите sqlite или mysql)');
+  const rawType = String(payload.dbType || 'mysql').trim().toLowerCase();
+  if (rawType === 'sqlite' || rawType === 'sqlite_only' || payload.activateDualDb) {
+    throw new HttpError(400, 'Dual Database и SQLite в качестве рабочей БД отключены; поддерживается только MySQL/MariaDB.');
+  }
 
-  let appOrigin;
-  try {
-    const u = new URL(String(payload.appUrl || cfg.appOrigin || 'https://bebest.am').trim());
-    if (cfg.isProduction && u.protocol !== 'https:') throw new Error('HTTPS required');
-    if (!['http:', 'https:'].includes(u.protocol) || u.pathname !== '/' || u.username || u.password || u.search || u.hash) {
-      throw new Error('Invalid origin');
+  const sharedDir = cfg.sharedDir || cfg.dataRoot;
+  ensurePrivateDir(sharedDir);
+  const prevEnv = readExistingEnvMap(sharedDir);
+
+  let appOrigin = cfg.appOrigin || 'https://bebest.am';
+  if (payload.appUrl) {
+    let parsedUrl;
+    try { parsedUrl = new URL(String(payload.appUrl).trim()); } catch {
+      throw new HttpError(400, 'Некорректный URL приложения (пример: https://bebest.am)');
     }
-    appOrigin = u.origin;
-  } catch {
-    throw new HttpError(400, cfg.isProduction ? 'Укажите корректный HTTPS URL (например https://bebest.am)' : 'Укажите корректный URL приложения');
-  }
-
-  const adminEmail = emailStr(payload.adminEmail || cfg.adminEmail);
-  const passwordInput = String(payload.adminPassword || '');
-  const existingUsersCount = db.get('SELECT COUNT(*) AS n FROM users')?.n || 0;
-  if (!existingUsersCount && !passwordInput) {
-    throw new HttpError(400, 'Для создания первого администратора укажите надёжный пароль');
-  }
-  if (passwordInput) {
-    validatePassword(passwordInput, 'Пароль администратора', { emailHint: adminEmail });
-  }
-
-  const dbPath = path.resolve(String(payload.dbPath || cfg.dbPath).trim());
-  if (!path.isAbsolute(dbPath)) throw new HttpError(400, 'DB_PATH должен быть абсолютным путём');
-  if (cfg.isProduction && isSubpath(dbPath, cfg.appRoot)) {
-    throw new HttpError(400, 'В production DB_PATH должен находиться вне каталога кода приложения');
-  }
-
-  let mysqlSettings = null;
-  if (dbType === 'mysql') {
-    const testRes = await testDatabaseConnection(cfg, payload, dualDb);
-    const saved = dualDb ? dualDb.getMysqlConnectionConfig() : {};
-    mysqlSettings = {
-      host: String(payload.dbHost || saved.host || 'localhost').trim(),
-      port: Number(payload.dbPort || saved.port || 3306),
-      database: String(payload.dbName || saved.database || '').trim(),
-      user: String(payload.dbUser || saved.user || '').trim(),
-      caFile: String(payload.dbSslCaFile || saved.caFile || '').trim(),
-      serverVersion: testRes.serverVersion,
-    };
-    mysqlSettings.password = (payload.dbPassword !== undefined && payload.dbPassword !== '')
-      ? String(payload.dbPassword)
-      : savedMysqlPasswordFor(mysqlSettings, saved);
-  } else {
-    await testDatabaseConnection(cfg, { dbType: 'sqlite', dbPath });
-  }
-
-  const envTargetDir = cfg.sharedDir || cfg.dataRoot;
-  const envFile = path.join(envTargetDir, '.env');
-  const envExisted = fs.existsSync(envFile);
-  const rawExistingEnv = envExisted ? parseEnv(fs.readFileSync(envFile, 'utf8')) : {};
-  const existingEnv = Object.fromEntries(
-    Object.entries(rawExistingEnv).filter(([, v]) => !isPlaceholderValue(v))
-  );
-
-  const pickOrGenerateKey = (suppliedRaw, existingRaw, name) => {
-    const supplied = String(suppliedRaw || '').trim();
-    if (supplied) {
-      if (!isUsableSecretString(supplied)) {
-        throw new HttpError(400, `${name} должен содержать 64 hex символа или минимум 32 байта и не быть placeholder`);
-      }
-      return { value: supplied, source: 'provided' };
+    if (!['https:', 'http:'].includes(parsedUrl.protocol)) {
+      throw new HttpError(400, 'APP_URL должен начинаться с https:// или http://');
     }
-    if (isUsableSecretString(existingRaw)) {
-      return { value: String(existingRaw).trim(), source: 'preserved' };
+    if (cfg.isProduction && parsedUrl.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(parsedUrl.hostname)) {
+      throw new HttpError(400, 'В production APP_URL должен использовать HTTPS');
     }
-    return { value: crypto.randomBytes(32).toString('hex'), source: 'generated' };
-  };
-
-  const dataKeyEntry = pickOrGenerateKey(payload.dataEncryptionKey, rawExistingEnv.DATA_ENCRYPTION_KEY || rawExistingEnv.SESSION_SECRET, 'DATA_ENCRYPTION_KEY');
-  const authKeyEntry = pickOrGenerateKey(payload.authTokenSecret, rawExistingEnv.AUTH_TOKEN_SECRET || rawExistingEnv.JWT_SECRET, 'AUTH_TOKEN_SECRET');
-  const backupKeyEntry = pickOrGenerateKey(payload.backupEncryptionKey, rawExistingEnv.BACKUP_ENCRYPTION_KEY, 'BACKUP_ENCRYPTION_KEY');
-
-  if (new Set([dataKeyEntry.value, authKeyEntry.value, backupKeyEntry.value]).size !== 3) {
-    throw new HttpError(400, 'Ключи DATA_ENCRYPTION_KEY, AUTH_TOKEN_SECRET и BACKUP_ENCRYPTION_KEY должны различаться');
+    appOrigin = parsedUrl.origin;
   }
 
-  const encStats = hasEncryptedRecords(db);
-  if (encStats.any) {
-    if (dataKeyEntry.source === 'provided' && !tryVerifyExistingDataKey(db, dataKeyEntry.value)) {
-      throw new HttpError(400, 'Указанный DATA_ENCRYPTION_KEY не подходит к зашифрованным полям/2FA в существующей базе');
-    }
-    if (dataKeyEntry.source === 'generated' && !payload.confirmNewKeysOnEncryptedDb) {
-      throw new HttpError(
-        400,
-        'В существующей базе есть зашифрованные данные или 2FA. Вставьте исходный DATA_ENCRYPTION_KEY или подтвердите генерацию новых ключей.',
-        'CONFIRM_NEW_KEYS_REQUIRED'
-      );
-    }
+  const dbHost = str(payload.dbHost ?? prevEnv.DB_HOST ?? cfg.mysqlConfig?.host ?? 'localhost', 'DB_HOST', { required: true, max: 255 });
+  const dbPort = Number(payload.dbPort ?? prevEnv.DB_PORT ?? cfg.mysqlConfig?.port ?? 3306);
+  if (!Number.isInteger(dbPort) || dbPort < 1 || dbPort > 65535) {
+    throw new HttpError(400, 'Некорректный порт MySQL/MariaDB');
+  }
+  const dbName = str(payload.dbName ?? prevEnv.DB_NAME ?? cfg.mysqlConfig?.database ?? '', 'DB_NAME', { required: true, max: 128 });
+  const dbUser = str(payload.dbUser ?? prevEnv.DB_USER ?? cfg.mysqlConfig?.user ?? '', 'DB_USER', { required: true, max: 128 });
+  const dbSslCaFile = payload.dbSslCaFile !== undefined
+    ? str(payload.dbSslCaFile, 'DB_SSL_CA_FILE', { max: 512 })
+    : (prevEnv.DB_SSL_CA_FILE || cfg.mysqlConfig?.caFile || '');
+
+  const savedCreds = resolveSavedPassword(cfg, db, prevEnv);
+  const dbPassword = payload.dbPassword !== undefined && payload.dbPassword !== ''
+    ? String(payload.dbPassword)
+    : savedMysqlPasswordFor({ host: dbHost, port: dbPort, user: dbUser }, savedCreds);
+  if (cfg.isProduction && !dbPassword) {
+    throw new HttpError(400, 'Укажите пароль пользователя MySQL/MariaDB (DB_PASSWORD)');
   }
 
-  const isHttpsOrigin = appOrigin.startsWith('https://');
-  const merged = {
-    ...existingEnv,
-    NODE_ENV: cfg.isProduction ? 'production' : cfg.nodeEnv,
+  const dataKeyPick = pickKeyHex(payload.dataEncryptionKey, prevEnv.DATA_ENCRYPTION_KEY, cfg.setupDetails?.hasValidDataKey ? cfg.dataKey : null);
+  const authSecretPick = pickKeyHex(payload.authTokenSecret, prevEnv.AUTH_TOKEN_SECRET, cfg.setupDetails?.hasValidAuthSecret ? cfg.authSecret : null);
+  const backupKeyPick = pickKeyHex(payload.backupEncryptionKey, prevEnv.BACKUP_ENCRYPTION_KEY, cfg.setupDetails?.hasValidBackupKey ? cfg.backupKey : null);
+  const dataKeyHex = dataKeyPick.hex;
+  const authSecretHex = authSecretPick.hex;
+  const backupKeyHex = backupKeyPick.hex;
+
+  const adminEmail = payload.adminEmail ? emailStr(payload.adminEmail) : (cfg.adminEmail || prevEnv.ADMIN_EMAIL || 'admin@bebest.am');
+  const nextAdminPw = payload.adminPassword ? str(payload.adminPassword, 'Пароль администратора', { min: 10, max: 128 }) : '';
+
+  const candidateEnv = {
+    ...prevEnv,
+    NODE_ENV: cfg.nodeEnv,
     APP_URL: appOrigin,
     API_URL: `${appOrigin}/api/v1`,
-    TRUST_PROXY: '1',
-    TRUSTED_PROXIES: existingEnv.TRUSTED_PROXIES || '127.0.0.1,::1',
-    COOKIE_SECURE: isHttpsOrigin ? '1' : '0',
     CORS_ORIGINS: appOrigin,
-    HTTPS_REDIRECT: isHttpsOrigin ? (existingEnv.HTTPS_REDIRECT === '0' ? '0' : '1') : '0',
-    DB_TYPE: dbType,
-    DB_PATH: dbPath,
-    DATA_ENCRYPTION_KEY: dataKeyEntry.value,
-    AUTH_TOKEN_SECRET: authKeyEntry.value,
-    BACKUP_ENCRYPTION_KEY: backupKeyEntry.value,
+    TRUST_PROXY: prevEnv.TRUST_PROXY ?? '1',
+    TRUSTED_PROXIES: prevEnv.TRUSTED_PROXIES || '127.0.0.1,::1',
+    COOKIE_SECURE: cfg.isProduction ? '1' : (prevEnv.COOKIE_SECURE ?? '0'),
+    REQUIRE_MFA_FOR_PRIVILEGED: prevEnv.REQUIRE_MFA_FOR_PRIVILEGED ?? (cfg.isProduction ? '1' : '0'),
+    HTTPS_REDIRECT: prevEnv.HTTPS_REDIRECT ?? (cfg.isProduction ? '1' : '0'),
+    SHARED_DIR: sharedDir,
+    ...(cfg.isProduction ? {} : { SMARTTECH_DATA_DIR: cfg.dataRoot }),
+    DB_TYPE: 'mysql',
+    DB_HOST: dbHost,
+    DB_PORT: String(dbPort),
+    DB_NAME: dbName,
+    DB_USER: dbUser,
+    DB_PASSWORD: dbPassword,
+    DB_SSL_CA_FILE: dbSslCaFile || undefined,
+    DATA_ENCRYPTION_KEY: dataKeyHex,
+    AUTH_TOKEN_SECRET: authSecretHex,
+    BACKUP_ENCRYPTION_KEY: backupKeyHex,
     ADMIN_EMAIL: adminEmail,
-    REQUIRE_MFA_FOR_PRIVILEGED: '1',
-    ACCESS_TOKEN_TTL_SEC: existingEnv.ACCESS_TOKEN_TTL_SEC || '900',
-    REFRESH_TOKEN_DAYS: existingEnv.REFRESH_TOKEN_DAYS || '14',
-    SESSION_IDLE_HOURS: existingEnv.SESSION_IDLE_HOURS || '24',
-    BACKUP_RETENTION_DAILY: existingEnv.BACKUP_RETENTION_DAILY || '14',
-    BACKUP_RETENTION_PRE_UPDATE: existingEnv.BACKUP_RETENTION_PRE_UPDATE || '30',
-    BACKUP_RETENTION_MANUAL: existingEnv.BACKUP_RETENTION_MANUAL || '14',
+    SETUP_COMPLETED: '1',
+    SETUP_LOCKED: '1',
+    BACKUP_RETENTION_WEEKLY_DAYS: prevEnv.BACKUP_RETENTION_WEEKLY_DAYS || '28',
+    BACKUP_RETENTION_WEEKLY_COUNT: prevEnv.BACKUP_RETENTION_WEEKLY_COUNT || '4',
+    BACKUP_RETENTION_PRE_UPDATE: prevEnv.BACKUP_RETENTION_PRE_UPDATE || '4',
   };
-  // Never store plaintext Admin or MySQL passwords inside .env; passwords live hashed/encrypted in SQLite while DATA_ENCRYPTION_KEY stays in .env
-  delete merged.ADMIN_PASSWORD;
-  delete merged.DB_PASSWORD;
-
-  if (mysqlSettings) {
-    merged.DB_HOST = mysqlSettings.host;
-    merged.DB_PORT = String(mysqlSettings.port);
-    merged.DB_NAME = mysqlSettings.database;
-    merged.DB_USER = mysqlSettings.user;
-    if (mysqlSettings.caFile) merged.DB_SSL_CA_FILE = mysqlSettings.caFile;
+  delete candidateEnv.ADMIN_PASSWORD;
+  if (isPlaceholderValue(candidateEnv.UPDATE_HMAC_SECRET)) {
+    delete candidateEnv.UPDATE_HMAC_SECRET;
   }
 
-  const sanitizedProcessEnv = Object.fromEntries(
-    Object.entries(process.env).filter(([, v]) => !isPlaceholderValue(v))
-  );
-  const nextEnv = {
-    ...sanitizedProcessEnv,
-    ...merged,
-    NODE_ENV: cfg.isProduction ? 'production' : cfg.nodeEnv,
-    SHARED_DIR: envTargetDir,
-    ...(cfg.sharedDir ? {} : { SMARTTECH_DATA_DIR: cfg.dataRoot }),
-    APP_ROOT: cfg.deploymentRoot || cfg.appRoot,
-    RELEASE_INSTANCE: cfg.releaseInstance,
-  };
-  delete nextEnv.ADMIN_PASSWORD;
-  delete nextEnv.DB_PASSWORD;
-  delete nextEnv.SMARTTECH_SETUP_MODE;
-  delete nextEnv.SMARTTECH_ALLOW_SETUP;
-
-  let nextCfg;
+  // Validate candidate config strictly BEFORE writing anything or connecting
+  let validatedCfg;
   try {
-    nextCfg = loadConfig(nextEnv);
+    validatedCfg = loadConfig(candidateEnv, { allowSetupMode: false });
   } catch (err) {
-    throw err instanceof HttpError
-      ? err
-      : new HttpError(400, `Некорректная конфигурация параметров среды (.env): ${err.message}`);
+    throw new HttpError(400, err.message);
   }
 
-  const targetDb = dbPath === cfg.dbPath ? db : openDatabase(dbPath);
-  let migrationResult;
+  // Probe MySQL connectivity first
   try {
-    try {
-      migrationResult = runMigrations(targetDb, nextCfg, { skipBackup: true });
-    } catch (err) {
-      throw err instanceof HttpError
-        ? err
-        : new HttpError(409, `Ошибка миграции SQLite: ${err.message}`);
-    }
-    const targetUsersCount = targetDb.get('SELECT COUNT(*) AS n FROM users')?.n || 0;
-    if (!targetUsersCount && !passwordInput) {
-      throw new HttpError(400, 'В выбранной базе данных нет пользователей; укажите пароль Super Admin');
-    }
+    await probeMysqlConnection({
+      host: dbHost,
+      port: dbPort,
+      user: dbUser,
+      password: dbPassword,
+      database: dbName,
+      caFile: dbSslCaFile,
+    });
+  } catch (err) {
+    throw translateSetupMysqlError(err);
+  }
 
-    let envBackupFile = null;
-    try {
-      if (envExisted) {
-        const bakDir = nextCfg.backupsDir || cfg.backupsDir || path.join(cfg.dataRoot, 'backups');
-        ensurePrivateDir(bakDir);
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        envBackupFile = path.join(bakDir, `env-${stamp}.bak`);
-        fs.copyFileSync(envFile, envBackupFile);
-        hardenFilePermissions(envBackupFile);
-      }
-      const lines = [
-        '# Generated/updated by SmartTech PM System & Database Setup',
-        ...Object.entries(merged)
-          .filter(([, v]) => v !== undefined && v !== null)
-          .map(([k, v]) => `${k}=${envFormatValue(v)}`),
-        '',
-      ];
-      ensurePrivateDir(envTargetDir);
-      const tmpEnv = `${envFile}.${crypto.randomUUID()}`;
-      fs.writeFileSync(tmpEnv, lines.join('\n'), { mode: 0o600 });
-      fs.renameSync(tmpEnv, envFile);
-      hardenFilePermissions(envFile);
-    } catch (err) {
-      throw err instanceof HttpError
-        ? err
-        : new HttpError(400, `Не удалось сохранить файл .env (${envFile}): ${err.message}`);
-    }
+  // Connect to MySQL and initialize/upgrade schema non-destructively (preserving all existing records!)
+  const rawMysql = new MysqlDatabase(validatedCfg.mysqlConfig);
+  let targetMysql = wrapMysqlHelpers(rawMysql);
+  let adminUserId = actorUserId;
+  let migrationReport = null;
 
-    try {
-      if (passwordInput || !targetUsersCount) {
-        const pwHash = await hashPassword(passwordInput);
-        const existingAdmin = targetDb.get('SELECT id, email FROM users WHERE id = ? OR email = ? ORDER BY id LIMIT 1', actorUserId || -1, adminEmail);
-        if (existingAdmin) {
-          targetDb.run(
-            "UPDATE users SET email = ?, password_hash = ?, must_change_password = 0, password_changed_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
-            adminEmail, pwHash, existingAdmin.id
-          );
-        } else {
-          const res = targetDb.run(
-            "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, ?, ?, ?, 'super_admin', 0)",
-            'Супер Администратор', 'Руководитель системы', adminEmail, pwHash
-          );
-          targetDb.run("INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')", Number(res.lastInsertRowid));
-        }
-      } else if (actorUserId) {
-        targetDb.run("UPDATE users SET email = ?, updated_at = datetime('now') WHERE id = ?", adminEmail, actorUserId);
-      }
-      targetDb.appendAuditLog({
-        actorUserId: actorUserId || null,
-        actorRole: 'super_admin',
-        action: 'system.setup_saved',
-        targetType: 'config',
-        targetId: dbType,
-        status: 'success',
-        ipAddress: ip,
-        userAgent,
-        details: {
-          appOrigin,
-          dbType,
-          migrationsApplied: migrationResult.appliedCount,
-          keySources: {
-            dataEncryptionKey: dataKeyEntry.source,
-            authTokenSecret: authKeyEntry.source,
-            backupEncryptionKey: backupKeyEntry.source,
-          },
-        },
-      });
-    } catch (err) {
-      if (envBackupFile && fs.existsSync(envBackupFile)) {
-        try { fs.copyFileSync(envBackupFile, envFile); hardenFilePermissions(envFile); } catch { /* ignore */ }
-      } else if (!envExisted) {
-        try { fs.rmSync(envFile, { force: true }); } catch { /* ignore */ }
-      }
-      throw err instanceof HttpError ? err : new HttpError(400, `Ошибка обновления БД SQLite: ${err.message}`);
-    }
-
-    const prevCfgSnapshot = {
-      setupMode: cfg.setupMode,
-      dbType: cfg.dbType,
-      dbPath: cfg.dbPath,
-      dataKey: cfg.dataKey,
-      authSecret: cfg.authSecret,
-      backupKey: cfg.backupKey,
-      appOrigin: cfg.appOrigin,
-      corsOrigins: cfg.corsOrigins,
-      allowedHosts: cfg.allowedHosts,
-      cookieSecure: cfg.cookieSecure,
-      adminEmail: cfg.adminEmail,
-      setupDetails: cfg.setupDetails,
-      mysqlConfig: cfg.mysqlConfig,
-      backupsDir: cfg.backupsDir,
-      uploadsDir: cfg.uploadsDir,
-      logsDir: cfg.logsDir,
-      smtp: cfg.smtp,
-      hostingDiskQuotaBytes: cfg.hostingDiskQuotaBytes,
-    };
-
-    Object.assign(cfg, {
-      setupMode: false,
-      dbType: nextCfg.dbType,
-      dbPath: nextCfg.dbPath,
-      dataKey: nextCfg.dataKey,
-      authSecret: nextCfg.authSecret,
-      backupKey: nextCfg.backupKey,
-      appOrigin: nextCfg.appOrigin,
-      corsOrigins: nextCfg.corsOrigins,
-      allowedHosts: nextCfg.allowedHosts,
-      cookieSecure: nextCfg.cookieSecure,
-      adminEmail: nextCfg.adminEmail,
-      setupDetails: nextCfg.setupDetails,
-      mysqlConfig: nextCfg.mysqlConfig,
-      backupsDir: nextCfg.backupsDir,
-      uploadsDir: nextCfg.uploadsDir,
-      logsDir: nextCfg.logsDir,
-      smtp: nextCfg.smtp,
-      hostingDiskQuotaBytes: nextCfg.hostingDiskQuotaBytes,
+  try {
+    const initRes = initializeMysqlSchema(targetMysql, dbName);
+    assertDataKeyMatchesExistingMysqlRecords(targetMysql, validatedCfg, {
+      source: dataKeyPick.source,
+      confirmNewKeys: Boolean(payload.confirmNewKeysOnEncryptedDb),
     });
 
-    // Save encrypted MySQL settings into local SQLite system_settings
-    let dualInitResult = null;
-    let dualMigrateResult = null;
-    const prevSettingsRow = (dualDb && dualDb.hasSettingsTable())
-      ? db.get('SELECT * FROM system_settings WHERE id = 1') || null
-      : null;
-    try {
-      if (dualDb) {
-        if (mysqlSettings) {
-          dualDb.saveMysqlSettings({
-            dbMode: (payload.activateDualDb && !payload.migrateToMysql) ? 'dual_mysql' : dualDb.getSettings().dbMode,
-            host: mysqlSettings.host,
-            port: mysqlSettings.port,
-            database: mysqlSettings.database,
-            user: mysqlSettings.user,
-            password: mysqlSettings.password,
-            caFile: mysqlSettings.caFile,
-            serverVersion: mysqlSettings.serverVersion,
-            setupCompleted: !payload.initializeMysql && !payload.migrateToMysql,
-          });
-          if (payload.initializeMysql) {
-            dualInitResult = dualDb.initializeMysql(mysqlSettings);
-          }
-          if (payload.migrateToMysql) {
-            dualMigrateResult = dualDb.migrateDataAndActivate({ ...mysqlSettings, activate: true });
-          }
-        } else if (dualDb.getSettings().dbMode !== 'dual_mysql') {
-          dualDb.saveMysqlSettings({ dbMode: 'sqlite_only', setupCompleted: true });
-        }
-        dualDb.markSetupLocked();
+    // Optional explicit legacy SQLite migration (never touches SQLite unless explicitly requested)
+    if (payload.migrateToMysql || payload.sqlitePath) {
+      const sqlSrc = payload.sqlitePath ? path.resolve(String(payload.sqlitePath)) : cfg.dbPath;
+      if (!sqlSrc || !fs.existsSync(sqlSrc)) {
+        throw new HttpError(404, `Файл SQLite для миграции не найден: ${sqlSrc}`);
       }
-    } catch (err) {
-      Object.assign(cfg, prevCfgSnapshot);
-      if (prevSettingsRow && dualDb?.hasSettingsTable()) {
-        try {
-          db.run(
-            `UPDATE system_settings SET
-               db_mode = ?, mysql_host = ?, mysql_port = ?, mysql_database = ?, mysql_user = ?,
-               mysql_password_enc = ?, mysql_ssl_ca = ?, mysql_server_version = ?,
-               mysql_initialized_at = ?, mysql_schema_version = ?, last_migrated_at = ?,
-               last_migration_summary = ?, setup_completed_at = ?, setup_locked = ?, updated_at = ?
-             WHERE id = 1`,
-            prevSettingsRow.db_mode, prevSettingsRow.mysql_host, prevSettingsRow.mysql_port,
-            prevSettingsRow.mysql_database, prevSettingsRow.mysql_user, prevSettingsRow.mysql_password_enc,
-            prevSettingsRow.mysql_ssl_ca, prevSettingsRow.mysql_server_version,
-            prevSettingsRow.mysql_initialized_at, prevSettingsRow.mysql_schema_version,
-            prevSettingsRow.last_migrated_at, prevSettingsRow.last_migration_summary,
-            prevSettingsRow.setup_completed_at, prevSettingsRow.setup_locked, prevSettingsRow.updated_at
+      migrationReport = migrateSqliteToMysql(sqlSrc, targetMysql, validatedCfg, {
+        dryRun: false,
+        conflictMode: payload.conflictMode || 'fail',
+      });
+    }
+
+    // Ensure Super Admin user exists in MySQL if `users` is empty (or update email/password if explicit new setup)
+    const userCount = Number(targetMysql.get('SELECT COUNT(*) AS n FROM users')?.n || 0);
+    const stagedAdmin = db?.isSetupMemory ? db.getSeededAdmin() : null;
+    const nowSql = utcNowSql();
+
+    if (userCount === 0) {
+      let pwHash = stagedAdmin?.password_hash || '';
+      if (nextAdminPw) pwHash = await hashPassword(nextAdminPw);
+      if (!pwHash) {
+        throw new HttpError(400, 'Укажите пароль для создания первого Super Admin в MySQL');
+      }
+      const r = targetMysql.run(
+        `INSERT INTO users (name, title, email, password_hash, access, active, must_change_password, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'super_admin', 1, 0, ?, ?)`,
+        stagedAdmin?.name || 'Супер Администратор',
+        stagedAdmin?.title || 'Руководитель системы',
+        adminEmail,
+        pwHash,
+        nowSql,
+        nowSql
+      );
+      adminUserId = Number(r.lastInsertRowid);
+      targetMysql.run(
+        "INSERT IGNORE INTO employee_profiles (user_id, department, employment_status, updated_by, updated_at) VALUES (?, 'IT / Security', 'active', ?, ?)",
+        adminUserId, adminUserId, nowSql
+      );
+    } else if (actorUserId && actorUserId > 0) {
+      const actorRow = targetMysql.get('SELECT id, email FROM users WHERE id = ?', actorUserId);
+      if (actorRow) {
+        if (nextAdminPw) {
+          const pwHash = await hashPassword(nextAdminPw);
+          targetMysql.run(
+            'UPDATE users SET email = ?, password_hash = ?, must_change_password = 0, password_changed_at = ?, updated_at = ? WHERE id = ?',
+            adminEmail, pwHash, nowSql, nowSql, actorUserId
           );
-          dualDb.invalidateCache();
-          dualDb.resetMysqlHandle();
-        } catch { /* ignore */ }
+        } else if (payload.adminEmail && adminEmail !== String(actorRow.email).toLowerCase()) {
+          targetMysql.run('UPDATE users SET email = ?, updated_at = ? WHERE id = ?', adminEmail, nowSql, actorUserId);
+        }
       }
-      if (envBackupFile && fs.existsSync(envBackupFile)) {
-        try { fs.copyFileSync(envBackupFile, envFile); hardenFilePermissions(envFile); } catch { /* ignore */ }
-      } else if (!envExisted) {
-        try { fs.rmSync(envFile, { force: true }); } catch { /* ignore */ }
-      }
-      throw err instanceof HttpError ? err : new HttpError(400, `Ошибка настройки MySQL/MariaDB: ${err.message}`);
     }
 
-    cleanupSetupArtifacts(cfg.dataRoot);
-
-    const restartTargets = new Set();
-    if (cfg.deploymentRoot) restartTargets.add(path.join(cfg.deploymentRoot, 'tmp', 'restart.txt'));
-    if (cfg.sharedDir && path.basename(cfg.sharedDir) === 'shared') {
-      restartTargets.add(path.join(path.dirname(cfg.sharedDir), 'tmp', 'restart.txt'));
-    }
-    let restartTriggered = false;
-    for (const restartFile of restartTargets) {
-      try {
-        fs.mkdirSync(path.dirname(restartFile), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(restartFile, new Date().toISOString() + '\n');
-        restartTriggered = true;
-      } catch { /* ignore */ }
+    if (!adminUserId || adminUserId <= 0) {
+      const saRow = targetMysql.get("SELECT id FROM users WHERE access = 'super_admin' AND active = 1 ORDER BY id LIMIT 1");
+      adminUserId = saRow?.id || 1;
     }
 
-    return {
-      ok: true,
-      envFile,
-      dbType,
-      dbPath,
-      appUrl: appOrigin,
-      migrationsApplied: migrationResult.appliedCount,
-      schemaVersion: migrationResult.currentVersion,
-      keySources: {
-        dataEncryptionKey: dataKeyEntry.source,
-        authTokenSecret: authKeyEntry.source,
-        backupEncryptionKey: backupKeyEntry.source,
+    // Encrypt and store DB config lock status inside MySQL system_settings
+    const encDbPass = dbPassword ? encryptMysqlPassword(validatedCfg, dbPassword) : '';
+    targetMysql.run(
+      `INSERT INTO system_settings (
+         id, db_mode, mysql_host, mysql_port, mysql_database, mysql_user, mysql_password_enc,
+         mysql_ssl_ca, mysql_server_version, mysql_initialized_at, mysql_schema_version,
+         setup_completed_at, setup_locked, updated_at
+       ) VALUES (1, 'mysql_only', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+       ON DUPLICATE KEY UPDATE
+         db_mode = 'mysql_only',
+         mysql_host = VALUES(mysql_host),
+         mysql_port = VALUES(mysql_port),
+         mysql_database = VALUES(mysql_database),
+         mysql_user = VALUES(mysql_user),
+         mysql_password_enc = CASE WHEN VALUES(mysql_password_enc) <> '' THEN VALUES(mysql_password_enc) ELSE mysql_password_enc END,
+         mysql_ssl_ca = VALUES(mysql_ssl_ca),
+         mysql_server_version = VALUES(mysql_server_version),
+         mysql_initialized_at = COALESCE(mysql_initialized_at, VALUES(mysql_initialized_at)),
+         mysql_schema_version = VALUES(mysql_schema_version),
+         setup_completed_at = COALESCE(setup_completed_at, VALUES(setup_completed_at)),
+         setup_locked = 1,
+         updated_at = VALUES(updated_at)`,
+      dbHost,
+      dbPort,
+      dbName,
+      dbUser,
+      encDbPass,
+      dbSslCaFile,
+      initRes.serverVersion || '',
+      nowSql,
+      initRes.schemaVersion,
+      nowSql,
+      nowSql
+    );
+
+    targetMysql.appendAuditLog({
+      actorUserId: adminUserId || null,
+      actorRole: 'super_admin',
+      action: cfg.setupMode ? 'setup.mysql_initialized' : 'system.db_config_updated',
+      targetType: 'system',
+      targetId: dbName,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        dbHost,
+        dbPort,
+        dbName,
+        schemaVersion: initRes.schemaVersion,
+        migratedFromSqlite: Boolean(migrationReport),
       },
-      mysqlInitialized: Boolean(dualInitResult),
-      mysqlMigrated: Boolean(dualMigrateResult),
-      dualDbMode: dualDb ? dualDb.getSettings().dbMode : 'sqlite_only',
-      restartTriggered,
-      message: dualMigrateResult
-        ? 'Конфигурация .env (chmod 600) сохранена, база MySQL/MariaDB инициализирована и данные перенесены. Dual Database Mode активен.'
-        : dbType === 'mysql'
-          ? 'Файл .env (chmod 600) сохранён, пароль MySQL/MariaDB зашифрован в SQLite. Выполните «Инициализировать БД» и «Перенести данные в MySQL».'
-          : 'Файл .env (chmod 600) сохранён, ключи настроены, база данных готова. Перезапуск приложения инициирован.',
+    });
+
+    // Write shared/.env atomically with chmod 0600 AFTER MySQL initialization & verification succeed
+    const envPath = path.join(sharedDir, '.env');
+    const tmpEnvPath = `${envPath}.tmp-${process.pid}`;
+    fs.writeFileSync(tmpEnvPath, serializeEnvFile(candidateEnv), { mode: 0o600 });
+    fs.renameSync(tmpEnvPath, envPath);
+    hardenFilePermissions(envPath);
+
+    clearSetupArtifacts(cfg);
+
+    let restartScheduled = false;
+    if (cfg.deploymentRoot) {
+      try {
+        const tmpDir = path.join(cfg.deploymentRoot, 'tmp');
+        ensurePrivateDir(tmpDir);
+        fs.writeFileSync(path.join(tmpDir, 'restart.txt'), `${new Date().toISOString()}\n`);
+        restartScheduled = true;
+      } catch { /* ignore if read-only in test */ }
+    }
+
+    const adminRow = targetMysql.get('SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, must_change_password AS mustChangePassword, permissions_json AS permissionsJson FROM users WHERE id = ?', adminUserId);
+
+    const out = {
+      ok: true,
+      dbType: 'mysql',
+      setupLocked: true,
+      setupCompleted: true,
+      schemaVersion: initRes.schemaVersion,
+      serverVersion: initRes.serverVersion || '',
+      restartScheduled,
+      migrated: migrationReport,
+      keySources: {
+        dataEncryptionKey: dataKeyPick.source,
+        authTokenSecret: authSecretPick.source,
+        backupEncryptionKey: backupKeyPick.source,
+      },
+      validatedCfg,
+      adminUser: adminRow,
+      _liveMysqlDb: targetMysql,
     };
+    targetMysql = null; // transferred to caller or closed if error below
+    return out;
   } finally {
-    if (targetDb !== db) targetDb.close();
+    if (targetMysql) targetMysql.close();
   }
+}
+
+export function legacySqliteCandidatePath(cfg) {
+  const candidates = [
+    cfg.dbPath,
+    cfg.sharedDir ? path.join(cfg.sharedDir, 'data', 'smarttech.db') : '',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (fs.existsSync(c) && fs.statSync(c).size > 0 && !isSubpath(c, APP_ROOT)) {
+      return c;
+    }
+  }
+  return null;
+}
+
+export function translateSetupMysqlError(err) {
+  if (err instanceof HttpError) return err;
+  if (MYSQL_UNAVAILABLE_CODES.has(err?.code)) return translateMysqlError(err, 'MySQL/MariaDB');
+  return new HttpError(400, err?.message || 'Ошибка настройки MySQL/MariaDB');
 }

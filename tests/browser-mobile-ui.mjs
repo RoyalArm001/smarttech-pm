@@ -7,13 +7,15 @@ import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { hashPasswordSync } from '../src/crypto.mjs';
 const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mobile-ui-'));
+const mysql = createTestMysqlDb('bmob');
 const password = 'MobileUi#2026!x';
-const app = createApp({ NODE_ENV: 'test', HOST: '127.0.0.1', PORT: '0', SMARTTECH_DATA_DIR: dir, ADMIN_EMAIL: 'super_admin@example.invalid', ADMIN_PASSWORD: password, DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), AUTH_TOKEN_SECRET: randomBytes(32).toString('hex'), BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('hex') });
+const app = createApp({ NODE_ENV: 'test', HOST: '127.0.0.1', PORT: '0', SMARTTECH_DATA_DIR: dir, ...mysql.env, ADMIN_EMAIL: 'super_admin@example.invalid', ADMIN_PASSWORD: password, DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), AUTH_TOKEN_SECRET: randomBytes(32).toString('hex'), BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('hex') });
 const ids = {};
 for (const [role, name] of [['manager', 'Марк Менеджер'], ['employee', 'Ева Сотрудник']]) {
   ids[role] = Number(app.db.run('INSERT INTO users(name,email,password_hash,access) VALUES(?,?,?,?)', name, role + '@example.invalid', hashPasswordSync(password), role).lastInsertRowid);
@@ -204,4 +206,4 @@ try {
 
   assert.deepEqual(errors, []);
   console.log('PASS mobile/desktop UI regressions; no browser exceptions');
-} finally { await browser?.close(); await app.stop(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+} finally { await browser?.close().catch(() => {}); await app.stop(); mysql.drop(); try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { if (process.platform !== 'win32') throw e; } }

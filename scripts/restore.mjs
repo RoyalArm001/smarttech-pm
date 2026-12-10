@@ -1,5 +1,7 @@
 import { restoreEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { initializeMysqlSchema } from '../src/mysql-schema.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 
 const args = process.argv.slice(2);
 const backupPath = args.find(a => !a.startsWith('--'));
@@ -12,8 +14,11 @@ if (!backupPath) {
 }
 
 const cfg = loadConfig(process.env);
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+initializeMysqlSchema(db, cfg.mysqlConfig.database);
 try {
   const res = restoreEncryptedBackup(backupPath, cfg, {
+    liveDb: db,
     confirm,
     preserveNewerEmployees: !forceOverwrite,
     forceOverwrite,
@@ -21,5 +26,7 @@ try {
   console.log(JSON.stringify(res, null, 2));
 } catch (err) {
   console.error(JSON.stringify({ ok: false, error: err.message }));
-  process.exit(1);
+  process.exitCode = 1;
+} finally {
+  db.close();
 }

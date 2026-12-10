@@ -5,16 +5,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { start, root } from './helpers.mjs';
+import { start, root, createTestMysqlDb } from './helpers.mjs';
 import { call, organization } from '../mobile/api.mjs';
 
 test('web, mobile API v1, 5-role RBAC, encrypted backups and SPA', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-api-'));
+  const mysql = createTestMysqlDb('api');
   const pw = 'SuperAdminTest#2026!';
   const userPw = 'StaffAccount#2026!';
   const email = 'first@example.invalid';
   const server = await start(path.join(root, 'app.js'), {
-    DB_PATH: path.join(dir, 'main.db'),
+    ...mysql.env,
     SHARED_DIR: dir,
     APP_ROOT: dir,
     SUPER_ADMIN_ID: '1',
@@ -26,6 +27,7 @@ test('web, mobile API v1, 5-role RBAC, encrypted backups and SPA', async t => {
   });
   t.after(async () => {
     await server.stop();
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

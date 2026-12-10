@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { openOperations, enqueue } from '../lib/operations.mjs';
 import { maintenanceStatus, admitRequest, drainRequests } from '../lib/maintenance.mjs';
@@ -44,12 +45,14 @@ test('workers drain already admitted requests and refuse to proceed if a request
   } finally { lease?.release(); db.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
-test('HTTP maintenance blocks workspace writes while status/health and fresh PWA assets remain available', async () => {
+test('HTTP maintenance blocks workspace writes while status/health and fresh PWA assets remain available', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-maint-http-'));
+  const mysql = createTestMysqlDb('maint');
   const shared = path.join(root, 'shared');
-  const app = createApp({ NODE_ENV: 'test', APP_ROOT: root, SHARED_DIR: shared,
+  const app = createApp({ NODE_ENV: 'test', APP_ROOT: root, SHARED_DIR: shared, ...mysql.env,
     SMARTTECH_DATA_DIR: path.join(shared, 'data'), ADMIN_EMAIL: 'test@example.invalid', ADMIN_PASSWORD: 'MaintTest#2026!',
     DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), AUTH_TOKEN_SECRET: randomBytes(32).toString('hex'), BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('hex') });
+  t.after(() => mysql.drop());
   const db = openOperations(shared);
   try {
     const addr = await app.start(0, '127.0.0.1');

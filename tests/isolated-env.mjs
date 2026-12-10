@@ -8,10 +8,19 @@
 //
 // It also pins a healthy simulated disk (test-only, honoured by src/config.mjs only when NODE_ENV=test), so
 // that upload tests do not fail on a shared hosting server whose filesystem is >= 90 % full.
+export const TEST_MYSQL_ADMIN = {
+  host: process.env.TEST_MYSQL_HOST || process.env.MYSQL_HOST || '127.0.0.1',
+  port: Number(process.env.TEST_MYSQL_PORT || process.env.MYSQL_PORT || (process.platform === 'win32' ? 3307 : 3306)),
+  user: process.env.TEST_MYSQL_USER || 'root',
+  password: process.env.TEST_MYSQL_PASSWORD ?? process.env.MYSQL_ROOT_PASSWORD ?? (process.platform === 'win32' ? 'rootpass' : ''),
+};
+
 const EXACT = new Set([
   'NODE_ENV', 'HOST', 'PORT', 'APP_URL', 'API_URL', 'APP_ROOT', 'SHARED_DIR', 'SMARTTECH_DATA_DIR',
   'SMARTTECH_ROOT', 'SMARTTECH_REPO', 'SMARTTECH_DOCROOT', 'RELEASE_INSTANCE',
-  'DB_PATH', 'BACKUP_DIR', 'BACKUPS_DIR', 'UPLOAD_DIR', 'UPLOADS_DIR', 'LOGS_DIR', 'ALLOW_IN_APP_STORAGE',
+  'DB_TYPE', 'DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD', 'DB_SSL_CA_FILE', 'DB_PATH',
+  'SETUP_COMPLETED', 'SETUP_LOCKED',
+  'BACKUP_DIR', 'BACKUPS_DIR', 'UPLOAD_DIR', 'UPLOADS_DIR', 'LOGS_DIR', 'ALLOW_IN_APP_STORAGE',
   'DATA_ENCRYPTION_KEY', 'AUTH_TOKEN_SECRET', 'BACKUP_ENCRYPTION_KEY', 'JWT_SECRET', 'SESSION_SECRET',
   'UPDATE_HMAC_SECRET', 'GITHUB_TOKEN', 'GITHUB_REPOSITORY',
   'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'SUPER_ADMIN_ID',
@@ -19,7 +28,7 @@ const EXACT = new Set([
   'REQUIRE_MFA_FOR_PRIVILEGED', 'ACCESS_TOKEN_TTL_SEC', 'REFRESH_TOKEN_DAYS', 'SESSION_IDLE_HOURS',
   'HOSTING_DISK_QUOTA_BYTES', 'ANDROID_STORE_URL', 'IOS_STORE_URL',
 ]);
-const PREFIXES = ['SMTP_', 'BACKUP_RETENTION_'];
+const PREFIXES = ['SMTP_', 'BACKUP_RETENTION_', 'NEXTCLOUD_', 'GOOGLE_'];
 
 export const removedEnv = [];
 for (const name of Object.keys(process.env)) {

@@ -53,5 +53,5 @@ test('whole cPanel installer on fresh and existing account (isolated GitHub tran
   await install();
   assert.deepEqual(fs.readFileSync(path.join(shared,'.env')),original);
   assert.deepEqual(fs.readFileSync(path.join(app,'active.json')),pointer);
-  assert.ok(fs.statSync(path.join(shared,'data','smarttech.db')).size);
+  assert.equal(fs.existsSync(path.join(shared,'data','smarttech.db')),false);
 });

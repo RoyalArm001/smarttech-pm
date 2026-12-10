@@ -9,6 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { createTestMysqlDb } from './helpers.mjs';
+import { hashPasswordSync } from '../src/crypto.mjs';
+
 const root = path.resolve(process.argv[2] || path.join(import.meta.dirname, '..'));
 const sizes = (process.argv[3] || '100,1000,10000').split(',').map(Number);
 const RUNS = 7;
@@ -88,16 +91,18 @@ async function measure(app, base, token) {
 const results = [];
 for (const n of sizes) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-bench-'));
+  const mysql = createTestMysqlDb('bench');
   const env = {
     NODE_ENV: 'test', HOST: '127.0.0.1', PORT: '0', SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'db', 'bench.db'), BACKUPS_DIR: path.join(dir, 'backups'),
+    BACKUPS_DIR: path.join(dir, 'backups'),
     UPLOADS_DIR: path.join(dir, 'uploads'), LOGS_DIR: path.join(dir, 'logs'),
+    ...mysql.env,
     DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
     AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
     BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
     ADMIN_EMAIL: SA_EMAIL, ADMIN_PASSWORD: SA_PW,
   };
-  const app = createApp(env, { skipMigrationBackup: true });
+  const app = createApp(env);
   const addr = await app.start(0, '127.0.0.1');
   const base = `http://127.0.0.1:${addr.port}`;
   try {
@@ -108,6 +113,7 @@ for (const n of sizes) {
     results.push({ version, tasks: n, role: 'employee', ...employee });
   } finally {
     await app.stop();
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

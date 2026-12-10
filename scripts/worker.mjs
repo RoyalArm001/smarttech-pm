@@ -41,7 +41,7 @@ if (action === 'health') {
     return github;
   };
   const services = { health: check, latest: () => remote().latest(), download: r => remote().download(r), byVersion: v => remote().byVersion(v), repoDir: process.env.SMARTTECH_REPO || undefined };
-  const { runAutoUpdateCron, runCpanelGitSync, runHealthWatchdogWithSelfHeal, repairCorruptSqliteFromLatestBackup, syncPostInstallGit } = await import('../lib/autoupdate.mjs');
+  const { runAutoUpdateCron, runCpanelGitSync, runHealthWatchdogWithSelfHeal, syncPostInstallGit } = await import('../lib/autoupdate.mjs');
   const { openOperations } = await import('../lib/operations.mjs');
   if (action === 'sync') {
     await runCpanelGitSync(ctx, services);
@@ -56,7 +56,6 @@ if (action === 'health') {
     await runAutoUpdateCron(ctx, services);
     if (url) await runHealthWatchdogWithSelfHeal(ctx, services, url, { trigger: 'cron_watchdog' });
   } else if (action === 'recover') {
-    repairCorruptSqliteFromLatestBackup(ctx);
     await runWorker(ctx, services, 'recover', candidate);
   } else {
     await runWorker(ctx, services, action === 'deploy' ? 'deploy' : action, candidate);

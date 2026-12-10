@@ -299,7 +299,7 @@
     ['Email Super Admin (оставьте или уточните)', 'Super Admin email (keep or update)', 'Super Admin-ի էլ․ փոստը (թողնել կամ փոխել)'],
     ['Новый пароль Super Admin (мин. 10 символов)', 'New Super Admin password (min. 10 characters)', 'Super Admin-ի նոր գաղտնաբառը (առնվազն 10 նիշ)'],
     ['Файл shared/.env ещё не настроен. Введите одноразовый Setup Token из shared/.setup-token и создайте Super Admin для перехода к настройке БД.', 'The shared/.env file is not configured. Enter the one-time Setup Token from shared/.setup-token and create a Super Admin to continue to database setup.', 'shared/.env ֆայլը կարգավորված չէ։ Մուտքագրեք shared/.setup-token-ի մեկանգամյա Setup Token-ը և ստեղծեք Super Admin՝ ՏԲ կարգավորմանը անցնելու համար։'],
-    ['Введите одноразовый Setup Token из файла shared/.setup-token на сервере, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть Dual DB Setup.', 'Enter the one-time Setup Token from shared/.setup-token on the server to set a new Super Admin password, clear any lockout, and open Dual DB Setup.', 'Մուտքագրեք սերվերի shared/.setup-token ֆայլի մեկանգամյա Setup Token-ը՝ Super Admin-ի նոր գաղտնաբառ սահմանելու, հնարավոր արգելափակումն անջատելու և Dual DB Setup-ը բացելու համար։'],
+    ['Введите одноразовый Setup Token из файла shared/.setup-token на сервере, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть настройку системы и MySQL.', 'Enter the one-time Setup Token from shared/.setup-token on the server to set a new Super Admin password, clear any lockout, and open System & MySQL Setup.', 'Մուտքագրեք սերվերի shared/.setup-token ֆայլի մեկանգամյա Setup Token-ը՝ Super Admin-ի նոր գաղտնաբառ սահմանելու, հնարավոր արգելափակումն անջատելու և Համակարգի ու MySQL-ի կարգավորումը բացելու համար։'],
     ['Setup Mode: файл shared/.env требует настройки (). Войдите с учётной записью Super Admin (или нажмите «Сброс доступа по Setup Token» ниже).', 'Setup Mode: shared/.env requires configuration. Sign in as Super Admin (or select “Reset access with Setup Token” below).', 'Setup Mode․ shared/.env-ը կարգավորման կարիք ունի։ Մուտք գործեք Super Admin հաշվով (կամ ընտրեք «Վերականգնել մուտքը Setup Token-ով»)։'],
     ['Требуется двухфакторная аутентификация', 'Two-factor authentication required', 'Պահանջվում է երկփուլ նույնականացում'],
     ['Для вашей роли 2FA обязательна. Пока она не настроена, доступ к данным закрыт. Сессия ограничена 15 минутами.', '2FA is required for your role. Data access is disabled until it is configured. The session is limited to 15 minutes.', 'Ձեր դերի համար 2FA-ն պարտադիր է։ Մինչև կարգավորելը տվյալների հասանելիությունն անջատված է։ Սեսիայի տևողությունը սահմանափակված է 15 րոպեով։'],
@@ -514,7 +514,41 @@
     ['Час автоустановки', 'Auto-install hour', 'Ավտոտեղադրման ժամը'],
     ['Операция', 'Operation', 'Գործողություն'],
     ['Журнал обновлений (локальное время)', 'Update log (local time)', 'Թարմացումների մատյան (տեղական ժամանակ)'],
-    ['Системная БД (smarttech.db): Auth, Settings, Security, Updates', 'System DB (smarttech.db): Auth, Settings, Security, Updates', 'Համակարգային ՏԲ (smarttech.db)՝ նույնականացում, կարգավորումներ, անվտանգություն, թարմացումներ'],
+    ['Основная БД приложения (Auth, Projects, Tasks, Settings, Audit)', 'Primary application DB (Auth, Projects, Tasks, Settings, Audit)', 'Հավելվածի հիմնական ՏԲ (Նույնականացում, Նախագծեր, Առաջադրանքներ, Կարգավորումներ, Աուդիտ)'],
+    ['Постоянная конфигурация (.env + system_settings)', 'Permanent configuration (.env + system_settings)', 'Մշտական կարգավորում (.env + system_settings)'],
+    ['Система · Настройка MySQL и ENV', 'System · MySQL & ENV Setup', 'Համակարգ · MySQL և ENV կարգավորում'],
+    ['Загрузка параметров системы и MySQL…', 'Loading system and MySQL settings…', 'Համակարգի և MySQL կարգավորումները բեռնվում են…'],
+    ['Требуется подключение MySQL', 'MySQL connection required', 'Պահանջվում է MySQL կապ'],
+    ['MySQL недоступна', 'MySQL unavailable', 'MySQL-ը հասանելի չէ'],
+    ['Setup Mode', 'Setup Mode', 'Setup Mode'],
+    ['Setup Mode (ожидание первой настройки)', 'Setup Mode (waiting for first setup)', 'Setup Mode (սպասում է առաջին կարգավորմանը)'],
+    ['Закреплено (Permanent Lock)', 'Locked (Permanent Lock)', 'Կողպված է (Մշտական կողպում)'],
+    ['Действующие зашифрованные данные (сохраняются полностью)', 'Active encrypted data (preserved in full)', 'Գործող կոդավորված տվյալները (ամբողջությամբ պահպանվում են)'],
+    ['Инициализация и обновление схемы никогда не удаляют существующие записи MySQL.', 'Schema initialization and updates never delete existing MySQL records.', 'Սխեմայի նախնականացումն ու թարմացումները երբեք չեն ջնջում գոյություն ունեցող MySQL գրառումները։'],
+    ['Укажите параметры подключения к', 'Configure the connection settings for', 'Կարգավորեք միացման պարամետրերը՝'],
+    ['и домена (', 'and domain (', 'և դոմենը ('],
+    ['). После подтверждения конфигурация будет закреплена, а SQLite останется только как зашифрованный формат резервных копий.', '). After confirmation, the configuration will be locked and SQLite will remain only as an encrypted backup format.', '). Հաստատումից հետո կարգավորումը կկողպվի, իսկ SQLite-ը կմնա միայն որպես կոդավորված պահուստային ձևաչափ։'],
+    ['Система работает в режиме', 'The system is running in', 'Համակարգը աշխատում է ռեժիմով'],
+    ['Единая БД MySQL/MariaDB', 'Single MySQL/MariaDB database', 'Միասնական MySQL/MariaDB ՏԲ'],
+    ['(конфигурация закреплена). Изменения разрешены только при явном подтверждении и вводе текущего пароля Super Admin.', '(configuration locked). Changes are allowed only with explicit confirmation and the current Super Admin password.', '(կարգավորումը կողպված է)։ Փոփոխությունները թույլատրվում են միայն հստակ հաստատմամբ և ընթացիկ Super Admin-ի գաղտնաբառի մուտքագրմամբ։'],
+    ['MySQL Host', 'MySQL Host', 'MySQL հոստ'],
+    ['MySQL Port', 'MySQL Port', 'MySQL պորտ'],
+    ['Имя базы данных (DB_NAME)', 'Database name (DB_NAME)', 'Տվյալների բազայի անունը (DB_NAME)'],
+    ['Пользователь MySQL (DB_USER)', 'MySQL user (DB_USER)', 'MySQL օգտվող (DB_USER)'],
+    ['Пароль пользователя MySQL (DB_PASSWORD)', 'MySQL user password (DB_PASSWORD)', 'MySQL օգտվողի գաղտնաբառ (DB_PASSWORD)'],
+    ['Текущий пароль Super Admin (обязателен для изменения закреплённой БД)', 'Current Super Admin password (required to change the locked DB)', 'Ընթացիկ Super Admin-ի գաղտնաբառ (պահանջվում է կողպված ՏԲ-ն փոխելու համար)'],
+    ['Подтверждаю явное изменение закреплённой конфигурации БД (Setup Mode не будет включён повторно)', 'I confirm the explicit change to the locked DB configuration (Setup Mode will not be enabled again)', 'Հաստատում եմ կողպված ՏԲ-ի կարգավորման հստակ փոփոխությունը (Setup Mode-ը կրկին չի միացվի)'],
+    ['Миграция данных SQLite → MySQL (идемпотентный инструмент)', 'SQLite → MySQL data migration (idempotent tool)', 'SQLite → MySQL տվյալների տեղափոխում (իդեմպոտենտ գործիք)'],
+    ['Пробный прогон (Dry-Run)', 'Dry-Run check', 'Փորձնական ստուգում (Dry-Run)'],
+    ['Перенести данные в MySQL', 'Migrate data to MySQL', 'Տեղափոխել տվյալները MySQL'],
+    ['Создать недельный backup (7 дн.)', 'Create weekly backup (7d)', 'Ստեղծել շաբաթական պատճեն (7 օր)'],
+    ['Восстановить в MySQL', 'Restore into MySQL', 'Վերականգնել MySQL-ում'],
+    ['Формат бэкапов', 'Backup format', 'Պատճենների ձևաչափ'],
+    ['MySQL/MariaDB live', 'MySQL/MariaDB live', 'MySQL/MariaDB live'],
+    ['Хранилище вне кода', 'Storage isolated from code', 'Պահոցը կոդից անջատ է'],
+    ['Зашифрованные резервные копии SQLite', 'Encrypted SQLite recovery backups', 'SQLite կոդավորված պահուստային պատճեններ'],
+    ['1. Проверить подключение MySQL (Test Connection)', '1. Test MySQL connection', '1. Ստուգել MySQL կապը'],
+    ['2. Сохранить настройки, схему MySQL и .env', '2. Save settings, MySQL schema & .env', '2. Պահպանել կարգավորումները, MySQL սխեման և .env-ը'],
     ['Рабочая БД: Сотрудники, Проекты, Задачи, Время, Файлы', 'Workspace DB: Employees, Projects, Tasks, Time, Files', 'Աշխատանքային ՏԲ՝ աշխատակիցներ, նախագծեր, առաջադրանքներ, ժամանակ, ֆայլեր'],
     ['Инициализация MySQL/MariaDB', 'MySQL/MariaDB initialization', 'MySQL/MariaDB նախնականացում'],
     ['Ненастроенных ключей ENV', 'Unconfigured ENV keys', 'Չկարգավորված ENV բանալիներ'],
@@ -1065,6 +1099,15 @@
     if (overdueCnt) return language === 'am' ? `${overdueCnt[1]} ուշացած` : `${overdueCnt[1]} overdue`;
     const migLast = /^Последняя миграция данных SQLite → MySQL\s*\((.+)\)$/.exec(normalized);
     if (migLast) return language === 'am' ? `Վերջին տվյալների միգրացիան SQLite → MySQL (${migLast[1]})` : `Latest data migration SQLite → MySQL (${migLast[1]})`;
+    const mysqlOk = /^MySQL OK(?: · v(.+))?$/.exec(normalized);
+    if (mysqlOk) return `MySQL OK${mysqlOk[1] ? ` · v${mysqlOk[1]}` : ''}`;
+    const encryptedSummary = /^Записей: 2FA=(\d+), зашифр\. профили=(\d+), документы=(\d+), файлы=(\d+)\. Инициализация и обновление схемы никогда не удаляют существующие записи MySQL\.$/.exec(normalized);
+    if (encryptedSummary) {
+      const [, mfa, profiles, documents, files] = encryptedSummary;
+      return language === 'am'
+        ? `Գրառումներ՝ 2FA=${mfa}, կոդավորված պրոֆիլներ=${profiles}, փաստաթղթեր=${documents}, ֆայլեր=${files}։ Սխեմայի նախնականացումն ու թարմացումները երբեք չեն ջնջում գոյություն ունեցող MySQL գրառումները։`
+        : `Records: 2FA=${mfa}, encrypted profiles=${profiles}, documents=${documents}, files=${files}. Schema initialization and updates never delete existing MySQL records.`;
+    }
     const taskRemoval = /^Вместе с проектом будут удалены задачи \((\d+)\)\. Продолжить\?$/.exec(normalized);
     if (taskRemoval) return `${translate('Вместе с проектом будут удалены задачи (')}${taskRemoval[1]}${translate('). Продолжить?')}`;
     const mfaReset = /^Сбросить 2FA для (.+)\? Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново\.$/.exec(normalized);

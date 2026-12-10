@@ -1,15 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from '../src/config.mjs';
-import { openDatabase } from '../src/db.mjs';
+import { utcNowSql } from '../src/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 
 // Code rollback safety guard:
-// Ensures rolling back application files NEVER destroys newer employee records in the live database.
+// Ensures rolling back application files NEVER destroys newer employee records in the live MySQL database.
 const updateIdArg = process.argv.find(a => a.startsWith('--update-id='));
 const reasonArg = process.argv.find(a => a.startsWith('--reason='));
 const cfg = loadConfig(process.env);
-const lockPath = path.join(path.dirname(cfg.dbPath), 'update.lock');
-const db = openDatabase(cfg.dbPath);
+const lockPath = path.join(cfg.sharedDir || cfg.dataRoot, 'update.lock');
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
 
 try {
   let updateId = updateIdArg ? updateIdArg.split('=')[1] : '';
@@ -17,12 +18,13 @@ try {
     try { updateId = JSON.parse(fs.readFileSync(lockPath, 'utf8')).updateId || ''; } catch { /* ignore */ }
   }
 
-  const integrity = db.get('PRAGMA integrity_check');
-  const userCount = db.get('SELECT COUNT(*) AS n FROM users').n;
+  const healthy = db.get('SELECT 1 AS ok')?.ok === 1;
+  const userCount = Number(db.get('SELECT COUNT(*) AS n FROM users').n || 0);
 
   if (updateId) {
     db.run(
-      "UPDATE system_updates SET status = 'rolled_back', finished_at = datetime('now'), notes = COALESCE(notes, '') || ? WHERE update_id = ?",
+      "UPDATE system_updates SET status = 'rolled_back', finished_at = ?, notes = CONCAT(COALESCE(notes, ''), ?) WHERE update_id = ?",
+      utcNowSql(),
       ` | rollback_reason=${reasonArg ? reasonArg.split('=')[1] : 'code_rollback'}`,
       updateId
     );
@@ -32,7 +34,7 @@ try {
     targetType: 'update',
     targetId: updateId || 'manual',
     status: 'success',
-    details: { userCount, integrity: integrity?.integrity_check },
+    details: { userCount, integrity: healthy ? 'ok' : 'error' },
   });
 
   console.log(JSON.stringify({
@@ -40,7 +42,7 @@ try {
     updateId: updateId || null,
     dbPreserved: true,
     userCount,
-    integrity: integrity?.integrity_check,
+    integrity: healthy ? 'ok' : 'error',
   }, null, 2));
 } finally {
   db.close();

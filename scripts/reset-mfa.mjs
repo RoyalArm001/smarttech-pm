@@ -9,7 +9,7 @@
 // set -a; source shared/.env; set +a. In production the user must enrol 2FA again at the next sign-in.
 import { loadConfig } from '../src/config.mjs';
 import { resetUserMfa } from '../src/auth.mjs';
-import { openDatabase } from '../src/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 
 const args = process.argv.slice(2);
 const email = String(args.find(a => a.startsWith('--email='))?.slice(8) || '').trim().toLowerCase();
@@ -20,7 +20,7 @@ if (!email) {
 }
 
 const cfg = loadConfig(process.env);
-const db = openDatabase(cfg.dbPath);
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
 try {
   const user = db.get('SELECT id, email, access, active, mfa_enabled AS mfaEnabled FROM users WHERE lower(email) = ?', email);
   if (!user) {

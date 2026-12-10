@@ -7,18 +7,31 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { parseEnv } from 'node:util';
 import { createApp } from '../src/app.mjs';
 import { generateTotpCode, hashPasswordSync } from '../src/crypto.mjs';
 import { openDatabase } from '../src/db.mjs';
-import { DualDatabaseManager, encryptMysqlPassword, decryptMysqlPassword } from '../src/dual-db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { runMigrations } from '../src/migrate.mjs';
-import { bindMysqlParams, mysqlSql } from '../src/mysql-db.mjs';
+import {
+  bindMysqlParams,
+  decryptMysqlPassword,
+  encryptMysqlPassword,
+  MysqlDatabase,
+  mysqlSql,
+  wrapMysqlHelpers,
+} from '../src/mysql-db.mjs';
 import { connectMysqlWire } from '../src/mysql-wire.mjs';
-import { MYSQL_WORKSPACE_SCHEMA_VERSION, normalizeMysqlDatetime, sortFoldersParentFirst, upgradeMysqlWorkspace } from '../src/mysql-schema.mjs';
+import {
+  initializeMysqlSchema,
+  MYSQL_SCHEMA_VERSION,
+  normalizeMysqlDatetime,
+  sortFoldersParentFirst,
+  upgradeMysqlSchema,
+} from '../src/mysql-schema.mjs';
+import { createTestMysqlDb } from './helpers.mjs';
 
 function reqJson(baseUrl, pathname, { method = 'GET', headers = {}, body, cookie } = {}) {
   return new Promise((resolve, reject) => {
@@ -105,9 +118,9 @@ function buildTextResultSet(seqStart, cols, rows) {
       encodeLenEncStr(c.name),
       encodeLenEncStr(c.name),
       Buffer.from([0x0c]),
-      Buffer.from([45, 0]), // utf8mb4
+      Buffer.from([45, 0]),
       Buffer.from([0xff, 0, 0, 0]),
-      Buffer.from([c.type ?? 0xfd]), // VAR_STRING default
+      Buffer.from([c.type ?? 0xfd]),
       Buffer.from([0, 0]),
       Buffer.from([0, 0, 0]),
     ]);
@@ -127,10 +140,6 @@ function buildTextResultSet(seqStart, cols, rows) {
   return Buffer.concat(out);
 }
 
-/**
- * Simulates a MariaDB 10.11 / MySQL 8.0 wire server with real caching_sha2_password RSA or native auth
- * and SQL resultset decoding verification.
- */
 function startWireTestServer({ plugin = 'mysql_native_password', serverVersion = '10.11.8-MariaDB', password = 'DbPass!2026' } = {}) {
   const rsaPair = plugin === 'caching_sha2_password'
     ? crypto.generateKeyPairSync('rsa', { modulusLength: 2048, publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } })
@@ -223,7 +232,6 @@ test('Pure-Node wire client supports MariaDB native + MySQL 8 caching_sha2_passw
     await new Promise(r => mysql8.server.close(r));
   });
 
-  // 1. Connect MariaDB wire
   const c1 = await connectMysqlWire({ host: '127.0.0.1', port: maria.server.address().port, user: 'u', password: 'p', database: 'db' });
   try {
     assert.match(c1.serverVersion, /MariaDB/);
@@ -234,7 +242,6 @@ test('Pure-Node wire client supports MariaDB native + MySQL 8 caching_sha2_passw
     assert.equal(rows[0].note, null);
   } finally { await c1.close(); }
 
-  // 2. Connect MySQL 8 caching_sha2_password + RSA
   const c2 = await connectMysqlWire({ host: '127.0.0.1', port: mysql8.server.address().port, user: 'u', password: 'StrongMysql!2026', database: 'db' });
   try {
     assert.match(c2.serverVersion, /8\.4\.3/);
@@ -242,82 +249,85 @@ test('Pure-Node wire client supports MariaDB native + MySQL 8 caching_sha2_passw
     assert.equal(tbls.length, 3);
   } finally { await c2.close(); }
 
-  // Reject wrong password cleanly
   await assert.rejects(
     () => connectMysqlWire({ host: '127.0.0.1', port: mysql8.server.address().port, user: 'u', password: 'wrong', database: 'db' }),
     /Access denied/
   );
 
-  // Enforce TLS CA verification on non-localhost MySQL
   await assert.rejects(
     () => connectMysqlWire({ host: 'mysql.example.invalid', port: 3306, user: 'u', password: 'p', database: 'db' }),
     /CA-сертификат/
   );
 
-  // Safe parameter escaping prevents SQLi
   const safeSql = bindMysqlParams("SELECT * FROM users WHERE name = ? AND title = '?' AND active = ?", ["a'; DROP TABLE users;--", 1]);
   assert.equal(safeSql, "SELECT * FROM users WHERE name = 'a\\'; DROP TABLE users;--' AND title = '?' AND active = 1");
   assert.match(mysqlSql("INSERT OR IGNORE INTO projects (name) VALUES ('x')"), /^INSERT IGNORE INTO/);
   assert.match(mysqlSql("UPDATE a SET b=excluded.b ON CONFLICT(id) DO UPDATE SET b=excluded.b"), /ON DUPLICATE KEY UPDATE b=VALUES\(b\)/);
 });
 
-test('Setup Mode recovery, encrypted MySQL credentials in SQLite, Work Hours API & MySQL outage resilience', async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-dual-test-'));
+test('Single-MySQL recovery, encrypted MySQL password storage & fail-closed 503 outage without SQLite fallback', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-mysql-failclosed-'));
   const shared = path.join(dir, 'shared');
   fs.mkdirSync(path.join(shared, 'data'), { recursive: true });
-  const dbPath = path.join(shared, 'data', 'smarttech.db');
+  const legacySqlitePath = path.join(shared, 'data', 'smarttech.db');
+  const mysql = createTestMysqlDb('outage');
 
-  // Seed legacy schema v6 SQLite with an existing Super Admin whose password was forgotten
   const seedKey = crypto.randomBytes(32).toString('hex');
   const seedEnv = {
     NODE_ENV: 'production',
     SHARED_DIR: shared,
     APP_URL: 'https://bebest.am',
-    DB_PATH: dbPath,
+    ...mysql.env,
     DATA_ENCRYPTION_KEY: seedKey,
     AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
     BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
   };
   const seedCfg = loadConfig(seedEnv);
-  const seedDb = openDatabase(dbPath);
-  runMigrations(seedDb, seedCfg, { skipBackup: true });
-  seedDb.run(
+  const mdb = wrapMysqlHelpers(new MysqlDatabase(seedCfg.mysqlConfig));
+  initializeMysqlSchema(mdb, mysql.database);
+  mdb.run(
     "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES ('Owner', 'CEO', 'admin@bebest.am', ?, 'super_admin', 0)",
     hashPasswordSync('OldForgotten#Password99')
   );
-  seedDb.close();
+  mdb.close();
 
-  // Simulate EXISTING_ placeholders in shared/.env -> triggers Setup Mode
+  // Simulate EXISTING_ key placeholders in shared/.env while MySQL is configured -> triggers Setup Mode recovery
   fs.writeFileSync(path.join(shared, '.env'), [
     'NODE_ENV=production',
     'APP_URL=https://bebest.am',
-    'DB_PATH=' + dbPath,
+    'DB_TYPE=mysql',
+    `DB_HOST=${mysql.host}`,
+    `DB_PORT=${mysql.port}`,
+    `DB_NAME=${mysql.database}`,
+    `DB_USER=${mysql.user}`,
+    `DB_PASSWORD=${mysql.password}`,
     'DATA_ENCRYPTION_KEY=EXISTING_old',
     'AUTH_TOKEN_SECRET=EXISTING_old',
     'BACKUP_ENCRYPTION_KEY=EXISTING_old',
     'ADMIN_PASSWORD=EXISTING_old',
   ].join('\n'), { mode: 0o600 });
 
-  // Verify scripts/setup-access.mjs prints account & --reset-password sets working temporary credentials
+  // Verify scripts/setup-access.mjs recovers the real MySQL Super Admin account
   const cliOut = execFileSync(process.execPath, [path.resolve('scripts/setup-access.mjs'), '--root', dir, '--reset-password'], { encoding: 'utf8' });
   assert.match(cliOut, /Email:\s+admin@bebest\.am/);
   assert.match(cliOut, /Password:\s+St#/);
 
-  const mariaMock = startWireTestServer({ plugin: 'mysql_native_password', serverVersion: '10.11.8-MariaDB' });
-  mariaMock.server.listen(0, '127.0.0.1');
-  await once(mariaMock.server, 'listening');
-
-  let app = createApp({ ...seedEnv, ...parseEnv(fs.readFileSync(path.join(shared, '.env'), 'utf8')), SMARTTECH_SETUP_MODE: '1', SMARTTECH_ALLOW_SETUP: '1' }, { allowSetupMode: true });
+  let app = createApp({
+    ...seedEnv,
+    ...parseEnv(fs.readFileSync(path.join(shared, '.env'), 'utf8')),
+    SMARTTECH_SETUP_MODE: '1',
+    SMARTTECH_ALLOW_SETUP: '1',
+  }, { allowSetupMode: true });
   t.after(async () => {
     try { await app.stop(); } catch { /* ignore */ }
-    await new Promise(r => mariaMock.server.close(r));
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
   const addr = await app.start(0, '127.0.0.1');
   const baseUrl = `http://127.0.0.1:${addr.port}`;
   const hdr = { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' };
 
-  // 1. Setup recovery via shared/.setup-token works even when hasUsers === true!
   const badRecover = await reqJson(baseUrl, '/api/v1/setup/recover-access', {
     method: 'POST', headers: hdr,
     body: { setupToken: 'bad-token', email: 'admin@bebest.am', newPassword: 'SecureVault#2026!' },
@@ -333,36 +343,38 @@ test('Setup Mode recovery, encrypted MySQL credentials in SQLite, Work Hours API
   let cookie = mergeCookies('', okRecover.headers['set-cookie']);
   let csrf = okRecover.json.csrfToken;
 
-  // 2. Save Setup configuration with MySQL credentials -> MySQL password is encrypted in SQLite and NOT in .env!
   const saveRes = await reqJson(baseUrl, '/api/v1/setup/save', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
     body: {
       appUrl: 'https://bebest.am',
       adminEmail: 'admin@bebest.am',
       dbType: 'mysql',
-      dbPath,
-      dbHost: '127.0.0.1',
-      dbPort: mariaMock.server.address().port,
-      dbName: 'cpanel_emp_db',
-      dbUser: 'cpanel_emp_user',
-      dbPassword: 'SuperSecretMysql#Password',
+      dbHost: mysql.host,
+      dbPort: mysql.port,
+      dbName: mysql.database,
+      dbUser: mysql.user,
+      dbPassword: mysql.password,
     },
   });
   assert.equal(saveRes.status, 200, saveRes.text);
+  assert.equal(saveRes.json.setupLocked, true);
   cookie = mergeCookies(cookie, saveRes.headers['set-cookie']);
   csrf = saveRes.json.csrfToken || csrf;
 
   const savedEnv = parseEnv(fs.readFileSync(path.join(shared, '.env'), 'utf8'));
-  assert.equal(savedEnv.DB_PASSWORD, undefined, 'MySQL password must NEVER stay plaintext in .env');
   assert.equal(savedEnv.ADMIN_PASSWORD, undefined, 'Admin password must NEVER stay in .env');
+  assert.equal(savedEnv.SETUP_LOCKED, '1');
   assert.match(savedEnv.DATA_ENCRYPTION_KEY, /^[0-9a-f]{64}$/);
+  assert.equal(fs.existsSync(legacySqlitePath), false, 'Live MySQL app must never create smarttech.db');
 
-  const row = app.db.get('SELECT db_mode, mysql_password_enc FROM system_settings WHERE id = 1');
-  assert.match(row.mysql_password_enc, /^enc:v1:/, 'MySQL password must be encrypted in SQLite system_settings');
-  assert.equal(decryptMysqlPassword(app.cfg, row.mysql_password_enc), 'SuperSecretMysql#Password');
+  const row = app.db.get('SELECT db_mode, mysql_password_enc, setup_locked FROM system_settings WHERE id = 1');
+  assert.equal(row.db_mode, 'mysql_only');
+  assert.equal(Number(row.setup_locked), 1);
+  assert.match(row.mysql_password_enc, /^enc:v1:/, 'MySQL password must be encrypted in system_settings');
+  assert.equal(decryptMysqlPassword(app.cfg, row.mysql_password_enc), mysql.password);
   assert.equal(encryptMysqlPassword(app.cfg, 'x').startsWith('enc:v1:'), true);
 
-  // 3. Post-setup lockdown: public /api/setup/status leaks no internal DB paths/users; recover-access & bootstrap reject 403!
+  // Post-setup lockdown: public status leaks no DB paths; recover-access rejects 403 SETUP_LOCKED
   const pubStatus = await reqJson(baseUrl, '/api/v1/setup/status', { headers: hdr });
   assert.equal(pubStatus.status, 200);
   assert.equal(pubStatus.json.setupMode, false);
@@ -372,8 +384,9 @@ test('Setup Mode recovery, encrypted MySQL credentials in SQLite, Work Hours API
     method: 'POST', headers: hdr, body: { setupToken: tok, newPassword: 'Another#Password123' },
   });
   assert.equal(blockedRec.status, 403);
+  assert.equal(blockedRec.json.code, 'SETUP_LOCKED');
 
-  // 3b. Production enforces mandatory 2FA on Super Admin: enroll TOTP via local SQLite before accessing workspace APIs
+  // Production enforces mandatory 2FA on Super Admin -> enroll TOTP on MySQL, then exercise Work Hours API
   const mfaSetup = await reqJson(baseUrl, '/api/v1/auth/mfa/setup', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
     body: { currentPassword: 'SecureVault#2026!' },
@@ -388,16 +401,15 @@ test('Setup Mode recovery, encrypted MySQL credentials in SQLite, Work Hours API
   cookie = mergeCookies(cookie, mfaConfirm.headers['set-cookie']);
   csrf = mfaConfirm.json.csrfToken || csrf;
 
-  // 4. Work Hours (work_logs) API CRUD & anti-IDOR in SQLite/Dual mode
   const projRes = await reqJson(baseUrl, '/api/v1/projects', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
-    body: { name: 'Dual DB Rollout', client: 'SmartTech' },
+    body: { name: 'Single MySQL Rollout', client: 'SmartTech' },
   });
   assert.equal(projRes.status, 200, projRes.text);
 
   const wlRes = await reqJson(baseUrl, '/api/v1/work-logs', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
-    body: { projectId: projRes.json.id, workDate: '2026-12-09', hours: 4.5, description: 'Implemented MySQL Dual DB', billable: 1 },
+    body: { projectId: projRes.json.id, workDate: '2026-12-09', hours: 4.5, description: 'Single MySQL live', billable: 1 },
   });
   assert.equal(wlRes.status, 200, wlRes.text);
   assert.equal(wlRes.json.hours, 4.5);
@@ -406,62 +418,152 @@ test('Setup Mode recovery, encrypted MySQL credentials in SQLite, Work Hours API
   assert.equal(wlList.status, 200);
   assert.equal(wlList.json.length, 1);
 
-  // 5. Simulate Dual DB enabled + MySQL SERVER DOWN -> Super Admin auth & system endpoints KEEP WORKING, workspace endpoints fail 503 cleanly!
+  // Fail-closed MySQL outage: never fall back to SQLite or reactivate Setup Mode -> return controlled 503 DATABASE_UNAVAILABLE!
   await app.stop();
-  const downDb = openDatabase(dbPath);
-  downDb.run("UPDATE system_settings SET db_mode = 'dual_mysql', mysql_port = 1 WHERE id = 1");
-  downDb.close();
-
-  const reloadedEnv = { ...parseEnv(fs.readFileSync(path.join(shared, '.env'), 'utf8')), SHARED_DIR: shared, APP_ROOT: dir };
-  app = createApp(reloadedEnv, { allowSetupMode: true });
+  const downEnv = {
+    ...parseEnv(fs.readFileSync(path.join(shared, '.env'), 'utf8')),
+    SHARED_DIR: shared,
+    APP_ROOT: dir,
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '1',
+  };
+  app = createApp(downEnv, { allowSetupMode: true });
   const addr2 = await app.start(0, '127.0.0.1');
   const url2 = `http://127.0.0.1:${addr2.port}`;
 
   const hDown = await reqJson(url2, '/api/v1/health', { headers: hdr });
-  assert.equal(hDown.status, 200, 'Server must NOT crash HTTP 500 when MySQL is unreachable');
-  assert.equal(hDown.json.status, 'degraded_workspace');
-  assert.equal(hDown.json.controlDb, 'ok');
-  assert.equal(hDown.json.dualDb.connected, false);
+  assert.equal(hDown.status, 503, 'Unavailable MySQL must return fail-closed HTTP 503 instead of HTTP 200 empty SQLite fallback');
+  assert.equal(hDown.json.ok, false);
+  assert.equal(hDown.json.error, 'DATABASE_UNAVAILABLE');
+  assert.equal(hDown.json.dbEngine, 'mysql');
+  assert.equal(hDown.json.dbConnected, false);
 
-  // Super Admin login + TOTP 2FA succeeds strictly via local SQLite even while MySQL is down!
-  const saLogin = await reqJson(url2, '/api/v1/login', {
+  const wsLogin = await reqJson(url2, '/api/v1/login', {
     method: 'POST', headers: hdr,
     body: { email: 'admin@bebest.am', password: 'SecureVault#2026!', clientType: 'web' },
   });
-  assert.equal(saLogin.status, 200, saLogin.text);
-  assert.equal(saLogin.json.mfaRequired, true);
-  // Step clock forward 31s? Use a fresh 6-digit window if needed — test-time check uses matchTotpStep(window=1), wait step might collide if run <30s after confirm; bypass replay by advancing clock isn't trivial, or wait: in confirm step = curStep, mfaVerify step = curStep+1 or curStep!
-  // Wait — consumeTotp forbids reusing the SAME TOTP step! Let's compute code for next step OR generate fresh TOTP? No, matchTotpStep(window=1) ALLOWS +1 step (now + 30_000) within window=1!!
-  const saMfa = await reqJson(url2, '/api/v1/auth/mfa/verify', {
-    method: 'POST', headers: hdr,
-    body: { challengeId: saLogin.json.challengeId, code: generateTotpCode(totpSecret, Date.now() + 30_000) },
-  });
-  assert.equal(saMfa.status, 200, saMfa.text);
-  const c2 = mergeCookies('', saMfa.headers['set-cookie']);
-  const x2 = saMfa.json.csrfToken;
+  assert.equal(wsLogin.status, 503);
+  assert.equal(wsLogin.json.code, 'DATABASE_UNAVAILABLE');
 
-  const saState = await reqJson(url2, '/api/v1/state', { headers: hdr, cookie: c2 });
-  assert.equal(saState.status, 200);
-  assert.equal(saState.json.workspaceUnavailable, true);
-
-  const sysRes = await reqJson(url2, '/api/v1/admin/system/status', { headers: hdr, cookie: c2 });
-  assert.equal(sysRes.status, 200);
-  assert.equal(sysRes.json.sqliteQuickCheck, 'ok');
-
-  const cfgRes = await reqJson(url2, '/api/v1/setup/config', { headers: hdr, cookie: c2 });
-  assert.equal(cfgRes.status, 200);
-
-  // Workspace routes return controlled 503 instead of HTTP 500
-  const wsProj = await reqJson(url2, '/api/v1/projects', {
-    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': x2 }, cookie: c2, body: { name: 'Should 503' },
-  });
+  const wsProj = await reqJson(url2, '/api/v1/work-logs', { headers: hdr, cookie });
   assert.equal(wsProj.status, 503);
-  assert.equal(wsProj.json.code, 'WORKSPACE_DB_UNAVAILABLE');
+  assert.equal(wsProj.json.code, 'DATABASE_UNAVAILABLE');
 
-  const wsWl = await reqJson(url2, '/api/v1/work-logs', { headers: hdr, cookie: c2 });
-  assert.equal(wsWl.status, 503);
-  assert.equal(wsWl.json.code, 'WORKSPACE_DB_UNAVAILABLE');
+  const wsCreateProj = await reqJson(url2, '/api/v1/projects', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { name: 'Should Fail Closed 503' },
+  });
+  assert.equal(wsCreateProj.status, 503);
+  assert.equal(wsCreateProj.json.code, 'DATABASE_UNAVAILABLE');
+
+  assert.equal(fs.existsSync(legacySqlitePath), false, 'Outage must never create an empty SQLite smarttech.db');
   await app.stop();
+});
+
+test('SQLite-to-MySQL migration CLI supports dry-run, duplicate/conflict detection, overwrite & idempotency', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-migcli-'));
+  const sqlitePath = path.join(dir, 'legacy.db');
+  const mysql = createTestMysqlDb('migcli');
+  t.after(() => {
+    mysql.drop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const keys = {
+    DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+    BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+  };
+  const baseEnv = {
+    NODE_ENV: 'production',
+    SHARED_DIR: dir,
+    APP_URL: 'https://bebest.am',
+    DB_PATH: sqlitePath,
+    ...mysql.env,
+    ...keys,
+  };
+  const cfg = loadConfig(baseEnv);
+
+  const sdb = openDatabase(sqlitePath);
+  runMigrations(sdb, cfg, { skipBackup: true });
+  sdb.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, must_change_password) VALUES (1, 'Ադմին', 'CTO', 'cto@bebest.am', ?, 'super_admin', 0)",
+    hashPasswordSync('MigAdmin#2026!')
+  );
+  sdb.run("INSERT INTO projects (id, name, client, owner_id) VALUES (1, 'Core Migration', 'SmartTech', 1)");
+  sdb.run("INSERT INTO tasks (id, project_id, title, workflow_type, manager_id, created_by) VALUES (1, 1, 'Verify integrity', 'ticket', 1, 1)");
+  sdb.run("INSERT INTO task_checklist_items (id, task_id, title, position, created_by) VALUES (1, 1, 'Check SHA-256', 0, 1)");
+  sdb.close();
+
+  const cli = path.resolve('scripts/migrate-sqlite-to-mysql.mjs');
+
+  // 1. Dry-run reads SQLite & checks MySQL without mutating target MySQL
+  const dry = spawnSync(process.execPath, [cli, `--sqlite=${sqlitePath}`, '--dry-run'], {
+    env: { ...process.env, ...baseEnv },
+    encoding: 'utf8',
+  });
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  const dryJson = JSON.parse(dry.stdout);
+  assert.equal(dryJson.ok, true);
+  assert.equal(dryJson.dryRun, true);
+  assert.equal(dryJson.hasConflicts, false);
+
+  const preCheck = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+  try {
+    const tbls = preCheck.all('SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()');
+    assert.equal(tbls.length, 0, 'dry-run must not create tables or write rows into MySQL');
+  } finally { preCheck.close(); }
+
+  // 2. Transactional apply (--confirm --skip-backup since empty target DB)
+  const applyRes = spawnSync(process.execPath, [cli, `--sqlite=${sqlitePath}`, '--confirm', '--skip-backup'], {
+    env: { ...process.env, ...baseEnv },
+    encoding: 'utf8',
+  });
+  assert.equal(applyRes.status, 0, applyRes.stdout + applyRes.stderr);
+  const applyJson = JSON.parse(applyRes.stdout);
+  assert.equal(applyJson.ok, true);
+  assert.ok(applyJson.totalInserted >= 4);
+  assert.equal(applyJson.summary.users.inserted, 1);
+  assert.equal(applyJson.summary.projects.inserted, 1);
+  assert.equal(applyJson.summary.tasks.inserted, 1);
+  assert.equal(applyJson.summary.task_checklist_items.inserted, 1);
+
+  // 3. Re-run identically -> idempotent (0 inserted, 0 conflicts)
+  const rerunRes = spawnSync(process.execPath, [cli, `--sqlite=${sqlitePath}`, '--confirm', '--skip-backup'], {
+    env: { ...process.env, ...baseEnv },
+    encoding: 'utf8',
+  });
+  assert.equal(rerunRes.status, 0, rerunRes.stdout + rerunRes.stderr);
+  assert.equal(JSON.parse(rerunRes.stdout).totalInserted, 0);
+
+  // 4. Introduce conflict in SQLite -> --conflict-mode=fail aborts; --conflict-mode=skip succeeds keeping MySQL row; --conflict-mode=overwrite updates
+  const sdbMod = openDatabase(sqlitePath);
+  sdbMod.run("UPDATE tasks SET title = 'Updated Title v2' WHERE id = 1");
+  sdbMod.close();
+
+  const failConflict = spawnSync(process.execPath, [cli, `--sqlite=${sqlitePath}`, '--confirm', '--skip-backup', '--conflict-mode=fail'], {
+    env: { ...process.env, ...baseEnv },
+    encoding: 'utf8',
+  });
+  assert.notEqual(failConflict.status, 0);
+
+  const skipConflict = spawnSync(process.execPath, [cli, `--sqlite=${sqlitePath}`, '--confirm', '--skip-backup', '--conflict-mode=skip'], {
+    env: { ...process.env, ...baseEnv },
+    encoding: 'utf8',
+  });
+  assert.equal(skipConflict.status, 0, skipConflict.stdout + skipConflict.stderr);
+
+  const overwriteConflict = spawnSync(process.execPath, [cli, `--sqlite=${sqlitePath}`, '--confirm', '--skip-backup', '--conflict-mode=overwrite'], {
+    env: { ...process.env, ...baseEnv },
+    encoding: 'utf8',
+  });
+  assert.equal(overwriteConflict.status, 0, overwriteConflict.stdout + overwriteConflict.stderr);
+  assert.equal(JSON.parse(overwriteConflict.stdout).totalUpdated, 1);
+
+  const verifyDb = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+  try {
+    assert.equal(verifyDb.get('SELECT title FROM tasks WHERE id = 1')?.title, 'Updated Title v2');
+  } finally { verifyDb.close(); }
 });
 
 test('MySQL migration normalizes ISO datetimes, clears empty strings, and sorts folders parent-before-child', () => {
@@ -480,17 +582,32 @@ test('MySQL migration normalizes ISO datetimes, clears empty strings, and sorts 
   assert.deepEqual(sortFoldersParentFirst(shuffled).map(r => r.id), [2, 3, 5, 1]);
 });
 
-test('upgradeMysqlWorkspace recovers partial 010 state, handles checklist FK fallback, and avoids startup FK audit aborts', () => {
+test('upgradeMysqlSchema recovers partial 012 state, handles checklist FK fallback, and skips unrelated FK audits', () => {
   const executed = [];
   const taskCols = ['id', 'project_id', 'title', 'description', 'status', 'priority', 'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at'];
   let hasChecklistTable = false;
   let fkCheckCalled = false;
 
-  const mockWdb = {
+  const mockDb = {
     get(sql, ...params) {
-      if (/FROM work_schema_migrations/i.test(sql)) {
-        // Simulate partial earlier upgrade that recorded 010 before ALTER TABLE tasks ran
-        return params[0] === MYSQL_WORKSPACE_SCHEMA_VERSION ? { version: '010', checksum: 'abc' } : null;
+      if (/FROM (?:work_)?schema_migrations/i.test(sql)) {
+        return params[0] === MYSQL_SCHEMA_VERSION ? { version: '012', checksum: 'abc' } : null;
+      }
+      if (/FROM information_schema\.columns/i.test(sql)) {
+        const tbl = params[0];
+        const col = params[1];
+        if (col) {
+          if (tbl === 'tasks') return taskCols.includes(col) ? { 1: 1 } : null;
+          return { 1: 1 };
+        }
+      }
+      if (/FROM information_schema\.statistics/i.test(sql)) {
+        return { 1: 1 };
+      }
+      if (/FROM information_schema\.tables/i.test(sql)) {
+        const tbl = params[0];
+        if (tbl === 'task_checklist_items') return hasChecklistTable ? { 1: 1 } : null;
+        return { 1: 1 };
       }
       return null;
     },
@@ -502,13 +619,19 @@ test('upgradeMysqlWorkspace recovers partial 010 state, handles checklist FK fal
         fkCheckCalled = true;
         return [{ table: 'unrelated_table' }];
       },
-      query(sql) {
-        executed.push({ sql });
+      query(sql, ...params) {
+        executed.push({ sql, params });
         if (/FROM information_schema\.columns/i.test(sql)) {
-          return taskCols.map(c => ({ name: c }));
+          const tblMatch = /table_name = (?:'([^']+)'|\?)/i.exec(sql);
+          const tbl = tblMatch?.[1] || params?.[0];
+          if (tbl === 'tasks') return taskCols.map(c => ({ name: c }));
+          return [{ name: 'id' }];
         }
         if (/FROM information_schema\.tables/i.test(sql)) {
-          return hasChecklistTable ? [{ ok: 1 }] : [];
+          const tblMatch = /table_name = (?:'([^']+)'|\?)/i.exec(sql);
+          const tbl = tblMatch?.[1] || params?.[0];
+          if (tbl === 'task_checklist_items') return hasChecklistTable ? [{ ok: 1 }] : [];
+          return [{ ok: 1 }];
         }
         if (/CREATE TABLE IF NOT EXISTS task_checklist_items/i.test(sql)) {
           if (/CONSTRAINT fk_tci_task/i.test(sql)) {
@@ -519,7 +642,7 @@ test('upgradeMysqlWorkspace recovers partial 010 state, handles checklist FK fal
           hasChecklistTable = true;
           return [];
         }
-        const alterMatch = /ALTER TABLE tasks ADD COLUMN `([a-z0-9_]+)`/i.exec(sql);
+        const alterMatch = /ALTER TABLE `?tasks`? ADD COLUMN `([a-z0-9_]+)`/i.exec(sql);
         if (alterMatch) {
           assert.ok(!/VARCHAR\(1000\)/i.test(sql), 'approval_note uses TEXT instead of large inline VARCHAR');
           taskCols.push(alterMatch[1]);
@@ -529,11 +652,11 @@ test('upgradeMysqlWorkspace recovers partial 010 state, handles checklist FK fal
     },
   };
 
-  const ver = upgradeMysqlWorkspace(mockWdb);
-  assert.equal(ver, MYSQL_WORKSPACE_SCHEMA_VERSION);
+  const ver = upgradeMysqlSchema(mockDb);
+  assert.equal(ver, MYSQL_SCHEMA_VERSION);
   assert.equal(hasChecklistTable, true, 'created task_checklist_items using non-FK fallback');
   assert.equal(fkCheckCalled, false, 'live upgrade skips unrelated foreignKeyErrors() audit');
   assert.ok(taskCols.includes('workflow_type'));
   assert.ok(taskCols.includes('approval_note'));
-  assert.equal(upgradeMysqlWorkspace(mockWdb), null, 'second run returns null once all tables & columns are verified');
+  assert.equal(upgradeMysqlSchema(mockDb), null, 'second run returns null once all tables & columns are verified');
 });

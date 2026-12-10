@@ -72,7 +72,7 @@ echo "Node binary: $NODE_BIN ($("$NODE_BIN" -v))"
 
 # Never initialize secrets on an installation with retained state, even when remote Git is offline.
 if [[ ! -f "$APP_DIR/shared/.env" ]]; then
-  for retained in "$APP_DIR/active.json" "$APP_DIR/shared/operations.db" "$APP_DIR/shared/data/smarttech.db"; do
+  for retained in "$APP_DIR/active.json" "$APP_DIR/shared/operations.db"; do
     [[ ! -e "$retained" ]] || { echo "Recover the original .env from private backup before continuing." >&2; exit 1; }
   done
   for retained in "$APP_DIR/releases" "$APP_DIR/shared"; do
@@ -80,7 +80,6 @@ if [[ ! -f "$APP_DIR/shared/.env" ]]; then
       echo "Retained files found; recover the original .env." >&2; exit 1
     fi
   done
-  [[ -z "${DB_PATH:-}" ]] || { echo "Recover environment for the configured DB_PATH." >&2; exit 1; }
 fi
 
 # 2. Verify repository & remote access (supports public HTTPS without mandatory SSH, or SSH Deploy Key)
@@ -133,6 +132,12 @@ TRUST_PROXY=1
 TRUSTED_PROXIES=127.0.0.1,::1
 COOKIE_SECURE=1
 CORS_ORIGINS=${APP_URL}
+DB_TYPE=mysql
+DB_HOST=${DB_HOST:-localhost}
+DB_PORT=${DB_PORT:-3306}
+DB_NAME=${DB_NAME:-}
+DB_USER=${DB_USER:-}
+DB_PASSWORD=${DB_PASSWORD:-}
 DATA_ENCRYPTION_KEY=${DATA_KEY}
 AUTH_TOKEN_SECRET=${AUTH_KEY}
 BACKUP_ENCRYPTION_KEY=${BACKUP_KEY}
@@ -142,9 +147,9 @@ SUPER_ADMIN_ID=1
 ACCESS_TOKEN_TTL_SEC=900
 REFRESH_TOKEN_DAYS=14
 SESSION_IDLE_HOURS=24
-BACKUP_RETENTION_DAILY=14
-BACKUP_RETENTION_PRE_UPDATE=30
-BACKUP_RETENTION_MANUAL=14
+BACKUP_RETENTION_WEEKLY_DAYS=28
+BACKUP_RETENTION_WEEKLY_COUNT=4
+BACKUP_RETENTION_PRE_UPDATE=4
 EOF
   chmod 600 "$APP_DIR/shared/.env"
   echo "Created $APP_DIR/shared/.env with fresh 256-bit keys."

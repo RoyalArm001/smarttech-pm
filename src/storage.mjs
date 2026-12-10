@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
 import { deriveSubkey, randomUuid, sha256Hex } from './crypto.mjs';
-import { applyRetentionPolicy } from './backup.mjs';
+import { applyRetentionPolicy, listBackupFiles } from './backup.mjs';
 import { utcNowSql, utcShiftSql, utcTodayStartSql } from './db.mjs';
 import { canAccessProject, canViewTask, isAdminOrAbove } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
@@ -255,10 +255,9 @@ export function getDiskAndStorageStats(db, cfg) {
   const appStorageBytes = blobsBytes + legacyDocsBytes;
 
   let databaseBytes = 0;
-  for (const p of [cfg.dbPath, `${cfg.dbPath}-wal`, `${cfg.dbPath}-shm`, path.join(cfg.sharedDir || cfg.dataRoot, 'operations.db')]) {
-    if (fs.existsSync(p)) {
-      try { databaseBytes += fs.statSync(p).size; } catch { /* ignore */ }
-    }
+  const opsDbPath = path.join(cfg.sharedDir || cfg.dataRoot, 'operations.db');
+  if (fs.existsSync(opsDbPath)) {
+    try { databaseBytes += fs.statSync(opsDbPath).size; } catch { /* ignore */ }
   }
   if (db.engine === 'mysql') {
     try {
@@ -445,9 +444,16 @@ export function runStorageCleanup(db, cfg, { reason = 'scheduled' } = {}) {
     }
   }
 
-  // 5. Old backups per retention policy (always keeps >=3 newest backups)
-  for (const kind of ['daily', 'pre_update', 'pre_migrate', 'manual']) {
-    report.removedOldBackups += applyRetentionPolicy(cfg, kind).length;
+  // 5. Old backups per retention policy (only prunes expired archives when verified replacement exists)
+  const existingBackups = listBackupFiles(cfg);
+  for (const kind of ['weekly', 'daily', 'pre_update', 'pre_migrate', 'pre_restore', 'manual']) {
+    const hasVerifiedReplacement = existingBackups.some(b =>
+      (b.kind === kind || (kind === 'weekly' && b.kind === 'daily')) && b.verified !== false
+    );
+    report.removedOldBackups += applyRetentionPolicy(cfg, kind, {
+      db,
+      replacementVerified: hasVerifiedReplacement,
+    }).deleted.length;
   }
 
   db.appendAuditLog({

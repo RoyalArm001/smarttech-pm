@@ -147,7 +147,7 @@ function selectLanguage(lang) {
   AppI18n.setLanguage(lang);
   syncSidebarTooltips();
   labelMobileTables();
-  if (S.me && !S.setupMode && !S.workspaceUnavailable) savePrefs({language: lang}).catch(err => toast(err.message, true));
+  if (S.me && !S.setupMode) savePrefs({language: lang}).catch(err => toast(err.message, true));
   if (S.me) { renderMe(); render(); }
 }
 function cycleLanguage() {
@@ -157,7 +157,7 @@ function cycleLanguage() {
 $('#themeToggle').addEventListener('click', () => {
   const next = AppI18n.currentTheme() === 'dark' ? 'light' : 'dark';
   AppI18n.setTheme(next);
-  if (S.me && !S.setupMode && !S.workspaceUnavailable) savePrefs({theme: next}).catch(err => toast(err.message, true));
+  if (S.me && !S.setupMode) savePrefs({theme: next}).catch(err => toast(err.message, true));
   if (S.me && view.startsWith('settings')) render();
 });
 
@@ -524,11 +524,10 @@ async function refresh() {
   await syncPreferencesOnLoad(prevPrefs, seqAtStart);
   renderMe();
   const inSetup = Boolean(S.setupMode);
-  const wsDown = Boolean(S.workspaceUnavailable);
   updateQuickActionIcons();
   if (!inSetup) {
     syncNotifications({ notify: lastSeenNotifId > 0 }).catch(() => {});
-    if (isSuperAdmin() && !wsDown && Date.now() - lastOfferCheckMs > 5 * 60_000) {
+    if (isSuperAdmin() && Date.now() - lastOfferCheckMs > 5 * 60_000) {
       lastOfferCheckMs = Date.now();
       checkUpdateOffer().catch(() => {});
     }
@@ -851,7 +850,7 @@ function openMobileSheet() {
       </span>
       <button type="button" class="btn sm" id="mobileSheetClose">✕</button>
     </div>
-    ${!$('#areaSwitcher').hidden ? `<div class="sheet-area-switch"><button class="btn" data-act="switch-area" data-area="${adminViews.has(base) ? 'workspace' : 'admin'}" ${S.setupMode || S.workspaceUnavailable ? 'disabled' : ''}>${esc(AppI18n.translate(adminViews.has(base) ? 'Рабочее пространство' : 'Админ-панель'))}</button></div>` : ''}
+    ${!$('#areaSwitcher').hidden ? `<div class="sheet-area-switch"><button class="btn" data-act="switch-area" data-area="${adminViews.has(base) ? 'workspace' : 'admin'}" ${S.setupMode ? 'disabled' : ''}>${esc(AppI18n.translate(adminViews.has(base) ? 'Рабочее пространство' : 'Админ-панель'))}</button></div>` : ''}
     <div class="sheet-grid">
       ${visibleBtns.map(b => {
         const v = b.dataset.view;
@@ -880,9 +879,8 @@ function canOpenView(name) {
   const base = name.split('/')[0];
   if (base === 'unavailable') return true;
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
-  if (base === 'settings') return !S.workspaceUnavailable; // personal settings: every signed-in user
-  if (base === 'chat') return !S.workspaceUnavailable && ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
-  if (S.workspaceUnavailable && !['admin', 'setup', 'system', 'security'].includes(base)) return false;
+  if (base === 'settings') return true; // personal settings: every signed-in user
+  if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
   if (['setup', 'system'].includes(base)) return isSuperAdmin();
   if (base === 'admin') return ['users', 'storage', 'security', 'setup', 'system'].some(canOpenView);
   if (base === 'users') return canManageUsers() && hasPerm('team');
@@ -892,7 +890,6 @@ function canOpenView(name) {
 }
 function navigationFallback() {
   if (S.setupMode && isSuperAdmin()) return 'setup';
-  if (S.workspaceUnavailable) return canOpenView('admin') ? 'admin' : 'unavailable';
   return ['dashboard', 'mine', 'projects', 'board', 'worklogs', 'files', 'team', 'admin'].find(canOpenView) || 'unavailable';
 }
 const SIDEBAR_STORAGE_KEY = 'smarttech-sidebar-collapsed';
@@ -945,7 +942,7 @@ function syncNavigation() {
   $('#areaSwitcher').hidden = !(canOpenView('admin') || S.setupMode && isSuperAdmin());
   $('#areaSwitcher').querySelectorAll('button').forEach(button => {
     button.setAttribute('aria-pressed', String((button.dataset.area === 'admin') === admin));
-    button.disabled = button.dataset.area === 'workspace' && Boolean(S.setupMode || S.workspaceUnavailable);
+    button.disabled = button.dataset.area === 'workspace' && Boolean(S.setupMode);
   });
   $('#workspaceNav').hidden = admin;
   $('#adminNav').hidden = !admin;
@@ -1020,7 +1017,7 @@ function render() {
   if (base === 'admin') return renderAdmin();
   if (base === 'unavailable') {
     setHeader('Рабочее пространство');
-    $('#view').innerHTML = '<section class="panel"><p>' + esc(AppI18n.translate(S.workspaceUnavailable ? 'Рабочая база данных недоступна. Обратитесь к администратору.' : 'Нет доступных разделов. Обратитесь к администратору.')) + '</p></section>';
+    $('#view').innerHTML = '<section class="panel"><p>' + esc(AppI18n.translate('Нет доступных разделов. Обратитесь к администратору.')) + '</p></section>';
     return;
   }
   if (base === 'system') return renderSystem();
@@ -1041,7 +1038,6 @@ function renderAdmin() {
   ].filter(([name]) => canOpenView(name));
   const tr = text => esc(AppI18n.translate(text));
   $('#view').innerHTML = `<section class="admin-intro"><h2>${tr('Управление системой')}</h2><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
-    ${S.workspaceUnavailable ? `<div class="alert-banner alert-warn">${tr('Рабочая база данных недоступна. Обратитесь к администратору.')}</div>` : ''}
     <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${icon}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span aria-hidden="true">→</span></button>`).join('')}</div>`;
 }
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions; }
@@ -1179,41 +1175,39 @@ async function renderSetup() {
   if (view !== 'setup') return;
   const isCurrent = beginPageLoad('setup');
   if (!isSuperAdmin()) { go('dashboard'); return; }
-  setHeader('Система · Настройка ENV / SQLite');
-  $('#view').innerHTML = '<div class="panel">Загрузка параметров системы и баз данных…</div>';
+  setHeader('Система · Настройка MySQL и ENV');
+  $('#view').innerHTML = '<div class="panel">Загрузка параметров системы и MySQL…</div>';
   try {
     const info = await api('GET', '/api/setup/config');
     if (!isCurrent()) return;
     setupStatus = info;
     const d = info.defaults || {};
-    const dual = info.dualDb || {};
-    const dualLive = info.dualDbLive || {};
+    const dbInfo = info.database || {};
     const pending = [...(info.placeholderKeys || []), ...(info.missingKeys || []), ...(info.invalidKeys || [])];
     const encSummary = info.encryptedSummary || {};
     const needKeyConfirm = Boolean(encSummary.any && !info.hasValidDataKey);
-    const workspaceLabel = dual.mode === 'dual_mysql'
-      ? (dualLive.connected ? 'MySQL активна (сохранена)' : 'MySQL недоступна (сохранена)')
-      : 'Только SQLite';
+    const dbStatusLabel = dbInfo.connected
+      ? `MySQL OK${dbInfo.schemaVersion ? ' · v' + dbInfo.schemaVersion : ''}`
+      : (info.setupMode ? 'Требуется подключение MySQL' : 'MySQL недоступна');
+    const lockLabel = info.setupMode
+      ? 'Setup Mode (ожидание первой настройки)'
+      : 'Закреплено (Permanent Lock)';
 
     $('#view').innerHTML = `
       ${info.setupMode
-        ? `<div class="alert-banner alert-warn">Активен <b>Setup Mode</b>. Настройте домен, ключи (<code>shared/.env</code>) и SQLite. После подтверждения настройки будут сохранены и не потребуют повторной настройки.</div>`
-        : dual.mode === 'dual_mysql' && (!dualLive.connected || dualLive.schemaError)
-          ? `<div class="alert-banner alert-bad">${!dualLive.connected
-              ? `Рабочая БД MySQL/MariaDB временно недоступна (${esc(dualLive.error || 'ошибка соединения')}). Локальный вход Super Admin, безопасность и обновления через <code>smarttech.db</code> продолжают работать.`
-              : `Обновление схемы MySQL/MariaDB до v010 требует проверки (${esc(dualLive.schemaError)}). Существующее рабочее хранилище не изменяется.`}</div>`
-          : `<div class="alert-banner alert-ok">Система защищена (<code>shared/.env</code> активен). Для системных настроек используется <b>SQLite</b>.</div>`}
+        ? `<div class="alert-banner alert-warn">Активен <b>Setup Mode</b>. Укажите параметры подключения к <b>MySQL/MariaDB</b> и домена (<code>shared/.env</code>). После подтверждения конфигурация будет закреплена, а SQLite останется только как зашифрованный формат резервных копий.</div>`
+        : `<div class="alert-banner alert-ok">Система работает в режиме <b>Единая БД MySQL/MariaDB</b> (конфигурация закреплена). Изменения разрешены только при явном подтверждении и вводе текущего пароля Super Admin.</div>`}
       <div class="cards">
-        <div class="stat"><div class="v">SQLite OK</div><div class="l">Системная БД (smarttech.db): Auth, Settings, Security, Updates</div></div>
-        <div class="stat"><div class="v">${esc(workspaceLabel)}</div><div class="l">Существующее рабочее хранилище (не изменяется)</div></div>
+        <div class="stat"><div class="v">${esc(dbStatusLabel)}</div><div class="l">Основная БД приложения (Auth, Projects, Tasks, Settings, Audit)</div></div>
+        <div class="stat"><div class="v">${esc(lockLabel)}</div><div class="l">Постоянная конфигурация (.env + system_settings)</div></div>
         <div class="stat"><div class="v">${pending.length}</div><div class="l">Ненастроенных ключей ENV</div></div>
       </div>
-      ${encSummary.any ? `<section class="panel"><h2>Существующие данные SQLite (сохраняются полностью)</h2>
-        <p>Записей: 2FA=${Number(encSummary.mfaCount || 0)}, зашифр. профили=${Number(encSummary.piiCount || 0)}, документы=${Number(encSummary.docCount || 0)}, файлы=${Number(encSummary.fileCount || 0)}. Исходная база <code>smarttech.db</code> не удаляется.</p></section>` : ''}
+      ${encSummary.any ? `<section class="panel"><h2>Действующие зашифрованные данные (сохраняются полностью)</h2>
+        <p>Записей: 2FA=${Number(encSummary.mfaCount || 0)}, зашифр. профили=${Number(encSummary.piiCount || 0)}, документы=${Number(encSummary.docCount || 0)}, файлы=${Number(encSummary.fileCount || 0)}. Инициализация и обновление схемы никогда не удаляют существующие записи MySQL.</p></section>` : ''}
       <section class="panel">
-        <h2>Параметры системы и ключи (.env) · SQLite</h2>
+        <h2>Параметры системы, ключи (.env) и подключение MySQL / MariaDB</h2>
         <form id="setupConfigForm" class="fgrid">
-          <input type="hidden" name="dbType" value="sqlite">
+          <input type="hidden" name="dbType" value="mysql">
           <label class="full">Production URL (домен) *
             <input type="url" name="appUrl" value="${esc(d.appUrl || 'https://bebest.am')}" placeholder="https://bebest.am" required>
           </label>
@@ -1223,8 +1217,23 @@ async function renderSetup() {
           <label>Пароль Super Admin ${info.hasUsers ? '(оставьте пустым, чтобы не менять)' : '*'}
             <input type="password" name="adminPassword" autocomplete="new-password" placeholder="${info.hasUsers ? 'Текущий пароль сохраняется' : 'Минимум 10 символов'}">
           </label>
-          <label class="full" id="setupSqliteGroup">Путь к системной БД SQLite (DB_PATH) *
-            <input type="text" name="dbPath" value="${esc(d.dbPath)}" placeholder="/home/.../employees-app/shared/data/smarttech.db" required>
+          <label>MySQL Host *
+            <input type="text" name="dbHost" value="${esc(d.dbHost || 'localhost')}" placeholder="localhost" required>
+          </label>
+          <label>MySQL Port *
+            <input type="number" name="dbPort" min="1" max="65535" value="${esc(String(d.dbPort || 3306))}" required>
+          </label>
+          <label>Имя базы данных (DB_NAME) *
+            <input type="text" name="dbName" value="${esc(d.dbName || '')}" placeholder="cpanel_smarttech_pm" required>
+          </label>
+          <label>Пользователь MySQL (DB_USER) *
+            <input type="text" name="dbUser" value="${esc(d.dbUser || '')}" placeholder="cpanel_pm_user" required>
+          </label>
+          <label class="full">Пароль пользователя MySQL (DB_PASSWORD) ${dbInfo.hasEncryptedPassword || !info.setupMode ? badge('Сохранён', 'b-ok') : ''}
+            <input type="password" name="dbPassword" autocomplete="off" placeholder="${info.setupMode ? 'Пароль пользователя MySQL' : 'Оставьте пустым, чтобы сохранить текущий пароль'}">
+          </label>
+          <label class="full">SSL CA File (только для удалённого MySQL)
+            <input type="text" name="dbSslCaFile" value="${esc(d.dbSslCaFile || '')}" placeholder="Оставьте пустым для localhost">
           </label>
           <details class="full panel" ${needKeyConfirm ? 'open' : ''}>
             <summary>Ключи шифрования (.env — отдельно от баз данных)</summary>
@@ -1241,31 +1250,63 @@ async function renderSetup() {
               ${needKeyConfirm ? `<label class="chk full"><input type="checkbox" name="confirmNewKeysOnEncryptedDb" id="confirmNewKeysChk"><span>Подтверждаю генерацию новых ключей, если исходный DATA_ENCRYPTION_KEY отсутствует</span></label>` : ''}
             </div>
           </details>
-          ${!info.setupMode ? `<label class="chk full"><input type="checkbox" name="confirmSystemSettingsChange" id="confirmSystemSettingsChangeChk"><span>Подтверждаю явное изменение системных настроек Super Admin</span></label>` : ''}
+          ${info.legacySqliteAvailable ? `<label class="chk full"><input type="checkbox" name="migrateToMysql" id="migrateToMysqlChk"><span>При сохранении выполнить безопасный перенос существующих данных из legacy <code>${esc(info.legacySqliteLabel || 'smarttech.db')}</code> в MySQL</span></label>` : ''}
+          ${!info.setupMode ? `
+            <label class="full">Текущий пароль Super Admin (обязателен для изменения закреплённой БД) *
+              <input type="password" name="currentPassword" autocomplete="current-password" placeholder="Подтвердите действующим паролем" required>
+            </label>
+            <label class="chk full"><input type="checkbox" name="confirmSystemSettingsChange" id="confirmSystemSettingsChangeChk"><span>Подтверждаю явное изменение закреплённой конфигурации БД (Setup Mode не будет включён повторно)</span></label>
+          ` : ''}
           <div id="setupTestResult" class="full" hidden></div>
           <div class="actions full">
-            <button type="button" class="btn" id="btnTestDbConn">1. Проверить подключение (Test Connection)</button>
-            <button type="submit" class="btn" id="btnSaveSetup">2. Сохранить настройки и .env</button>
+            <button type="button" class="btn" id="btnTestDbConn">1. Проверить подключение MySQL (Test Connection)</button>
+            <button type="submit" class="btn primary" id="btnSaveSetup">2. Сохранить настройки, схему MySQL и .env</button>
           </div>
         </form>
       </section>
-      ${info.migrationSummary ? `<section class="panel"><h2>Последняя миграция данных SQLite → MySQL (${esc(dual.lastMigratedAt || '')})</h2>
-        <table><tr><th>Таблица</th><th>Исходных (SQLite)</th><th>В MySQL/MariaDB</th></tr>
-        ${Object.entries(info.migrationSummary).map(([tbl, st]) => `<tr><td><code>${esc(tbl)}</code></td><td>${Number(st.sourceRows || 0)}</td><td>${Number(st.targetRows || 0)}</td></tr>`).join('')}
-        </table></section>` : ''}`;
+      <section class="panel" id="migrationPanel">
+        <h2>Миграция данных SQLite → MySQL (идемпотентный инструмент)</h2>
+        <p class="sub">${info.legacySqliteAvailable ? `Найден файл SQLite: <code>${esc(info.legacySqliteLabel)}</code>. Вы можете сначала выполнить пробный прогон (Dry-Run) без записи.` : 'Если нужно перенести данные из файла smarttech.db (в каталоге shared/), укажите путь или положите файл в shared/data/smarttech.db.'}</p>
+        <div class="fgrid">
+          <label>Файл SQLite (опционально)
+            <input type="text" id="migSqlitePath" placeholder="shared/data/smarttech.db">
+          </label>
+          <label>При конфликте ключей (Conflict Mode)
+            <select id="migConflictMode">
+              <option value="fail">fail — остановить и показать конфликт (рекомендуется)</option>
+              <option value="skip">skip — пропустить существующие строки</option>
+              <option value="overwrite">overwrite — обновить целевые строки</option>
+            </select>
+          </label>
+          <div class="actions full">
+            <button type="button" class="btn" id="btnMigrateDryRun" ${!dbInfo.connected ? 'disabled' : ''}>Пробный прогон (Dry-Run)</button>
+            <button type="button" class="btn" id="btnMigrateApply" ${!dbInfo.connected ? 'disabled' : ''}>Перенести данные в MySQL</button>
+          </div>
+          <div id="migResultBox" class="full" hidden></div>
+        </div>
+      </section>
+      ${dbInfo.lastMigrationSummary ? `<section class="panel"><h2>Последняя миграция данных SQLite → MySQL (${esc(fmtDateTime(dbInfo.lastMigratedAt || dbInfo.lastMigrationSummary.at || ''))})</h2>
+        <p class="sub">Источник: <code>${esc(dbInfo.lastMigrationSummary.source || 'smarttech.db')}</code> · Добавлено: ${Number(dbInfo.lastMigrationSummary.importedRows || 0)} · Обновлено: ${Number(dbInfo.lastMigrationSummary.updatedRows || 0)} · Пропущено: ${Number(dbInfo.lastMigrationSummary.skippedRows || 0)}</p></section>` : ''}`;
 
     const form = $('#setupConfigForm');
     const readPayload = () => ({
       appUrl: form.appUrl.value.trim(),
       adminEmail: form.adminEmail.value.trim(),
       adminPassword: form.adminPassword.value,
-      dbType: 'sqlite',
-      dbPath: form.dbPath.value.trim(),
+      dbType: 'mysql',
+      dbHost: form.dbHost.value.trim(),
+      dbPort: Number(form.dbPort.value || 3306),
+      dbName: form.dbName.value.trim(),
+      dbUser: form.dbUser.value.trim(),
+      dbPassword: form.dbPassword.value,
+      dbSslCaFile: form.dbSslCaFile.value.trim(),
       dataEncryptionKey: form.dataEncryptionKey.value.trim(),
       authTokenSecret: form.authTokenSecret.value.trim(),
       backupEncryptionKey: form.backupEncryptionKey.value.trim(),
       confirmNewKeysOnEncryptedDb: Boolean($('#confirmNewKeysChk')?.checked),
+      migrateToMysql: Boolean($('#migrateToMysqlChk')?.checked),
       confirmSystemSettingsChange: Boolean($('#confirmSystemSettingsChangeChk')?.checked),
+      currentPassword: form.currentPassword ? form.currentPassword.value : '',
     });
 
     const showBox = (ok, msg) => {
@@ -1278,7 +1319,7 @@ async function renderSetup() {
 
     const setBusy = busy => {
       if (!isCurrent()) return;
-      for (const id of ['#btnTestDbConn', '#btnSaveSetup']) {
+      for (const id of ['#btnTestDbConn', '#btnSaveSetup', '#btnMigrateDryRun', '#btnMigrateApply']) {
         if ($(id)) $(id).disabled = busy;
       }
     };
@@ -1287,7 +1328,7 @@ async function renderSetup() {
       setBusy(true);
       try {
         const res = await api('POST', '/api/setup/test-db', readPayload());
-        showBox(true, res.message || 'Подключение успешно проверено');
+        showBox(true, res.message || `Подключение к MySQL (${res.serverVersion || ''}) успешно`);
       } catch (err) {
         showBox(false, err.message);
       } finally { setBusy(false); }
@@ -1301,10 +1342,10 @@ async function renderSetup() {
         const wasSetup = Boolean(setupStatus?.setupMode);
         const res = await api('POST', '/api/setup/save', payload);
         if (res.csrfToken) csrfToken = res.csrfToken;
-        showBox(true, `${res.message} (SQLite v${res.schemaVersion}).`);
-        toast('Настройки и .env сохранены');
-        if (payload.dbType === 'sqlite' || (wasSetup && !S.me?.mfaEnabled)) {
-          setTimeout(() => { location.href = '/'; }, 1200);
+        showBox(true, `Конфигурация MySQL/MariaDB (${res.serverVersion || ''}) сохранена и закреплена, схема v${res.schemaVersion}.`);
+        toast('Настройки MySQL и .env закреплены');
+        if (wasSetup) {
+          setTimeout(() => { location.href = '/'; }, 900);
         } else {
           await renderSetup();
         }
@@ -1314,6 +1355,33 @@ async function renderSetup() {
         setBusy(false);
       }
     };
+
+    const runSqliteMigration = async dryRun => {
+      const migBox = $('#migResultBox');
+      migBox.hidden = false;
+      migBox.className = 'full alert-banner alert-warn';
+      migBox.textContent = dryRun ? 'Выполняется пробный прогон (Dry-Run)…' : 'Выполняется транзакционный перенос SQLite → MySQL…';
+      try {
+        const body = {
+          dryRun,
+          conflictMode: $('#migConflictMode')?.value || 'fail',
+          ...(($('#migSqlitePath')?.value || '').trim() ? { sqlitePath: $('#migSqlitePath').value.trim() } : {}),
+        };
+        const r = await api('POST', '/api/setup/migrate-sqlite', body);
+        if (!isCurrent()) return;
+        const rowsHtml = (r.tables || []).filter(t => t.sourceRows > 0 || t.conflicts?.length).map(t =>
+          `<tr><td><code>${esc(t.table)}</code></td><td>${Number(t.sourceRows || 0)}</td><td>${Number(t.inserted || 0)}</td><td>${Number(t.updated || 0)}</td><td>${Number(t.skipped || 0)}</td><td>${Number(t.conflicts?.length || 0)}</td></tr>`
+        ).join('');
+        migBox.className = `full alert-banner ${r.ok ? 'alert-ok' : 'alert-bad'}`;
+        migBox.innerHTML = `<div><b>${dryRun ? 'Результат Dry-Run' : 'Миграция завершена и проверена (SHA-256)'}:</b> вставл.=${Number(r.totalInserted || 0)}, обновл.=${Number(r.totalUpdated || 0)}, пропущ.=${Number(r.totalSkipped || 0)}, конфликтов=${Number(r.conflicts?.length || 0)}</div>
+          ${rowsHtml ? `<table class="mt-8"><tr><th>Таблица</th><th>SQLite</th><th>Вставить</th><th>Обновить</th><th>Пропустить</th><th>Конфликты</th></tr>${rowsHtml}</table>` : ''}`;
+      } catch (err) {
+        migBox.className = 'full alert-banner alert-bad';
+        migBox.textContent = err.message;
+      }
+    };
+    if ($('#btnMigrateDryRun')) $('#btnMigrateDryRun').onclick = () => runSqliteMigration(true);
+    if ($('#btnMigrateApply')) $('#btnMigrateApply').onclick = () => runSqliteMigration(false);
   } catch (err) {
     if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
   }
@@ -1668,6 +1736,7 @@ async function renderSecurity() {
   if (!isAdmin() && !hasPerm('security_view')) { go('dashboard'); return; }
   setHeader('Безопасность и резервные копии', isAdmin() ? `
     <div class="hdr-actions">
+      <button class="btn" id="runWeeklyBk">Создать недельный backup (7 дн.)</button>
       <button class="btn" id="runDailyBk">Создать и проверить backup</button>
       <button class="btn primary" data-act="download-backup">⬇ Скачать зашифр. копию</button>
     </div>` : '');
@@ -1679,20 +1748,28 @@ async function renderSecurity() {
       isSuperAdmin() ? api('GET', '/api/admin/system/status') : Promise.resolve(null),
     ]);
     if (!isCurrent()) return;
+    const pol = backups.retentionPolicy || { weeklyDays: 28, weeklyKeepCount: 4, preUpdateKeepCount: 4 };
+    const ws = backups.weeklySchedule || {};
     $('#view').innerHTML = `
       ${sys ? `<div class="panel"><h2>Состояние системы (Super Admin)</h2>
         <div class="proj-info">
           <div class="kv"><span>Node.js</span>${esc(sys.nodeVersion)}</div>
-          <div class="kv"><span>БД вне кода</span>${badge(sys.storageIsolatedFromAppRoot ? 'Да' : 'Внутри папки кода (dev)', sys.storageIsolatedFromAppRoot ? 'b-ok' : 'b-warn')}</div>
-          <div class="kv"><span>SQLite quick_check</span>${badge(sys.sqliteQuickCheck, sys.sqliteQuickCheck === 'ok' ? 'b-ok' : 'b-bad')}</div>
+          <div class="kv"><span>Хранилище вне кода</span>${badge(sys.storageIsolatedFromAppRoot ? 'Да' : 'Внутри папки кода (dev)', sys.storageIsolatedFromAppRoot ? 'b-ok' : 'b-warn')}</div>
+          <div class="kv"><span>MySQL/MariaDB live</span>${badge(sys.dbConnected ? `OK · ${sys.dbVersion || 'mysql'}` : 'Ошибка', sys.dbConnected ? 'b-ok' : 'b-bad')}</div>
+          <div class="kv"><span>Формат бэкапов</span>${badge('SQLite AES-256-GCM', 'b-ok')}</div>
           <div class="kv"><span>Миграции</span>${sys.migrations.map(m => m.version).join(', ')}</div>
         </div></div>` : ''}
-      <div class="panel"><h2>Зашифрованные резервные копии (${backups.files.length})</h2>
+      <div class="panel">
+        <h2>Зашифрованные резервные копии SQLite (${backups.files.length})</h2>
+        <p class="sub">Авто-бэкап перед каждым обновлением + недельный цикл (каждые 7 дн., хранение ${Number(pol.weeklyDays || 28)} дн. / мин. ${Number(pol.weeklyKeepCount || 4)} копии). ${ws.due ? 'Недельный backup требуется.' : (ws.lastVerifiedAt ? `Последний недельный: ${esc(fmtDateTime(ws.lastVerifiedAt))}` : '')}</p>
         ${backups.files.length ? `<table><tr><th>ID</th><th>Тип</th><th>Схема</th><th>Размер</th><th>Создана</th><th></th></tr>
         ${backups.files.map(b => `<tr>
           <td class="sub">${esc(b.backupId)}</td><td>${badge(b.kind)}</td><td>v${esc(b.schemaVersion)}</td>
           <td>${Math.round(b.sizeBytes / 1024)} КБ</td><td>${esc(fmtDateTime(b.createdAt))}</td>
-          <td><button class="btn sm" data-verify-bk="${esc(b.backupId)}">Проверить целостность</button></td></tr>`).join('')}</table>`
+          <td class="row-actions">
+            <button class="btn sm" data-verify-bk="${esc(b.backupId)}">Проверить целостность</button>
+            ${isSuperAdmin() ? `<button class="btn sm" data-restore-bk="${esc(b.backupId)}">Восстановить в MySQL</button>` : ''}
+          </td></tr>`).join('')}</table>`
         : '<div class="empty">Резервных копий пока нет</div>'}
       </div>
       <div class="panel"><h2>Журнал аудита безопасности (последние ${logs.length})</h2>
@@ -1706,6 +1783,15 @@ async function renderSecurity() {
           <td class="sub">${esc(l.targetType || '')} ${esc(l.targetId || '')}</td></tr>`).join('')}
         </table>
       </div>`;
+    if ($('#runWeeklyBk')) {
+      $('#runWeeklyBk').onclick = async () => {
+        try {
+          const res = await api('POST', '/api/admin/backups/run', { kind: 'weekly' });
+          toast(`Недельный SQLite-backup ${res.backupId} создан и проверен`);
+          renderSecurity();
+        } catch (err) { toast(err.message, true); }
+      };
+    }
     $('#runDailyBk').onclick = async () => {
       try {
         const res = await api('POST', '/api/admin/backups/run', {kind: 'manual'});
@@ -1718,6 +1804,27 @@ async function renderSecurity() {
         const r = await api('POST', '/api/admin/backups/verify', {backupId: btn.dataset.verifyBk});
         toast(r.ok ? `Целостность OK (пользователей: ${r.counts.users})` : `Ошибка: ${r.error}`, !r.ok);
       } catch (err) { toast(err.message, true); }
+    });
+    document.querySelectorAll('[data-restore-bk]').forEach(btn => btn.onclick = () => {
+      const backupId = btn.dataset.restoreBk;
+      openForm({
+        title: `Восстановление в MySQL из ${backupId}`,
+        fields: [
+          { name: 'currentPassword', label: 'Текущий пароль Super Admin', type: 'password', required: true, full: true, autocomplete: 'current-password' },
+          { name: 'confirm', label: 'Подтверждение', type: 'select', options: [{ value: 'yes', label: 'Да — создать pre_restore backup и восстановить MySQL из SQLite' }], default: 'yes', full: true },
+          { name: 'forceOverwrite', label: 'При наличии новых сотрудников', type: 'select', options: [{ value: '0', label: 'Блокировать перезапись (безопасно)' }, { value: '1', label: 'Принудительно перезаписать данные MySQL' }], default: '0', full: true },
+        ],
+        onSave: async d => {
+          const r = await api('POST', '/api/admin/backups/restore', {
+            backupId,
+            confirm: d.confirm === 'yes',
+            forceOverwrite: d.forceOverwrite === '1',
+            currentPassword: d.currentPassword,
+          });
+          toast(`MySQL восстановлена из ${backupId} (safety backup: ${r.safetyBackupId})`);
+          renderSecurity();
+        },
+      });
     });
   } catch (err) {
     if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
@@ -2948,7 +3055,7 @@ function applyPreferences(p) {
 
 /** Called by refresh(): applies the account's settings; workspace defaults and the start page once per sign-in. */
 async function syncPreferencesOnLoad(prevPrefs, seqAtStart) {
-  if (!S.me || S.setupMode || S.workspaceUnavailable || !S.me.preferences) return;
+  if (!S.me || S.setupMode || !S.me.preferences) return;
   // A setting changed while this refresh was in flight must not be reverted by the older server copy.
   if (seqAtStart !== prefsWriteSeq && prevPrefs) S.me.preferences = prevPrefs;
   if (!S.me.preferencesStored && !prefsSessionApplied) {

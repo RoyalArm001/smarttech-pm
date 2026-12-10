@@ -29,13 +29,21 @@ import {
   verifyMfaChallenge,
 } from './auth.mjs';
 import { isMailConfigured } from './mail.mjs';
-import { createEncryptedBackup, listBackupFiles, verifyEncryptedBackup } from './backup.mjs';
+import {
+  applyRetentionPolicy,
+  createEncryptedBackup,
+  listBackupFiles,
+  restoreEncryptedBackup,
+  shouldCreateWeeklyBackup,
+  verifyEncryptedBackup,
+} from './backup.mjs';
 import { createCsrfToken, decryptField, encryptField, hashPassword, verifyPassword } from './crypto.mjs';
 import { utcNowSql } from './db.mjs';
 import {
   applySetupConfiguration,
-  cleanupSetupArtifacts,
+  clearSetupArtifacts,
   hasEncryptedRecords,
+  legacySqliteCandidatePath,
   recoverSuperAdminAccess,
   testDatabaseConnection,
   verifySetupToken,
@@ -46,7 +54,8 @@ import {
   readDecryptedDocument,
   saveEncryptedDocument,
 } from './files.mjs';
-import { savedMysqlPasswordFor } from './dual-db.mjs';
+import { MYSQL_UNAVAILABLE_CODES } from './mysql-db.mjs';
+import { migrateSqliteToMysql } from './mysql-migrate.mjs';
 import { RAW_RESPONSE } from './http.mjs';
 import {
   accessibleProjectIds,
@@ -122,8 +131,9 @@ function hydrateTaskDefaults(t) {
   } : t;
 }
 
-export function createRoutes(db, cfg, dualDb = null) {
-  const workDb = dualDb ? dualDb.workDb : db;
+export function createRoutes(db, cfg, opts = {}) {
+  const activateConfiguredDatabase = typeof opts === 'object' && opts !== null ? opts.activateConfiguredDatabase : null;
+  const workDb = db;
   const routes = [];
   const route = (method, pattern, opts, handler) => {
     const re = new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[A-Za-z0-9_-]+)') + '$');
@@ -303,50 +313,117 @@ export function createRoutes(db, cfg, dualDb = null) {
   }
 
   /* ==================== Health, Setup & Auth ==================== */
-  route('GET', '/api/health', { public: true, allowDuringSetup: true }, () => {
+  route('GET', '/api/health', { public: true, allowDuringSetup: true }, ({ res }) => {
     const meta = readAppVersionInfo();
-    const controlHealthy = db.get('SELECT 1 AS healthy')?.healthy === 1;
-    const dualStatus = dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only', configured: false, connected: false };
-    return {
-      ok: controlHealthy,
-      status: cfg.setupMode ? 'setup_required' : (dualStatus.mode === 'dual_mysql' && !dualStatus.connected ? 'degraded_workspace' : 'healthy'),
-      setupMode: Boolean(cfg.setupMode),
-      controlDb: controlHealthy ? 'ok' : 'error',
-      dualDb: dualStatus,
-      version: meta.version,
-      instance: cfg.releaseInstance,
-      time: new Date().toISOString(),
-    };
+    if (cfg.setupMode) {
+      return {
+        ok: true,
+        status: 'setup_required',
+        setupMode: true,
+        setupLocked: Boolean(cfg.setupLocked),
+        dbEngine: 'mysql',
+        dbConnected: false,
+        version: meta.version,
+        instance: cfg.releaseInstance,
+        time: new Date().toISOString(),
+      };
+    }
+    try {
+      const ping = db.get('SELECT 1 AS healthy');
+      const healthy = Boolean(ping?.healthy === 1);
+      if (!healthy) throw new HttpError(503, 'База данных MySQL/MariaDB не отвечает', 'DATABASE_UNAVAILABLE');
+      return {
+        ok: true,
+        status: 'healthy',
+        setupMode: false,
+        setupLocked: Boolean(cfg.setupLocked),
+        dbEngine: 'mysql',
+        dbConnected: true,
+        dbVersion: db.serverVersion || '',
+        version: meta.version,
+        instance: cfg.releaseInstance,
+        time: new Date().toISOString(),
+      };
+    } catch (err) {
+      if (err?.code !== 'DATABASE_UNAVAILABLE' && !MYSQL_UNAVAILABLE_CODES.has(err?.code) && db.isConnected()) {
+        throw err;
+      }
+      const payload = {
+        ok: false,
+        error: 'DATABASE_UNAVAILABLE',
+        message: 'База данных MySQL/MariaDB временно недоступна',
+        detail: err?.message || 'Connection failed',
+        status: 'database_unavailable',
+        setupMode: false,
+        dbEngine: 'mysql',
+        dbConnected: false,
+        version: meta.version,
+        instance: cfg.releaseInstance,
+        time: new Date().toISOString(),
+      };
+      const bodyBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+      res.writeHead(503, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': bodyBuf.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(bodyBuf);
+      return RAW_RESPONSE;
+    }
   });
 
   function setupStatusPayload({ includeDefaults = true } = {}) {
-    const hasUsers = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'") && db.get('SELECT COUNT(*) AS n FROM users').n);
-    const s = dualDb ? dualDb.getSettings() : null;
-    const dualSummary = dualDb
-      ? {
-          mode: s.dbMode,
-          configured: Boolean(s.mysqlDatabase && s.mysqlUser),
-          initialized: Boolean(s.mysqlInitializedAt),
-          schemaVersion: s.mysqlSchemaVersion || '',
-          serverVersion: s.mysqlServerVersion || '',
-          hasEncryptedPassword: s.hasEncryptedPassword,
-          lastMigratedAt: s.lastMigratedAt,
-          setupLocked: s.setupLocked,
-        }
-      : { mode: 'sqlite_only', configured: false, initialized: false, setupLocked: false };
+    const hasUsers = db.isSetupMemory
+      ? Boolean(db.getSeededAdmin())
+      : Boolean(db.get('SELECT COUNT(*) AS n FROM users')?.n);
+
+    let s = null;
+    if (!db.isSetupMemory && db.isConnected()) {
+      try {
+        s = db.get(
+          `SELECT db_mode, mysql_host, mysql_port, mysql_database, mysql_user, mysql_password_enc,
+                  mysql_ssl_ca, mysql_server_version, mysql_initialized_at, mysql_schema_version,
+                  setup_completed_at, setup_locked, last_migrated_at, last_migration_summary
+           FROM system_settings WHERE id = 1`
+        );
+      } catch { s = null; }
+    }
+
+    let lastMigrationSummary = null;
+    if (s?.last_migration_summary) {
+      try { lastMigrationSummary = JSON.parse(s.last_migration_summary); } catch { /* ignore */ }
+    }
+
+    const dbSummary = {
+      engine: 'mysql',
+      mode: 'mysql_only',
+      configured: Boolean(!cfg.setupMode || (cfg.mysqlConfig?.database && cfg.mysqlConfig?.user)),
+      connected: Boolean(!db.isSetupMemory && db.isConnected()),
+      initialized: Boolean(s?.mysql_initialized_at || (!cfg.setupMode && hasUsers)),
+      schemaVersion: s?.mysql_schema_version || (!db.isSetupMemory ? '012' : ''),
+      serverVersion: s?.mysql_server_version || db.serverVersion || '',
+      hasEncryptedPassword: Boolean(s?.mysql_password_enc),
+      lastMigratedAt: s?.last_migrated_at || null,
+      setupLocked: Boolean(cfg.setupLocked || s?.setup_locked),
+      lastMigrationSummary,
+    };
 
     if (!includeDefaults && !cfg.setupMode) {
       return {
         setupMode: false,
+        setupLocked: dbSummary.setupLocked,
         hasUsers,
         initialized: true,
-        dualDb: dualSummary,
+        dbEngine: 'mysql',
+        database: dbSummary,
       };
     }
 
-    const enc = hasEncryptedRecords(db);
+    const enc = db.isSetupMemory ? { any: false } : hasEncryptedRecords(db);
+    const legacySqlite = legacySqliteCandidatePath(cfg);
     return {
       setupMode: Boolean(cfg.setupMode),
+      setupLocked: dbSummary.setupLocked,
       hasUsers,
       hasEnvFile: cfg.setupDetails?.hasEnvFile ?? true,
       existingEncryptedData: enc.any,
@@ -357,20 +434,21 @@ export function createRoutes(db, cfg, dualDb = null) {
       hasValidDataKey: Boolean(cfg.setupDetails?.hasValidDataKey),
       hasValidAuthSecret: Boolean(cfg.setupDetails?.hasValidAuthSecret),
       hasValidBackupKey: Boolean(cfg.setupDetails?.hasValidBackupKey),
-      dualDb: dualSummary,
+      dbEngine: 'mysql',
+      database: dbSummary,
       ...(includeDefaults ? {
         defaults: {
           appUrl: cfg.appOrigin || 'https://bebest.am',
-          dbType: s?.dbMode === 'dual_mysql' ? 'mysql' : (cfg.dbType || 'sqlite'),
-          dbPath: cfg.dbPath,
-          dbHost: s?.mysqlHost || cfg.mysqlConfig?.host || 'localhost',
-          dbPort: s?.mysqlPort || cfg.mysqlConfig?.port || 3306,
-          dbName: s?.mysqlDatabase || cfg.mysqlConfig?.database || '',
-          dbUser: s?.mysqlUser || cfg.mysqlConfig?.user || '',
-          dbSslCaFile: s?.mysqlSslCa || cfg.mysqlConfig?.caFile || '',
+          dbType: 'mysql',
+          dbHost: s?.mysql_host || cfg.mysqlConfig?.host || 'localhost',
+          dbPort: Number(s?.mysql_port || cfg.mysqlConfig?.port || 3306),
+          dbName: s?.mysql_database || cfg.mysqlConfig?.database || '',
+          dbUser: s?.mysql_user || cfg.mysqlConfig?.user || '',
+          dbSslCaFile: s?.mysql_ssl_ca || cfg.mysqlConfig?.caFile || '',
           adminEmail: cfg.adminEmail || 'admin@bebest.am',
         },
-        ...(dualDb ? { dualDbLive: dualDb.probeWorkspaceNonFatal(), migrationSummary: s?.lastMigrationSummary || null } : {}),
+        legacySqliteAvailable: Boolean(legacySqlite),
+        legacySqliteLabel: legacySqlite ? path.basename(legacySqlite) : '',
       } : {}),
     };
   }
@@ -378,9 +456,11 @@ export function createRoutes(db, cfg, dualDb = null) {
   route('GET', '/api/setup/status', { public: true, allowDuringSetup: true }, () => setupStatusPayload({ includeDefaults: Boolean(cfg.setupMode) }));
 
   route('POST', '/api/setup/bootstrap', { public: true, allowDuringSetup: true }, async ({ res, body, ip, userAgent }) => {
-    if (!cfg.setupMode) throw new HttpError(403, 'Сервер уже настроен');
+    if (!cfg.setupMode) throw new HttpError(403, 'Сервер уже настроен', 'SETUP_LOCKED');
     const clean = pickAllowed(body, ['setupToken', 'name', 'email', 'password']);
-    const hasUsers = db.get('SELECT COUNT(*) AS n FROM users')?.n > 0;
+    const hasUsers = db.isSetupMemory
+      ? Boolean(db.getSeededAdmin())
+      : Boolean(db.get('SELECT COUNT(*) AS n FROM users')?.n > 0);
     if (hasUsers) throw new HttpError(409, 'Администратор уже существует; выполните вход или сброс по Setup Token');
     if (!verifySetupToken(cfg, clean.setupToken)) {
       db.appendAuditLog({ action: 'system.setup_bootstrap_denied', status: 'denied', ipAddress: ip, userAgent });
@@ -390,16 +470,26 @@ export function createRoutes(db, cfg, dualDb = null) {
     const email = emailStr(clean.email);
     const pw = validatePassword(clean.password, 'Пароль', { emailHint: email });
     const pwHash = await hashPassword(pw);
-    const createdUser = db.tx(() => {
-      if (db.get('SELECT 1 FROM users LIMIT 1')) throw new HttpError(409, 'Пользователь уже создан');
-      const r = db.run(
-        "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES (?, 'Руководитель системы', ?, ?, 'super_admin', 0)",
-        name, email, pwHash
-      );
-      const id = Number(r.lastInsertRowid);
-      db.run("INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')", id);
-      return { id, name, title: 'Руководитель системы', email, access: 'super_admin', mfaEnabled: false, mustChangePassword: false };
-    });
+    let createdUser;
+    if (db.isSetupMemory) {
+      db.setAdmin({ id: 1, name, title: 'Руководитель системы', email, passwordHash: pwHash });
+      createdUser = { id: 1, name, title: 'Руководитель системы', email, access: 'super_admin', mfaEnabled: false, mustChangePassword: false };
+    } else {
+      const nowSql = utcNowSql();
+      createdUser = db.tx(() => {
+        if (db.get('SELECT 1 FROM users LIMIT 1')) throw new HttpError(409, 'Пользователь уже создан');
+        const r = db.run(
+          "INSERT INTO users (name, title, email, password_hash, access, must_change_password, created_at, updated_at) VALUES (?, 'Руководитель системы', ?, ?, 'super_admin', 0, ?, ?)",
+          name, email, pwHash, nowSql, nowSql
+        );
+        const id = Number(r.lastInsertRowid);
+        db.run(
+          "INSERT IGNORE INTO employee_profiles (user_id, department, employment_status, updated_at) VALUES (?, 'IT / Security', 'active', ?)",
+          id, nowSql
+        );
+        return { id, name, title: 'Руководитель системы', email, access: 'super_admin', mfaEnabled: false, mustChangePassword: false };
+      });
+    }
     const session = issueDirectWebSession(db, cfg, { user: createdUser, ip, userAgent });
     attachWebAuthCookies(res, cfg, session.issued);
     attachDeviceCookie(res, cfg, session.deviceToken);
@@ -425,95 +515,150 @@ export function createRoutes(db, cfg, dualDb = null) {
   route('GET', '/api/setup/config', { roles: ['super_admin'], allowDuringSetup: true }, () => setupStatusPayload({ includeDefaults: true }));
 
   route('POST', '/api/setup/test-db', { roles: ['super_admin'], allowDuringSetup: true }, async ({ body }) => {
-    const clean = pickAllowed(body, ['dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile']);
-    return testDatabaseConnection(cfg, clean, dualDb);
+    const clean = pickAllowed(body, ['dbType', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile']);
+    return testDatabaseConnection(cfg, clean, db);
   });
 
   route('POST', '/api/setup/save', { roles: ['super_admin'], allowDuringSetup: true }, async ({ res, auth, user, body, ip, userAgent }) => {
     const clean = pickAllowed(body, [
-      'appUrl', 'adminEmail', 'adminPassword',
-      'dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile',
+      'appUrl', 'adminEmail', 'adminPassword', 'currentPassword',
+      'dbType', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile',
       'dataEncryptionKey', 'authTokenSecret', 'backupEncryptionKey', 'confirmNewKeysOnEncryptedDb',
-      'confirmSystemSettingsChange',
-      'initializeMysql', 'migrateToMysql', 'activateDualDb',
+      'confirmSystemSettingsChange', 'migrateToMysql', 'sqlitePath', 'conflictMode',
     ]);
+    if (!cfg.setupMode) {
+      if (clean.confirmSystemSettingsChange !== true) {
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: 'system.db_config_change_denied',
+          targetType: 'system',
+          status: 'denied',
+          ipAddress: ip,
+          userAgent,
+          details: { reason: 'missing_confirmation' },
+        });
+        throw new HttpError(400, 'Конфигурация базы данных уже закреплена. Подтвердите изменение действия Super Admin.');
+      }
+      const userRow = db.get('SELECT password_hash FROM users WHERE id = ?', user.id);
+      const pwValid = await verifyPassword(String(clean.currentPassword || ''), userRow?.password_hash || '');
+      if (!pwValid?.valid) {
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: 'system.db_config_change_denied',
+          targetType: 'system',
+          status: 'denied',
+          ipAddress: ip,
+          userAgent,
+          details: { reason: 'invalid_current_password' },
+        });
+        throw new HttpError(403, 'Для изменения закреплённой конфигурации БД введите действующий пароль Super Admin');
+      }
+    }
+
     const result = await applySetupConfiguration(db, cfg, clean, {
       actorUserId: user.id,
       ip,
       userAgent,
-      dualDb,
-      confirmSystemSettingsChange: clean.confirmSystemSettingsChange === true,
     });
+
+    try {
+      try { result._liveMysqlDb?.close(); } catch { /* ignore */ }
+      if (activateConfiguredDatabase) {
+        activateConfiguredDatabase(result.validatedCfg);
+      }
+    } catch (err) {
+      try { result._liveMysqlDb?.close(); } catch { /* ignore */ }
+      throw err;
+    }
+
+    const sessionUser = result.adminUser || user;
     let nextCsrf = createCsrfToken(auth.sessionId, cfg.authSecret);
-    if (auth.authType === 'cookie') {
-      const nextSess = issueDirectWebSession(db, cfg, { user, ip, userAgent });
+    if (auth.authType === 'cookie' && db.isConnected()) {
+      const nextSess = issueDirectWebSession(db, cfg, { user: sessionUser, ip, userAgent });
       attachWebAuthCookies(res, cfg, nextSess.issued);
       attachDeviceCookie(res, cfg, nextSess.deviceToken);
       nextCsrf = nextSess.issued.csrfToken;
     }
-    return { ...result, csrfToken: nextCsrf };
-  });
 
-  route('POST', '/api/setup/mysql/initialize', { roles: ['super_admin'], allowDuringSetup: true }, async ({ user, body, ip, userAgent }) => {
-    if (!dualDb) throw new HttpError(500, 'DualDatabaseManager недоступен');
-    const clean = pickAllowed(body || {}, ['dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile']);
-    const saved = dualDb.getMysqlConnectionConfig();
-    const effective = {
-      host: clean.dbHost ? str(clean.dbHost, 'MySQL Host', { max: 255 }) : (saved.host || 'localhost'),
-      port: Number(clean.dbPort || saved.port || 3306),
-      database: clean.dbName ? str(clean.dbName, 'MySQL DB Name', { max: 128 }) : saved.database,
-      user: clean.dbUser ? str(clean.dbUser, 'MySQL User', { max: 128 }) : saved.user,
-      caFile: clean.dbSslCaFile !== undefined ? str(clean.dbSslCaFile, 'DB SSL CA File', { max: 500 }) : saved.caFile,
-    };
-    effective.password = (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : savedMysqlPasswordFor(effective, saved);
-    const initRes = dualDb.initializeMysql(effective);
-    db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
-      action: 'dual_db.mysql_initialized',
-      targetType: 'mysql',
-      targetId: effective.database,
-      status: 'success',
-      ipAddress: ip,
-      userAgent,
-      details: { schemaVersion: initRes.schemaVersion, tablesCount: initRes.tablesCount, serverVersion: initRes.serverVersion },
-    });
+    clearSetupArtifacts(cfg);
     return {
-      ...initRes,
-      message: `База MySQL/MariaDB (${initRes.serverVersion}) инициализирована: создано/проверено таблиц — ${initRes.tablesCount}, схема v${initRes.schemaVersion}.`,
+      ok: result.ok,
+      dbType: result.dbType,
+      setupLocked: result.setupLocked,
+      setupCompleted: result.setupCompleted,
+      schemaVersion: result.schemaVersion,
+      serverVersion: result.serverVersion,
+      restartScheduled: result.restartScheduled,
+      migrated: result.migrated,
+      keySources: result.keySources,
+      csrfToken: nextCsrf,
     };
   });
 
-  route('POST', '/api/setup/mysql/migrate', { roles: ['super_admin'], allowDuringSetup: true }, async ({ user, body, ip, userAgent }) => {
-    if (!dualDb) throw new HttpError(500, 'DualDatabaseManager недоступен');
-    const clean = pickAllowed(body || {}, ['dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile', 'activate']);
-    const saved = dualDb.getMysqlConnectionConfig();
-    const effective = {
-      host: clean.dbHost ? str(clean.dbHost, 'MySQL Host', { max: 255 }) : (saved.host || 'localhost'),
-      port: Number(clean.dbPort || saved.port || 3306),
-      database: clean.dbName ? str(clean.dbName, 'MySQL DB Name', { max: 128 }) : saved.database,
-      user: clean.dbUser ? str(clean.dbUser, 'MySQL User', { max: 128 }) : saved.user,
-      caFile: clean.dbSslCaFile !== undefined ? str(clean.dbSslCaFile, 'DB SSL CA File', { max: 500 }) : saved.caFile,
-      activate: clean.activate !== false,
-    };
-    effective.password = (clean.dbPassword !== undefined && clean.dbPassword !== '') ? String(clean.dbPassword) : savedMysqlPasswordFor(effective, saved);
-    const migRes = dualDb.migrateDataAndActivate(effective);
-    cleanupSetupArtifacts(cfg.dataRoot);
-    if (effective.activate) dualDb.markSetupLocked();
-    db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
-      action: 'dual_db.mysql_migrated',
-      targetType: 'mysql',
-      targetId: effective.database,
-      status: 'success',
-      ipAddress: ip,
-      userAgent,
-      details: { activated: effective.activate, summary: migRes.summary },
-    });
+  route('POST', '/api/setup/migrate-sqlite', { roles: ['super_admin'], allowDuringSetup: true }, ({ user, body, ip, userAgent }) => {
+    if (db.isSetupMemory || !db.isConnected()) {
+      throw new HttpError(400, 'Сначала сохраните и активируйте подключение к MySQL/MariaDB');
+    }
+    const clean = pickAllowed(body || {}, ['sqlitePath', 'dryRun', 'conflictMode']);
+    const conflictMode = oneOf(clean.conflictMode, ['fail', 'skip', 'overwrite'], 'fail', 'Режим конфликтов');
+    const dryRun = clean.dryRun !== false;
+    let sourcePath = legacySqliteCandidatePath(cfg);
+    if (clean.sqlitePath) {
+      const requested = path.resolve(str(clean.sqlitePath, 'Путь к SQLite файлу', { max: 512 }));
+      const inAllowedRoot = isSubpath(requested, cfg.dataRoot) || (cfg.sharedDir && isSubpath(requested, cfg.sharedDir));
+      if (!inAllowedRoot && !cfg.isTest) {
+        throw new HttpError(403, 'Разрешена миграция только из каталога данных приложения (shared/data)');
+      }
+      sourcePath = requested;
+    }
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      throw new HttpError(404, 'Резервный или legacy файл SQLite (smarttech.db) не найден');
+    }
+
+    const report = migrateSqliteToMysql(sourcePath, db, cfg, { dryRun, conflictMode });
+    if (!dryRun) {
+      const nowSql = utcNowSql();
+      const summaryJson = JSON.stringify({
+        source: path.basename(sourcePath),
+        importedRows: report.totalInserted || 0,
+        updatedRows: report.totalUpdated || 0,
+        skippedRows: report.totalSkipped || 0,
+        conflictsCount: report.conflicts?.length || 0,
+        verifiedTables: report.verifiedTables || 0,
+        at: new Date().toISOString(),
+      });
+      db.run(
+        `UPDATE system_settings
+         SET last_migrated_at = ?, last_migration_summary = ?, setup_locked = 1, updated_at = ?
+         WHERE id = 1`,
+        nowSql, summaryJson, nowSql
+      );
+      clearSetupArtifacts(cfg);
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'migration.sqlite_to_mysql',
+        targetType: 'system',
+        targetId: cfg.mysqlConfig?.database || 'mysql',
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: {
+          dryRun: false,
+          conflictMode,
+          inserted: report.totalInserted,
+          updated: report.totalUpdated,
+          skipped: report.totalSkipped,
+        },
+      });
+    }
     return {
-      ...migRes,
-      message: `Данные успешно перенесены в MySQL/MariaDB без потери SQLite-данных (${effective.activate ? 'Dual Database Mode активирован' : 'тестовый перенос'}).`,
+      ok: report.ok !== false,
+      dryRun,
+      conflictMode,
+      ...report,
     };
   });
 
@@ -970,7 +1115,6 @@ export function createRoutes(db, cfg, dualDb = null) {
   const settings = registerSettingsRoutes(route, workDb, db);
 
   route('GET', '/api/state', { allowDuringSetup: true }, ({ auth, user }) => {
-    const dualStatus = dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only', configured: false, connected: false };
     if (cfg.setupMode) {
       return {
         me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
@@ -979,35 +1123,29 @@ export function createRoutes(db, cfg, dualDb = null) {
         tasks: [],
         workLogs: [],
         setupMode: true,
-        dualDb: dualStatus,
+        setupLocked: Boolean(cfg.setupLocked),
+        dbEngine: 'mysql',
       };
     }
     const fullUsers = ['super_admin', 'admin', 'hr'].includes(user.access);
+    const controlUsers = db.all('SELECT id, mfa_enabled, permissions_json FROM users');
+    const mfaMap = fullUsers ? new Map(controlUsers.map(r => [r.id, Boolean(r.mfa_enabled)])) : null;
+    const permMap = fullUsers ? new Map(controlUsers.map(r => [r.id, r.permissions_json || null])) : null;
+    const allowTeam = fullUsers || hasPermission(user, 'team');
+    const userSql = fullUsers
+      ? 'SELECT u.id, u.name, u.title, u.email, u.access, u.active{X} FROM users u{J} ORDER BY u.active DESC, u.name'
+      : allowTeam
+        ? 'SELECT u.id, u.name, u.title, CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email, u.access, u.active{X} FROM users u{J} ORDER BY u.active DESC, u.name'
+        : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active{X} FROM users u{J} WHERE u.id = ?';
+    const placeholders = sql => Array((sql.match(/\?/g) || []).length).fill(user.id);
+    let rawUsers;
+    let extras = true;
     try {
-      const controlUsers = db.all('SELECT id, mfa_enabled, permissions_json FROM users');
-      const mfaMap = fullUsers
-        ? new Map(controlUsers.map(r => [r.id, Boolean(r.mfa_enabled)]))
-        : null;
-      const permMap = fullUsers
-        ? new Map(controlUsers.map(r => [r.id, r.permissions_json || null]))
-        : null;
-      const allowTeam = fullUsers || hasPermission(user, 'team');
-      // Profile photo versions and my own settings row come with the same query (no extra round trips). Every
-      // placeholder is the caller's id. Without the v1.5.0 tables (workspace not upgraded yet) the plain query runs.
-      const userSql = fullUsers
-        ? 'SELECT u.id, u.name, u.title, u.email, u.access, u.active{X} FROM users u{J} ORDER BY u.active DESC, u.name'
-        : allowTeam
-          ? 'SELECT u.id, u.name, u.title, CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email, u.access, u.active{X} FROM users u{J} ORDER BY u.active DESC, u.name'
-          : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active{X} FROM users u{J} WHERE u.id = ?';
-      const placeholders = sql => Array((sql.match(/\?/g) || []).length).fill(user.id);
-      let rawUsers;
-      let extras = true;
-      try {
-        const sql = userSql
-          .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
-          .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
-        rawUsers = workDb.all(sql, ...placeholders(sql));
-      } catch {
+      const sql = userSql
+        .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
+        .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
+      rawUsers = workDb.all(sql, ...placeholders(sql));
+    } catch {
         extras = false;
         const sql = userSql.replace('{X}', '').replace('{J}', '');
         rawUsers = workDb.all(sql, ...placeholders(sql));
@@ -1121,30 +1259,9 @@ export function createRoutes(db, cfg, dualDb = null) {
         projects,
         tasks,
         workLogs,
-        dualDb: dualStatus,
+        dbEngine: 'mysql',
+        setupLocked: Boolean(cfg.setupLocked),
       };
-    } catch (err) {
-      const isWorkspaceMysqlError = dualDb?.isDualMysqlEnabled() && (
-        err.code === 'WORKSPACE_DB_UNAVAILABLE'
-        || err.code === 'MYSQL_UNAVAILABLE'
-        || isMissingSchemaError(err)
-        || String(err?.code || '').startsWith('ER_')
-        || Number.isInteger(err?.errno)
-      );
-      if (isWorkspaceMysqlError && user.access === 'super_admin') {
-        return {
-          me: { ...user, superAdmin: true, csrfToken: auth.csrfCookie || undefined },
-          users: [],
-          projects: [],
-          tasks: [],
-          workLogs: [],
-          workspaceUnavailable: true,
-          workspaceError: err.message,
-          dualDb: dualDb ? dualDb.probeWorkspaceNonFatal() : dualStatus,
-        };
-      }
-      throw err;
-    }
   });
 
   /* ==================== Projects ==================== */
@@ -2046,8 +2163,7 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('GET', '/api/notifications', { allowDuringSetup: true }, ({ user, url }) => {
-    const dualStatus = dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only', configured: false, connected: false };
-    if (cfg.setupMode || (dualStatus.mode === 'dual_mysql' && !dualStatus.connected)) {
+    if (cfg.setupMode) {
       return { notifications: [], unreadCount: 0, preferences: getNotifPrefs(user.id) };
     }
     const afterId = Number(url.searchParams.get('afterId') || 0);
@@ -2285,7 +2401,6 @@ export function createRoutes(db, cfg, dualDb = null) {
   }
 
   route('POST', '/api/users', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, body, ip, userAgent }) => {
-    if (dualDb?.isDualMysqlEnabled()) workDb.ping();
     const allowed = ['name', 'title', 'email', 'access', 'password', 'department', 'hireDate', 'permissions'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -2317,27 +2432,20 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
     const pwHash = await hashPassword(pw);
 
+    const nowSql = utcNowSql();
     const newId = db.tx(() => {
       const r = db.run(
-        'INSERT INTO users (name, title, email, password_hash, access, permissions_json, must_change_password) VALUES (?, ?, ?, ?, ?, ?, 1)',
-        u.name, u.title, u.email, pwHash, u.access, u.permissionsJson
+        'INSERT INTO users (name, title, email, password_hash, access, permissions_json, must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)',
+        u.name, u.title, u.email, pwHash, u.access, u.permissionsJson, nowSql, nowSql
       );
-      return Number(r.lastInsertRowid);
+      const insertedId = Number(r.lastInsertRowid);
+      db.run(
+        `INSERT INTO employee_profiles (user_id, department, hire_date, employment_status, updated_by, updated_at)
+         VALUES (?, ?, ?, 'active', ?, ?)`,
+        insertedId, u.department, u.hireDate, user.id, nowSql
+      );
+      return insertedId;
     });
-
-    try {
-      if (dualDb?.isDualMysqlEnabled()) {
-        dualDb.syncUserToWorkDb(newId);
-      }
-      workDb.run(
-        `INSERT INTO employee_profiles (user_id, department, hire_date, employment_status, updated_by)
-         VALUES (?, ?, ?, 'active', ?)`,
-        newId, u.department, u.hireDate, user.id
-      );
-    } catch (err) {
-      try { db.run('DELETE FROM users WHERE id = ?', newId); } catch { /* ignore */ }
-      throw err;
-    }
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -2366,7 +2474,6 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('PUT', '/api/users/:id', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, body, ip, userAgent }) => {
-    if (dualDb?.isDualMysqlEnabled()) workDb.ping();
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
     const cur = db.get('SELECT id, name, title, email, access, active, permissions_json FROM users WHERE id = ?', uid);
@@ -2475,10 +2582,6 @@ export function createRoutes(db, cfg, dualDb = null) {
         db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', Date.now(), uid);
       }
     });
-
-    if (dualDb?.isDualMysqlEnabled()) {
-      dualDb.syncUserToWorkDb(uid);
-    }
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -2599,7 +2702,6 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('PUT', '/api/employees/me', {}, ({ user, body, ip, userAgent }) => {
-    if (dualDb?.isDualMysqlEnabled()) workDb.ping();
     const allowed = ['name', 'firstName', 'lastName', 'phone', 'address', 'emergencyContact'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -2633,10 +2735,7 @@ export function createRoutes(db, cfg, dualDb = null) {
 
     const nameChanged = Boolean(nextName && nextName !== curUser.name);
     if (nameChanged) {
-      db.run("UPDATE users SET name = ?, updated_at = datetime('now') WHERE id = ?", nextName, user.id);
-      if (dualDb?.isDualMysqlEnabled()) {
-        dualDb.syncUserToWorkDb(user.id);
-      }
+      db.run('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', nextName, utcNowSql(), user.id);
       user.name = nextName;
     }
 
@@ -2938,20 +3037,37 @@ export function createRoutes(db, cfg, dualDb = null) {
       throw new HttpError(403, 'Недостаточно прав для просмотра резервных копий');
     }
     const history = db.all(
-      `SELECT backup_id AS backupId, kind, sha256, size_bytes AS sizeBytes, encrypted, verified,
-              schema_version AS schemaVersion, created_by AS createdBy, created_at AS createdAt, verified_at AS verifiedAt
+      `SELECT backup_id AS backupId, kind, COALESCE(format, 'sqlite_encrypted') AS format,
+              sha256, size_bytes AS sizeBytes, encrypted, verified,
+              schema_version AS schemaVersion, created_by AS createdBy, created_at AS createdAt,
+              verified_at AS verifiedAt, notes
        FROM backup_history ORDER BY id DESC LIMIT 50`
     );
     const files = listBackupFiles(cfg).map(({ fileName, backupId, kind, createdAt, schemaVersion, sizeBytes, sha256 }) => ({
       fileName, backupId, kind, createdAt, schemaVersion, sizeBytes, sha256,
     }));
-    return { history, files };
+    return {
+      history,
+      files,
+      backupFormat: 'sqlite_encrypted',
+      weeklySchedule: shouldCreateWeeklyBackup(cfg),
+      retentionPolicy: {
+        weeklyDays: cfg.backupRetentionWeeklyDays || 28,
+        weeklyKeepCount: cfg.backupRetentionWeeklyCount || 4,
+        preUpdateKeepCount: cfg.backupRetentionPreUpdate || 4,
+      },
+    };
   });
 
   route('POST', '/api/admin/backups/run', { roles: ['super_admin', 'admin'] }, ({ user, body, ip, userAgent }) => {
     const clean = pickAllowed(body || {}, ['kind']);
-    const kind = oneOf(clean.kind, ['manual', 'daily'], 'manual', 'Тип резервной копии');
+    const rawKind = oneOf(clean.kind, ['manual', 'weekly', 'daily', 'pre_update'], 'manual', 'Тип резервной копии');
+    const kind = rawKind === 'daily' ? 'weekly' : rawKind;
     const res = createEncryptedBackup(db, cfg, { kind, createdBy: user.id, verifyAfter: true });
+    let pruned = null;
+    if (kind === 'weekly' && res.verified) {
+      pruned = applyRetentionPolicy(cfg, kind, { db, replacementVerified: true, replacementBackupId: res.backupId }).deleted;
+    }
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -2961,16 +3077,68 @@ export function createRoutes(db, cfg, dualDb = null) {
       status: 'success',
       ipAddress: ip,
       userAgent,
-      details: { kind, sizeBytes: res.sizeBytes },
+      details: { kind, sizeBytes: res.sizeBytes, format: res.format || 'sqlite_encrypted', pruned },
     });
     return {
       ok: true,
       backupId: res.backupId,
       kind: res.kind,
+      format: res.format || 'sqlite_encrypted',
       sha256: res.sha256,
       sizeBytes: res.sizeBytes,
       verified: res.verified,
+      pruned,
     };
+  });
+
+  route('POST', '/api/admin/backups/restore', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+    const clean = pickAllowed(body || {}, ['backupId', 'confirm', 'forceOverwrite', 'currentPassword']);
+    const backupId = str(clean.backupId, 'backupId', { required: true, max: 120 });
+    if (clean.confirm !== true) {
+      throw new HttpError(400, 'Подтвердите восстановление из резервной копии SQLite в MySQL');
+    }
+    const callerRow = db.get('SELECT password_hash FROM users WHERE id = ?', user.id);
+    const pwOk = await verifyPassword(String(clean.currentPassword || ''), callerRow?.password_hash || '');
+    if (!pwOk?.valid) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'backup.restore_denied',
+        targetType: 'backup',
+        targetId: backupId,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+      });
+      throw new HttpError(403, 'Для восстановления из резервной копии введите действующий пароль Super Admin');
+    }
+
+    const match = listBackupFiles(cfg).find(f => f.backupId === backupId);
+    if (!match) throw new HttpError(404, 'Резервная копия не найдена');
+
+    const result = restoreEncryptedBackup(match.filePath, cfg, {
+      liveDb: db,
+      confirm: true,
+      forceOverwrite: clean.forceOverwrite === true,
+      actorUserId: user.id,
+    });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'backup.restore',
+      targetType: 'backup',
+      targetId: backupId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        safetyBackupId: result.safetyBackupId,
+        schemaVersion: result.schemaVersion,
+        forceOverwrite: clean.forceOverwrite === true,
+        digestSha256: result.digestSha256,
+      },
+    });
+    return { ok: true, backupId, ...result };
   });
 
   route('POST', '/api/admin/backups/verify', { roles: ['super_admin', 'admin'] }, ({ user, body, ip, userAgent }) => {
@@ -3023,10 +3191,21 @@ export function createRoutes(db, cfg, dualDb = null) {
     const updates = db.all(
       'SELECT update_id AS updateId, from_version AS fromVersion, to_version AS toVersion, status, started_at AS startedAt, finished_at AS finishedAt FROM system_updates ORDER BY id DESC LIMIT 20'
     );
-    const integrity = db.get('PRAGMA quick_check');
+    let dbConnected = false;
+    let dbVersion = db.serverVersion || '';
+    try {
+      dbConnected = Boolean(db.get('SELECT 1 AS ok')?.ok === 1);
+      if (!dbVersion) dbVersion = db.get('SELECT VERSION() AS v')?.v || '';
+    } catch { dbConnected = false; }
+    let sysRow = null;
+    try {
+      sysRow = db.get(
+        'SELECT db_mode, mysql_host, mysql_port, mysql_database, mysql_user, mysql_schema_version, setup_locked, last_migrated_at FROM system_settings WHERE id = 1'
+      );
+    } catch { sysRow = null; }
     return {
       nodeVersion: process.version,
-      storageIsolatedFromAppRoot: !isSubpath(cfg.dbPath, cfg.appRoot),
+      storageIsolatedFromAppRoot: !isSubpath(cfg.sharedDir || cfg.dataRoot, cfg.appRoot),
       cookieSecure: cfg.cookieSecure,
       trustProxy: cfg.trustProxy,
       requireMfaForPrivileged: cfg.requireMfaForPrivileged,
@@ -3035,8 +3214,19 @@ export function createRoutes(db, cfg, dualDb = null) {
       ).n,
       smtpConfigured: isMailConfigured(cfg),
       httpsRedirect: cfg.httpsRedirect,
-      sqliteQuickCheck: integrity?.quick_check || 'unknown',
-      dualDb: dualDb ? dualDb.probeWorkspaceNonFatal() : { mode: 'sqlite_only' },
+      dbEngine: 'mysql',
+      dbConnected,
+      dbVersion,
+      dbHost: sysRow?.mysql_host || cfg.mysqlConfig?.host || '',
+      dbPort: Number(sysRow?.mysql_port || cfg.mysqlConfig?.port || 3306),
+      dbName: sysRow?.mysql_database || cfg.mysqlConfig?.database || '',
+      dbUser: sysRow?.mysql_user || cfg.mysqlConfig?.user || '',
+      schemaVersion: sysRow?.mysql_schema_version || '012',
+      setupLocked: Boolean(cfg.setupLocked || sysRow?.setup_locked),
+      lastMigratedAt: sysRow?.last_migrated_at || null,
+      dbQuickCheck: dbConnected ? 'ok' : 'error',
+      sqliteBackupFormat: true,
+      weeklySchedule: shouldCreateWeeklyBackup(cfg),
       migrations,
       updates,
       backupsAvailable: listBackupFiles(cfg).length,

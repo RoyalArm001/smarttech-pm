@@ -8,8 +8,8 @@ import {installation, loadSharedEnv, readPointerMirror, readValidPointer} from '
 
 process.umask(0o077);
 const [action, root] = process.argv.slice(2);
-if (!['daily-backup', 'cleanup'].includes(action) || !root || !path.isAbsolute(root)) {
-  throw new Error('Expected daily-backup or cleanup and an absolute application root');
+if (!['daily-backup', 'weekly-backup', 'cleanup'].includes(action) || !root || !path.isAbsolute(root)) {
+  throw new Error('Expected weekly-backup, daily-backup or cleanup and an absolute application root');
 }
 const shared = path.join(root, 'shared');
 if (!fs.existsSync(path.join(shared, '.env'))) throw new Error('Missing shared/.env; restore original configuration');
@@ -20,12 +20,13 @@ if (!pointer || !fs.existsSync(path.join(ctx.releases, pointer.current, 'scripts
 }
 const current = pointer.current;
 const release = path.join(root, 'releases', current);
-const env = loadSharedEnv({shared, dbPath: path.join(shared, 'data', 'smarttech.db')});
+const env = loadSharedEnv(ctx);
 Object.assign(env, {APP_ROOT: root, RELEASE_INSTANCE: current});
-if (!fs.statSync(env.DB_PATH, {throwIfNoEntry: false})?.isFile()) throw new Error('Configured production database is missing');
-const {loadConfig} = await import(pathToFileURL(path.join(release, 'src', 'config.mjs')));
-loadConfig(env); // Validate before the child can open or create any database.
+const {inspectEnvReadiness, loadConfig} = await import(pathToFileURL(path.join(release, 'src', 'config.mjs')));
+const readiness = inspectEnvReadiness(env, shared);
+if (readiness.needsSetup) throw new Error('MySQL configuration incomplete in shared/.env; complete /setup first');
+loadConfig(env); // Validate before the child opens MySQL.
 const script = action === 'cleanup' ? 'cleanup.mjs' : 'backup.mjs';
-execFileSync(process.execPath, [path.join(release, 'scripts', script), ...(action === 'daily-backup' ? ['--kind=daily'] : [])], {
+execFileSync(process.execPath, [path.join(release, 'scripts', script), ...(action !== 'cleanup' ? ['--kind=weekly'] : [])], {
   cwd: release, env, stdio: 'inherit',
 });

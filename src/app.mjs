@@ -1,18 +1,19 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { cleanupExpiredAuthState } from './auth.mjs';
+import { ensureWeeklyBackup } from './backup.mjs';
 import { loadConfig } from './config.mjs';
 import { hashPasswordSync } from './crypto.mjs';
-import { openDatabase } from './db.mjs';
-import { DualDatabaseManager } from './dual-db.mjs';
 import { createRequestHandler } from './http.mjs';
 import { cleanupExpiredIntegrationStates } from './integrations-store.mjs';
-import { runMigrations } from './migrate.mjs';
+import { createLiveMysqlDb, MYSQL_UNAVAILABLE_CODES } from './mysql-db.mjs';
+import { initializeMysqlSchema } from './mysql-schema.mjs';
 import { createRoutes } from './routes.mjs';
-import { ensureSetupToken } from './setup.mjs';
+import { createPreDbSetupHandle, ensureSetupToken } from './setup.mjs';
+import { runStorageCleanup } from './storage.mjs';
 
 export function bootstrapInitialData(db, cfg) {
-  if (!db.get('SELECT COUNT(*) AS n FROM users').n) {
+  if (!Number(db.get('SELECT COUNT(*) AS n FROM users')?.n || 0)) {
     db.tx(() => {
       if (db.get('SELECT 1 FROM users LIMIT 1')) return;
       const generated = !cfg.adminPassword;
@@ -32,7 +33,7 @@ export function bootstrapInitialData(db, cfg) {
         generated ? 1 : 0
       );
       db.run(
-        "INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')",
+        "INSERT IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, 'IT / Security', 'active')",
         Number(r.lastInsertRowid)
       );
       if (!cfg.isTest) {
@@ -44,7 +45,7 @@ export function bootstrapInitialData(db, cfg) {
     });
   }
 
-  if (!cfg.isProduction && cfg.demoMode && !db.get('SELECT COUNT(*) AS n FROM projects').n) {
+  if (!cfg.isProduction && cfg.demoMode && !Number(db.get('SELECT COUNT(*) AS n FROM projects')?.n || 0)) {
     const demoPw = `${crypto.randomBytes(8).toString('base64url')}!A9`;
     const demoHash = hashPasswordSync(demoPw);
     const day = n => {
@@ -69,7 +70,7 @@ export function bootstrapInitialData(db, cfg) {
           ).lastInsertRowid
         );
         db.run(
-          "INSERT OR IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, ?, 'active')",
+          "INSERT IGNORE INTO employee_profiles (user_id, department, employment_status) VALUES (?, ?, 'active')",
           uid, dept
         );
         return uid;
@@ -87,9 +88,9 @@ export function bootstrapInitialData(db, cfg) {
             n, c, d, s, p, day(a), day(b), ppl[o], bud
           ).lastInsertRowid
         );
-        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')", pid, ppl[o]);
-        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, ppl[1]);
-        db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, ppl[2]);
+        db.run("INSERT IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')", pid, ppl[o]);
+        db.run("INSERT IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, ppl[1]);
+        db.run("INSERT IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, ppl[2]);
         return pid;
       });
 
@@ -98,99 +99,153 @@ export function bootstrapInitialData(db, cfg) {
         [0, 'API для клиентов и сделок', 'progress', 2, 'high', 5, 24],
         [0, 'Экран списка клиентов', 'progress', 1, 'medium', 7, 12],
         [1, 'Макеты основных экранов', 'done', 1, 'high', -7, 20],
-        [1, 'Авторизация по SMS', 'review', 2, 'critical', -1, 10],
-        [1, 'Трекинг курьера на карте', 'todo', 1, 'high', 6, 30],
-        [2, 'Сбор требований', 'todo', 0, 'medium', 8, 6],
-      ].forEach(([p, t, s, a, pr, d, e]) =>
+        [1, 'Интеграция с картой и геолокацией', 'review', 2, 'critical', 3, 24],
+        [1, 'Push-уведомления о заказе', 'todo', 1, 'high', 10, 14],
+        [2, 'Техническое задание', 'todo', 0, 'medium', 12, 8],
+      ].forEach(([pi, title, status, ai, priority, d, estimate]) => {
         db.run(
-          `INSERT INTO tasks (project_id, title, status, assignee_id, priority, due_date, estimate, created_by)
+          `INSERT INTO tasks (project_id, title, status, priority, assignee_id, due_date, estimate, created_by)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          proj[p], t, s, ppl[a], pr, day(d), e, ppl[0]
-        )
-      );
+          proj[pi], title, status, priority, ppl[ai], day(d), estimate, ppl[0]
+        );
+      });
     });
-    if (!cfg.isTest) {
-      console.log(`Демо-данные добавлены (aram@, anna@, david@, mariam@, levon@smarttech.local), пароль: ${demoPw}\n`);
-    }
   }
 }
 
-export function createApp(env = process.env, { skipMigrationBackup = false, allowSetupMode = false } = {}) {
-  const cfg = loadConfig(env, { allowSetupMode: Boolean(allowSetupMode || env.SMARTTECH_ALLOW_SETUP === '1') });
-  if (cfg.isProduction && !cfg.appOrigin) throw new Error('APP_URL is required for the production HTTP server');
-  const db = openDatabase(cfg.dbPath);
-  let migrationStatus = { appliedCount: 0, currentVersion: '000' };
-  const hasUsers = Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'") && db.get('SELECT COUNT(*) AS n FROM users').n);
-  if (cfg.setupMode && hasUsers && !cfg.setupDetails?.hasValidBackupKey) {
-    // Do not apply pending schema-changing migrations on an existing DB before original encryption/backup keys are restored.
-    const curVer = db.get('PRAGMA user_version')?.user_version || 0;
-    migrationStatus = { appliedCount: 0, currentVersion: String(curVer).padStart(3, '0') };
-  } else {
-    migrationStatus = runMigrations(db, cfg, { skipBackup: skipMigrationBackup || cfg.setupMode });
-  }
-  bootstrapInitialData(db, cfg);
+/**
+ * Creates the SmartTech PM HTTP application using MySQL/MariaDB as the exclusive live database.
+ * When Setup Mode is active without MySQL credentials configured yet, uses an isolated in-memory setup handle
+ * (never creating or falling back to a live SQLite database).
+ */
+export function createApp(env = process.env, { allowSetupMode = false } = {}) {
+  const cfg = loadConfig(env, { allowSetupMode });
+
   if (cfg.setupMode) {
-    ensureSetupToken(cfg);
-    if (!cfg.isTest) {
-      const reasons = [...cfg.setupDetails.placeholderKeys, ...cfg.setupDetails.missingKeys, ...cfg.setupDetails.invalidKeys];
-      console.warn(`[SETUP MODE] Активен режим настройки (.env требует завершения: ${reasons.join(', ') || 'отсутствует .env'}).`);
-      // Never print the token itself: application logs are readable by more people than shared/.
-      console.warn(`[SETUP MODE] Одноразовый Setup Token сохранён в файле: ${cfg.dataRoot}/.setup-token`);
+    const token = ensureSetupToken(cfg);
+    if (!cfg.isTest && token) {
+      const reasons = [
+        ...cfg.setupDetails.placeholderKeys,
+        ...cfg.setupDetails.missingKeys,
+        ...cfg.setupDetails.invalidKeys,
+      ].join(', ');
+      console.warn(`\n[SETUP MODE] Активен режим первичной настройки (.env: ${reasons || 'отсутствует'}).`);
+      console.warn(`[SETUP MODE] Одноразовый Setup Token сохранён в файле: ${cfg.sharedDir || cfg.dataRoot}/.setup-token\n`);
     }
   }
 
-  const dualDb = new DualDatabaseManager(db, cfg);
-  // Seed/import plaintext DB_PASSWORD from .env if present without saving plaintext permanently
-  if (cfg.dbType === 'mysql' && !cfg.setupMode && cfg.mysqlConfig?.database && cfg.mysqlConfig?.password) {
-    const curS = dualDb.getSettings();
-    if (!curS.hasEncryptedPassword) {
+  function makeLiveDbForConfig(activeCfg) {
+    let bootstrapped = false;
+    return createLiveMysqlDb(activeCfg, {
+      ensureSchemaFn: mdb => {
+        initializeMysqlSchema(mdb, activeCfg.mysqlConfig?.database || '');
+        if (!activeCfg.setupMode && !bootstrapped) {
+          bootstrapInitialData(mdb, activeCfg);
+          bootstrapped = true;
+        }
+      },
+    });
+  }
+
+  let currentDb = (cfg.setupMode && (!cfg.mysqlConfig?.database || !cfg.mysqlConfig?.user))
+    ? createPreDbSetupHandle(cfg)
+    : makeLiveDbForConfig(cfg);
+
+  // Eagerly establish MySQL connection on boot when MySQL is configured; tolerate only transient network outage
+  // (returning fail-closed HTTP 503 DATABASE_UNAVAILABLE rather than falling back to SQLite).
+  if (!currentDb.isSetupMemory) {
+    try {
+      currentDb.connect({ initializeSchema: true });
+    } catch (err) {
+      if (!MYSQL_UNAVAILABLE_CODES.has(err?.code) && err?.code !== 'DATABASE_UNAVAILABLE') {
+        currentDb.close();
+        throw err;
+      }
+      if (!cfg.isTest) {
+        console.warn('[DATABASE] MySQL/MariaDB временно недоступна при старте; сервер работает в fail-closed режиме (503) до восстановления соединения.');
+      }
+    }
+  }
+
+  // Hot-swappable DB proxy lets Setup Mode atomically promote to live MySQL once saved via UI/API.
+  const dbProxy = {
+    get engine() { return currentDb.engine; },
+    get isSetupMemory() { return Boolean(currentDb.isSetupMemory); },
+    get serverVersion() { return currentDb.serverVersion || ''; },
+    get raw() { return currentDb.raw; },
+    isConnected: () => currentDb.isConnected(),
+    all: (sql, ...params) => currentDb.all(sql, ...params),
+    get: (sql, ...params) => currentDb.get(sql, ...params),
+    run: (sql, ...params) => currentDb.run(sql, ...params),
+    tx: fn => currentDb.tx(fn),
+    recordExists: (table, id) => currentDb.recordExists(table, id),
+    ping: () => currentDb.ping(),
+    clearStmtCache: () => currentDb.clearStmtCache(),
+    appendAuditLog: details => currentDb.appendAuditLog(details),
+    setAdmin: info => (currentDb.setAdmin ? currentDb.setAdmin(info) : null),
+    getSeededAdmin: () => (currentDb.getSeededAdmin ? currentDb.getSeededAdmin() : null),
+    close: () => currentDb.close(),
+  };
+
+  function activateConfiguredDatabase(nextCfg) {
+    const prev = currentDb;
+    const nextLive = makeLiveDbForConfig(nextCfg);
+    nextLive.connect({ initializeSchema: true });
+    currentDb = nextLive;
+    Object.assign(cfg, nextCfg);
+    cfg.setupMode = false;
+    cfg.setupLocked = true;
+    try { prev.close(); } catch { /* ignore */ }
+    return dbProxy;
+  }
+
+  let cleanupTimer = null;
+  if (!cfg.isTest) {
+    cleanupTimer = setInterval(() => {
       try {
-        dualDb.saveMysqlSettings({
-          dbMode: curS.dbMode === 'dual_mysql' ? 'dual_mysql' : curS.dbMode,
-          host: cfg.mysqlConfig.host,
-          port: cfg.mysqlConfig.port,
-          database: cfg.mysqlConfig.database,
-          user: cfg.mysqlConfig.user,
-          password: cfg.mysqlConfig.password,
-          caFile: cfg.mysqlConfig.caFile,
-        });
-      } catch { /* non-fatal on read-only/legacy boot */ }
-    }
+        if (cfg.setupMode || !currentDb.isConnected()) return;
+        cleanupExpiredAuthState(dbProxy);
+        cleanupExpiredIntegrationStates(dbProxy);
+        runStorageCleanup(dbProxy, cfg, { reason: 'hourly_maintenance' });
+        ensureWeeklyBackup(dbProxy, cfg);
+      } catch { /* non-fatal periodic sweep when DB temporarily down */ }
+    }, 3600_000);
+    cleanupTimer.unref();
   }
 
-  const routes = createRoutes(db, cfg, dualDb);
-  const requestHandler = createRequestHandler({ db, cfg, routes });
-  const server = http.createServer(requestHandler);
-
-  // Protect against Slowloris header attacks while permitting large streaming file transfers
-  server.requestTimeout = 10 * 60_000;
-  server.headersTimeout = 15_000;
-  server.keepAliveTimeout = 5_000;
-
-  const cleanupTimer = setInterval(() => {
-    try { cleanupExpiredAuthState(db); } catch { /* ignore */ }
-    try { cleanupExpiredIntegrationStates(db); } catch { /* ignore */ }
-  }, 3600_000);
-  cleanupTimer.unref();
+  const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
+  const handler = createRequestHandler({ db: dbProxy, cfg, routes });
+  const server = http.createServer(handler);
 
   return {
     cfg,
-    db,
-    dualDb,
+    db: dbProxy,
+    handler,
     server,
-    migrationStatus,
-    async start(port = cfg.port, host = cfg.host) {
-      await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(port, host, resolve);
-      });
-      return server.address();
+    get migrationStatus() {
+      return {
+        engine: 'mysql',
+        currentVersion: currentDb.isSetupMemory ? 0 : 12,
+        appliedCount: currentDb.isSetupMemory ? 0 : 12,
+      };
     },
-    async stop() {
-      clearInterval(cleanupTimer);
-      await new Promise(resolve => server.close(() => resolve()));
-      dualDb.close();
-      db.close();
+    start(port = cfg.port, host = cfg.host) {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => {
+          server.removeListener('error', reject);
+          resolve(server.address());
+        });
+      });
+    },
+    stop() {
+      if (cleanupTimer) clearInterval(cleanupTimer);
+      return new Promise(resolve => {
+        server.close(() => {
+          try { dbProxy.close(); } catch { /* ignore */ }
+          resolve();
+        });
+      });
     },
   };
 }

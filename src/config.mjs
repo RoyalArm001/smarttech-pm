@@ -116,12 +116,16 @@ export function inspectEnvReadiness(env = process.env, sharedDir = null) {
   }
   if (isPlaceholderValue(env.ADMIN_PASSWORD)) placeholderKeys.push('ADMIN_PASSWORD');
   if (isPlaceholderValue(env.DB_PASSWORD)) placeholderKeys.push('DB_PASSWORD');
-  const rawDbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase();
-  const dbType = rawDbType === 'mysql' || rawDbType === 'dual_mysql' ? 'mysql' : 'sqlite';
-  if (dbType === 'mysql') {
-    for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER']) {
-      if (!String(env[k] || '').trim()) missingKeys.push(k);
-      else if (isPlaceholderValue(env[k])) placeholderKeys.push(k);
+  const dbType = 'mysql';
+  for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER']) {
+    if (!String(env[k] || '').trim()) missingKeys.push(k);
+    else if (isPlaceholderValue(env[k])) placeholderKeys.push(k);
+  }
+  const hasDbPassword = Object.hasOwn(env, 'DB_PASSWORD') && String(env.DB_PASSWORD ?? '') !== '';
+  if (!hasDbPassword && !isPlaceholderValue(env.DB_PASSWORD)) {
+    const isTestOrDev = ['test', 'development'].includes(String(env.NODE_ENV || '').toLowerCase());
+    if (!isTestOrDev || !Object.hasOwn(env, 'DB_PASSWORD')) {
+      missingKeys.push('DB_PASSWORD');
     }
   }
   const needsSetup = !hasEnvFile || placeholderKeys.length > 0 || missingKeys.length > 0 || invalidKeys.length > 0;
@@ -300,8 +304,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
       ? path.resolve(env.SHARED_DIR)
       : path.join(APP_ROOT, 'data');
 
-  const rawDbType = String(env.DB_TYPE || 'sqlite').trim().toLowerCase();
-  const dbType = rawDbType === 'mysql' || rawDbType === 'dual_mysql' ? 'mysql' : 'sqlite';
+  const dbType = 'mysql';
   const dbPath = env.DB_PATH ? path.resolve(env.DB_PATH) : path.join(dataRoot, 'smarttech.db');
   const backupsDir = (env.BACKUPS_DIR || env.BACKUP_DIR)
     ? path.resolve(env.BACKUPS_DIR || env.BACKUP_DIR)
@@ -357,7 +360,12 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     const keysCollision = (dataKey && authSecret && authSecret.equals(dataKey))
       || (backupKey && authSecret && authSecret.equals(backupKey))
       || (dataKey && backupKey && Buffer.compare(dataKey, backupKey) === 0);
-    if (!readiness.hasEnvFile || !dataKey || !authSecret || !backupKey || readiness.placeholderKeys.length > 0 || keysCollision) {
+    const mysqlPwPresent = Boolean(env.DB_PASSWORD) && !isPlaceholderValue(env.DB_PASSWORD);
+    const missingDbConfig = !String(env.DB_HOST || '').trim()
+      || !String(env.DB_NAME || '').trim()
+      || !String(env.DB_USER || '').trim()
+      || !mysqlPwPresent;
+    if (!readiness.hasEnvFile || !dataKey || !authSecret || !backupKey || readiness.placeholderKeys.length > 0 || keysCollision || (env.SETUP_LOCKED !== '1' && missingDbConfig)) {
       setupMode = true;
       authSecret = hasValidAuthSecret && !keysCollision ? authSecret : loadOrCreateSetupSessionKey(dataRoot);
       dataKey = dataKey || crypto.randomBytes(32);
@@ -465,6 +473,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     } catch { /* ignore malformed test value */ }
   }
 
+  const mysqlPassword = isPlaceholderValue(env.DB_PASSWORD) ? '' : String(env.DB_PASSWORD || '');
   const mysqlConfig = {
     host: String(env.DB_HOST || '127.0.0.1').trim(),
     port: Math.max(1, Math.min(65535, Number(env.DB_PORT) || 3306)),
@@ -472,13 +481,27 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     user: String(env.DB_USER || '').trim(),
     caFile: String(env.DB_SSL_CA_FILE || '').trim(),
   };
-  Object.defineProperty(mysqlConfig, 'password', { value: isPlaceholderValue(env.DB_PASSWORD) ? '' : String(env.DB_PASSWORD || ''), enumerable: false });
+  Object.defineProperty(mysqlConfig, 'password', { value: mysqlPassword, enumerable: false });
+
+  if (!setupMode) {
+    for (const [k, v] of [['DB_HOST', mysqlConfig.host], ['DB_NAME', mysqlConfig.database], ['DB_USER', mysqlConfig.user]]) {
+      if (!v) throw new Error(`${k} is required for MySQL/MariaDB database`);
+      if (isPlaceholderValue(v)) throw new Error(`${k} contains a placeholder; configure MySQL/MariaDB`);
+    }
+    if (isPlaceholderValue(env.DB_PASSWORD)) {
+      throw new Error('DB_PASSWORD contains a placeholder; restore original database password');
+    }
+    if (isProduction && !mysqlPassword) {
+      throw new Error('DB_PASSWORD is required in production mode');
+    }
+  }
 
   return {
     nodeEnv,
     isProduction,
     isTest,
     setupMode,
+    setupLocked: !setupMode || env.SETUP_LOCKED === '1',
     setupDetails: {
       hasEnvFile: readiness.hasEnvFile,
       placeholderKeys: readiness.placeholderKeys,
@@ -538,9 +561,11 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     simulatedDiskStats,
     smtp: loadSmtpConfig(env),
     integrations: loadIntegrationsConfig(env, { nodeEnv, appOrigin }),
-    backupRetentionDaily: Math.max(3, Number(env.BACKUP_RETENTION_DAILY) || 14),
-    backupRetentionPreUpdate: Math.max(5, Number(env.BACKUP_RETENTION_PRE_UPDATE) || 30),
-    backupRetentionManual: Math.max(3, Number(env.BACKUP_RETENTION_MANUAL) || 14),
+    backupRetentionDaily: Math.max(4, Number(env.BACKUP_RETENTION_DAILY) || 28),
+    backupRetentionWeeklyDays: Math.max(28, Number(env.BACKUP_RETENTION_WEEKLY_DAYS) || 28),
+    backupRetentionWeeklyCount: Math.max(4, Number(env.BACKUP_RETENTION_WEEKLY_COUNT) || 4),
+    backupRetentionPreUpdate: Math.max(2, Number(env.BACKUP_RETENTION_PRE_UPDATE) || 4),
+    backupRetentionManual: Math.max(4, Number(env.BACKUP_RETENTION_MANUAL) || 14),
     updateHmacSecret: env.UPDATE_HMAC_SECRET ? parseKeyMaterial(env.UPDATE_HMAC_SECRET, 'UPDATE_HMAC_SECRET') : null,
     adminEmail: (env.ADMIN_EMAIL || 'admin@smarttech.local').trim().toLowerCase(),
     adminPassword: isPlaceholderValue(env.ADMIN_PASSWORD) ? '' : (env.ADMIN_PASSWORD || ''),

@@ -18,15 +18,22 @@ node --input-type=module - "$root" "$id" <<'JS'
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
-import {DatabaseSync} from 'node:sqlite';
 import {pack} from './lib/release.mjs';
 const [root,id]=process.argv.slice(2);
 for(const [name,data] of Object.entries(JSON.parse(pack(process.cwd())).files)){
  const f=path.join(root,'releases',id,name);fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,Buffer.from(data,'base64'));
 }
 const keys=['DATA_ENCRYPTION_KEY','AUTH_TOKEN_SECRET','BACKUP_ENCRYPTION_KEY','ADMIN_PASSWORD'].map(k=>k+'='+randomBytes(32).toString('hex'));
-fs.writeFileSync(path.join(root,'shared/.env'),['APP_URL=https://bebest.am','TRUST_PROXY=1',...keys].join('\n'),{mode:0o600});
-new DatabaseSync(path.join(root,'shared/data/smarttech.db')).close();
+const dbCfg=[
+  'DB_TYPE=mysql',
+  'DB_HOST='+(process.env.TEST_MYSQL_HOST||'127.0.0.1'),
+  'DB_PORT='+(process.env.TEST_MYSQL_PORT||'3306'),
+  'DB_NAME='+(process.env.TEST_MYSQL_NAME||'smarttech_passenger'),
+  'DB_USER='+(process.env.TEST_MYSQL_USER||'root'),
+  'DB_PASSWORD='+(process.env.TEST_MYSQL_PASSWORD||''),
+  'SETUP_LOCKED=1',
+];
+fs.writeFileSync(path.join(root,'shared/.env'),['APP_URL=https://bebest.am','TRUST_PROXY=1',...dbCfg,...keys].join('\n'),{mode:0o600});
 JS
 (cd "$root/releases/$id" && node scripts/build.mjs)
 sudo apt-get update -qq

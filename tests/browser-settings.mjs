@@ -8,14 +8,16 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { hashPasswordSync } from '../src/crypto.mjs';
 const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-settings-ui-'));
+const mysql = createTestMysqlDb('bset');
 const password = 'SettingsUi#2026!x';
 // Production mode: mandatory 2FA policy active (Super Admin / Admin only).
-const app = createApp({ NODE_ENV: 'test', REQUIRE_MFA_FOR_PRIVILEGED: '1', HOST: '127.0.0.1', PORT: '0', SMARTTECH_DATA_DIR: dir, ADMIN_EMAIL: 'super_admin@example.invalid', ADMIN_PASSWORD: password, DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), AUTH_TOKEN_SECRET: randomBytes(32).toString('hex'), BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('hex') });
+const app = createApp({ NODE_ENV: 'test', REQUIRE_MFA_FOR_PRIVILEGED: '1', HOST: '127.0.0.1', PORT: '0', SMARTTECH_DATA_DIR: dir, ...mysql.env, ADMIN_EMAIL: 'super_admin@example.invalid', ADMIN_PASSWORD: password, DATA_ENCRYPTION_KEY: randomBytes(32).toString('hex'), AUTH_TOKEN_SECRET: randomBytes(32).toString('hex'), BACKUP_ENCRYPTION_KEY: randomBytes(32).toString('hex') });
 const ids = {};
 for (const [role, name] of [['manager', 'Марк Менеджер'], ['employee', 'Ева Сотрудник'], ['hr', 'Анна Кадры']]) {
   ids[role] = Number(app.db.run('INSERT INTO users(name,email,password_hash,access) VALUES(?,?,?,?)', name, role + '@example.invalid', hashPasswordSync(password), role).lastInsertRowid);
@@ -237,5 +239,6 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   await app.stop();
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  mysql.drop();
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { if (process.platform !== 'win32') throw e; }
 }

@@ -6,12 +6,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import {
-  repairCorruptSqliteFromLatestBackup,
   runCpanelGitSync,
   runHealthWatchdogWithSelfHeal,
-  verifyRuntimeDbIntegrity,
+  verifyRuntimeMysqlHealth,
 } from '../lib/autoupdate.mjs';
 import { installation, readValidPointer, runWorker } from '../lib/deployment.mjs';
 import {
@@ -21,12 +19,11 @@ import {
   statusOf,
 } from '../lib/operations.mjs';
 import { pack } from '../lib/release.mjs';
-import { createEncryptedBackup } from '../src/backup.mjs';
+import { createEncryptedBackup, restoreEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { openDatabase } from '../src/db.mjs';
-import { runMigrations } from '../src/migrate.mjs';
 import { generateTotpCode, hashPasswordSync } from '../src/crypto.mjs';
-import { root, start } from './helpers.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { createTestMysqlDb, root, start } from './helpers.mjs';
 
 function fixture(version) {
   const bundle = JSON.parse(pack(root));
@@ -62,9 +59,11 @@ test('cPanel Git update detection, fast-forward sync, ISO timestamps and auto-up
   const cpanelRepo = path.join(reposDir, 'smarttech-pm');
   const appDir = path.join(home, 'employees-app');
   const ctx = installation(appDir);
+  const mysql1 = createTestMysqlDb('au1');
   let server;
   t.after(async () => {
     await server?.stop();
+    mysql1.drop();
     fs.rmSync(home, { recursive: true, force: true });
   });
 
@@ -99,6 +98,13 @@ test('cPanel Git update detection, fast-forward sync, ISO timestamps and auto-up
     'SUPER_ADMIN_ID=1',
     'ADMIN_EMAIL=admin@bebest.am',
     `ADMIN_PASSWORD=${adminPw}`,
+    'DB_TYPE=mysql',
+    `DB_HOST=${mysql1.host}`,
+    `DB_PORT=${mysql1.port}`,
+    `DB_NAME=${mysql1.database}`,
+    `DB_USER=${mysql1.user}`,
+    `DB_PASSWORD=${mysql1.password}`,
+    'SETUP_LOCKED=1',
     `DATA_ENCRYPTION_KEY=${dataKey}`,
     `AUTH_TOKEN_SECRET=${authSecret}`,
     `BACKUP_ENCRYPTION_KEY=${backupKey}`,
@@ -207,13 +213,15 @@ test('cPanel Git update detection, fast-forward sync, ISO timestamps and auto-up
   assert.ok(sysJson.serverTimeUtc.endsWith('Z'));
 });
 
-test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback and corrupt SQLite encrypted restore', async t => {
+test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback, 503 DB guard & SQLite backup restore into MySQL', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-selfheal-'));
   const appDir = path.join(home, 'employees-app');
   const ctx = installation(appDir);
+  const mysql2 = createTestMysqlDb('au2');
   let server;
   t.after(async () => {
     await server?.stop();
+    mysql2.drop();
     fs.rmSync(home, { recursive: true, force: true });
   });
 
@@ -229,12 +237,19 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback a
     'SUPER_ADMIN_ID=1',
     'ADMIN_EMAIL=heal@bebest.am',
     `ADMIN_PASSWORD=${randomUUID()}`,
+    'DB_TYPE=mysql',
+    `DB_HOST=${mysql2.host}`,
+    `DB_PORT=${mysql2.port}`,
+    `DB_NAME=${mysql2.database}`,
+    `DB_USER=${mysql2.user}`,
+    `DB_PASSWORD=${mysql2.password}`,
+    'SETUP_LOCKED=1',
     `DATA_ENCRYPTION_KEY=${dataKey}`,
     `AUTH_TOKEN_SECRET=${authSecret}`,
     `BACKUP_ENCRYPTION_KEY=${backupKey}`,
   ].join('\n') + '\n', { mode: 0o600 });
 
-  let rel = fixture('1.4.0');
+  let rel = fixture('1.6.0');
   const services = {
     latest: async () => ({ version: rel.version, digest: rel.digest, published: '2026-12-09T10:00:00Z' }),
     download: async () => rel.bytes,
@@ -244,7 +259,7 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback a
   await runWorker(ctx, services, 'deploy');
   const id1 = JSON.parse(fs.readFileSync(ctx.pointer, 'utf8')).current;
 
-  rel = fixture('1.4.1');
+  rel = fixture('1.6.1');
   await runWorker(ctx, services, 'check');
   await runWorker(ctx, services, 'install');
   const id2 = JSON.parse(fs.readFileSync(ctx.pointer, 'utf8')).current;
@@ -253,7 +268,7 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback a
   // 1. Inject startup crash into id2 server.mjs -> app.js must automatically boot id1 instead of HTTP 500!
   const brokenServerPath = path.join(ctx.releases, id2, 'server.mjs');
   const origServerCode = fs.readFileSync(brokenServerPath, 'utf8');
-  fs.writeFileSync(brokenServerPath, `throw new Error('Simulated v1.4.1 boot crash');\n${origServerCode}`);
+  fs.writeFileSync(brokenServerPath, `throw new Error('Simulated v1.6.1 boot crash');\n${origServerCode}`);
   server = await start(path.join(ctx.root, 'app.js'), {});
   const h = await fetch(server.url + '/api/v1/health', { headers: { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' } });
   assert.equal(h.status, 200);
@@ -264,8 +279,15 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback a
   server = undefined;
   fs.writeFileSync(brokenServerPath, origServerCode);
 
-  // 2. Watchdog self-heal on live HTTP 500 -> rolls back id2 to previous id1 and logs recovery status
+  // 2. Watchdog self-heal on live HTTP 500 -> rolls back id2 to previous id1; transient DB 503 skips rollback
   fs.writeFileSync(ctx.pointer, JSON.stringify({ current: id2, previous: id1 }));
+  const dbOutageRes = await runHealthWatchdogWithSelfHeal(ctx, {
+    ...services,
+    quickHealth: async () => ({ ok: false, databaseUnavailable: true, status: 503 }),
+  }, 'https://bebest.am', { forceProbe: true });
+  assert.equal(dbOutageRes.skippedRollback, true);
+  assert.equal(JSON.parse(fs.readFileSync(ctx.pointer, 'utf8')).current, id2);
+
   const wdRes = await runHealthWatchdogWithSelfHeal(ctx, {
     ...services,
     quickHealth: async () => ({ ok: false }),
@@ -274,32 +296,30 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback a
   assert.ok(['auto_rollback', 'auto_recover'].includes(wdRes.kind));
   assert.equal(JSON.parse(fs.readFileSync(ctx.pointer, 'utf8')).current, id1);
 
-  // 3. Corrupted SQLite DB auto-restore from verified encrypted AES-256-GCM backup
+  // 3. MySQL health verification + encrypted SQLite backup creation & recovery into MySQL
+  assert.equal(verifyRuntimeMysqlHealth(ctx).ok, true);
   const cfg = loadConfig({
     NODE_ENV: 'production',
     SHARED_DIR: ctx.shared,
-    DB_PATH: ctx.dbPath,
+    ...mysql2.env,
     DATA_ENCRYPTION_KEY: dataKey,
     AUTH_TOKEN_SECRET: authSecret,
     BACKUP_ENCRYPTION_KEY: backupKey,
   });
-  const sdb = openDatabase(ctx.dbPath);
-  runMigrations(sdb, cfg, { skipBackup: true });
-  sdb.run(
-    "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES ('Important Employee', 'Eng', 'emp@bebest.am', ?, 'employee', 0)",
-    hashPasswordSync('EmpStrong#Pass2026!')
-  );
-  createEncryptedBackup(sdb, cfg, { kind: 'pre_update', verifyAfter: true });
-  sdb.close();
-
-  // Corrupt DB header/bytes intentionally
-  fs.writeFileSync(ctx.dbPath, Buffer.from('CORRUPTED_SQLITE_BYTES_XXXX'));
-  assert.equal(verifyRuntimeDbIntegrity(ctx).ok, false);
-
-  const healDb = repairCorruptSqliteFromLatestBackup(ctx);
-  assert.equal(healDb.repaired, true, healDb.reason);
-  assert.equal(verifyRuntimeDbIntegrity(ctx).ok, true);
-  const restoredCheck = new DatabaseSync(ctx.dbPath, { readOnly: true });
-  assert.equal(restoredCheck.prepare('SELECT email FROM users WHERE email = ?').get('emp@bebest.am')?.email, 'emp@bebest.am');
-  restoredCheck.close();
+  const mdb = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+  try {
+    mdb.run(
+      "INSERT INTO users (name, title, email, password_hash, access, must_change_password) VALUES ('Important Employee', 'Eng', 'emp@bebest.am', ?, 'employee', 0)",
+      hashPasswordSync('EmpStrong#Pass2026!')
+    );
+    const snap = createEncryptedBackup(mdb, cfg, { kind: 'weekly', verifyAfter: true });
+    assert.equal(snap.verified, true);
+    mdb.run("DELETE FROM users WHERE email = 'emp@bebest.am'");
+    assert.equal(mdb.get("SELECT email FROM users WHERE email = 'emp@bebest.am'"), undefined);
+    const restored = restoreEncryptedBackup(snap.filePath, cfg, { liveDb: mdb, confirm: true, forceOverwrite: true });
+    assert.equal(restored.ok, true);
+    assert.equal(mdb.get("SELECT email FROM users WHERE email = 'emp@bebest.am'")?.email, 'emp@bebest.am');
+  } finally {
+    mdb.close();
+  }
 });

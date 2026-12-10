@@ -363,7 +363,7 @@ export function createRequestHandler({ db, cfg, routes }) {
         if (!matched) throw new HttpError(404, 'Не найдено');
 
         if (cfg.setupMode && !matched.allowDuringSetup) {
-          throw new HttpError(503, 'Системе требуется первичная настройка (.env и БД) через /setup', 'SETUP_REQUIRED');
+          throw new HttpError(503, 'Системе требуется первичная настройка (.env и MySQL/MariaDB) через /setup', 'SETUP_REQUIRED');
         }
 
         const matchGroups = url.pathname.match(matched.re)?.groups || {};
@@ -371,7 +371,16 @@ export function createRequestHandler({ db, cfg, routes }) {
           Object.entries(matchGroups).map(([k, v]) => [k, /^\d+$/.test(v) ? Number(v) : v])
         );
 
-        const authCtx = authenticateRequest(db, cfg, req);
+        let authCtx = null;
+        try {
+          authCtx = authenticateRequest(db, cfg, req);
+        } catch (authErr) {
+          if (authErr instanceof HttpError) throw authErr;
+          if (['MYSQL_UNAVAILABLE', 'DATABASE_UNAVAILABLE', 'ECONNREFUSED', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST'].includes(authErr?.code)) {
+            throw new HttpError(503, 'База данных MySQL/MariaDB временно недоступна', 'DATABASE_UNAVAILABLE');
+          }
+          throw authErr;
+        }
         if (!matched.public) {
           if (!authCtx) throw new HttpError(401, 'Требуется вход');
           if (matched.roles && !matched.roles.includes(authCtx.user.access)) {
@@ -446,23 +455,31 @@ export function createRequestHandler({ db, cfg, routes }) {
           sendJson(res, matched.statusCode || 200, out ?? { ok: true });
         }
       } else {
-        if (cfg.setupMode && !['/setup', '/setup/', '/app.js', '/app.css', '/logo.svg', '/favicon.ico'].includes(url.pathname)) {
+        const setupStaticAllow = new Set([
+          '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/matrix.js',
+          '/qr.js', '/integrations.js', '/maintenance.js', '/logo.svg', '/manifest.webmanifest', '/favicon.ico',
+        ]);
+        if (cfg.setupMode && !setupStaticAllow.has(url.pathname)) {
           res.writeHead(302, { Location: '/setup' });
           return res.end();
         }
         serveStaticFile(cfg, req, res, url);
       }
     } catch (err) {
-      const status = err instanceof HttpError ? err.status : 500;
+      const dbDown = ['MYSQL_UNAVAILABLE', 'DATABASE_UNAVAILABLE', 'ECONNREFUSED', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST'].includes(err?.code);
+      const httpErr = dbDown && !(err instanceof HttpError)
+        ? new HttpError(503, 'База данных MySQL/MariaDB временно недоступна', 'DATABASE_UNAVAILABLE')
+        : err;
+      const status = httpErr instanceof HttpError ? httpErr.status : 500;
       if (status === 500) {
         console.error('[SERVER_ERROR]', err);
       }
-      if (err instanceof HttpError && err.retryAfterSec && !res.headersSent) {
-        res.setHeader('Retry-After', String(err.retryAfterSec));
+      if (httpErr instanceof HttpError && httpErr.retryAfterSec && !res.headersSent) {
+        res.setHeader('Retry-After', String(httpErr.retryAfterSec));
       }
       sendJson(res, status, {
-        error: status === 500 ? 'Внутренняя ошибка сервера' : err.message,
-        ...(err instanceof HttpError && err.code ? { code: err.code } : {}),
+        error: status === 500 ? 'Внутренняя ошибка сервера' : httpErr.message,
+        ...(httpErr instanceof HttpError && httpErr.code ? { code: httpErr.code } : {}),
       });
     } finally {
       if (releaseRequest) {

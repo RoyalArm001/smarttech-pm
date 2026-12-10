@@ -12,29 +12,30 @@ import {withSnapshot} from '../lib/diagnostics.mjs';
 import {installation,runWorker} from '../lib/deployment.mjs';
 import {openOperations,save} from '../lib/operations.mjs';
 import {pack} from '../lib/release.mjs';
-import {openDatabase} from '../src/db.mjs';
-import {runMigrations} from '../src/migrate.mjs';
+import {MysqlDatabase, wrapMysqlHelpers} from '../src/mysql-db.mjs';
+import {initializeMysqlSchema} from '../src/mysql-schema.mjs';
 import {createEncryptedBackup} from '../src/backup.mjs';
 import {loadConfig} from '../src/config.mjs';
 import {encryptField} from '../src/crypto.mjs';
 import {piiSubkey} from '../src/auth.mjs';
-import {root,start} from './helpers.mjs';
+import {createTestMysqlDb, root, start} from './helpers.mjs';
 const key=()=>randomBytes(32).toString('hex');
 const temp=()=>fs.mkdtempSync(path.join(os.tmpdir(),'sm-recovery-'));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 test('first health failure, idempotent retry, invalid env and authenticated orphan recovery',async t=>{
-  const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
-  const dbPath=path.join(ctx.shared,'data','configured.db');
+  const ctx=installation(temp());
+  const mysql=createTestMysqlDb('rec1');
+  t.after(()=>{mysql.drop();fs.rmSync(ctx.root,{force:true,recursive:true});});
   const file=path.join(ctx.shared,'.env');
-  const env=['APP_URL=https://bebest.am','DB_PATH='+dbPath,'ADMIN_EMAIL=qa@example.invalid','ADMIN_PASSWORD='+key(),'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n');
+  const env=['APP_URL=https://bebest.am','DB_TYPE=mysql','DB_HOST='+mysql.host,'DB_PORT='+mysql.port,'DB_NAME='+mysql.database,'DB_USER='+mysql.user,'DB_PASSWORD='+mysql.password,'SETUP_LOCKED=1','ADMIN_EMAIL=qa@example.invalid','ADMIN_PASSWORD='+key(),'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n');
   fs.writeFileSync(file,env.replace(/DATA_ENCRYPTION_KEY=.+/,'DATA_ENCRYPTION_KEY=EXISTING_'+'x'.repeat(80)));
   const bytes=pack(root),version=JSON.parse(fs.readFileSync(path.join(root,'version.json'))).version;
   const release={version,digest:'sha256:'+sha(bytes)};
   let healthy=false;
   const service={latest:async()=>release,download:async()=>bytes,byVersion:async v=>{assert.equal(v,version);return release;},health:async()=>{if(!healthy)throw Error('Health failure fixture');}};
-  // Setup Mode permits verified staging/activation even with EXISTING_ placeholders, without creating an unconfigured DB.
+  // Setup Mode permits verified staging/activation even with EXISTING_ placeholders, without creating any SQLite DB.
   await assert.rejects(runWorker(ctx,service,'deploy'),/retained staged pointer/);
-  assert.equal(fs.existsSync(dbPath),false);
+  assert.equal(fs.existsSync(ctx.dbPath),false);
   fs.writeFileSync(file,env);
   const pointer=fs.readFileSync(ctx.pointer);
   const id=JSON.parse(pointer).current;
@@ -58,10 +59,12 @@ test('first health failure, idempotent retry, invalid env and authenticated orph
   await assert.rejects(runWorker(ctx,service,'recover',id),/modified/);
   assert.equal(fs.existsSync(ctx.pointer),false);
   fs.writeFileSync(asset,original);
-  const db=new DatabaseSync(dbPath);
-  db.exec('PRAGMA user_version=99');
+  const mdb=wrapMysqlHelpers(new MysqlDatabase({host:mysql.host,port:mysql.port,database:mysql.database,user:mysql.user,password:mysql.password}));
+  initializeMysqlSchema(mdb,mysql.database);
+  mdb.run("INSERT INTO schema_migrations (version, name, checksum) VALUES ('099', 'future', 'x')");
   await assert.rejects(runWorker(ctx,service,'recover',id),/schema/);
-  db.exec('PRAGMA user_version=5');db.close();
+  mdb.run("DELETE FROM schema_migrations WHERE version = '099'");
+  mdb.close();
   const ops=openOperations(ctx.shared);save(ops,'release:'+id,null);ops.close(); // simulate pre-1.3.6 release
   await runWorker(ctx,service,'recover',id);
   assert.equal(JSON.parse(fs.readFileSync(ctx.pointer)).current,id);
@@ -79,10 +82,11 @@ function versioned(version) {
 }
 test('lost active.json: app.js serves last healthy release, deploy/update restore it, failed updates keep it',async t=>{
   const ctx=installation(temp());
+  const mysql=createTestMysqlDb('rec2');
   let server;
-  t.after(async()=>{await server?.stop();fs.rmSync(ctx.root,{force:true,recursive:true});});
+  t.after(async()=>{await server?.stop();mysql.drop();fs.rmSync(ctx.root,{force:true,recursive:true});});
   const envFile=path.join(ctx.shared,'.env');
-  const env=['APP_URL=https://bebest.am','TRUST_PROXY=1','ADMIN_EMAIL=qa@example.invalid','ADMIN_PASSWORD='+key(),'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n');
+  const env=['APP_URL=https://bebest.am','TRUST_PROXY=1','DB_TYPE=mysql','DB_HOST='+mysql.host,'DB_PORT='+mysql.port,'DB_NAME='+mysql.database,'DB_USER='+mysql.user,'DB_PASSWORD='+mysql.password,'SETUP_LOCKED=1','ADMIN_EMAIL=qa@example.invalid','ADMIN_PASSWORD='+key(),'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n');
   fs.writeFileSync(envFile,env,{mode:0o600});
   const base=JSON.parse(fs.readFileSync(path.join(root,'version.json'))).version;
   const [maj,min,pat]=base.split('.').map(Number);
@@ -163,11 +167,13 @@ test('lost active.json: app.js serves last healthy release, deploy/update restor
 
   // 7. Without a schema-compatible verified release nothing is activated and the database is untouched.
   fs.unlinkSync(ctx.pointer);fs.unlinkSync(path.join(ctx.shared,'active.json'));
-  const db=new DatabaseSync(ctx.dbPath);db.exec('PRAGMA user_version=99');db.close();
+  const mdb=wrapMysqlHelpers(new MysqlDatabase({host:mysql.host,port:mysql.port,database:mysql.database,user:mysql.user,password:mysql.password}));
+  mdb.run("INSERT INTO schema_migrations (version, name, checksum) VALUES ('099', 'future', 'x')");
+  mdb.close();
   await assert.rejects(runWorker(ctx,service,'deploy'),/No verified release is compatible/);
   assert.equal(fs.existsSync(ctx.pointer),false);
-  const check=new DatabaseSync(ctx.dbPath,{readOnly:true});
-  assert.equal(check.prepare('PRAGMA user_version').get().user_version,99);check.close();
+  const check=wrapMysqlHelpers(new MysqlDatabase({host:mysql.host,port:mysql.port,database:mysql.database,user:mysql.user,password:mysql.password}));
+  assert.equal(Number(check.get('PRAGMA user_version').user_version),99);check.close();
   assert.equal(fs.readFileSync(envFile,'utf8'),env);
 });
 test('diagnostics include committed WAL rows without writing the source files',t=>{
@@ -183,51 +189,49 @@ test('diagnostics include committed WAL rows without writing the source files',t
 });
 test('installer refuses a lost .env before network or secret generation', {skip:process.platform==='win32'},t=>{
   const home=temp();t.after(()=>fs.rmSync(home,{force:true,recursive:true}));
-  const data=path.join(home,'employees-app','shared','data');fs.mkdirSync(data,{recursive:true});
-  const file=path.join(data,'smarttech.db');fs.writeFileSync(file,'preserve');
+  const shared=path.join(home,'employees-app','shared');fs.mkdirSync(shared,{recursive:true});
+  const file=path.join(shared,'operations.db');fs.writeFileSync(file,'preserve');
   assert.throws(()=>execFileSync('bash',[path.join(root,'scripts/cpanel-install.sh')],{env:{HOME:home,PATH:process.env.PATH},stdio:'pipe'}),/Recover the original/);
-  assert.equal(fs.readFileSync(file,'utf8'),'preserve');assert.equal(fs.existsSync(path.join(data,'..','.env')),false);
+  assert.equal(fs.readFileSync(file,'utf8'),'preserve');assert.equal(fs.existsSync(path.join(shared,'.env')),false);
 });
-test('app.js fails closed with clear Passenger diagnostics when active.json, DB_PATH or keys are invalid',t=>{
-  const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
+test('app.js fails closed with clear Passenger diagnostics when active.json is missing, handles Setup Mode & scrubs selector env',t=>{
+  const ctx=installation(temp());
+  const mysql=createTestMysqlDb('rec3');
+  t.after(()=>{mysql.drop();fs.rmSync(ctx.root,{force:true,recursive:true});});
   const relId='11111111-1111-4111-8111-111111111111';
   const relDir=path.join(ctx.releases,relId);
   fs.mkdirSync(relDir,{recursive:true});
   fs.copyFileSync(path.join(root,'app.js'),path.join(ctx.root,'app.js'));
   fs.writeFileSync(path.join(relDir,'server.mjs'),'throw new Error("should not reach server");');
-  fs.writeFileSync(path.join(ctx.shared,'.env'),['APP_URL=https://bebest.am','DB_PATH='+ctx.dbPath,'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n'));
-  fs.writeFileSync(ctx.dbPath,'');
+  fs.writeFileSync(path.join(ctx.shared,'.env'),['APP_URL=https://bebest.am','DB_TYPE=mysql','DB_HOST='+mysql.host,'DB_PORT='+mysql.port,'DB_NAME='+mysql.database,'DB_USER='+mysql.user,'DB_PASSWORD='+mysql.password,'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n'));
 
   const resMissingPtr=spawnSync(process.execPath,[path.join(ctx.root,'app.js')],{encoding:'utf8'});
   assert.notEqual(resMissingPtr.status,0);
   assert.match(resMissingPtr.stderr,/Missing active\.json/);
 
   fs.writeFileSync(ctx.pointer,JSON.stringify({current:relId,previous:null}));
-  fs.rmSync(ctx.dbPath);
-  const resMissingDb=spawnSync(process.execPath,[path.join(ctx.root,'app.js')],{encoding:'utf8'});
-  assert.notEqual(resMissingDb.status,0);
-  assert.match(resMissingDb.stderr,/Configured production database is missing/);
-
-  fs.writeFileSync(ctx.dbPath,'');
-  fs.writeFileSync(path.join(relDir,'server.mjs'),'console.log(JSON.stringify({admin:process.env.ADMIN_PASSWORD??null,hosts:process.env.ALLOWED_HOSTS??null,url:process.env.APP_URL}));');
+  fs.writeFileSync(path.join(ctx.shared,'.env'),['APP_URL=https://bebest.am','DB_TYPE=mysql','DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n'));
+  fs.writeFileSync(path.join(relDir,'server.mjs'),'console.log(JSON.stringify({setupMode:process.env.SMARTTECH_SETUP_MODE??null,admin:process.env.ADMIN_PASSWORD??null,hosts:process.env.ALLOWED_HOSTS??null,url:process.env.APP_URL}));');
   const resStaleSelector=spawnSync(process.execPath,[path.join(ctx.root,'app.js')],{
     encoding:'utf8',
     env:{...process.env,ADMIN_PASSWORD:'EXISTING_stale_selector',ALLOWED_HOSTS:'retired.example.invalid',APP_URL:'https://stale.example.invalid'}
   });
   assert.equal(resStaleSelector.status,0,resStaleSelector.stderr);
-  assert.deepEqual(JSON.parse(resStaleSelector.stdout.trim()),{admin:null,hosts:null,url:'https://bebest.am'});
+  assert.deepEqual(JSON.parse(resStaleSelector.stdout.trim()),{setupMode:'1',admin:null,hosts:null,url:'https://bebest.am'});
 });
-test('env-check.mjs proves keys offline without leaking secrets and rejects EXISTING_ placeholders',t=>{
-  const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
+test('env-check.mjs proves keys against MySQL and encrypted SQLite backup without leaking secrets and rejects EXISTING_ placeholders',t=>{
+  const ctx=installation(temp());
+  const mysql=createTestMysqlDb('rec4');
+  t.after(()=>{mysql.drop();fs.rmSync(ctx.root,{force:true,recursive:true});});
   const kData=key(),kAuth=key(),kBackup=key();
-  const envStr=['APP_URL=https://bebest.am','TRUST_PROXY=1','CORS_ORIGINS=https://bebest.am','DB_PATH='+ctx.dbPath,'DATA_ENCRYPTION_KEY='+kData,'AUTH_TOKEN_SECRET='+kAuth,'BACKUP_ENCRYPTION_KEY='+kBackup].join('\n');
+  const envStr=['APP_URL=https://bebest.am','TRUST_PROXY=1','CORS_ORIGINS=https://bebest.am','DB_TYPE=mysql','DB_HOST='+mysql.host,'DB_PORT='+mysql.port,'DB_NAME='+mysql.database,'DB_USER='+mysql.user,'DB_PASSWORD='+mysql.password,'DATA_ENCRYPTION_KEY='+kData,'AUTH_TOKEN_SECRET='+kAuth,'BACKUP_ENCRYPTION_KEY='+kBackup].join('\n');
   const candidate=path.join(ctx.shared,'.env.candidate');
   fs.writeFileSync(candidate,envStr,{mode:0o600});
-  const cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:ctx.shared,DB_PATH:ctx.dbPath,APP_URL:'https://bebest.am',DATA_ENCRYPTION_KEY:kData,AUTH_TOKEN_SECRET:kAuth,BACKUP_ENCRYPTION_KEY:kBackup});
-  const db=openDatabase(ctx.dbPath);
+  const cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:ctx.shared,...mysql.env,APP_URL:'https://bebest.am',DATA_ENCRYPTION_KEY:kData,AUTH_TOKEN_SECRET:kAuth,BACKUP_ENCRYPTION_KEY:kBackup});
+  const db=wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
   let backupFile;
   try{
-    runMigrations(db,cfg,{skipBackup:true});
+    initializeMysqlSchema(db,mysql.database);
     db.run("INSERT INTO users (name,email,password_hash,access) VALUES ('Ops','ops@bebest.am','scrypt2$0000000000000000$0000000000000000','admin')");
     db.run("INSERT INTO employee_profiles (user_id,phone_enc,employment_status) VALUES (1,?,'active')",encryptField('+37491000001',piiSubkey(cfg),'emp:1'));
     backupFile=createEncryptedBackup(db,cfg,{kind:'manual',verifyAfter:true}).filePath;
@@ -252,8 +256,7 @@ test('doctor.mjs runs strictly read-only, reports missing active.json & placehol
   const ctx=installation(temp());t.after(()=>fs.rmSync(ctx.root,{force:true,recursive:true}));
   const kData=key(),kAuth=key(),kBackup=key();
   const envFile=path.join(ctx.shared,'.env');
-  fs.writeFileSync(envFile,['APP_URL=https://bebest.am','DB_PATH='+ctx.dbPath,'DATA_ENCRYPTION_KEY=EXISTING_'+kData.slice(9),'AUTH_TOKEN_SECRET='+kAuth,'BACKUP_ENCRYPTION_KEY='+kBackup].join('\n'),{mode:0o600});
-  const db=openDatabase(ctx.dbPath);db.raw.exec('CREATE TABLE t(x INT); INSERT INTO t VALUES(1);');db.close();
+  fs.writeFileSync(envFile,['APP_URL=https://bebest.am','DB_TYPE=mysql','DB_HOST=127.0.0.1','DB_PORT=3307','DB_NAME=pending','DB_USER=pending','DB_PASSWORD=pending','DATA_ENCRYPTION_KEY=EXISTING_'+kData.slice(9),'AUTH_TOKEN_SECRET='+kAuth,'BACKUP_ENCRYPTION_KEY='+kBackup].join('\n'),{mode:0o600});
   const ops=openOperations(ctx.shared);ops.close();
   const hookDir=temp();t.after(()=>fs.rmSync(hookDir,{force:true,recursive:true}));
   const offlineHook=path.join(hookDir,'offline-fetch.mjs');
@@ -270,7 +273,7 @@ test('doctor.mjs runs strictly read-only, reports missing active.json & placehol
   });
   assert.equal(res.status,1);
   assert.match(res.stdout,/FAIL Active release/);
-  assert.match(res.stdout,/WARN Setup Mode \(Placeholder settings\) — DATA_ENCRYPTION_KEY/);
+  assert.match(res.stdout,/WARN Setup Mode \(Pending MySQL or keys\) — DATA_ENCRYPTION_KEY/);
   assert.match(res.stdout,/FAIL HTTP \/api\/v1\/health — status 500/);
   assert.equal(res.stdout.includes(kAuth),false);
   assert.equal(res.stdout.includes(kBackup),false);

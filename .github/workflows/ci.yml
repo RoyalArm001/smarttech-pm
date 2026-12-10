@@ -9,6 +9,17 @@ permissions:
 jobs:
   server:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: smarttech_test
+          MYSQL_ROOT_PASSWORD: ${{ github.run_id }}
+          MYSQL_USER: verifier
+          MYSQL_PASSWORD: ${{ github.run_id }}
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=5s --health-retries=30
     strategy:
       matrix:
         node: ['22.13.0', '22.23.5', '22', '24']
@@ -21,6 +32,11 @@ jobs:
       - run: node -e "require('node:sqlite')"
       - run: npm run build
       - run: npm test
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
       - run: for script in scripts/*.sh; do bash -n "$script"; done
       - run: npm run release
       - name: Verify release bundle contents
@@ -28,7 +44,7 @@ jobs:
           node -e "
             const fs = require('node:fs');
             const b = JSON.parse(fs.readFileSync('dist/smarttech-pm.json', 'utf8'));
-            for (const req of ['app.js','server.mjs','package.json','package-lock.json','version.json','src/app.mjs','src/setup.mjs','src/dual-db.mjs','src/mysql-wire.mjs','src/mysql-probe.mjs','src/mysql-db.mjs','src/mysql-worker.mjs','src/mysql-schema.mjs','src/routes.mjs','src/storage.mjs','src/storage-routes.mjs','scripts/cleanup.mjs','scripts/setup-access.mjs','migrations/001_initial_schema.sql','migrations/002_security_and_rbac_hardening.sql','migrations/003_pii_documents_mfa_audit.sql','migrations/004_storage_and_file_sharing.sql','migrations/005_security_hardening_v132.sql','migrations/006_dual_database_and_work_logs.sql','migrations/007_user_permissions.sql','migrations/008_notifications.sql','migrations/009_user_settings.sql','migrations/010_task_approvals_and_checklists.sql','src/mail.mjs','public/logo.svg','public/matrix.js','public/sw.js','public/manifest.webmanifest']) {
+            for (const req of ['app.js','server.mjs','package.json','package-lock.json','version.json','src/app.mjs','src/setup.mjs','src/sqlite-backup.mjs','src/mysql-migrate.mjs','src/mysql-wire.mjs','src/mysql-probe.mjs','src/mysql-db.mjs','src/mysql-worker.mjs','src/mysql-schema.mjs','src/routes.mjs','src/storage.mjs','src/storage-routes.mjs','scripts/cleanup.mjs','scripts/setup-access.mjs','scripts/migrate-sqlite-to-mysql.mjs','migrations/001_initial_schema.sql','migrations/002_security_and_rbac_hardening.sql','migrations/003_pii_documents_mfa_audit.sql','migrations/004_storage_and_file_sharing.sql','migrations/005_security_hardening_v132.sql','migrations/006_dual_database_and_work_logs.sql','migrations/007_user_permissions.sql','migrations/008_notifications.sql','migrations/009_user_settings.sql','migrations/010_task_approvals_and_checklists.sql','migrations/011_user_integrations.sql','src/mail.mjs','public/logo.svg','public/matrix.js','public/sw.js','public/manifest.webmanifest']) {
               if (!Object.hasOwn(b.files, req)) throw new Error('Missing in release bundle: ' + req);
             }
             console.log('Release bundle verified:', Object.keys(b.files).length, 'files');
@@ -48,12 +64,29 @@ jobs:
           CI: '1'
   hosting:
     runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: smarttech_passenger
+          MYSQL_ROOT_PASSWORD: ${{ github.run_id }}
+          MYSQL_USER: verifier
+          MYSQL_PASSWORD: ${{ github.run_id }}
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: '22.23.5'
       - run: bash tests/passenger.sh
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_NAME: smarttech_passenger
+          TEST_MYSQL_USER: verifier
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
   mysql-staging:
     runs-on: ubuntu-latest
     services:
@@ -90,6 +123,17 @@ jobs:
           MYSQL_ROOT_PASSWORD: ${{ github.run_id }}
   browser:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: smarttech_browser
+          MYSQL_ROOT_PASSWORD: ${{ github.run_id }}
+          MYSQL_USER: verifier
+          MYSQL_PASSWORD: ${{ github.run_id }}
+        ports:
+          - 3306:3306
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -100,9 +144,35 @@ jobs:
       - run: npm install --no-save --ignore-scripts --no-audit --no-fund playwright@1.65.2
       - run: npx playwright install --with-deps chromium
       - run: node tests/browser-navigation.mjs
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
       - run: node tests/browser-regressions.mjs
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
       - run: node tests/browser-mobile-ui.mjs
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
       - run: node tests/browser-settings.mjs
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
+      - run: node tests/browser-integrations.mjs
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [server, mobile, hosting, mysql-staging, browser]

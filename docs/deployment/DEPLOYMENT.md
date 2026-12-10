@@ -11,9 +11,10 @@
 | Application Root (cPanel "Setup Node.js App") | `/home/CPANEL_USER/employees-app` (release-worker mode) or `/home/CPANEL_USER/repositories/smarttech-pm` (checkout mode) |
 | Startup File | `app.js` |
 | Git Repository Checkout | `/home/CPANEL_USER/repositories/smarttech-pm` |
-| Data directory (`SMARTTECH_DATA_DIR`) | `/home/CPANEL_USER/employees-app/shared` (`data/`, `uploads/`, `backups/`, `logs/`) |
+| Data directory (`SMARTTECH_DATA_DIR`) | `/home/CPANEL_USER/employees-app/shared` (`backups/`, `uploads/`, `documents/`, `logs/`, `operations.db`) |
 | Document Root | `/home/CPANEL_USER/bebest.am` (kept isolated from `smarttechllc.am` in `public_html`) |
-| Database Engine | SQLite (`node:sqlite`, WAL mode) at `$SMARTTECH_DATA_DIR/data/smarttech.db` (or `DB_PATH`) |
+| Database Engine | **MySQL / MariaDB** exclusively (`DB_TYPE=mysql`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, schema `012`) |
+| Recovery Backup Format | Encrypted standalone SQLite `smarttech.db` archives (`.db.gz.enc`, AES-256-GCM) |
 
 ### Deployment modes
 
@@ -29,7 +30,7 @@
 
 In both modes the database, uploads, backups and keys live **outside** the code directory. In production the app refuses to start if they are inside it.
 
-> **Important Note on Database:** Inspecting the real source code confirms SmartTech PM uses **SQLite** (`node:sqlite`, `DB_PATH`), **not** MySQL/MariaDB. Do not point it to MySQL unless a confirmed MySQL migration is explicitly approved and implemented.
+> **Single-Database MySQL Architecture (v1.6.0+):** SmartTech PM uses **MySQL / MariaDB** exclusively as its live application database (`DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `SETUP_LOCKED=1`). Standalone `smarttech.db` SQLite files are used solely as encrypted (`AES-256-GCM`) MySQL recovery backups (`.db.gz.enc`) and as an explicit migration source via `scripts/migrate-sqlite-to-mysql.mjs`. The app fails closed (`503 DATABASE_UNAVAILABLE`) when MySQL is unreachable rather than falling back to SQLite.
 
 ---
 
@@ -101,7 +102,7 @@ In **cPanel → Cron Jobs**:
 ```cron
 * * * * * /bin/bash /home/CPANEL_USER/repositories/smarttech-pm/scripts/cron.sh >> /home/CPANEL_USER/employees-app/shared/logs/cron.log 2>&1
 15 3 * * * /bin/bash /home/CPANEL_USER/repositories/smarttech-pm/scripts/cleanup.sh >> /home/CPANEL_USER/employees-app/shared/logs/cleanup.log 2>&1
-30 2 * * * . /home/CPANEL_USER/employees-app/shared/.env && SMARTTECH_DATA_DIR=/home/CPANEL_USER/employees-app/shared "$(cat /home/CPANEL_USER/employees-app/shared/node.path)" /home/CPANEL_USER/repositories/smarttech-pm/scripts/backup.mjs --kind=daily >> /home/CPANEL_USER/employees-app/shared/logs/backup.log 2>&1
+30 2 * * 0 . /home/CPANEL_USER/employees-app/shared/.env && SMARTTECH_DATA_DIR=/home/CPANEL_USER/employees-app/shared "$(cat /home/CPANEL_USER/employees-app/shared/node.path)" /home/CPANEL_USER/repositories/smarttech-pm/scripts/backup.mjs --kind=weekly >> /home/CPANEL_USER/employees-app/shared/logs/backup.log 2>&1
 ```
 
 ---

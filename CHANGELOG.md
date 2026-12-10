@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0 — 2026-12-10
+
+- **Single-Database MySQL/MariaDB Live Architecture (`src/mysql-schema.mjs`, `src/mysql-db.mjs`, `src/app.mjs`, `src/setup.mjs`, `src/routes.mjs`, `app.js`):**
+  - Consolidated all live application state (users, sessions, MFA, RBAC, system settings, encrypted PII, projects, tasks, checklists, two-stage approvals, work logs, notifications, preferences, avatars, files/quotas, Nextcloud/Google integrations, audit logs, and backup history) into unified InnoDB MySQL/MariaDB schema `012` (38 tables) and removed Dual Database / live SQLite selection (`src/dual-db.mjs` retired).
+  - Enforced permanent one-time database configuration lock (`SETUP_LOCKED=1` in `shared/.env` and `system_settings.setup_locked`) preserved across updates, restarts, deployments, and rollbacks; configuration changes now require explicit Super Admin confirmation and current password verification.
+  - Enforced fail-closed HTTP `503 DATABASE_UNAVAILABLE` during MySQL outages without silently falling back to an empty SQLite database, while keeping `shared/operations.db` isolated for deployment/recovery tracking without circular dependencies.
+- **SQLite (`smarttech.db`) Exclusive Recovery Backup & Weekly Retention Architecture (`src/sqlite-backup.mjs`, `src/backup.mjs`, `scripts/backup.mjs`, `scripts/cleanup.mjs`, `lib/deployment.mjs`):**
+  - Repurposed standalone SQLite (`smarttech.db` inside gzip-compressed AES-256-GCM `.db.gz.enc` bundles) exclusively as the MySQL/MariaDB recovery backup format with `PRAGMA integrity_check` + `foreign_key_check` + SHA-256 verification.
+  - Implemented automatic verified `pre_update` backup before every update (retained through at least the next completed update), automatic 7-day weekly backup cadence with 28-day / 4-latest verified backup retention, replacement-first pruning, and Super Admin transactional restore (`POST /api/v1/admin/backups/restore` with `pre_restore` safety backup and newer-employee guard).
+- **Idempotent Transactional SQLite-to-MySQL Migration Tool (`src/mysql-migrate.mjs`, `scripts/migrate-sqlite-to-mysql.mjs`, `POST /api/v1/setup/migrate-sqlite`):**
+  - Added CLI and Admin Setup Wizard migration workflow with `--dry-run`, duplicate and conflict detection (`fail`, `skip`, `overwrite`), SHA-256 readback verification, and legacy `!auth-in-control-db` password hash upgrade support.
+- **Security & Upgrade Hardening (`src/routes.mjs`, `src/mysql-schema.mjs`, `src/setup.mjs`):**
+  - Verified `verifyPassword(...).valid` on Super Admin current-password confirmation guards (`POST /api/setup/save` and `POST /api/admin/backups/restore`), validated `DATA_ENCRYPTION_KEY` against existing encrypted MySQL records during Setup recovery, and preserved the `errno 1005/150` non-FK fallback for `task_checklist_items` in `upgradeMysqlSchema()`.
+
 ## 1.5.8 — 2026-12-10
 
 - **Per-User MB Storage Quota in Team Editor (`src/storage-routes.mjs`, `public/app.js`, `public/i18n.js`):**

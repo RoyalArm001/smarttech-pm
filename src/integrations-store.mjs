@@ -234,8 +234,11 @@ export function deleteIntegration(db, userId, provider) {
 
 /* ================= Short-lived OAuth / Login Flow v2 States ================= */
 export function cleanupExpiredIntegrationStates(db) {
+  if (!db || db.isSetupMemory) return;
   try {
-    const has = db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_oauth_states'");
+    const has = db.engine === 'mysql'
+      ? db.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'integration_oauth_states'")
+      : db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='integration_oauth_states'");
     if (!has) return;
     db.run('DELETE FROM integration_oauth_states WHERE expires_at <= ?', utcNowSql());
   } catch { /* ignore on legacy DBs */ }

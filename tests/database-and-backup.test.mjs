@@ -6,28 +6,35 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createTestMysqlDb, openTestMysqlDb } from './helpers.mjs';
 import { execFileSync } from 'node:child_process';
 import { APP_ROOT, loadConfig } from '../src/config.mjs';
-import { openDatabase } from '../src/db.mjs';
+import { openDatabase, utcShiftSql } from '../src/db.mjs';
 import { runMigrations } from '../src/migrate.mjs';
-import { createEncryptedBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
+import { applyRetentionPolicy, createEncryptedBackup, ensureWeeklyBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
 
 function mkTempDir(name) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `smarttech-${name}-`));
 }
 
-function testEnv(dir) {
+function testEnv(dir, extra = {}) {
   return {
     ...process.env,
     NODE_ENV: 'test',
     SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'db', 'smarttech.db'),
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'cfg_only_placeholder',
+    DB_USER: 'root',
+    DB_PASSWORD: 'cfg-password',
     BACKUPS_DIR: path.join(dir, 'backups'),
     UPLOADS_DIR: path.join(dir, 'uploads'),
     LOGS_DIR: path.join(dir, 'logs'),
     DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
     AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
     BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    ...extra,
   };
 }
 
@@ -50,13 +57,20 @@ test('Production config enforces external storage and explicit encryption keys',
     const valid = loadConfig({
       NODE_ENV: 'production',
       SMARTTECH_DATA_DIR: ext,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3306',
+      DB_NAME: 'smarttech_prod',
+      DB_USER: 'prod_user',
+      DB_PASSWORD: 'StrongDbPassword#2026',
       DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
       AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
       BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
     });
     assert.equal(valid.isProduction, true);
+    assert.equal(valid.dbType, 'mysql');
     assert.equal(valid.cookieSecure, true);
-    assert.ok(!valid.dbPath.startsWith(APP_ROOT));
+    assert.ok(!valid.backupsDir.startsWith(APP_ROOT));
   } finally {
     fs.rmSync(ext, { recursive: true, force: true });
   }
@@ -67,10 +81,11 @@ test('Migration upgrades legacy v1.0.0 database safely without data loss and enf
   try {
     const env = testEnv(dir);
     const cfg = loadConfig(env);
-    fs.mkdirSync(path.dirname(cfg.dbPath), { recursive: true });
+    const sqlitePath = path.join(dir, 'db', 'smarttech.db');
+    fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
 
     // Create authentic v1.0.0 SQLite database
-    const legacy = new DatabaseSync(cfg.dbPath);
+    const legacy = new DatabaseSync(sqlitePath);
     legacy.exec(`
       CREATE TABLE users (
         id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
@@ -104,7 +119,7 @@ test('Migration upgrades legacy v1.0.0 database safely without data loss and enf
     legacy.prepare('INSERT INTO tasks (project_id, title, assignee_id, created_by) VALUES (?, ?, ?, ?)').run(1, 'Legacy Task', 2, 1);
     legacy.close();
 
-    const db = openDatabase(cfg.dbPath);
+    const db = openDatabase(sqlitePath);
     try {
       const res = runMigrations(db, cfg);
       assert.equal(res.appliedCount, 11);
@@ -139,13 +154,12 @@ test('Migration upgrades legacy v1.0.0 database safely without data loss and enf
   }
 });
 
-test('Encrypted backup, tamper detection, retention, safe restore & rollback preservation', () => {
+test('MySQL encrypted SQLite backup, tamper detection, weekly 28d/4-keep & pre-update retention, safe restore & rollback preservation', () => {
   const dir = mkTempDir('bk-test');
+  const { db, mysql, cleanup } = openTestMysqlDb({ prefix: 'bk' });
   try {
-    const env = testEnv(dir);
+    const env = testEnv(dir, mysql.env);
     const cfg = loadConfig(env);
-    const db = openDatabase(cfg.dbPath);
-    runMigrations(db, cfg, { skipBackup: true });
 
     db.run(
       "INSERT INTO users (name, email, password_hash, access) VALUES ('Super', 'sa@st.am', '123456789012345678901234', 'super_admin')"
@@ -154,6 +168,7 @@ test('Encrypted backup, tamper detection, retention, safe restore & rollback pre
 
     const bk = createEncryptedBackup(db, cfg, { kind: 'pre_update', verifyAfter: true });
     assert.equal(bk.verified, true);
+    assert.equal(bk.format, 'sqlite_enc_v1');
     const rawBundle = fs.readFileSync(bk.filePath);
     assert.equal(rawBundle.includes('SQLite format 3'), false, 'Backup on disk must be encrypted, not plaintext SQLite');
     assert.equal(rawBundle.includes('sa@st.am'), false, 'Backup must not leak plaintext emails');
@@ -171,30 +186,65 @@ test('Encrypted backup, tamper detection, retention, safe restore & rollback pre
     assert.equal(vBad.ok, false);
     fs.rmSync(tamperedPath, { force: true });
 
+    // Weekly backup (7-day cadence) + 28d / keep latest 4 retention without deleting if replacement not verified
+    const w1 = ensureWeeklyBackup(db, cfg);
+    assert.equal(w1.created, true);
+    assert.equal(w1.backup.verified, true);
+    const w2 = ensureWeeklyBackup(db, cfg);
+    assert.equal(w2.created, false, 'Weekly backup within 7 days must not duplicate');
+
+    // Backdate w1 & verify expired backup is NOT deleted unless replacementVerified is true
+    const oldIso = new Date(Date.now() - 35 * 86400_000).toISOString();
+    const oldMeta = JSON.parse(fs.readFileSync(w1.backup.metaPath, 'utf8'));
+    oldMeta.createdAt = oldIso;
+    fs.writeFileSync(w1.backup.metaPath, JSON.stringify(oldMeta, null, 2));
+    const deniedPrune = applyRetentionPolicy(cfg, 'weekly', { db, replacementVerified: false });
+    assert.equal(deniedPrune.deleted.length, 0, 'Never delete expired backup before replacement is created and verified');
+    assert.ok(fs.existsSync(w1.backup.filePath));
+
+    // Create 3 newer verified weekly backups (total 4 including w1): minKeep=4 preserves all 4
+    const newerWeekly = [];
+    for (let i = 0; i < 3; i++) {
+      const wn = createEncryptedBackup(db, cfg, { kind: 'weekly', verifyAfter: true });
+      assert.equal(wn.verified, true);
+      newerWeekly.push(wn);
+    }
+    assert.ok(fs.existsSync(w1.backup.filePath), 'Keep at least 4 latest weekly backups even if oldest is >28d');
+
+    // Create 4th newer verified weekly backup -> now 4 fresh verified weekly backups exist, so expired w1 (>28d) is pruned!
+    const w5 = createEncryptedBackup(db, cfg, { kind: 'weekly', verifyAfter: true });
+    assert.equal(w5.verified, true);
+    newerWeekly.push(w5);
+    assert.equal(fs.existsSync(w1.backup.filePath), false, 'Expired >28d backup must be pruned once 4 verified replacements exist');
+    for (const kept of newerWeekly) {
+      assert.ok(fs.existsSync(kept.filePath), 'Latest 4 weekly backups must remain preserved');
+    }
+    // Pre-update backup before any newer completed update stays retained!
+    assert.ok(fs.existsSync(bk.filePath), 'pre_update backup stays retained until at least next completed update');
+
     // Create a newer employee after backup, then verify restore protects newer employee unless forced
     db.run(
       "INSERT INTO users (name, email, password_hash, access) VALUES ('New Hire', 'newhire@st.am', '123456789012345678901234', 'employee')"
     );
-    db.close();
 
     assert.throws(
-      () => restoreEncryptedBackup(bk.filePath, cfg, { confirm: false }),
-      /explicit confirmation/
+      () => restoreEncryptedBackup(bk.filePath, cfg, { liveDb: db, confirm: false }),
+      /подтверждения/
     );
     assert.throws(
-      () => restoreEncryptedBackup(bk.filePath, cfg, { confirm: true, preserveNewerEmployees: true, forceOverwrite: false }),
-      /newer employee record/
+      () => restoreEncryptedBackup(bk.filePath, cfg, { liveDb: db, confirm: true, preserveNewerEmployees: true, forceOverwrite: false }),
+      /более новые/
     );
 
     // Verify pre-update / post-update / rollback-guard CLI scripts
-    execFileSync(process.execPath, ['scripts/pre-update-check.mjs', '--authorized-by=sa@st.am', '--to-version=1.1.1'], {
+    execFileSync(process.execPath, ['scripts/pre-update-check.mjs', '--authorized-by=sa@st.am', '--to-version=1.6.1'], {
       cwd: APP_ROOT,
       env,
       stdio: 'pipe',
     });
     // Concurrent update lock must reject a second pre-update-check
     assert.throws(() => {
-      execFileSync(process.execPath, ['scripts/pre-update-check.mjs', '--authorized-by=sa@st.am', '--to-version=1.1.2'], {
+      execFileSync(process.execPath, ['scripts/pre-update-check.mjs', '--authorized-by=sa@st.am', '--to-version=1.6.2'], {
         cwd: APP_ROOT,
         env,
         stdio: 'pipe',
@@ -211,7 +261,7 @@ test('Encrypted backup, tamper detection, retention, safe restore & rollback pre
     assert.equal(rbParsed.userCount, 2, 'Rollback must preserve newly created employee!');
 
     // Verify pre-update + post-update-verify full lifecycle
-    execFileSync(process.execPath, ['scripts/pre-update-check.mjs', '--authorized-by=sa@st.am', '--to-version=1.1.3'], {
+    execFileSync(process.execPath, ['scripts/pre-update-check.mjs', '--authorized-by=sa@st.am', '--to-version=1.6.3'], {
       cwd: APP_ROOT,
       env,
       stdio: 'pipe',
@@ -224,18 +274,21 @@ test('Encrypted backup, tamper detection, retention, safe restore & rollback pre
     const postParsed = JSON.parse(postOut);
     assert.equal(postParsed.ok, true);
     assert.equal(postParsed.integrity, 'ok');
-    assert.equal(postParsed.schemaVersion, '011');
+    assert.equal(postParsed.schemaVersion, 12);
 
-    // Forced disaster recovery test
+    // Forced disaster recovery test (SQLite -> MySQL) preserves pre_restore safety backup
     const forced = restoreEncryptedBackup(bk.filePath, cfg, {
+      liveDb: db,
       confirm: true,
       preserveNewerEmployees: true,
       forceOverwrite: true,
     });
     assert.equal(forced.ok, true);
     assert.equal(forced.counts.users, 1);
-    assert.ok(forced.preRestoreBackupId);
+    assert.ok(forced.safetyBackupId);
+    assert.equal(db.get('SELECT COUNT(*) AS n FROM users').n, 1);
   } finally {
+    cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

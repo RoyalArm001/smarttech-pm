@@ -1,3 +1,4 @@
+import { createTestMysqlDb } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -23,6 +24,7 @@ async function reqJson(baseUrl, pathname, { method = 'GET', headers = {}, body, 
 
 test('Auto-update offer defaults, mobile info, task assignment notifications & Anti-IDOR isolation', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-notif-'));
+  const mysql = createTestMysqlDb('notif');
   const adminPw = 'NotifSuperAdmin!2026';
   const empPw = 'EmployeeStrong!2026';
   const prevEnv = {
@@ -37,7 +39,7 @@ test('Auto-update offer defaults, mobile info, task assignment notifications & A
     NODE_ENV: 'test',
     APP_URL: 'https://bebest.am',
     SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'smarttech.db'),
+    ...mysql.env,
     ADMIN_EMAIL: 'sa@bebest.am',
     ADMIN_PASSWORD: adminPw,
   });
@@ -46,6 +48,7 @@ test('Auto-update offer defaults, mobile info, task assignment notifications & A
   t.after(async () => {
     srv.server.closeAllConnections?.();
     await srv.stop();
+    mysql.drop();
     for (const [k, v] of Object.entries(prevEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;

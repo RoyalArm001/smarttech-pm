@@ -1,4 +1,56 @@
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import { decryptField, deriveSubkey, encryptField, sha256Hex } from './crypto.mjs';
+import { HttpError } from './validation.mjs';
+
+export const MYSQL_UNAVAILABLE_CODES = new Set([
+  'MYSQL_UNAVAILABLE',
+  'DATABASE_UNAVAILABLE',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'PROTOCOL_CONNECTION_LOST',
+]);
+
+export function savedMysqlPasswordFor(target, saved) {
+  if (!saved?.password) return '';
+  const normHost = h => String(h || 'localhost').trim().toLowerCase();
+  const sameAccount = normHost(target?.host) === normHost(saved.host)
+    && Number(target?.port || 3306) === Number(saved.port || 3306)
+    && String(target?.user || '').trim() === String(saved.user || '').trim();
+  return sameAccount ? String(saved.password) : '';
+}
+
+function mysqlCredSubkey(cfg) {
+  return deriveSubkey(cfg.dataKey, 'mysql-cred-v1');
+}
+
+export function encryptMysqlPassword(cfg, plainPassword) {
+  const pw = String(plainPassword ?? '');
+  if (!pw) return '';
+  return encryptField(pw, mysqlCredSubkey(cfg), 'mysql:cred:1');
+}
+
+export function decryptMysqlPassword(cfg, encValue) {
+  const raw = String(encValue || '');
+  if (!raw || !raw.startsWith('enc:v1:')) return '';
+  return decryptField(raw, mysqlCredSubkey(cfg), 'mysql:cred:1');
+}
+
+export function translateMysqlError(err, actionLabel = 'MySQL/MariaDB') {
+  if (err instanceof HttpError) return err;
+  const code = String(err?.code || '');
+  if (MYSQL_UNAVAILABLE_CODES.has(code)) {
+    return new HttpError(
+      503,
+      `${actionLabel}: сервер MySQL/MariaDB временно недоступен (${err?.message || code}).`,
+      'DATABASE_UNAVAILABLE'
+    );
+  }
+  return new HttpError(400, `${actionLabel}: ${err?.message || 'ошибка операции MySQL/MariaDB'}`, code || undefined);
+}
 
 export function mysqlIdentifier(value) {
   if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(value)) {
@@ -136,8 +188,21 @@ export class MysqlDatabase {
     this.worker = new Worker(new URL('./mysql-worker.mjs', import.meta.url), {
       workerData: { port: port2, signal: this.signal, config: this.config },
       transferList: [port2],
+      execArgv: [],
     });
-    this.worker.on('error', () => { /* synchronous RPC tracks worker state */ });
+    this.workerError = null;
+    this.worker.on('error', err => {
+      this.workerError = err;
+      Atomics.store(this.flag, 0, 1);
+      Atomics.notify(this.flag, 0);
+    });
+    this.worker.on('exit', code => {
+      if (!this.closed && code !== 0 && !this.workerError) {
+        this.workerError = new Error(`MySQL worker exited (${code})`);
+      }
+      Atomics.store(this.flag, 0, 1);
+      Atomics.notify(this.flag, 0);
+    });
     this.worker.unref();
     this.port.unref();
 
@@ -169,6 +234,10 @@ export class MysqlDatabase {
     if (Atomics.wait(this.flag, 0, 0, timeoutMs + 2000) === 'timed-out') {
       this.close();
       throw Object.assign(new Error('MySQL operation timed out'), { code: 'MYSQL_UNAVAILABLE' });
+    }
+    if (this.workerError) {
+      this.close();
+      throw Object.assign(new Error(this.workerError.message || 'MySQL worker failed'), { code: 'MYSQL_UNAVAILABLE' });
     }
     const result = receiveMessageOnPort(this.port)?.message;
     if (!result) {
@@ -206,10 +275,18 @@ export class MysqlDatabase {
       return this.foreignKeyErrors();
     }
     if (/^PRAGMA user_version$/i.test(text)) {
-      const exists = this.query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'work_schema_migrations'");
-      if (!exists.length) return [{ user_version: 0 }];
-      const r = this.query('SELECT COALESCE(MAX(CAST(version AS UNSIGNED)), 0) AS v FROM work_schema_migrations');
-      return [{ user_version: Number(r[0]?.v || 0) }];
+      const hasMain = this.query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'schema_migrations'");
+      const hasWork = this.query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'work_schema_migrations'");
+      let maxV = 0;
+      if (hasMain.length) {
+        const r = this.query('SELECT COALESCE(MAX(CAST(version AS UNSIGNED)), 0) AS v FROM schema_migrations');
+        maxV = Math.max(maxV, Number(r[0]?.v || 0));
+      }
+      if (hasWork.length) {
+        const r = this.query('SELECT COALESCE(MAX(CAST(version AS UNSIGNED)), 0) AS v FROM work_schema_migrations');
+        maxV = Math.max(maxV, Number(r[0]?.v || 0));
+      }
+      return [{ user_version: maxV }];
     }
     const master = /^(SELECT (?:1|name)) FROM sqlite_master WHERE type='table'(?: AND name=(\?|'[a-zA-Z0-9_]+'))?$/i.exec(text);
     if (master) {
@@ -272,7 +349,10 @@ export class MysqlDatabase {
 }
 
 export function wrapMysqlHelpers(mysqlDb, controlDb = null) {
-  const validTables = new Set(['users', 'projects', 'tasks', 'comments', 'work_logs', 'sessions', 'documents', 'files', 'folders']);
+  const validTables = new Set([
+    'users', 'projects', 'tasks', 'comments', 'work_logs', 'sessions', 'documents', 'files', 'folders',
+    'employee_profiles', 'task_checklist_items', 'user_integrations', 'backup_history', 'system_updates', 'notifications',
+  ]);
   const all = (sql, ...params) => mysqlDb.prepare(sql).all(...params);
   const get = (sql, ...params) => mysqlDb.prepare(sql).get(...params);
   const run = (sql, ...params) => mysqlDb.prepare(sql).run(...params);
@@ -312,6 +392,64 @@ export function wrapMysqlHelpers(mysqlDb, controlDb = null) {
     return Boolean(get(`SELECT id FROM ${mysqlIdentifier(table)} WHERE id = ?`, id));
   }
 
+  function appendAuditLog({
+    actorUserId = null,
+    actorRole = null,
+    action,
+    targetType = null,
+    targetId = null,
+    status = 'success',
+    ipAddress = '',
+    userAgent = '',
+    details = null,
+  }) {
+    if (controlDb?.appendAuditLog) return controlDb.appendAuditLog({
+      actorUserId, actorRole, action, targetType, targetId, status, ipAddress, userAgent, details,
+    });
+    try {
+      tx(() => {
+        const hasTable = get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'audit_logs'");
+        if (!hasTable) return;
+        const last = get('SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1 FOR UPDATE');
+        const prevHash = last?.entry_hash || 'GENESIS';
+        const ts = new Date().toISOString();
+        const detailsJson = details ? JSON.stringify(details) : null;
+        const payload = JSON.stringify([
+          prevHash,
+          ts,
+          actorUserId,
+          actorRole,
+          action,
+          targetType,
+          targetId == null ? null : String(targetId),
+          status,
+          ipAddress || '',
+          detailsJson,
+        ]);
+        const entryHash = sha256Hex(payload);
+        run(
+          `INSERT INTO audit_logs (ts, actor_user_id, actor_role, action, target_type, target_id, status, ip_address, user_agent, details_json, prev_hash, entry_hash)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ts,
+          actorUserId,
+          actorRole,
+          action,
+          targetType,
+          targetId == null ? null : String(targetId),
+          status,
+          String(ipAddress || '').slice(0, 128),
+          String(userAgent || '').slice(0, 512),
+          detailsJson,
+          prevHash,
+          entryHash
+        );
+      });
+    } catch (err) {
+      if (MYSQL_UNAVAILABLE_CODES.has(err?.code)) throw err;
+      console.error('[AUDIT_LOG_ERROR]', err.message);
+    }
+  }
+
   return {
     engine: 'mysql',
     raw: mysqlDb,
@@ -323,7 +461,119 @@ export function wrapMysqlHelpers(mysqlDb, controlDb = null) {
     recordExists,
     ping: () => mysqlDb.ping(),
     clearStmtCache: () => {},
-    appendAuditLog: details => controlDb?.appendAuditLog?.(details),
+    appendAuditLog,
     close: () => mysqlDb.close(),
+  };
+}
+
+/**
+ * Resiliency manager for a MySQL-exclusive live application database.
+ * Never falls back to SQLite when MySQL is unavailable; reconnects automatically once reachable,
+ * or throws HTTP 503 DATABASE_UNAVAILABLE while disconnected.
+ */
+export function createLiveMysqlDb(cfg, { ensureSchemaFn = null } = {}) {
+  let active = null;
+  let schemaReady = false;
+  let lastError = null;
+  let serverVersion = '';
+
+  function resetHandle() {
+    schemaReady = false;
+    if (active) {
+      try { active.close(); } catch { /* ignore */ }
+      active = null;
+    }
+  }
+
+  function getMysqlCfg() {
+    const mc = cfg.mysqlConfig || {};
+    if (!mc.host || !mc.database || !mc.user) {
+      throw new HttpError(503, 'Подключение к MySQL/MariaDB не настроено в shared/.env', 'DATABASE_UNAVAILABLE');
+    }
+    return {
+      host: mc.host,
+      port: Number(mc.port) || 3306,
+      database: mc.database,
+      user: mc.user,
+      password: mc.password || '',
+      caFile: mc.caFile || '',
+    };
+  }
+
+  function connect({ initializeSchema = true } = {}) {
+    if (active && !active.raw.closed) {
+      if (initializeSchema && !schemaReady && ensureSchemaFn) {
+        ensureSchemaFn(active);
+        schemaReady = true;
+      }
+      return active;
+    }
+    const connCfg = getMysqlCfg();
+    const raw = new MysqlDatabase(connCfg);
+    const wrapped = wrapMysqlHelpers(raw);
+    serverVersion = raw.serverVersion || '';
+    if (initializeSchema && ensureSchemaFn) {
+      try {
+        ensureSchemaFn(wrapped);
+        schemaReady = true;
+      } catch (err) {
+        wrapped.close();
+        throw err;
+      }
+    }
+    active = wrapped;
+    lastError = null;
+    return active;
+  }
+
+  function execCall(fn) {
+    try {
+      const db = connect({ initializeSchema: true });
+      return fn(db);
+    } catch (err) {
+      const code = String(err?.code || '');
+      if (MYSQL_UNAVAILABLE_CODES.has(code) || code === 'DATABASE_UNAVAILABLE') {
+        lastError = String(err?.message || 'MySQL/MariaDB unavailable');
+        resetHandle();
+        if (err instanceof HttpError) throw err;
+        throw new HttpError(503, 'База данных MySQL/MariaDB недоступна. Приложение не использует резервную SQLite БД.', 'DATABASE_UNAVAILABLE');
+      }
+      throw err;
+    }
+  }
+
+  return {
+    engine: 'mysql',
+    get serverVersion() { return serverVersion; },
+    get lastError() { return lastError; },
+    get raw() { return connect({ initializeSchema: false }).raw; },
+    isConnected() {
+      try {
+        const db = connect({ initializeSchema: false });
+        db.ping();
+        return true;
+      } catch (err) {
+        if (MYSQL_UNAVAILABLE_CODES.has(err?.code) || err?.code === 'DATABASE_UNAVAILABLE') {
+          lastError = String(err?.message || 'MySQL/MariaDB unavailable');
+          resetHandle();
+          return false;
+        }
+        lastError = String(err?.message || 'MySQL error');
+        return false;
+      }
+    },
+    connect,
+    resetHandle,
+    all: (sql, ...params) => execCall(d => d.all(sql, ...params)),
+    get: (sql, ...params) => execCall(d => d.get(sql, ...params)),
+    run: (sql, ...params) => execCall(d => d.run(sql, ...params)),
+    tx: fn => execCall(d => d.tx(fn)),
+    recordExists: (table, id) => execCall(d => d.recordExists(table, id)),
+    ping: () => execCall(d => d.ping()),
+    clearStmtCache: () => {},
+    appendAuditLog: details => execCall(d => d.appendAuditLog(details)),
+    close() {
+      resetHandle();
+    },
   };
 }

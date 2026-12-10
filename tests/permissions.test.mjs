@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { generateTotpCode } from '../src/crypto.mjs';
 
@@ -39,10 +40,11 @@ function mergeCookies(prev, setCookies = []) {
 
 test('Per-user customizable permissions: strict regular-user restrictions, explicit admin grants and anti-escalation', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-perms-'));
+  const mysql = createTestMysqlDb('perms');
   const pw = 'SuperAdminPerms#2026!';
   const app = createApp({
     NODE_ENV: 'test',
-    DB_PATH: path.join(dir, 'main.db'),
+    ...mysql.env,
     SHARED_DIR: dir,
     ADMIN_EMAIL: 'sa@bebest.am',
     ADMIN_PASSWORD: pw,
@@ -52,6 +54,7 @@ test('Per-user customizable permissions: strict regular-user restrictions, expli
   });
   t.after(async () => {
     await app.stop();
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const addr = await app.start(0, '127.0.0.1');

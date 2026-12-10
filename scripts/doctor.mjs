@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {parseEnv} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {inspectEnvReadiness, loadConfig} from '../src/config.mjs';
+import {MysqlDatabase, wrapMysqlHelpers} from '../src/mysql-db.mjs';
 import {githubSource} from '../lib/release.mjs';
 import {releaseId,verifyInstalled} from '../lib/recovery.mjs';
 import {withSnapshot} from '../lib/diagnostics.mjs';
@@ -35,27 +36,27 @@ let config={},cfg,setupModeDetected=false;
 const envPath=path.join(shared,'.env');
 if (!fs.existsSync(envPath)) {
   setupModeDetected=true;
-  cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:path.join(shared,'data','smarttech.db'),APP_URL:origin},{allowSetupMode:true});
-  report('WARN','ENV (Setup Mode)','shared/.env missing — complete System & Database Setup in Admin Panel (/setup) after deploy.');
+  cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:shared,APP_URL:origin},{allowSetupMode:true});
+  report('WARN','ENV (Setup Mode)','shared/.env missing — complete System & MySQL Setup in Admin Panel (/setup) after deploy.');
 } else {
   await check('ENV',()=>{
     config=readEnv(envPath);
     const readiness=inspectEnvReadiness(config,shared);
     if(readiness.needsSetup) {
       setupModeDetected=true;
-      cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:config.DB_PATH || path.join(shared,'data','smarttech.db')},{allowSetupMode:true});
+      cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared},{allowSetupMode:true});
       const details=[...readiness.placeholderKeys,...readiness.missingKeys,...readiness.invalidKeys].filter(k=>/^[A-Z_0-9]+$/.test(k)).join(', ');
-      report('WARN','Setup Mode (Placeholder settings)',details || 'configuration incomplete — open /setup after deploy');
+      report('WARN','Setup Mode (Pending MySQL or keys)',details || 'configuration incomplete — open /setup after deploy');
       return 'Setup Mode active ('+(details || 'incomplete .env')+')';
     }
-    cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared,DB_PATH:config.DB_PATH || path.join(shared,'data','smarttech.db')});
+    cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared});
     if(cfg.appOrigin!==origin || !cfg.cookieSecure)throw Error();
-    return 'production origin, keys and cookie configuration validated';
-  },'Recover original key material, check APP_URL=https://bebest.am and secure cookies. Run env-check.mjs for field names.');
+    return 'production origin, MySQL configuration, keys and cookies validated';
+  },'Recover original key material, check APP_URL=https://bebest.am, DB_* and secure cookies. Run env-check.mjs for details.');
 }
 await check('Permissions',()=>{
   if(fs.existsSync(envPath) && process.platform!=='win32' && (fs.statSync(envPath).mode & 0o077))throw Error();
-  for (const dir of [shared,releases,path.join(root,'tmp'),path.dirname(cfg?.dbPath || path.join(shared,'data','smarttech.db'))]) fs.accessSync(dir,fs.constants.R_OK|fs.constants.W_OK|fs.constants.X_OK);
+  for (const dir of [shared,releases,path.join(root,'tmp'),cfg?.backupsDir || path.join(shared,'backups')]) fs.accessSync(dir,fs.constants.R_OK|fs.constants.W_OK|fs.constants.X_OK);
   return 'account can access required directories';
 },'Use private .env (0600), check account ownership and write/search permissions.');
 let active;
@@ -68,14 +69,16 @@ await check('Active release',()=>{
 },'Missing, corrupted, or dangling active.json. Run: SMARTTECH_ROOT='+root+' bash scripts/recover.sh (auto-selects a verified, schema-compatible release).');
 await check('Last healthy pointer',()=>{const m=readJson(path.join(shared,'active.json'));if(!releaseId.test(m.current))throw Error();if(active && m.current!==active)report('WARN','Pointer mismatch','active.json differs from the last healthy release '+m.current);return 'v'+m.version+' '+m.current+' healthy at '+m.healthyAt;},'shared/active.json is created after the next successful health check (v1.3.9+).','WARN');
 let schema;
-await check('SQLite/WAL/foreign keys',()=>{
-  const database=config.DB_PATH || path.join(shared,'data','smarttech.db');
-  return withSnapshot(database,db=>{
-    if(db.prepare('PRAGMA integrity_check').get().integrity_check!=='ok' || db.prepare('PRAGMA foreign_key_check').get())throw Error();
-    schema=db.prepare('PRAGMA user_version').get().user_version;
-    return 'schema '+schema+', mode '+db.prepare('PRAGMA journal_mode').get().journal_mode+', WAL '+fs.existsSync(database+'-wal')+', SHM '+fs.existsSync(database+'-shm');
-  });
-},'Check DB_PATH, free space and stable snapshot; verify backups before repairs.');
+await check('MySQL/MariaDB live DB',()=>{
+  if(setupModeDetected) { schema=0; return 'Setup Mode (MySQL pending /setup)'; }
+  const db=wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+  try{
+    if(db.get('SELECT 1 AS ok')?.ok!==1)throw Error();
+    const row=db.get('SELECT MAX(CAST(version AS UNSIGNED)) AS v FROM schema_migrations');
+    schema=Number(row?.v || 0);
+    return 'connected ('+(db.serverVersion || 'mysql')+'), schema '+schema;
+  } finally { db.close(); }
+},'Check MySQL host, database, credentials and connectivity in shared/.env.');
 const settings=new Map();
 await check('Deployment history',()=>withSnapshot(path.join(shared,'operations.db'),db=>{
   for(const row of db.prepare("SELECT key,value FROM settings WHERE key LIKE 'release:%'").all()) settings.set(row.key,JSON.parse(row.value));
@@ -96,8 +99,8 @@ if(active && !candidates.includes(active))report('FAIL','Installed active releas
 for(const id of candidates) await check('Release '+id,async()=>{
   if(!source) throw Error();
   const m=await verifyInstalled({shared,releases},id,source,receiptDb);
-  if(schema===undefined || !(schema>=m.schema.min && schema<=m.schema.max)) throw Error();
-  return 'v'+m.version+' SHA-256, exact source/build files and schema verified';
+  if(!setupModeDetected && (schema===undefined || !(schema>=m.schema.min && schema<=m.schema.max))) throw Error();
+  return 'v'+m.version+' SHA-256, exact source/build files and '+(setupModeDetected ? 'Setup Mode prerequisites' : 'schema')+' verified';
 },'Check release asset access, retained files and schema before recovery.');
 await check('Git',()=>{const git=(...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8',stdio:'pipe'}).trim();return (git('branch','--show-current') || 'detached tag/commit')+' '+git('rev-parse','--short','HEAD');},'Check the repository checkout.','WARN');
 await check('Disk',()=>{const s=fs.statfsSync(root);if(s.bavail===0)throw Error();return Math.floor(s.bavail*s.bsize/1048576)+' MiB available (check hosting account quota separately)';},'Free space or increase quota.');

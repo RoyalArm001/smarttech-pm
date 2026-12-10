@@ -8,8 +8,17 @@ from pathlib import Path
 # This job runs against an isolated MySQL service with a disposable database.
 with tempfile.TemporaryDirectory() as temp:
     file = Path(temp) / "fixture.db"
-    env = {**os.environ, "NODE_ENV":"test", "DB_PATH":str(file), "SMARTTECH_DATA_DIR":temp}
-    subprocess.run(["node","scripts/migrate.mjs"],env=env,check=True)
+    env = {**os.environ, "NODE_ENV": "test", "DB_PATH": str(file), "SMARTTECH_DATA_DIR": temp}
+    seed_script = (
+        "import { loadConfig } from './src/config.mjs';"
+        "import { openDatabase } from './src/db.mjs';"
+        "import { runMigrations } from './src/migrate.mjs';"
+        "const cfg = loadConfig(process.env, { allowSetupMode: true });"
+        "const db = openDatabase(process.env.DB_PATH);"
+        "runMigrations(db, cfg, { skipBackup: true });"
+        "db.close();"
+    )
+    subprocess.run(["node", "--input-type=module", "-e", seed_script], env=env, check=True)
     with sqlite3.connect(file) as db:
         db.execute("CREATE TABLE transfer_probe (i INTEGER, r REAL, t TEXT, b BLOB)")
         db.execute("INSERT INTO transfer_probe VALUES (?,?,?,?)", (2**61+1,-1.25,"Ստուգում\nΩ",b"\x00\xff"))

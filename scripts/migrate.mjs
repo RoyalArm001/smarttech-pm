@@ -1,14 +1,25 @@
+import { createEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { openDatabase } from '../src/db.mjs';
-import { runMigrations } from '../src/migrate.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema.mjs';
 
 const args = new Set(process.argv.slice(2));
 const cfg = loadConfig(process.env);
-const db = openDatabase(cfg.dbPath);
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
 
 try {
-  const res = runMigrations(db, cfg, { skipBackup: args.has('--skip-backup') });
-  console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+  let backup = null;
+  if (!args.has('--skip-backup')) {
+    backup = createEncryptedBackup(db, cfg, { kind: 'pre_migrate', verifyAfter: true });
+  }
+  const res = initializeMysqlSchema(db, cfg.mysqlConfig.database);
+  console.log(JSON.stringify({
+    ok: true,
+    engine: 'mysql',
+    currentVersion: Number(MYSQL_SCHEMA_VERSION),
+    backup: backup ? backup.backupId : null,
+    ...res,
+  }, null, 2));
 } finally {
   db.close();
 }

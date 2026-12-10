@@ -19,7 +19,9 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 import { verifyEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { root, start } from './helpers.mjs';
+import { createTestMysqlDb, root, start } from './helpers.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { initializeMysqlSchema } from '../src/mysql-schema.mjs';
 
 function fixture(version, change = () => {}) {
   const bundle = JSON.parse(pack(root));
@@ -37,12 +39,14 @@ function fixture(version, change = () => {}) {
 test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and persistent state', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-worker-'));
   const ctx = installation(dir);
+  const mysql = createTestMysqlDb('dep');
   fs.copyFileSync(path.join(root, 'app.js'), path.join(dir, 'app.js'));
   const db = openOperations(ctx.shared);
   let server;
   t.after(async () => {
     await server?.stop();
     db.close();
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -55,6 +59,13 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     'SUPER_ADMIN_ID=1',
     'ADMIN_EMAIL=first@example.invalid',
     `ADMIN_PASSWORD=${randomUUID()}`,
+    'DB_TYPE=mysql',
+    `DB_HOST=${mysql.host}`,
+    `DB_PORT=${mysql.port}`,
+    `DB_NAME=${mysql.database}`,
+    `DB_USER=${mysql.user}`,
+    `DB_PASSWORD=${mysql.password}`,
+    'SETUP_LOCKED=1',
     `DATA_ENCRYPTION_KEY=${dataKey}`,
     `AUTH_TOKEN_SECRET=${authSecret}`,
     `BACKUP_ENCRYPTION_KEY=${backupKey}`,
@@ -65,7 +76,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     fs.writeFileSync(path.join(ctx.shared, name, 'example.txt'), 'preserve');
   }
 
-  let release = fixture('1.3.5');
+  let release = fixture('1.6.0');
   let failNext = false;
   const services = {
     latest: async () => ({ version: release.version, digest: release.digest, published: '2026-01-01', notes: 'Test fixture', asset: 42 }),
@@ -85,11 +96,11 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     },
   };
 
-  // Simulate an existing v1.0.0/v1.1.0 database upgraded seamlessly to v1.2.0 (schema v3)
-  migrate(ctx.dbPath);
-  let data = new DatabaseSync(ctx.dbPath);
-  data.exec("PRAGMA user_version=0; INSERT INTO users(name,email,password_hash,access) VALUES ('Existing','old@example.invalid','scrypt$0000000000000000$0000000000000000','admin')");
-  data.close();
+  // Seed existing user in live MySQL database
+  const initDb = wrapMysqlHelpers(new MysqlDatabase({ host: mysql.host, port: mysql.port, database: mysql.database, user: mysql.user, password: mysql.password }));
+  initializeMysqlSchema(initDb, mysql.database);
+  initDb.run("INSERT INTO users(name,email,password_hash,access) VALUES ('Existing','old@example.invalid','scrypt$0000000000000000$0000000000000000','admin')");
+  initDb.close();
 
   await runWorker(ctx, services, 'deploy');
   const pointer = () => JSON.parse(fs.readFileSync(ctx.pointer, 'utf8'));
@@ -106,7 +117,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   await runWorker(ctx, services, 'deploy');
   assert.equal(pointer().current, original);
 
-  // Worker backup must create AES-256-GCM encrypted & verified backup
+  // Worker backup must export MySQL -> AES-256-GCM encrypted & verified SQLite recovery archive
   await runWorker(ctx, services, 'backup');
   const verified = statusOf(db).backup;
   assert.equal(verified.encrypted, true);
@@ -114,7 +125,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   const cfg = loadConfig({
     NODE_ENV: 'production',
     SHARED_DIR: ctx.shared,
-    DB_PATH: ctx.dbPath,
+    ...mysql.env,
     DATA_ENCRYPTION_KEY: dataKey,
     AUTH_TOKEN_SECRET: authSecret,
     BACKUP_ENCRYPTION_KEY: backupKey,
@@ -123,7 +134,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   assert.equal(bkCheck.ok, true);
   assert.equal(bkCheck.counts.users, 1);
 
-  release = fixture('1.4.0');
+  release = fixture('1.6.1');
   await assert.rejects(runWorker(ctx, services, 'install'), /review/);
   await runWorker(ctx, services, 'check');
   enqueue(db, 'install', '1');
@@ -133,31 +144,31 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   assert.notEqual(upgrade, original);
   assert.equal(pointer().previous, original);
 
-  data = new DatabaseSync(ctx.dbPath);
-  data.exec("UPDATE users SET title='After update'");
-  data.close();
+  const mDb = wrapMysqlHelpers(new MysqlDatabase({ host: mysql.host, port: mysql.port, database: mysql.database, user: mysql.user, password: mysql.password }));
+  mDb.run("UPDATE users SET title='After update'");
+  mDb.close();
 
   await runWorker(ctx, services, 'rollback');
   assert.equal(pointer().current, original);
-  data = new DatabaseSync(ctx.dbPath);
-  assert.equal(data.prepare('SELECT title FROM users').get().title, 'After update');
-  data.close();
+  const mDb2 = wrapMysqlHelpers(new MysqlDatabase({ host: mysql.host, port: mysql.port, database: mysql.database, user: mysql.user, password: mysql.password }));
+  assert.equal(mDb2.get('SELECT title FROM users').title, 'After update');
+  mDb2.close();
 
-  release = fixture('1.4.1');
+  release = fixture('1.6.2');
   await runWorker(ctx, services, 'check');
   failNext = true;
   await assert.rejects(runWorker(ctx, services, 'install'), /previous state restored/);
   assert.equal(pointer().current, original);
 
-  release = fixture('1.5.0', m => {
-    const next = (m.schema?.max || 10) + 1;
+  release = fixture('1.7.0', m => {
+    const next = (m.schema?.max || 12) + 1;
     m.schema = { min: next, max: next + 1, target: next + 1 };
   });
   await runWorker(ctx, services, 'check');
   await assert.rejects(runWorker(ctx, services, 'install'), /prevent safe rollback/);
   assert.equal(pointer().current, original);
 
-  const bad = fixture('1.6.0');
+  const bad = fixture('1.7.1');
   release = { ...bad, digest: 'sha256:' + '0'.repeat(64) };
   await runWorker(ctx, services, 'check');
   await assert.rejects(runWorker(ctx, services, 'install'), /SHA-256 mismatch/);
@@ -318,13 +329,15 @@ test('verifyInstalled and inspect accept valid legacy v1.3.x installed releases 
   for (const newerFile of [
     'scripts/setup-access.mjs',
     'scripts/cleanup.mjs',
-    'src/dual-db.mjs',
+    'scripts/migrate-sqlite-to-mysql.mjs',
+    'src/sqlite-backup.mjs',
     'src/setup.mjs',
     'src/mysql-wire.mjs',
     'src/mysql-probe.mjs',
     'src/mysql-db.mjs',
     'src/mysql-worker.mjs',
     'src/mysql-schema.mjs',
+    'src/mysql-migrate.mjs',
     'src/storage.mjs',
     'src/storage-routes.mjs',
   ]) {

@@ -1,0 +1,681 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { ensurePrivateDir, hardenFilePermissions, MIGRATIONS_DIR } from './config.mjs';
+import { mysqlIdentifier } from './mysql-db.mjs';
+import { getMigrationFiles } from './migrate.mjs';
+
+/**
+ * Canonical topological export/migration table specifications covering all 36 live tables.
+ * Each spec defines explicit columns, PKs, autoincrement flag, uniqueness keys, and per-table datetime columns
+ * so UNIX epoch BIGINT columns (like sessions.created_at) are never confused with DATETIME columns.
+ */
+export const TABLE_SPECS = [
+  {
+    table: 'users',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['email']],
+    datetimeCols: new Set(['password_changed_at', 'created_at', 'updated_at']),
+    cols: [
+      'id', 'name', 'title', 'email', 'password_hash', 'access', 'active',
+      'failed_login_attempts', 'locked_until', 'must_change_password', 'password_changed_at',
+      'mfa_enabled', 'mfa_secret_enc', 'mfa_pending_secret_enc', 'mfa_pending_expires_at',
+      'mfa_last_used_step', 'permissions_json', 'created_at', 'updated_at',
+    ],
+    defaults: {
+      title: '',
+      access: 'employee',
+      active: 1,
+      failed_login_attempts: 0,
+      locked_until: null,
+      must_change_password: 0,
+      password_changed_at: null,
+      mfa_enabled: 0,
+      mfa_secret_enc: null,
+      mfa_pending_secret_enc: null,
+      mfa_pending_expires_at: null,
+      mfa_last_used_step: null,
+      permissions_json: null,
+    },
+  },
+  {
+    table: 'sessions',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [['token_hash'], ['refresh_token_hash']],
+    datetimeCols: new Set(),
+    cols: [
+      'id', 'token_hash', 'token_family', 'refresh_token_hash', 'prev_refresh_hash',
+      'user_id', 'client_type', 'ip_address', 'user_agent', 'created_at',
+      'last_used_at', 'expires_at', 'refresh_expires_at', 'revoked_at', 'revoked_reason', 'mfa_restricted',
+    ],
+    defaults: {
+      token_family: '',
+      refresh_token_hash: null,
+      prev_refresh_hash: null,
+      client_type: 'web',
+      ip_address: '',
+      user_agent: '',
+      refresh_expires_at: null,
+      revoked_at: null,
+      revoked_reason: null,
+      mfa_restricted: 0,
+    },
+  },
+  {
+    table: 'mfa_recovery_codes',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(),
+    cols: ['id', 'user_id', 'code_hash', 'used_at', 'created_at'],
+    defaults: { used_at: null },
+  },
+  {
+    table: 'mfa_challenges',
+    pk: ['challenge_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(),
+    cols: ['challenge_id', 'user_id', 'client_type', 'ip_address', 'attempts', 'expires_at', 'consumed_at'],
+    defaults: { client_type: 'web', ip_address: '', attempts: 0, consumed_at: null },
+  },
+  {
+    table: 'password_resets',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['token_hash']],
+    datetimeCols: new Set(),
+    cols: ['id', 'user_id', 'token_hash', 'requested_by_ip', 'requested_by_user_id', 'expires_at', 'used_at', 'created_at'],
+    defaults: { requested_by_ip: '', requested_by_user_id: null, used_at: null },
+  },
+  {
+    table: 'login_rate_limits',
+    pk: ['bucket_key'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(),
+    cols: ['bucket_key', 'attempts', 'first_attempt_at', 'blocked_until', 'updated_at'],
+    defaults: { attempts: 0, blocked_until: null },
+  },
+  {
+    table: 'trusted_devices',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['token_hash']],
+    datetimeCols: new Set(),
+    cols: ['id', 'user_id', 'token_hash', 'created_at', 'last_used_at', 'expires_at'],
+    defaults: {},
+  },
+  {
+    table: 'security_notifications',
+    pk: ['user_id', 'kind'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(),
+    cols: ['user_id', 'kind', 'last_sent_at'],
+    defaults: {},
+  },
+  {
+    table: 'audit_logs',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(),
+    cols: [
+      'id', 'ts', 'actor_user_id', 'actor_role', 'action', 'target_type', 'target_id',
+      'status', 'ip_address', 'user_agent', 'details_json', 'prev_hash', 'entry_hash',
+    ],
+    defaults: {
+      actor_user_id: null,
+      actor_role: null,
+      target_type: null,
+      target_id: null,
+      status: 'success',
+      ip_address: null,
+      user_agent: null,
+      details_json: null,
+      prev_hash: '',
+      entry_hash: '',
+    },
+  },
+  {
+    table: 'system_settings',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['mysql_initialized_at', 'last_migrated_at', 'setup_completed_at', 'updated_at']),
+    cols: [
+      'id', 'db_mode', 'mysql_host', 'mysql_port', 'mysql_database', 'mysql_user',
+      'mysql_password_enc', 'mysql_ssl_ca', 'mysql_server_version', 'mysql_initialized_at',
+      'mysql_schema_version', 'last_migrated_at', 'last_migration_summary', 'setup_completed_at',
+      'setup_locked', 'updated_at',
+    ],
+    defaults: {
+      db_mode: 'mysql_only',
+      mysql_host: 'localhost',
+      mysql_port: 3306,
+      mysql_database: '',
+      mysql_user: '',
+      mysql_password_enc: '',
+      mysql_ssl_ca: '',
+      mysql_server_version: '',
+      mysql_initialized_at: null,
+      mysql_schema_version: '',
+      last_migrated_at: null,
+      last_migration_summary: '',
+      setup_completed_at: null,
+      setup_locked: 0,
+    },
+  },
+  {
+    table: 'backup_history',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['backup_id']],
+    datetimeCols: new Set(['created_at', 'verified_at']),
+    cols: [
+      'id', 'backup_id', 'kind', 'file_path', 'sha256', 'size_bytes', 'encrypted',
+      'verified', 'schema_version', 'created_by', 'created_at', 'verified_at', 'format', 'notes',
+    ],
+    defaults: { encrypted: 1, verified: 0, schema_version: '12', created_by: null, verified_at: null, format: 'sqlite_enc_v1', notes: '' },
+  },
+  {
+    table: 'system_updates',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['update_id']],
+    datetimeCols: new Set(['started_at', 'finished_at']),
+    cols: [
+      'id', 'update_id', 'from_version', 'to_version', 'git_commit', 'release_sha256',
+      'backup_id', 'status', 'initiated_by', 'started_at', 'finished_at', 'notes',
+    ],
+    defaults: {
+      from_version: null, to_version: null, git_commit: null, release_sha256: null,
+      backup_id: null, initiated_by: null, finished_at: null, notes: null,
+    },
+  },
+  {
+    table: 'user_integrations',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['user_id', 'provider']],
+    datetimeCols: new Set(['token_expires_at', 'last_checked_at', 'connected_at', 'updated_at']),
+    cols: [
+      'id', 'user_id', 'provider', 'base_url', 'auth_type', 'account_id', 'login_name',
+      'account_email', 'account_name', 'access_secret_enc', 'refresh_secret_enc', 'token_expires_at',
+      'scopes_json', 'capabilities_json', 'status', 'last_error', 'last_checked_at', 'connected_at', 'updated_at',
+    ],
+    defaults: {
+      base_url: '', auth_type: 'oauth2', account_id: '', login_name: '', account_email: '',
+      account_name: '', access_secret_enc: null, refresh_secret_enc: null, token_expires_at: null,
+      scopes_json: '[]', capabilities_json: '{}', status: 'connected', last_error: '', last_checked_at: null,
+    },
+  },
+  {
+    table: 'integration_oauth_states',
+    pk: ['state_hash'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['expires_at', 'created_at']),
+    cols: ['state_hash', 'user_id', 'provider', 'base_url', 'redirect_uri', 'payload_enc', 'expires_at', 'created_at'],
+    defaults: { base_url: '', redirect_uri: '' },
+  },
+  {
+    table: 'employee_profiles',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'user_id', 'department', 'hire_date', 'employment_status',
+      'phone_enc', 'address_enc', 'national_id_enc', 'emergency_contact_enc',
+      'salary_enc', 'hr_notes_enc', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      department: '', hire_date: null, employment_status: 'active',
+      phone_enc: null, address_enc: null, national_id_enc: null,
+      emergency_contact_enc: null, salary_enc: null, hr_notes_enc: null, updated_by: null,
+    },
+  },
+  {
+    table: 'projects',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at', 'updated_at']),
+    cols: [
+      'id', 'name', 'client', 'description', 'status', 'priority',
+      'start_date', 'deadline', 'owner_id', 'budget', 'created_at', 'updated_at',
+    ],
+    defaults: {
+      client: '', description: '', status: 'planning', priority: 'medium',
+      start_date: null, deadline: null, owner_id: null, budget: null,
+    },
+  },
+  {
+    table: 'project_members',
+    pk: ['project_id', 'user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['added_at']),
+    cols: ['project_id', 'user_id', 'role', 'added_at'],
+    defaults: { role: 'member' },
+  },
+  {
+    table: 'tasks',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at', 'updated_at', 'manager_approved_at', 'director_approved_at']),
+    cols: [
+      'id', 'project_id', 'title', 'description', 'status', 'priority',
+      'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at',
+      'workflow_type', 'approval_stage', 'manager_id', 'director_id',
+      'manager_approved_by', 'manager_approved_at', 'director_approved_by', 'director_approved_at',
+      'approval_note', 'checklist_total', 'checklist_done',
+    ],
+    defaults: {
+      description: '', status: 'todo', priority: 'medium', assignee_id: null, due_date: null,
+      estimate: null, created_by: null, workflow_type: 'task', approval_stage: 'none',
+      manager_id: null, director_id: null, manager_approved_by: null, manager_approved_at: null,
+      director_approved_by: null, director_approved_at: null, approval_note: '', checklist_total: 0, checklist_done: 0,
+    },
+  },
+  {
+    table: 'task_checklist_items',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['checked_at', 'created_at']),
+    cols: ['id', 'task_id', 'position', 'title', 'done', 'checked_by', 'checked_at', 'created_by', 'created_at'],
+    defaults: { position: 0, done: 0, checked_by: null, checked_at: null, created_by: null },
+  },
+  {
+    table: 'task_members',
+    pk: ['task_id', 'user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(),
+    cols: ['task_id', 'user_id', 'role'],
+    defaults: {},
+  },
+  {
+    table: 'comments',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'task_id', 'user_id', 'body', 'created_at'],
+    defaults: { user_id: null },
+  },
+  {
+    table: 'work_logs',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at', 'updated_at']),
+    cols: ['id', 'project_id', 'task_id', 'user_id', 'work_date', 'hours', 'description', 'billable', 'created_at', 'updated_at'],
+    defaults: { task_id: null, description: '', billable: 1 },
+  },
+  {
+    table: 'documents',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['uuid']],
+    datetimeCols: new Set(['created_at']),
+    cols: [
+      'id', 'uuid', 'scope', 'owner_user_id', 'project_id', 'task_id',
+      'uploaded_by', 'original_name', 'stored_name', 'mime_type', 'size_bytes', 'sha256', 'encrypted', 'created_at',
+    ],
+    defaults: { owner_user_id: null, project_id: null, task_id: null, uploaded_by: null, encrypted: 1 },
+  },
+  {
+    table: 'storage_settings',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'id', 'default_max_storage_bytes', 'default_max_file_bytes',
+      'default_daily_upload_bytes', 'default_daily_download_bytes', 'default_allowed_extensions',
+      'default_retention_days', 'hosting_quota_bytes', 'warn_pct', 'notify_pct',
+      'block_upload_pct', 'critical_pct', 'max_concurrent_transfers', 'temp_ttl_hours',
+      'trash_retention_days', 'log_retention_days', 'updated_by', 'updated_at',
+    ],
+    defaults: { hosting_quota_bytes: null, updated_by: null },
+  },
+  {
+    table: 'user_storage_quotas',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'user_id', 'max_storage_bytes', 'max_file_bytes', 'daily_upload_bytes',
+      'daily_download_bytes', 'allowed_extensions', 'can_upload', 'can_download',
+      'retention_days', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      max_storage_bytes: null, max_file_bytes: null, daily_upload_bytes: null, daily_download_bytes: null,
+      allowed_extensions: null, can_upload: 1, can_download: 1, retention_days: null, updated_by: null,
+    },
+  },
+  {
+    table: 'folders',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'owner_id', 'parent_id', 'name', 'created_at'],
+    sortRows: rows => {
+      const byId = new Map(rows.map(r => [r.id, r]));
+      const remaining = new Map(rows.map(r => [r.id, r]));
+      const ordered = [];
+      let moved = true;
+      while (remaining.size && moved) {
+        moved = false;
+        for (const [id, row] of [...remaining.entries()]) {
+          const pid = row.parent_id;
+          if (!pid || pid === id || !remaining.has(pid)) {
+            ordered.push(pid === id || (pid && !byId.has(pid)) ? { ...row, parent_id: null } : row);
+            remaining.delete(id);
+            moved = true;
+          }
+        }
+      }
+      for (const row of remaining.values()) ordered.push({ ...row, parent_id: null });
+      return ordered;
+    },
+    defaults: { parent_id: null },
+  },
+  {
+    table: 'file_blobs',
+    pk: ['sha256'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['sha256', 'stored_name', 'size_bytes', 'encrypted_bytes', 'ref_count', 'created_at'],
+    defaults: { ref_count: 1 },
+  },
+  {
+    table: 'files',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['uuid']],
+    datetimeCols: new Set(['trashed_at', 'expires_at', 'created_at', 'updated_at']),
+    cols: [
+      'id', 'uuid', 'owner_id', 'folder_id', 'task_id', 'project_id', 'blob_sha256',
+      'original_name', 'mime_type', 'ext', 'size_bytes', 'status', 'trashed_at', 'expires_at', 'created_at', 'updated_at',
+    ],
+    defaults: { folder_id: null, task_id: null, project_id: null, status: 'active', trashed_at: null, expires_at: null },
+  },
+  {
+    table: 'file_shares',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['file_id', 'shared_with']],
+    datetimeCols: new Set(['expires_at', 'created_at']),
+    cols: ['id', 'file_id', 'shared_by', 'shared_with', 'permission', 'note', 'expires_at', 'created_at'],
+    defaults: { permission: 'download', note: '', expires_at: null },
+  },
+  {
+    table: 'file_transfer_logs',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'user_id', 'file_id', 'direction', 'bytes', 'status', 'error_reason', 'ip_address', 'created_at'],
+    defaults: { user_id: null, file_id: null, bytes: 0, error_reason: null, ip_address: '' },
+  },
+  {
+    table: 'upload_reservations',
+    pk: ['reservation_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(),
+    cols: ['reservation_id', 'user_id', 'reserved_bytes', 'temp_path', 'expires_at', 'created_at'],
+    defaults: {},
+  },
+  {
+    table: 'storage_alerts',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'level', 'used_pct', 'message', 'acknowledged', 'created_at'],
+    defaults: { acknowledged: 0 },
+  },
+  {
+    table: 'notification_preferences',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: ['user_id', 'enabled', 'notify_assigned', 'notify_updated', 'mobile_push_token', 'mobile_platform', 'updated_at'],
+    defaults: { enabled: 1, notify_assigned: 1, notify_updated: 1, mobile_push_token: null, mobile_platform: null },
+  },
+  {
+    table: 'notifications',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['read_at', 'created_at']),
+    cols: ['id', 'user_id', 'type', 'title', 'body', 'task_id', 'project_id', 'actor_user_id', 'read_at', 'created_at'],
+    defaults: { body: '', task_id: null, project_id: null, actor_user_id: null, read_at: null },
+  },
+  {
+    table: 'user_preferences',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: ['user_id', 'prefs_json', 'updated_at'],
+    defaults: {},
+  },
+  {
+    table: 'user_avatars',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: ['user_id', 'mime', 'data_b64', 'version', 'updated_at'],
+    defaults: { version: 1 },
+  },
+];
+
+export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {
+  sqliteDb.exec(`
+    PRAGMA journal_mode = DELETE;
+    PRAGMA synchronous = FULL;
+    PRAGMA foreign_keys = OFF;
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      checksum TEXT NOT NULL,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  const files = getMigrationFiles(migrationsDir);
+  for (const mf of files) {
+    sqliteDb.exec(mf.sql);
+    sqliteDb.prepare('INSERT OR IGNORE INTO schema_migrations (version, name, checksum) VALUES (?, ?, ?)').run(
+      mf.version,
+      mf.name,
+      mf.checksum
+    );
+    sqliteDb.exec(`PRAGMA user_version = ${Number(mf.version)}`);
+  }
+
+  // Widen backup-format tables in SQLite snapshot so MySQL-only mode (`mysql_only`) and
+  // weekly / pre_restore backup kinds export & verify losslessly alongside 001..011 compatibility.
+  sqliteDb.exec(`
+    DROP TABLE IF EXISTS system_settings;
+    CREATE TABLE system_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      db_mode TEXT NOT NULL DEFAULT 'mysql_only' CHECK (db_mode IN ('sqlite_only', 'dual_mysql', 'mysql_only')),
+      mysql_host TEXT NOT NULL DEFAULT 'localhost',
+      mysql_port INTEGER NOT NULL DEFAULT 3306 CHECK (mysql_port BETWEEN 1 AND 65535),
+      mysql_database TEXT NOT NULL DEFAULT '',
+      mysql_user TEXT NOT NULL DEFAULT '',
+      mysql_password_enc TEXT NOT NULL DEFAULT '',
+      mysql_ssl_ca TEXT NOT NULL DEFAULT '',
+      mysql_server_version TEXT NOT NULL DEFAULT '',
+      mysql_initialized_at TEXT DEFAULT NULL,
+      mysql_schema_version TEXT NOT NULL DEFAULT '',
+      last_migrated_at TEXT DEFAULT NULL,
+      last_migration_summary TEXT NOT NULL DEFAULT '',
+      setup_completed_at TEXT DEFAULT NULL,
+      setup_locked INTEGER NOT NULL DEFAULT 0 CHECK (setup_locked IN (0, 1)),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    DROP TABLE IF EXISTS backup_history;
+    CREATE TABLE backup_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      backup_id TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL CHECK (kind IN ('weekly', 'daily', 'pre_update', 'pre_migrate', 'pre_restore', 'manual')),
+      file_path TEXT NOT NULL,
+      sha256 TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      encrypted INTEGER NOT NULL CHECK (encrypted IN (0, 1)),
+      verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+      schema_version TEXT NOT NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      verified_at TEXT,
+      format TEXT NOT NULL DEFAULT 'sqlite_enc_v1',
+      notes TEXT NOT NULL DEFAULT ''
+    );
+  `);
+}
+
+function sqliteValueForCell(val) {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  if (val instanceof Date) return val.toISOString().slice(0, 19).replace('T', ' ');
+  if (Buffer.isBuffer(val)) return val.toString('utf8');
+  return val;
+}
+
+/**
+ * Exports all 36 live tables from MySQL/MariaDB into a verified standalone SQLite (`smarttech.db`) recovery snapshot.
+ * Runs under a consistent snapshot transaction so IDs and foreign keys are guaranteed internally consistent.
+ */
+export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrationsDir = MIGRATIONS_DIR } = {}) {
+  const dir = path.dirname(targetSqlitePath);
+  ensurePrivateDir(dir);
+  const stagePath = `${targetSqlitePath}.stage-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  if (fs.existsSync(stagePath)) fs.rmSync(stagePath, { force: true });
+
+  const tableCounts = Object.create(null);
+  const sdb = new DatabaseSync(stagePath);
+
+  try {
+    initSqliteBackupSchema(sdb, migrationsDir);
+
+    // Export inside a MySQL transaction so child/parent row sets are point-in-time consistent
+    mysqlDb.tx(() => {
+      // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
+      sdb.exec('DELETE FROM storage_settings;');
+
+      for (const spec of TABLE_SPECS) {
+        const hasMysqlTable = Boolean(
+          mysqlDb.get(
+            'SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?',
+            spec.table
+          )
+        );
+        if (!hasMysqlTable) {
+          tableCounts[spec.table] = 0;
+          continue;
+        }
+        const availCols = new Set(
+          mysqlDb.all(
+            'SELECT COLUMN_NAME AS name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ?',
+            spec.table
+          ).map(r => r.name)
+        );
+        const presentCols = spec.cols.filter(c => availCols.has(c));
+        const orderBy = spec.pk.map(c => mysqlIdentifier(c)).join(', ');
+        const qCols = presentCols.map(c => mysqlIdentifier(c)).join(', ');
+        const rawRows = mysqlDb.all(`SELECT ${qCols} FROM ${mysqlIdentifier(spec.table)} ORDER BY ${orderBy}`);
+        const rows = spec.sortRows ? spec.sortRows(rawRows) : rawRows;
+
+        const sqColsSql = spec.cols.map(c => `"${c}"`).join(', ');
+        const phSql = spec.cols.map(() => '?').join(', ');
+        const insStmt = sdb.prepare(`INSERT OR REPLACE INTO "${spec.table}" (${sqColsSql}) VALUES (${phSql})`);
+
+        for (const r of rows) {
+          const vals = spec.cols.map(col => {
+            if (Object.hasOwn(r, col) && r[col] !== undefined) return sqliteValueForCell(r[col]);
+            if (spec.defaults && Object.hasOwn(spec.defaults, col)) return spec.defaults[col];
+            return null;
+          });
+          insStmt.run(...vals);
+        }
+
+        if (spec.autoInc && rows.length > 0) {
+          const maxRow = sdb.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM "${spec.table}"`).get();
+          const maxId = Number(maxRow?.m || 0);
+          if (maxId > 0) {
+            const hasSeqTbl = sdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'").get();
+            if (hasSeqTbl) {
+              sdb.prepare('INSERT OR REPLACE INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(spec.table, maxId);
+            }
+          }
+        }
+
+        const sqCount = Number(sdb.prepare(`SELECT COUNT(*) AS n FROM "${spec.table}"`).get()?.n || 0);
+        if (sqCount !== rows.length) {
+          throw new Error(`SQLite backup count mismatch on ${spec.table}: expected ${rows.length}, got ${sqCount}`);
+        }
+        tableCounts[spec.table] = rows.length;
+      }
+
+      // Sync schema_migrations from MySQL if present
+      const hasMig = Boolean(
+        mysqlDb.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'schema_migrations'")
+      );
+      if (hasMig) {
+        const mRows = mysqlDb.all('SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version');
+        const mIns = sdb.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)');
+        for (const m of mRows) {
+          mIns.run(String(m.version), String(m.name), String(m.checksum || ''), String(m.applied_at || ''));
+        }
+      }
+    });
+
+    sdb.exec('PRAGMA foreign_keys = ON;');
+    const ic = sdb.prepare('PRAGMA integrity_check').get();
+    if (ic?.integrity_check !== 'ok') {
+      throw new Error(`Exported SQLite snapshot failed integrity_check: ${ic?.integrity_check}`);
+    }
+    const fkErrs = sdb.prepare('PRAGMA foreign_key_check').all();
+    if (fkErrs.length > 0) {
+      throw new Error(`Exported SQLite snapshot failed foreign_key_check (${fkErrs[0].table})`);
+    }
+    sdb.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch (err) {
+    try { sdb.close(); } catch { /* ignore */ }
+    fs.rmSync(stagePath, { force: true });
+    throw err;
+  }
+
+  sdb.close();
+  fs.renameSync(stagePath, targetSqlitePath);
+  hardenFilePermissions(targetSqlitePath);
+
+  const rawBuf = fs.readFileSync(targetSqlitePath);
+  const plainSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+
+  return {
+    filePath: targetSqlitePath,
+    sizeBytes: rawBuf.length,
+    plainSha256,
+    tableCounts,
+    sqliteSchemaVersion: 11,
+  };
+}

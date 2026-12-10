@@ -1,16 +1,21 @@
-import { createEncryptedBackup } from '../src/backup.mjs';
+import { applyRetentionPolicy, createEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { openDatabase } from '../src/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 
 const kindArg = process.argv.find(a => a.startsWith('--kind='));
-const kind = kindArg ? kindArg.split('=')[1] : 'daily';
+const rawKind = kindArg ? kindArg.split('=')[1] : 'weekly';
+const kind = rawKind === 'daily' ? 'weekly' : rawKind;
 
 const cfg = loadConfig(process.env);
-const db = openDatabase(cfg.dbPath);
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
 
 try {
   const res = createEncryptedBackup(db, cfg, { kind, verifyAfter: true });
-  console.log(JSON.stringify({ ok: true, ...res }, null, 2));
+  let pruned = null;
+  if (kind === 'weekly' && res.verified) {
+    pruned = applyRetentionPolicy(cfg, kind, { db, replacementVerified: true, replacementBackupId: res.backupId }).deleted;
+  }
+  console.log(JSON.stringify({ ok: true, ...res, pruned }, null, 2));
 } catch (err) {
   console.error(JSON.stringify({ ok: false, error: err.message }));
   process.exitCode = 1;

@@ -1,8 +1,8 @@
 import { listBackupFiles, verifyEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
-import { openDatabase } from '../src/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 
-const cfg = loadConfig(process.env);
+const cfg = loadConfig(process.env, { allowSetupMode: true });
 const args = process.argv.slice(2);
 const fileArg = args.find(a => !a.startsWith('--'));
 const useLatest = args.includes('--latest') || !fileArg;
@@ -17,11 +17,14 @@ if (useLatest) {
   target = list[0].filePath;
 }
 
-const db = openDatabase(cfg.dbPath);
+let db = null;
+if (!cfg.setupMode && cfg.mysqlConfig?.database && cfg.mysqlConfig?.user) {
+  db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+}
 try {
   const result = verifyEncryptedBackup(target, cfg, db);
   console.log(JSON.stringify({ file: target, ...result }, null, 2));
   if (!result.ok) process.exitCode = 1;
 } finally {
-  db.close();
+  if (db) db.close();
 }

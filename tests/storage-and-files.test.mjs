@@ -1,3 +1,4 @@
+import { createTestMysqlDb } from './helpers.mjs';
 import { HEALTHY_TEST_DISK } from './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,6 +54,7 @@ async function uploadStream(baseUrl, bearer, filename, buf, { folderId = null, t
 
 test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR, disk limits & cleanup', async () => {
   const dir = mkTempDir('full');
+  const mysql = createTestMysqlDb('stg');
   const saPw = 'SuperStorage#2026!';
   const userPw = 'StaffStorage#2026!';
   const app = createApp({
@@ -60,7 +62,7 @@ test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR
     HOST: '127.0.0.1',
     PORT: '0',
     SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'db', 'smarttech.db'),
+    ...mysql.env,
     BACKUPS_DIR: path.join(dir, 'backups'),
     UPLOADS_DIR: path.join(dir, 'uploads'),
     LOGS_DIR: path.join(dir, 'logs'),
@@ -306,6 +308,7 @@ test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR
     assert.equal((await reqJson(baseUrl, 'PUT', '/api/admin/storage/settings', { bearer: tok1, body: { warnPct: 50 } })).status, 403);
   } finally {
     await app.stop();
+    mysql.drop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -8,6 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { hashPasswordSync } from '../src/crypto.mjs';
 
@@ -296,6 +297,7 @@ function startMockGoogleBrowserServer() {
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-browser-integ-'));
+const mysql = createTestMysqlDb('bint');
 const nc = startMockNextcloudBrowserServer();
 const gd = startMockGoogleBrowserServer();
 const ncUrl = await nc.start();
@@ -307,6 +309,7 @@ const app = createApp({
   HOST: '127.0.0.1',
   PORT: '0',
   SMARTTECH_DATA_DIR: dir,
+  ...mysql.env,
   SMARTTECH_TEST_ALLOW_LOCAL_INTEGRATIONS: '1',
   NEXTCLOUD_BASE_URL: ncUrl,
   GOOGLE_CLIENT_ID: 'browser-test-client',
@@ -502,7 +505,8 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   await app.stop();
+  mysql.drop();
   await nc.stop();
   await gd.stop();
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { if (process.platform !== 'win32') throw e; }
 }

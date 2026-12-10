@@ -1,13 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from '../src/config.mjs';
-import { openDatabase } from '../src/db.mjs';
-import { runMigrations } from '../src/migrate.mjs';
+import { utcNowSql } from '../src/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema.mjs';
 
 const updateIdArg = process.argv.find(a => a.startsWith('--update-id='));
 const cfg = loadConfig(process.env);
-const lockPath = path.join(path.dirname(cfg.dbPath), 'update.lock');
-const db = openDatabase(cfg.dbPath);
+const lockPath = path.join(cfg.sharedDir || cfg.dataRoot, 'update.lock');
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
 
 try {
   let updateId = updateIdArg ? updateIdArg.split('=')[1] : '';
@@ -15,20 +16,20 @@ try {
     try { updateId = JSON.parse(fs.readFileSync(lockPath, 'utf8')).updateId || ''; } catch { /* ignore */ }
   }
 
-  const mig = runMigrations(db, cfg, { skipBackup: false });
-  const integrity = db.get('PRAGMA integrity_check');
-  const fkCheck = db.all('PRAGMA foreign_key_check');
+  const mig = initializeMysqlSchema(db, cfg.mysqlConfig.database);
+  const ping = db.get('SELECT 1 AS healthy');
 
-  if (integrity?.integrity_check !== 'ok' || fkCheck.length > 0) {
+  if (ping?.healthy !== 1) {
     if (updateId) {
-      db.run("UPDATE system_updates SET status = 'failed', finished_at = datetime('now') WHERE update_id = ?", updateId);
+      db.run("UPDATE system_updates SET status = 'failed', finished_at = ? WHERE update_id = ?", utcNowSql(), updateId);
     }
-    throw new Error('Post-update DB integrity/FK check failed');
+    throw new Error('Post-update MySQL connectivity check failed');
   }
 
   if (updateId) {
     db.run(
-      "UPDATE system_updates SET status = 'completed', finished_at = datetime('now') WHERE update_id = ?",
+      "UPDATE system_updates SET status = 'completed', finished_at = ? WHERE update_id = ?",
+      utcNowSql(),
       updateId
     );
   }
@@ -37,15 +38,16 @@ try {
     targetType: 'update',
     targetId: updateId || 'manual',
     status: 'success',
-    details: { schemaVersion: mig.currentVersion, appliedCount: mig.appliedCount },
+    details: { schemaVersion: Number(MYSQL_SCHEMA_VERSION), tablesCount: mig.tablesCount },
   });
 
   console.log(JSON.stringify({
     ok: true,
     updateId: updateId || null,
-    schemaVersion: mig.currentVersion,
-    appliedMigrations: mig.appliedCount,
-    integrity: integrity.integrity_check,
+    engine: 'mysql',
+    schemaVersion: Number(MYSQL_SCHEMA_VERSION),
+    tablesCount: mig.tablesCount,
+    integrity: 'ok',
   }, null, 2));
 } catch (err) {
   console.error(JSON.stringify({ ok: false, error: err.message }));

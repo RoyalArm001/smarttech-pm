@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { generateTotpCode } from '../src/crypto.mjs';
 
@@ -16,9 +17,10 @@ const PW = 'StrongPass#2026';
 
 async function boot(name, extra = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `smarttech-v150-${name}-`));
+  const mysql = createTestMysqlDb('ps');
   const env = {
     NODE_ENV: 'test', HOST: '127.0.0.1', PORT: '0', SMARTTECH_DATA_DIR: dir,
-    DB_PATH: path.join(dir, 'db', 'smarttech.db'), BACKUPS_DIR: path.join(dir, 'backups'),
+    ...mysql.env, BACKUPS_DIR: path.join(dir, 'backups'),
     UPLOADS_DIR: path.join(dir, 'uploads'), LOGS_DIR: path.join(dir, 'logs'),
     DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
     AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
@@ -29,7 +31,7 @@ async function boot(name, extra = {}) {
   const addr = await app.start(0, '127.0.0.1');
   return {
     app, base: `http://127.0.0.1:${addr.port}`,
-    async close() { await app.stop(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); },
+    async close() { await app.stop(); mysql.drop(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); },
   };
 }
 

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { createTestMysqlDb } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createNextcloudScopedShare, normalizeNextcloudPath, parseDavMultistatus } from '../src/integrations-nextcloud.mjs';
@@ -17,7 +18,12 @@ function makeEnv(rootDir, extra = {}) {
     HOST: '127.0.0.1',
     PORT: '0',
     SMARTTECH_DATA_DIR: rootDir,
-    DB_PATH: path.join(rootDir, 'smarttech.db'),
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'smarttech_cfg_only',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-config-password',
     BACKUPS_DIR: path.join(rootDir, 'backups'),
     UPLOADS_DIR: path.join(rootDir, 'uploads'),
     LOGS_DIR: path.join(rootDir, 'logs'),
@@ -589,12 +595,14 @@ test('SSRF guard, traversal, XXE, read-only Drive scopes, and Talk-only share re
 test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive integration', async () => {
   upstreamBreakers.clear();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-integ-'));
+  const mysql = createTestMysqlDb('integ');
   const nc = createMockNextcloud();
   const gd = createMockGoogle();
   const ncUrl = await nc.start();
   const gdUrl = await gd.start();
 
   const app = createApp(makeEnv(dir, {
+    ...mysql.env,
     SMARTTECH_TEST_ALLOW_LOCAL_INTEGRATIONS: '1',
     NEXTCLOUD_BASE_URL: ncUrl,
     GOOGLE_CLIENT_ID: 'test-google-client-id',
@@ -612,10 +620,15 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
   const base = `http://127.0.0.1:${addr.port}`;
 
   try {
-    // 0. Zero separate local chat tables created; existing comments table preserved intact
-    const chatTables = app.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'chat_%'");
+    // 0. Zero separate local chat tables created; existing comments table preserved intact in MySQL
+    const chatTables = app.db.all(
+      "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name LIKE 'chat_%'"
+    );
     assert.equal(chatTables.length, 0, 'SmartTech PM must not create a separate chat database');
-    assert.ok(app.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='comments'"), 'historical task comments table remains intact');
+    assert.ok(
+      app.db.get("SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'comments'"),
+      'historical task comments table remains intact'
+    );
 
     const admin = new SessionClient(base);
     assert.equal((await admin.req('POST', '/api/v1/login', { email: 'admin@test.local', password: 'AdminPassword!2026' })).status, 200);
@@ -861,6 +874,7 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
   } finally {
     upstreamBreakers.clear();
     await app.stop();
+    mysql.drop();
     await nc.stop();
     await gd.stop();
     fs.rmSync(dir, { recursive: true, force: true });
