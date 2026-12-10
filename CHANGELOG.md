@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 — 2026-12-10
+
+- **Projects:** each project row has a «Задачи» button (and the done/total count is a link) that opens the task board filtered to that project. On phones the button also sits under the project name, so it is reachable without scrolling the table sideways. Shown only to users who can open the board. Regression check in `tests/browser-mobile-ui.mjs` (desktop and iPhone).
+
 ## 1.5.0 — 2026-12-10
 
 Personal settings for every employee and voluntary 2FA. Database schema 9 adds two tables (`migrations/009_user_settings.sql`; MySQL/MariaDB workspaces get them automatically on the first connection after the update). Existing data, keys and 2FA enrolments are kept; rolling back to 1.4.9 keeps all data (the new tables are ignored there).

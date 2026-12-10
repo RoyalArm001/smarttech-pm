@@ -911,3 +911,6 @@ main{padding-top:calc(68px + env(safe-area-inset-top))}
   :root[data-width="centered"] #view{max-width:none}
 }.swatch[data-value="blue"]{background:#2563eb}.swatch[data-value="violet"]{background:#7c3aed}.swatch[data-value="green"]{background:#15803d}.swatch[data-value="teal"]{background:#0f766e}.swatch[data-value="orange"]{background:#c2410c}.swatch[data-value="rose"]{background:#be123c}
 .side-foot .btn.active{border-color:var(--accent);color:var(--accent);background:var(--accent-weak)}
+/* Phone: the project row's «Задачи» button also sits under the project name (the actions column is off-screen). */
+.only-phone{display:none}
+@media (max-width:760px){.only-phone{display:block}}

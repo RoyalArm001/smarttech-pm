@@ -769,6 +769,7 @@
     ['Настроить обзор', 'Customize overview', 'Կարգավորել ակնարկը'],
     ['⚙ Настроить', '⚙ Customize', '⚙ Կարգավորել'],
     ['Все блоки обзора скрыты.', 'All overview blocks are hidden.', 'Ակնարկի բոլոր բլոկները թաքցված են։'],
+    ['Открыть задачи проекта', 'Open project tasks', 'Բացել նախագծի առաջադրանքները'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };

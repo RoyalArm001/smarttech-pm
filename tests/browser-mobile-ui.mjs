@@ -24,6 +24,10 @@ for (let i = 1; i <= 6; i++) {
   app.db.run("INSERT INTO tasks(project_id,title,status,priority,assignee_id,due_date,created_by) VALUES(?,?,?,?,?,'2026-12-01',?)", pid, `Задача ${i}`, ['todo', 'progress', 'review'][i % 3], 'medium', ids.manager, ids.manager);
   app.db.run("INSERT INTO work_logs(project_id,user_id,work_date,hours,description,billable) VALUES(?,?,'2026-12-01',2,'Длинное описание выполненной работы для проверки таблицы',1)", pid, ids.employee);
 }
+// A second project, so the per-project task button can be checked against the other project's tasks.
+const pid2 = Number(app.db.run("INSERT INTO projects(name,status,priority,owner_id) VALUES('Другой проект','active','low',?)", ids.manager).lastInsertRowid);
+app.db.run('INSERT INTO project_members(project_id,user_id,role) VALUES(?,?,?)', pid2, ids.manager, 'lead');
+app.db.run("INSERT INTO tasks(project_id,title,status,priority,assignee_id,created_by) VALUES(?,'Чужая задача','todo','low',?,?)", pid2, ids.manager, ids.manager);
 const addr = await app.start(0, '127.0.0.1');
 const origin = 'http://127.0.0.1:' + addr.port;
 const errors = [];
@@ -172,6 +176,35 @@ try {
     await context.close();
     console.log('PASS desktop layout unchanged');
   }
+
+  // Projects list: the «Задачи» button (and the done/total count) opens the board filtered to that project.
+  for (const [label, opts] of [['desktop', { viewport: { width: 1366, height: 768 } }], ['iphone', { ...iphone }]]) {
+    const context = await browser.newContext({ ...opts, locale: 'ru-RU' });
+    const page = await context.newPage();
+    page.on('pageerror', e => errors.push(label + ' projects: ' + e.message));
+    await login(page, 'manager');
+    await open(page, 'projects');
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, label + ': projects page scrolls sideways');
+    const row = page.locator('#view tr', { hasText: 'Очень длинное название' });
+    // Phones: the button under the project name is on screen without scrolling the table.
+    const btn = row.locator('button[data-act="open-board"]:visible', { hasText: 'Задачи' }).first();
+    const box = await btn.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= opts.viewport.width, label + ': tasks button on screen');
+    await btn.click();
+    await page.waitForFunction(() => location.hash === '#board');
+    assert.equal(await page.locator('#bp').inputValue(), String(pid));
+    const titles = await page.$$eval('#view .task', els => els.map(e => e.textContent));
+    assert.equal(titles.length, 6, label + ': only the project tasks are shown');
+    assert.ok(titles.every(x => !x.includes('Чужая задача')));
+    await open(page, 'projects');
+    await page.locator('#view tr', { hasText: 'Другой проект' }).locator('button.link[data-act="open-board"]').click();
+    await page.waitForFunction(() => location.hash === '#board');
+    assert.equal(await page.locator('#bp').inputValue(), String(pid2));
+    assert.equal(await page.locator('#view .task').count(), 1);
+    await context.close();
+  }
+  console.log('PASS projects: task button opens the project tasks');
 
   assert.deepEqual(errors, []);
   console.log('PASS mobile/desktop UI regressions; no browser exceptions');
