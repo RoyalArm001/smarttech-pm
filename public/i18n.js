@@ -962,12 +962,57 @@
     ['Введите пароль Nextcloud (или пароль приложения) и нажмите «Войти».', 'Enter your Nextcloud password (or app password) and click Sign in.', 'Մուտքագրեք Nextcloud գաղտնաբառը (կամ հավելվածի գաղտնաբառը) և սեղմեք «Մուտք»։'],
     ['Войти', 'Sign in', 'Մուտք'],
     ['Для входа через браузер или при включённой в Nextcloud 2FA', 'For browser sign-in or Nextcloud accounts with 2FA enabled', 'Դիտարկիչով մուտքի կամ Nextcloud-ում միացված 2FA-ի համար'],
+    ['Переход на страницу авторизации Nextcloud…', 'Redirecting to Nextcloud authorization…', 'Անցում Nextcloud-ի նույնականացման էջ…'],
+    ['Авторизация выполняется через официальный Nextcloud Login Flow v2; после подтверждения вы автоматически вернётесь в Smart Tech PM.', 'Authorization uses the official Nextcloud Login Flow v2; after approval you will automatically return to Smart Tech PM.', 'Նույնականացումը կատարվում է պաշտոնական Nextcloud Login Flow v2-ով․ հաստատումից հետո ավտոմատ կվերադառնաք Smart Tech PM։'],
     ['Квота хранилища (МБ)', 'Storage quota (MB)', 'Պահոցի քվոտա (ՄԲ)'],
     ['По умолчанию', 'Default', 'Լռելյայն'],
     ['Оставьте пустым для лимита по умолчанию. Быстрый выбор ниже.', 'Leave blank for the default limit. Quick select below.', 'Թողեք դատարկ՝ սկզբնական սահմանաչափի համար։ Արագ ընտրությունը ստորև։'],
     ['Укажите квоту хранилища от 1 МБ', 'Specify a storage quota starting from 1 MB', 'Նշեք պահոցի քվոտան՝ սկսած 1 ՄԲ-ից'],
     ['Текущий лимит:', 'Current limit:', 'Ընթացիկ սահմանաչափ՝'],
     ['Использовано:', 'Used:', 'Օգտագործված է՝'],
+    ['Прикрепить из Google Drive', 'Attach from Google Drive', 'Կցել Google Drive-ից'],
+    ['Общие диски', 'Shared drives', 'Ընդհանուր սկավառակներ'],
+    ['Общий диск', 'Shared drive', 'Ընդհանուր սկավառակ'],
+    ['Доступные мне', 'Shared with me', 'Ինձ հետ կիսված'],
+    ['Общих дисков компании не найдено', 'No shared company drives found', 'Ընկերության ընդհանուր սկավառակներ չեն գտնվել'],
+    ['Документы и файлы проекта', 'Project documents and files', 'Նախագծի փաստաթղթեր և ֆայլեր'],
+    ['Документов и ссылок Google Drive пока нет', 'No project documents or Google Drive links yet', 'Նախագծի փաստաթղթեր և Google Drive հղումներ դեռ չկան'],
+    ['Документы из Google Drive', 'Google Drive documents', 'Google Drive փաստաթղթեր'],
+    ['Прикреплённых документов Google Drive пока нет', 'No Google Drive documents attached yet', 'Կցված Google Drive փաստաթղթեր դեռ չկան'],
+    ['Файлы хранятся в Google Drive и прикрепляются как ссылки без копирования и изменения прав доступа.', 'Files stay on Google Drive and are attached as references without copying or changing permissions.', 'Ֆայլերը մնում են Google Drive-ում և կցվում են որպես հղումներ՝ առանց պատճենելու կամ հասանելիության իրավունքները փոխելու։'],
+    ['Прикрепляется прямая ссылка Google Drive без копирования и изменения прав доступа.', 'Attaches a direct Google Drive reference without copying or changing permissions.', 'Կցվում է Google Drive-ի ուղիղ հղումը՝ առանց պատճենելու կամ հասանելիության իրավունքները փոխելու։'],
+    ['Открепить', 'Unlink', 'Անջատել հղումը'],
+    ['Убрать', 'Remove', 'Հեռացնել'],
+    ['Копировать', 'Copy', 'Պատճենել'],
+    ['Redirect URI скопирован', 'Redirect URI copied', 'Redirect URI-ն պատճենվեց'],
+    ['Скопируйте адрес из поля вручную', 'Copy the URL manually from the field', 'Պատճենեք հասցեն դաշտից ձեռքով'],
+    ['Убрать ссылку на файл? Файл в Google Drive не будет удалён.', 'Remove this file link? The file in Google Drive will not be deleted.', 'Հեռացնե՞լ ֆայլի հղումը։ Google Drive-ի ֆայլը չի ջնջվի։'],
+    ['Файл Google Drive прикреплён', 'Google Drive file attached', 'Google Drive ֆայլը կցվել է'],
+    ['Ссылка Google Drive уже прикреплена', 'Google Drive link is already attached', 'Google Drive հղումն արդեն կցված է'],
+    ['Ссылка Google Drive удалена', 'Google Drive link removed', 'Google Drive հղումը հեռացվել է'],
+    ['Центральная настройка Google OAuth и Google Picker (для всей системы)', 'Central Google OAuth & Google Picker Configuration (System-wide)', 'Google OAuth և Google Picker կենտրոնական կարգավորում (ամբողջ համակարգի համար)'],
+    ['OAuth настроен', 'OAuth configured', 'OAuth-ը կարգավորված է'],
+    ['Требуется настройка', 'Setup required', 'Պահանջվում է կարգավորում'],
+    ['Google Picker включён', 'Google Picker enabled', 'Google Picker-ը միացված է'],
+    ['Picker без API Key', 'Picker API key not set', 'Picker-ի API բանալին չի նշված'],
+    ['Настраивается один раз администратором для всей компании. Сотрудникам не нужно создавать API-ключи или Client ID — каждый подключает только свой аккаунт Google. Конфигурация сохраняется в MySQL и переживает обновления, перезапуски и откаты.', 'Configured once by the administrator for the entire organization. Employees never create API keys or Client IDs — each simply connects their own Google account. Configuration is saved in MySQL and preserved across updates, restarts, and rollbacks.', 'Կարգավորվում է մեկ անգամ ադմինիստրատորի կողմից ամբողջ ընկերության համար։ Աշխատակիցները չեն ստեղծում API բանալիներ կամ Client ID — յուրաքանչյուրը պարզապես միացնում է իր Google հաշիվը։ Կարգավորումը պահպանվում է MySQL-ում և պահպանվում է թարմացումների, վերագործարկումների և վերադարձերի ընթացքում։'],
+    ['Authorized Redirect URI (скопируйте в Google Cloud Console)', 'Authorized Redirect URI (copy into Google Cloud Console)', 'Authorized Redirect URI (պատճենեք Google Cloud Console-ում)'],
+    ['Сохранён (зашифрован)', 'Saved (encrypted)', 'Պահպանված է (կոդավորված)'],
+    ['Оставьте пустым, чтобы сохранить текущий секрет', 'Leave blank to keep the saved secret', 'Թողեք դատարկ՝ պահպանված գաղտնիքը պահելու համար'],
+    ['Пользовательский Redirect URI (опционально)', 'Custom Redirect URI (optional)', 'Անհատական Redirect URI (ըստ ցանկության)'],
+    ['Сохранить для всей системы', 'Save for entire system', 'Պահպանել ամբողջ համակարգի համար'],
+    ['Центральная конфигурация Google сохранена', 'Central Google configuration saved', 'Google-ի կենտրոնական կարգավորումը պահպանվեց'],
+    ['Настроить Google Drive', 'Configure Google Drive', 'Կարգավորել Google Drive-ը'],
+    ['Интеграция Google Drive ещё не включена администратором системы.', 'Google Drive integration has not been enabled by the system administrator yet.', 'Google Drive ինտեգրացիան դեռ չի միացվել համակարգի ադմինիստրատորի կողմից։'],
+    ['Google Drive ещё не настроен администратором системы', 'Google Drive has not been configured by the system administrator yet', 'Google Drive-ը դեռ չի կարգավորվել համակարգի ադմինիստրատորի կողմից'],
+    ['Интеграция Google Drive ещё не настроена администратором системы', 'Google Drive integration has not been configured by the system administrator yet', 'Google Drive ինտեգրացիան դեռ չի կարգավորվել համակարգի ադմինիստրատորի կողմից'],
+    ['Подключите личный аккаунт Google через официальную страницу авторизации. Вы сможете просматривать свой Диск и общие диски компании и прикреплять файлы в задачах, проектах, комментариях и документах как ссылки без копирования.', 'Connect your personal Google account through the official Google sign-in page. Browse your personal Drive and shared company drives, and attach files to tasks, projects, comments, and documents as references without copying.', 'Միացրեք ձեր անձնական Google հաշիվը Google-ի պաշտոնական նույնականացման էջով։ Դիտեք ձեր անձնական և ընկերության ընդհանուր սկավառակները և կցեք ֆայլերը առաջադրանքներին, նախագծերին, մեկնաբանություններին և փաստաթղթերին որպես հղումներ՝ առանց պատճենելու։'],
+    ['Общие диски и Мой диск', 'My Drive & Shared drives', 'Իմ և ընդհանուր սկավառակներ'],
+    ['Доступны согласно вашим правам Google', 'Available according to your Google permissions', 'Հասանելի են ըստ ձեր Google իրավունքների'],
+    ['Подключите ваш аккаунт Google для просмотра личного Диска и общих дисков компании.', 'Connect your Google account to browse your personal Drive and shared company drives.', 'Միացրեք ձեր Google հաշիվը՝ անձնական և ընկերության ընդհանուր սկավառակները դիտելու համար։'],
+    ['Проекты и задачи', 'Projects & Tasks', 'Նախագծեր և առաջադրանքներ'],
+    ['Файлы и общение', 'Files & Communication', 'Ֆայլեր և հաղորդակցություն'],
+    ['Администрирование', 'Administration', 'Ադմինիստրացիա'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
@@ -1081,7 +1126,7 @@
     if (countDot && dictionaries[language]?.[countDot[1].trim()]) {
       return `${translate(countDot[1].trim())} · ${countDot[2]}`;
     }
-    const listCount = /^(Мои файлы|Корзина|Переданные мне файлы|Журнал рабочего времени|Зашифрованные резервные копии)\s*\((\d+)\)$/.exec(normalized);
+    const listCount = /^(Мои файлы|Корзина|Переданные мне файлы|Документы из Google Drive|Журнал рабочего времени|Зашифрованные резервные копии)\s*\((\d+)\)$/.exec(normalized);
     if (listCount) return `${translate(listCount[1])} (${listCount[2]})`;
     const auditCnt = /^Журнал аудита безопасности \(последние (\d+)\)$/.exec(normalized);
     if (auditCnt) return language === 'am' ? `Անվտանգության աուդիտի մատյան (վերջին ${auditCnt[1]})` : `Security audit log (latest ${auditCnt[1]})`;

@@ -5,6 +5,7 @@ import { ensureWeeklyBackup } from './backup.mjs';
 import { loadConfig } from './config.mjs';
 import { hashPasswordSync } from './crypto.mjs';
 import { createRequestHandler } from './http.mjs';
+import { hydrateCentralGoogleConfig } from './integrations-google.mjs';
 import { cleanupExpiredIntegrationStates } from './integrations-store.mjs';
 import { createLiveMysqlDb, MYSQL_UNAVAILABLE_CODES } from './mysql-db.mjs';
 import { initializeMysqlSchema } from './mysql-schema.mjs';
@@ -156,6 +157,7 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
   if (!currentDb.isSetupMemory) {
     try {
       currentDb.connect({ initializeSchema: true });
+      hydrateCentralGoogleConfig(currentDb, cfg);
     } catch (err) {
       if (!MYSQL_UNAVAILABLE_CODES.has(err?.code) && err?.code !== 'DATABASE_UNAVAILABLE') {
         currentDb.close();
@@ -195,6 +197,7 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
     Object.assign(cfg, nextCfg);
     cfg.setupMode = false;
     cfg.setupLocked = true;
+    hydrateCentralGoogleConfig(currentDb, cfg);
     try { prev.close(); } catch { /* ignore */ }
     return dbProxy;
   }

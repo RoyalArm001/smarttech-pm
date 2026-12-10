@@ -209,6 +209,11 @@ export const UNIFIED_TABLES_DDL = [
     last_migration_summary MEDIUMTEXT NULL,
     setup_completed_at DATETIME NULL DEFAULT NULL,
     setup_locked TINYINT NOT NULL DEFAULT 0,
+    google_client_id VARCHAR(255) NOT NULL DEFAULT '',
+    google_client_secret_enc TEXT NULL,
+    google_api_key VARCHAR(255) NOT NULL DEFAULT '',
+    google_app_id VARCHAR(128) NOT NULL DEFAULT '',
+    google_redirect_uri VARCHAR(512) NOT NULL DEFAULT '',
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
@@ -618,6 +623,36 @@ export const UNIFIED_TABLES_DDL = [
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_ua_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS external_file_links (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    provider VARCHAR(32) NOT NULL DEFAULT 'google_drive',
+    remote_file_id VARCHAR(200) NOT NULL,
+    file_name VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(191) NOT NULL DEFAULT 'application/octet-stream',
+    size_bytes BIGINT NOT NULL DEFAULT 0,
+    web_url VARCHAR(1000) NOT NULL,
+    preview_url VARCHAR(1000) NOT NULL DEFAULT '',
+    target_type VARCHAR(32) NOT NULL,
+    project_id BIGINT NULL DEFAULT NULL,
+    task_id BIGINT NULL DEFAULT NULL,
+    comment_id BIGINT NULL DEFAULT NULL,
+    owner_user_id BIGINT NULL DEFAULT NULL,
+    doc_scope VARCHAR(32) NOT NULL DEFAULT '',
+    attached_by BIGINT NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_efl_target (target_type, doc_scope),
+    KEY idx_efl_project (project_id),
+    KEY idx_efl_task (task_id),
+    KEY idx_efl_comment (comment_id),
+    KEY idx_efl_owner (owner_user_id),
+    KEY idx_efl_attached_by (attached_by),
+    CONSTRAINT fk_efl_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+    CONSTRAINT fk_efl_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    CONSTRAINT fk_efl_comment FOREIGN KEY (comment_id) REFERENCES comments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_efl_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_efl_attached_by FOREIGN KEY (attached_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -680,8 +715,8 @@ function execUnifiedDdl(db, ddl) {
     db.raw.query(ddl);
   } catch (err) {
     const isFkErrno = err?.errno === 1005 || err?.errno === 150 || /Foreign key constraint is incorrectly formed|errno:\s*150/i.test(String(err?.message || ''));
-    if (isFkErrno && /CREATE TABLE IF NOT EXISTS task_checklist_items/i.test(ddl)) {
-      const noFkDdl = ddl.replace(/,\s*CONSTRAINT\s+fk_tci_[a-z0-9_]+\s+FOREIGN KEY[^)\n]*\([^)]+\)\s+REFERENCES\s+[^)\n]+(?:\([^)]+\))?(?:\s+ON DELETE\s+[A-Z ]+)?/gi, '');
+    if (isFkErrno && /CREATE TABLE IF NOT EXISTS (?:task_checklist_items|external_file_links)/i.test(ddl)) {
+      const noFkDdl = ddl.replace(/,\s*CONSTRAINT\s+fk_(?:tci|efl)_[a-z0-9_]+\s+FOREIGN KEY[^)\n]*\([^)]+\)\s+REFERENCES\s+[^)\n]+(?:\([^)]+\))?(?:\s+ON DELETE\s+[A-Z ]+)?/gi, '');
       db.raw.query(noFkDdl);
       return;
     }
@@ -753,6 +788,11 @@ export function upgradeMysqlSchema(db) {
   ensureColumn(db, 'system_settings', 'last_migration_summary', 'MEDIUMTEXT NULL');
   ensureColumn(db, 'system_settings', 'setup_completed_at', 'DATETIME NULL DEFAULT NULL');
   ensureColumn(db, 'system_settings', 'setup_locked', 'TINYINT NOT NULL DEFAULT 0');
+  ensureColumn(db, 'system_settings', 'google_client_id', "VARCHAR(255) NOT NULL DEFAULT ''");
+  ensureColumn(db, 'system_settings', 'google_client_secret_enc', 'TEXT NULL');
+  ensureColumn(db, 'system_settings', 'google_api_key', "VARCHAR(255) NOT NULL DEFAULT ''");
+  ensureColumn(db, 'system_settings', 'google_app_id', "VARCHAR(128) NOT NULL DEFAULT ''");
+  ensureColumn(db, 'system_settings', 'google_redirect_uri', "VARCHAR(512) NOT NULL DEFAULT ''");
   ensureColumn(db, 'schema_migrations', 'checksum', "VARCHAR(64) NOT NULL DEFAULT ''");
 
   // Guard InnoDB row-size limits on upgrades from pre-v1.5.5 schemas where approval_note might be VARCHAR(1000)

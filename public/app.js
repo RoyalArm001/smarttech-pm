@@ -592,6 +592,7 @@ async function syncNotifications({ notify = false } = {}) {
       bad.textContent = String(res.unreadCount || 0);
     }
     updateQuickActionIcons();
+    renderMobileNavigation();
     const list = res.notifications || [];
     const maxId = list.reduce((mx, n) => Math.max(mx, Number(n.id || 0)), 0);
     if (notify && res.preferences?.enabled && lastSeenNotifId > 0) {
@@ -778,22 +779,60 @@ const DOCK_ICONS = {
   security: '<rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.8" r="1.2"/>',
   setup: '<path d="M4 20v-6"/><path d="M4 10V4"/><path d="M12 20v-8"/><path d="M12 8V4"/><path d="M20 20v-4"/><path d="M20 12V4"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/>',
   system: '<path d="M20.5 4.5v5h-5"/><path d="M3.5 19.5v-5h5"/><path d="M19.8 14a8 8 0 0 1-14 2.5L3.5 14.5"/><path d="M4.2 10a8 8 0 0 1 14-2.5l2.3 2"/>',
+  notifications: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  backup: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
+  close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  chevron: '<polyline points="9 18 15 12 9 6"/>',
+  switchArea: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   menu: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><rect x="14" y="14" width="6" height="6" rx="2"/>',
 };
 
-function closeMobileSheet({ restoreFocus = false } = {}) {
+let mobileSheetCloseTimer = null;
+
+function closeMobileSheet({ restoreFocus = false, animate = false } = {}) {
   const sheet = $('#mobileSheet');
-  const wasOpen = sheet && !sheet.hidden;
-  if (sheet) sheet.hidden = true;
-  if ($('#mobileSheetBackdrop')) $('#mobileSheetBackdrop').hidden = true;
+  const backdrop = $('#mobileSheetBackdrop');
+  if (mobileSheetCloseTimer) {
+    clearTimeout(mobileSheetCloseTimer);
+    mobileSheetCloseTimer = null;
+  }
+  const wasOpen = Boolean(sheet && !sheet.hidden);
   $('#mobileMenuBtn')?.setAttribute('aria-expanded', 'false');
+  document.body.classList.remove('sheet-open');
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  if (wasOpen && animate && !reducedMotion) {
+    sheet.classList.remove('is-open');
+    sheet.classList.add('is-closing');
+    backdrop?.classList.remove('is-open');
+    backdrop?.classList.add('is-closing');
+    mobileSheetCloseTimer = setTimeout(() => {
+      mobileSheetCloseTimer = null;
+      sheet.hidden = true;
+      sheet.classList.remove('is-closing');
+      if (backdrop) {
+        backdrop.hidden = true;
+        backdrop.classList.remove('is-closing');
+      }
+    }, 210);
+  } else {
+    if (sheet) {
+      sheet.hidden = true;
+      sheet.classList.remove('is-open', 'is-closing');
+    }
+    if (backdrop) {
+      backdrop.hidden = true;
+      backdrop.classList.remove('is-open', 'is-closing');
+    }
+  }
   if (wasOpen && restoreFocus) $('#mobileMenuBtn')?.focus();
 }
 // Escape closes the menu sheet; Tab stays inside it while it is open (aria-modal dialog).
 document.addEventListener('keydown', e => {
   const sheet = $('#mobileSheet');
   if (!sheet || sheet.hidden) return;
-  if (e.key === 'Escape') { e.preventDefault(); closeMobileSheet({ restoreFocus: true }); return; }
+  if (e.key === 'Escape') { e.preventDefault(); closeMobileSheet({ restoreFocus: true, animate: false }); return; }
   if (e.key !== 'Tab') return;
   const items = [...sheet.querySelectorAll('button:not([disabled]), a[href]')].filter(el => el.offsetParent !== null);
   if (!items.length) return;
@@ -828,7 +867,10 @@ function renderMobileNavigation() {
     const active = curBase === v ? 'active' : '';
     return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}"><span class="dock-ico">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}</span><span>${esc(lbl)}</span></button>`;
   });
-  const menuHtml = `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${$('#mobileSheet')?.hidden === false}"><span class="dock-ico">${dockSvg(DOCK_ICONS.menu)}</span><span>${esc(AppI18n.translate('Меню'))}</span></button>`;
+  const totalBadge = Number(notifState.unreadCount || 0) + Number(window.SmartTechIntegrations?.getUnreadTalkCount?.() || 0);
+  const badgeHtml = totalBadge > 0 ? `<span class="dock-badge" aria-hidden="true">${totalBadge > 99 ? '99+' : totalBadge}</span>` : '';
+  const isSheetOpen = $('#mobileSheet')?.hidden === false && !$('#mobileSheet')?.classList.contains('is-closing');
+  const menuHtml = `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${isSheetOpen}"><span class="dock-ico">${dockSvg(DOCK_ICONS.menu)}${badgeHtml}</span><span>${esc(AppI18n.translate('Меню'))}</span></button>`;
   itemHtml.splice(Math.ceil(itemHtml.length / 2), 0, menuHtml);
   dock.innerHTML = itemHtml.join('');
   dock.hidden = false;
@@ -838,39 +880,174 @@ function openMobileSheet() {
   const sheet = $('#mobileSheet');
   const backdrop = $('#mobileSheetBackdrop');
   if (!sheet || !backdrop || !S.me) return;
+  if (mobileSheetCloseTimer) {
+    clearTimeout(mobileSheetCloseTimer);
+    mobileSheetCloseTimer = null;
+  }
   const [base] = view.split('/');
   const curBase = base === 'project' ? 'projects' : base;
-  const visibleBtns = [...document.querySelectorAll('#nav button[data-view]')].filter(b => !b.hidden && !b.closest('.nav-group')?.hidden);
+  const inAdminArea = adminViews.has(base);
+
+  const myOpenTasks = (S.tasks || []).filter(
+    t => t.status !== 'done' && (t.assigneeId === S.me.id || (t.coassignees || []).includes(S.me.id))
+  ).length;
+  const waitingApproval = (S.tasks || []).filter(awaitingMyApproval).length;
+  const unreadNotifs = Number(notifState.unreadCount || 0);
+  const unreadTalk = Number(window.SmartTechIntegrations?.getUnreadTalkCount?.() || 0);
+  const hasUpdateOffer = Boolean($('#updateOfferBanner') && !$('#updateOfferBanner').hidden);
+
+  const navRow = ({ key, label, icon, active = false, act = 'nav', targetView = key, count = 0, countTone = 'mute', dot = false, danger = false }) => {
+    const attrs = act === 'nav'
+      ? `data-act="nav" data-view="${esc(targetView)}"${active ? ' aria-current="page"' : ''}`
+      : `data-act="${esc(act)}"`;
+    const badgePart = count > 0
+      ? `<span class="mnav-count mnav-count-${countTone}">${count > 99 ? '99+' : count}</span>`
+      : (dot ? '<span class="mnav-dot" aria-hidden="true"></span>' : '');
+    const cls = ['mnav-item', active ? 'active' : '', danger ? 'mnav-danger' : ''].filter(Boolean).join(' ');
+    return `<button type="button" class="${cls}" ${attrs}>
+      <span class="mnav-ico">${dockSvg(DOCK_ICONS[icon] || DOCK_ICONS.dashboard)}</span>
+      <span class="mnav-label">${esc(AppI18n.translate(label))}</span>
+      ${badgePart}
+      ${danger ? '' : `<span class="mnav-chev">${dockSvg(DOCK_ICONS.chevron)}</span>`}
+    </button>`;
+  };
+
+  const sections = [
+    {
+      title: 'Рабочее пространство',
+      items: [
+        canOpenView('dashboard') && { key: 'dashboard', label: 'Обзор', icon: 'dashboard', active: curBase === 'dashboard' },
+        canOpenView('worklogs') && { key: 'worklogs', label: 'Учёт времени', icon: 'worklogs', active: curBase === 'worklogs' },
+        canOpenView('team') && { key: 'team', label: 'Команда', icon: 'team', active: curBase === 'team' },
+      ].filter(Boolean),
+    },
+    {
+      title: 'Проекты и задачи',
+      items: [
+        canOpenView('projects') && { key: 'projects', label: 'Проекты', icon: 'projects', active: curBase === 'projects' },
+        canOpenView('board') && {
+          key: 'board',
+          label: 'Доска задач',
+          icon: 'board',
+          active: curBase === 'board',
+          count: waitingApproval,
+          countTone: 'accent',
+        },
+        canOpenView('mine') && {
+          key: 'mine',
+          label: 'Мои задачи',
+          icon: 'mine',
+          active: curBase === 'mine',
+          count: myOpenTasks,
+          countTone: 'mute',
+        },
+        !S.setupMode && {
+          key: 'notifications',
+          label: 'Уведомления о задачах',
+          icon: 'notifications',
+          act: 'notifications',
+          count: unreadNotifs,
+          countTone: 'warn',
+        },
+      ].filter(Boolean),
+    },
+    {
+      title: 'Файлы и общение',
+      items: [
+        canOpenView('files') && { key: 'files', label: 'Файлы', icon: 'files', active: curBase === 'files' },
+        canOpenView('chat') && {
+          key: 'chat',
+          label: 'Чат',
+          icon: 'chat',
+          active: curBase === 'chat',
+          count: unreadTalk,
+          countTone: 'accent',
+        },
+      ].filter(Boolean),
+    },
+    {
+      title: 'Администрирование',
+      items: [
+        canOpenView('admin') && { key: 'admin', label: 'Админ-панель', icon: 'admin', active: curBase === 'admin' },
+        canOpenView('users') && { key: 'users', label: 'Сотрудники и доступ', icon: 'users', active: curBase === 'users' },
+        canOpenView('storage') && { key: 'storage', label: 'Хранилище', icon: 'storage', active: curBase === 'storage' },
+        canOpenView('security') && { key: 'security', label: 'Безопасность', icon: 'security', active: curBase === 'security' },
+        canOpenView('setup') && { key: 'setup', label: 'Настройка БД / ENV', icon: 'setup', active: curBase === 'setup' },
+        canOpenView('system') && {
+          key: 'system',
+          label: 'Обновления',
+          icon: 'system',
+          active: curBase === 'system',
+          dot: hasUpdateOffer,
+        },
+        !S.setupMode && isAdmin() && inAdminArea && {
+          key: 'backup',
+          label: 'Зашифр. резервная копия',
+          icon: 'backup',
+          act: 'download-backup',
+        },
+      ].filter(Boolean),
+    },
+  ].filter(sec => sec.items.length > 0);
+
+  const areaSwitchHtml = !$('#areaSwitcher').hidden ? `
+    <div class="mnav-area-bar">
+      <span class="mnav-area-current">${esc(AppI18n.translate(inAdminArea ? 'Админ-панель' : 'Рабочее пространство'))}</span>
+      <button type="button" class="mnav-area-btn" data-act="switch-area" data-area="${inAdminArea ? 'workspace' : 'admin'}" ${S.setupMode ? 'disabled' : ''}>
+        ${dockSvg(DOCK_ICONS.switchArea)}
+        <span>${esc(AppI18n.translate(inAdminArea ? 'Рабочее пространство' : 'Админ-панель'))}</span>
+      </button>
+    </div>` : '';
+
+  const roleLabel = AppI18n.translate(ACCESS[S.me.access] || S.me.access);
+  const subInfo = S.me.title || S.me.email || '';
+
   sheet.innerHTML = `
-    <div class="sheet-handle"></div>
-    <div class="sheet-user">
-      <span class="who">
-        ${avatarHtml(S.me)}
-        <span><b>${esc(S.me.name)}</b><div class="sub">${esc(ACCESS[S.me.access] || S.me.access)}</div></span>
-      </span>
-      <button type="button" class="btn sm" id="mobileSheetClose">✕</button>
+    <div class="mnav-header">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="mnav-profile-row">
+        <button type="button" class="mnav-profile-card" data-act="profile">
+          <span class="mnav-avatar">${avatarHtml(S.me)}</span>
+          <span class="mnav-user-meta">
+            <span class="mnav-user-name">${esc(S.me.name)}</span>
+            <span class="mnav-user-sub">
+              <span class="mnav-role-pill">${esc(roleLabel)}</span>
+              ${subInfo ? `<span class="mnav-user-detail">${esc(subInfo)}</span>` : ''}
+            </span>
+          </span>
+        </button>
+        <button type="button" class="mnav-close-btn" id="mobileSheetClose" aria-label="${esc(AppI18n.translate('Закрыть'))}">${dockSvg(DOCK_ICONS.close)}</button>
+      </div>
+      ${areaSwitchHtml}
     </div>
-    ${!$('#areaSwitcher').hidden ? `<div class="sheet-area-switch"><button class="btn" data-act="switch-area" data-area="${adminViews.has(base) ? 'workspace' : 'admin'}" ${S.setupMode ? 'disabled' : ''}>${esc(AppI18n.translate(adminViews.has(base) ? 'Рабочее пространство' : 'Админ-панель'))}</button></div>` : ''}
-    <div class="sheet-grid">
-      ${visibleBtns.map(b => {
-        const v = b.dataset.view;
-        const label = b.textContent.trim();
-        return `<button type="button" class="btn sm ${curBase === v ? 'active' : ''}" data-act="nav" data-view="${esc(v)}">${esc(label)}</button>`;
-      }).join('')}
+    <div class="mnav-body">
+      ${sections.map(sec => `
+        <section class="mnav-section" aria-label="${esc(AppI18n.translate(sec.title))}">
+          <div class="mnav-section-title">${esc(AppI18n.translate(sec.title))}</div>
+          <div class="mnav-group">${sec.items.map(navRow).join('')}</div>
+        </section>`).join('')}
     </div>
-    <div class="sheet-actions">
-      ${canOpenView('settings') ? `<button type="button" class="btn sm ${curBase === 'settings' ? 'active' : ''}" data-act="nav" data-view="settings">${esc(AppI18n.translate('⚙ Настройки'))}</button>` : ''}
-      <button type="button" class="btn sm" data-act="notifications">${esc(AppI18n.translate('Уведомления о задачах'))}${notifState.unreadCount ? ` (${notifState.unreadCount})` : ''}</button>
-      ${!S.setupMode && isAdmin() && adminViews.has(base) ? `<button type="button" class="btn sm" data-act="download-backup">${esc(AppI18n.translate('⬇ Зашифр. резервная копия'))}</button>` : ''}
-      <button type="button" class="btn sm danger full" data-act="logout">${esc(AppI18n.translate('Выйти'))}</button>
+    <div class="mnav-footer">
+      ${canOpenView('settings') ? `<div class="mnav-section-title">${esc(AppI18n.translate('Настройки'))}</div>` : ''}
+      <div class="mnav-footer-stack">
+        ${canOpenView('settings') ? `${navRow({ key: 'settings', label: 'Настройки', icon: 'settings', active: curBase === 'settings' })}<div class="mnav-footer-divider" aria-hidden="true"></div>` : ''}
+        ${navRow({ key: 'logout', label: 'Выйти', icon: 'logout', act: 'logout', danger: true })}
+      </div>
     </div>`;
+
   sheet.setAttribute('aria-label', AppI18n.translate('Меню'));
+  backdrop.classList.remove('is-closing');
+  sheet.classList.remove('is-closing');
   backdrop.hidden = false;
   sheet.hidden = false;
+  document.body.classList.add('sheet-open');
+  requestAnimationFrame(() => {
+    backdrop.classList.add('is-open');
+    sheet.classList.add('is-open');
+  });
   $('#mobileMenuBtn')?.setAttribute('aria-expanded', 'true');
-  backdrop.onclick = () => closeMobileSheet({ restoreFocus: true });
-  $('#mobileSheetClose').setAttribute('aria-label', AppI18n.translate('Закрыть'));
-  $('#mobileSheetClose').onclick = () => closeMobileSheet({ restoreFocus: true });
+  backdrop.onclick = () => closeMobileSheet({ restoreFocus: true, animate: true });
+  $('#mobileSheetClose').onclick = () => closeMobileSheet({ restoreFocus: true, animate: true });
   $('#mobileSheetClose').focus();
 }
 
@@ -1569,12 +1746,57 @@ function renderProject(id) {
       <div class="kv wide"><span>Прогресс</span>${progBar(progress(p.id))}</div>
       ${p.description ? `<div class="kv wide"><span>Описание</span><div class="desc">${esc(p.description)}</div></div>` : ''}
     </div>
+    <div class="panel" id="projDocsPanel">
+      <div class="hdr-actions mb-8">
+        <h2>Документы и файлы проекта</h2>
+        ${S.me?.access === 'hr' ? '' : `<button type="button" class="btn sm gdrive-btn" id="pGoogleDriveBtn">Прикрепить из Google Drive</button>`}
+      </div>
+      <div id="projDocsList" class="sub">Загрузка…</div>
+    </div>
     ${ts.length ? Object.entries(STATUS_T).map(([st, label]) => {
       const list = ts.filter(t => t.status === st).sort(sortT);
       return list.length ? `<div class="panel"><h2>${label} <span class="muted">${list.length}</span></h2><table>
         <tr><th>Задача</th><th>Исполнитель</th><th>Соисполнители</th><th>Наблюдатели</th><th>Приоритет</th><th>Срок</th><th>Оценка</th></tr>
         ${list.map(row).join('')}</table></div>` : '';
     }).join('') : `<div class="panel empty">В проекте пока нет задач.</div>`}`;
+
+  const projectViewKey = `project/${p.id}`;
+  const loadProjectDocs = async () => {
+    const box = $('#projDocsList');
+    if (!box || view !== projectViewKey) return;
+    try {
+      const [docs, gdRes] = await Promise.all([
+        api('GET', `/api/documents?scope=project&projectId=${p.id}`).catch(() => []),
+        api('GET', `/api/integrations/google/attachments?targetType=project&projectId=${p.id}`).catch(() => ({ attachments: [] })),
+      ]);
+      if (view !== projectViewKey) return;
+      const gdList = gdRes?.attachments || [];
+      const docRows = (docs || []).map(d => `<div class="comment"><div class="h"><b>${esc(d.originalName)}</b>
+        <span class="sub">${esc(fmtBytes(d.sizeBytes))}</span>
+        <button type="button" class="link" data-dl-proj-doc="${d.id}">скачать</button></div></div>`).join('');
+      const gdRows = window.SmartTechIntegrations
+        ? window.SmartTechIntegrations.renderGoogleAttachmentRows(gdList, {
+            canDeleteFn: att => att.attachedBy === S.me?.id || canEditP,
+          })
+        : '';
+      box.className = '';
+      box.innerHTML = (docRows || gdRows) ? `${docRows}${gdRows}` : '<div class="sub">Документов и ссылок Google Drive пока нет</div>';
+      box.querySelectorAll('[data-dl-proj-doc]').forEach(b => b.onclick = () => downloadDocument(Number(b.dataset.dlProjDoc)));
+      window.SmartTechIntegrations?.bindGoogleAttachmentRows(box, gdList, { onDeleted: loadProjectDocs });
+    } catch (err) {
+      if (view === projectViewKey) box.textContent = err.message;
+    }
+  };
+  loadProjectDocs();
+  const pGdBtn = $('#pGoogleDriveBtn');
+  if (pGdBtn && window.SmartTechIntegrations) {
+    pGdBtn.onclick = () => window.SmartTechIntegrations.attachFromGoogleDrive({
+      targetType: 'project',
+      projectId: p.id,
+      returnView: projectViewKey,
+      onAttached: loadProjectDocs,
+    });
+  }
 }
 
 function bindSearch(sel, set, rerender) {
@@ -1925,7 +2147,12 @@ async function renderFiles() {
   try {
     const q = new URLSearchParams({ status: fileFilter.status });
     if (fileFilter.folderId) q.set('folderId', fileFilter.folderId);
-    const data = await api('GET', `/api/files?${q.toString()}`);
+    const [data, gdDocsRes] = await Promise.all([
+      api('GET', `/api/files?${q.toString()}`),
+      fileFilter.status === 'active'
+        ? api('GET', '/api/integrations/google/attachments?targetType=document&docScope=company').catch(() => ({ attachments: [] }))
+        : Promise.resolve({ attachments: [] }),
+    ]);
     if (!isCurrent()) return;
     const qt = data.quota;
     const srv = data.serverStorage;
@@ -1939,6 +2166,7 @@ async function renderFiles() {
     const fq = fileFilter.q.trim().toLowerCase();
     const myFiles = data.files.filter(f => !fq || `${f.originalName} ${f.mimeType || ''}`.toLowerCase().includes(fq));
     const sharedList = data.sharedWithMe.filter(f => !fq || `${f.originalName} ${f.ownerName || ''} ${f.shareNote || ''}`.toLowerCase().includes(fq));
+    const gdDocs = (gdDocsRes?.attachments || []).filter(a => !fq || `${a.name} ${a.mimeType || ''} ${a.attachedByName || ''}`.toLowerCase().includes(fq));
 
     $('#view').innerHTML = `
       ${window.SmartTechIntegrations ? window.SmartTechIntegrations.filesSourceBarHtml() : ''}
@@ -2014,9 +2242,32 @@ async function renderFiles() {
           <td class="sub">${esc(f.shareNote || '—')}</td>
           <td class="row-actions">${f.sharePermission === 'download' ? `<button class="btn sm" data-dl-f="${f.id}">Скачать</button>` : ''}</td>
         </tr>`).join('')}</table>` : '<div class="empty">Вам пока не передавали файлы</div>'}
+      </div>
+      <div class="panel" id="companyDriveDocsPanel">
+        <div class="hdr-actions mb-8">
+          <h2>Документы из Google Drive (${gdDocs.length})</h2>
+          <button type="button" class="btn sm primary gdrive-btn" id="docGoogleDriveBtn">Прикрепить из Google Drive</button>
+        </div>
+        <div class="sub mb-8">Файлы хранятся в Google Drive и прикрепляются как ссылки без копирования и изменения прав доступа.</div>
+        <div id="companyDriveDocsList">${gdDocs.length && window.SmartTechIntegrations
+          ? window.SmartTechIntegrations.renderGoogleAttachmentRows(gdDocs, {
+              canDeleteFn: att => att.attachedBy === S.me?.id || isAdmin(),
+            })
+          : '<div class="empty">Прикреплённых документов Google Drive пока нет</div>'}</div>
       </div>` : ''}`;
 
     window.SmartTechIntegrations?.bindFilesSourceBar($('#view'), renderFiles);
+    if ($('#companyDriveDocsList') && gdDocs.length) {
+      window.SmartTechIntegrations?.bindGoogleAttachmentRows($('#companyDriveDocsList'), gdDocs, { onDeleted: renderFiles });
+    }
+    if ($('#docGoogleDriveBtn') && window.SmartTechIntegrations) {
+      $('#docGoogleDriveBtn').onclick = () => window.SmartTechIntegrations.attachFromGoogleDrive({
+        targetType: 'document',
+        docScope: 'company',
+        returnView: 'files',
+        onAttached: renderFiles,
+      });
+    }
     $('#btnToggleTrash').onclick = () => { fileFilter.status = fileFilter.status === 'trashed' ? 'active' : 'trashed'; renderFiles(); };
     $('#filterFolder').onchange = e => { fileFilter.folderId = e.target.value; renderFiles(); };
     bindSearch('#fileSearch', v => fileFilter.q = v, renderFiles);
@@ -2500,11 +2751,23 @@ function editTask(id, preset = {}) {
       <div id="approvalWorkflowPanel" class="approval-box"></div>
       <div id="taskChecklistPanel" class="cl-box"></div>
       <h3>Файлы задачи</h3><div id="tFiles" class="sub mb-8">Загрузка…</div>
-      <div class="hdr-actions mb-8"><input type="file" id="tFileInp"><button type="button" class="btn sm" id="tFileBtn">Прикрепить файл</button></div>
+      <div class="hdr-actions mb-8">
+        <input type="file" id="tFileInp">
+        <button type="button" class="btn sm" id="tFileBtn">Прикрепить файл</button>
+        ${S.me?.access === 'hr' ? '' : '<button type="button" class="btn sm gdrive-btn" id="tGoogleDriveBtn">Прикрепить из Google Drive</button>'}
+      </div>
       <div id="tUploadProg" class="upload-bar" hidden><progress class="pbar" id="tUploadBar" max="100" value="0"></progress><span id="tUploadPct">0%</span></div>
       <h3>Комментарии</h3><div id="cList" class="sub">Загрузка…</div>
-      <div class="c-new"><textarea id="cText" placeholder="Написать комментарий…" maxlength="5000"></textarea>
-      <button type="button" class="btn" id="cSend">Отправить</button></div></div>` : `<div class="cl-box">
+      <div class="c-new">
+        <div class="c-compose">
+          <textarea id="cText" placeholder="Написать комментарий…" maxlength="5000"></textarea>
+          <div id="cPendingDrive"></div>
+          <div class="hdr-actions mt-4">
+            <button type="button" class="btn sm gdrive-btn" id="cGoogleDriveBtn">Прикрепить из Google Drive</button>
+            <button type="button" class="btn primary" id="cSend">Отправить</button>
+          </div>
+        </div>
+      </div></div>` : `<div class="cl-box">
       <div class="cl-head"><h3>Чек-лист (пункты проверки)</h3><span id="draftClCnt" class="badge b-mute">0</span></div>
       <div id="draftClList" class="cl-list"></div>
       <div class="cl-add"><input id="draftClInp" placeholder="Добавить пункт (напр. Согласовать смету)"><button type="button" class="btn sm" id="draftClAdd">+ Пункт</button></div>
@@ -2644,14 +2907,26 @@ function editTask(id, preset = {}) {
       loadComments(t.id);
       const loadTaskFiles = async () => {
         try {
-          const data = await api('GET', `/api/files?taskId=${t.id}`);
+          const [data, gdRes] = await Promise.all([
+            api('GET', `/api/files?taskId=${t.id}`),
+            api('GET', `/api/integrations/google/attachments?targetType=task&taskId=${t.id}`).catch(() => ({ attachments: [] })),
+          ]);
           const list = [...data.files, ...data.taskFiles];
-          $('#tFiles').className = '';
-          $('#tFiles').innerHTML = list.length ? list.map(f => `<div class="comment"><div class="h"><b>${esc(f.originalName)}</b>
+          const gdList = gdRes?.attachments || [];
+          const localRows = list.map(f => `<div class="comment"><div class="h"><b>${esc(f.originalName)}</b>
             <span class="sub">${esc(fmtBytes(f.sizeBytes))} · ${esc(f.ownerName)}</span>
-            <button type="button" class="link" data-dl-file="${f.id}">скачать</button></div></div>`).join('')
+            <button type="button" class="link" data-dl-file="${f.id}">скачать</button></div></div>`).join('');
+          const gdRows = window.SmartTechIntegrations
+            ? window.SmartTechIntegrations.renderGoogleAttachmentRows(gdList, {
+                canDeleteFn: att => att.attachedBy === S.me?.id || canEditTask(curTask),
+              })
+            : '';
+          $('#tFiles').className = '';
+          $('#tFiles').innerHTML = (localRows || gdRows)
+            ? `${localRows}${gdRows}`
             : '<div class="sub mb-8">Прикреплённых файлов нет</div>';
           document.querySelectorAll('#tFiles [data-dl-file]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.dlFile)));
+          window.SmartTechIntegrations?.bindGoogleAttachmentRows($('#tFiles'), gdList, { onDeleted: loadTaskFiles });
         } catch (err) { $('#tFiles').textContent = err.message; }
       };
       loadTaskFiles();
@@ -2670,11 +2945,74 @@ function editTask(id, preset = {}) {
         } catch (err) { toast(err.message, true); }
         finally { $('#tUploadProg').hidden = true; }
       };
+      const tGdBtn = $('#tGoogleDriveBtn');
+      if (tGdBtn && window.SmartTechIntegrations) {
+        tGdBtn.onclick = () => window.SmartTechIntegrations.attachFromGoogleDrive({
+          targetType: 'task',
+          taskId: t.id,
+          projectId: t.projectId,
+          returnView: view,
+          onAttached: loadTaskFiles,
+        });
+      }
+      let pendingCommentDrive = [];
+      const renderPendingCommentDrive = () => {
+        const wrap = $('#cPendingDrive');
+        if (!wrap || !window.SmartTechIntegrations) return;
+        wrap.innerHTML = window.SmartTechIntegrations.renderGoogleAttachmentChips(pendingCommentDrive, { draft: true });
+        wrap.querySelectorAll('[data-gd-chip-del]').forEach(btn => {
+          btn.onclick = () => {
+            pendingCommentDrive.splice(Number(btn.dataset.gdChipDel), 1);
+            renderPendingCommentDrive();
+          };
+        });
+      };
+      const cGdBtn = $('#cGoogleDriveBtn');
+      if (cGdBtn && window.SmartTechIntegrations) {
+        cGdBtn.onclick = () => window.SmartTechIntegrations.pickGoogleDriveFile({
+          returnView: view,
+          onPicked: file => {
+            const fid = file?.fileId || file?.id;
+            if (!fid) return;
+            if (!pendingCommentDrive.some(x => (x.fileId || x.id) === fid)) {
+              pendingCommentDrive.push({
+                fileId: fid,
+                name: file.name,
+                mimeType: file.mimeType,
+                sizeBytes: file.sizeBytes,
+                webUrl: file.webUrl || '',
+                previewUrl: file.previewUrl || '',
+              });
+            }
+            renderPendingCommentDrive();
+          },
+        });
+      }
       $('#cSend').onclick = async () => {
-        const text = $('#cText').value.trim();
-        if (!text) return;
-        try { await api('POST', `/api/tasks/${t.id}/comments`, {body: text}); $('#cText').value = ''; loadComments(t.id); }
-        catch (err) { toast(err.message, true); }
+        const rawText = $('#cText').value.trim();
+        if (!rawText && !pendingCommentDrive.length) return;
+        const bodyText = rawText || `Google Drive: ${pendingCommentDrive.map(f => f.name).join(', ').slice(0, 400)}`;
+        $('#cSend').disabled = true;
+        try {
+          const created = await api('POST', `/api/tasks/${t.id}/comments`, { body: bodyText });
+          if (created?.id && pendingCommentDrive.length) {
+            for (const f of pendingCommentDrive) {
+              await api('POST', '/api/integrations/google/attachments', {
+                fileId: f.fileId || f.id,
+                targetType: 'comment',
+                commentId: created.id,
+              });
+            }
+          }
+          $('#cText').value = '';
+          pendingCommentDrive = [];
+          renderPendingCommentDrive();
+          loadComments(t.id);
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          $('#cSend').disabled = false;
+        }
       };
     } : () => {
       const renderDraftCl = () => {
@@ -2705,10 +3043,27 @@ async function loadComments(taskId) {
   try {
     const list = await api('GET', `/api/tasks/${taskId}/comments`);
     box.className = '';
-    box.innerHTML = list.length ? list.map(c => `<div class="comment">
+    box.innerHTML = list.length ? list.map((c, idx) => `<div class="comment" data-comment-idx="${idx}">
       <div class="h"><b>${esc(c.userName)}</b><span>${esc(fmtDateTime(c.createdAt))}</span>
       ${c.userId === S.me.id || isAdmin() ? `<button type="button" class="link" data-act="del-comment" data-id="${c.id}" data-task="${taskId}">удалить</button>` : ''}</div>
-      <div class="b">${esc(c.body)}</div></div>`).join('') : '<div class="sub mb-8">Комментариев пока нет</div>';
+      <div class="b">${esc(c.body)}</div>
+      ${(c.attachments?.length && window.SmartTechIntegrations)
+        ? window.SmartTechIntegrations.renderGoogleAttachmentChips(c.attachments, {
+            canDeleteFn: att => att.attachedBy === S.me.id || c.userId === S.me.id || isAdmin(),
+          })
+        : ''}
+    </div>`).join('') : '<div class="sub mb-8">Комментариев пока нет</div>';
+    if (window.SmartTechIntegrations) {
+      list.forEach((c, idx) => {
+        if (!c.attachments?.length) return;
+        const rowEl = box.querySelector(`[data-comment-idx="${idx}"]`);
+        if (rowEl) {
+          window.SmartTechIntegrations.bindGoogleAttachmentChips(rowEl, c.attachments, {
+            onDeleted: () => loadComments(taskId),
+          });
+        }
+      });
+    }
   } catch (err) { box.textContent = err.message; }
 }
 
@@ -2951,14 +3306,29 @@ async function openHrProfile(userId) {
       ],
       onSave: d => api('PUT', `/api/employees/${userId}`, d),
       extra: `<div class="sec-block"><h3>Документы сотрудника (зашифрованы)</h3><div id="empDocs">Загрузка…</div>
-        <div class="hdr-actions mt-12"><input type="file" id="hrDocFile"><button type="button" class="btn sm" id="hrDocUpload">Загрузить HR-документ</button></div></div>`,
+        <div class="hdr-actions mt-12">
+          <input type="file" id="hrDocFile">
+          <button type="button" class="btn sm" id="hrDocUpload">Загрузить HR-документ</button>
+          <button type="button" class="btn sm gdrive-btn" id="hrDocGoogleDriveBtn">Прикрепить из Google Drive</button>
+        </div></div>`,
       afterOpen: () => {
         const loadDocs = async () => {
-          const list = await api('GET', `/api/documents?ownerUserId=${userId}`);
-          $('#empDocs').innerHTML = list.length ? list.map(d => `<div class="comment"><div class="h"><b>${esc(d.originalName)}</b>
+          const [list, gdRes] = await Promise.all([
+            api('GET', `/api/documents?ownerUserId=${userId}`),
+            api('GET', `/api/integrations/google/attachments?targetType=document&ownerUserId=${userId}`).catch(() => ({ attachments: [] })),
+          ]);
+          const gdList = gdRes?.attachments || [];
+          const docRows = (list || []).map(d => `<div class="comment"><div class="h"><b>${esc(d.originalName)}</b>
             <span class="sub">${badge(d.scope)} ${Math.round(d.sizeBytes / 1024)} КБ</span>
-            <button type="button" class="link" data-dl-doc="${d.id}">скачать</button></div></div>`).join('') : '<div class="sub">Документов нет</div>';
+            <button type="button" class="link" data-dl-doc="${d.id}">скачать</button></div></div>`).join('');
+          const gdRows = window.SmartTechIntegrations
+            ? window.SmartTechIntegrations.renderGoogleAttachmentRows(gdList, {
+                canDeleteFn: att => att.attachedBy === S.me?.id || isAdmin() || S.me?.access === 'hr',
+              })
+            : '';
+          $('#empDocs').innerHTML = (docRows || gdRows) ? `${docRows}${gdRows}` : '<div class="sub">Документов нет</div>';
           document.querySelectorAll('[data-dl-doc]').forEach(b => b.onclick = () => downloadDocument(Number(b.dataset.dlDoc)));
+          window.SmartTechIntegrations?.bindGoogleAttachmentRows($('#empDocs'), gdList, { onDeleted: loadDocs });
         };
         loadDocs().catch(e => { $('#empDocs').textContent = e.message; });
         $('#hrDocUpload').onclick = async () => {
@@ -2971,6 +3341,16 @@ async function openHrProfile(userId) {
           try { await api('POST', '/api/documents', fd); $('#hrDocFile').value = ''; await loadDocs(); toast('Документ зашифрован и загружен'); }
           catch (err) { toast(err.message, true); }
         };
+        const hrGdBtn = $('#hrDocGoogleDriveBtn');
+        if (hrGdBtn && window.SmartTechIntegrations) {
+          hrGdBtn.onclick = () => window.SmartTechIntegrations.attachFromGoogleDrive({
+            targetType: 'document',
+            docScope: 'employee_hr',
+            ownerUserId: userId,
+            returnView: view,
+            onAttached: loadDocs,
+          });
+        }
       },
     });
   } catch (err) { toast(err.message, true); }
@@ -3439,8 +3819,8 @@ document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
   if (el.dataset.act === 'mobile-menu') {
-    if ($('#mobileSheet')?.hidden) openMobileSheet();
-    else closeMobileSheet();
+    if ($('#mobileSheet')?.hidden || $('#mobileSheet')?.classList.contains('is-closing')) openMobileSheet();
+    else closeMobileSheet({ animate: true });
     return;
   }
   closeMobileSheet();
@@ -3501,7 +3881,7 @@ document.addEventListener('click', async e => {
 });
 
 setInterval(() => {
-  const busy = $('#dlg').open || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || view === 'chat' || view === 'settings/integrations';
+  const busy = $('#dlg').open || Boolean($('#extDlg')?.open) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || view === 'chat' || view === 'settings/integrations';
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
 }, 30000);
 
@@ -3509,7 +3889,7 @@ setInterval(() => {
 // as soon as the app (or an installed PWA, also when restored from the back/forward cache) is shown again.
 let lastResumeRefresh = 0;
 function refreshOnResume() {
-  if (!S.me || document.visibilityState !== 'visible' || $('#dlg').open) return;
+  if (!S.me || document.visibilityState !== 'visible' || $('#dlg').open || Boolean($('#extDlg')?.open)) return;
   if (Date.now() - lastResumeRefresh < 15000) return;
   lastResumeRefresh = Date.now();
   refresh().catch(() => {});

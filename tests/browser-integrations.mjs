@@ -66,6 +66,7 @@ function startMockNextcloudBrowserServer() {
     ['/Docs', { fileId: '500', name: 'Docs', isDir: true, mime: 'inode/directory', content: Buffer.alloc(0) }],
   ]);
 
+  const flows = new Map();
   const state = { baseUrl: '', down: false, shareTypes: [], roomsEtag: '"v1"' };
   const server = http.createServer(async (req, res) => {
     if (state.down) {
@@ -74,6 +75,32 @@ function startMockNextcloudBrowserServer() {
     }
     const url = new URL(req.url, state.baseUrl);
     const body = await readReqBody(req);
+    if (req.method === 'POST' && url.pathname === '/index.php/login/v2') {
+      const tok = 'br-poll-' + crypto.randomBytes(8).toString('hex');
+      flows.set(tok, { approved: false });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        poll: { token: tok, endpoint: `${state.baseUrl}/login/v2/poll` },
+        login: `${state.baseUrl}/login/v2/flow/${tok}`,
+      }));
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/login/v2/flow/')) {
+      const tok = decodeURIComponent(url.pathname.slice('/login/v2/flow/'.length));
+      if (flows.has(tok)) flows.get(tok).approved = true;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end('<!doctype html><html><body><h1>Nextcloud Authorized</h1></body></html>');
+    }
+    if (req.method === 'POST' && url.pathname === '/login/v2/poll') {
+      const tok = new URLSearchParams(body).get('token');
+      const flow = flows.get(tok);
+      if (!flow || !flow.approved) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'pending' }));
+      }
+      flows.delete(tok);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ server: state.baseUrl, loginName: 'alice@example.invalid', appPassword: pass }));
+    }
     const auth = String(req.headers.authorization || '');
     if (!auth.startsWith('Basic ')) { res.writeHead(401); return res.end(); }
     const [u, p] = Buffer.from(auth.slice(6), 'base64').toString('utf8').split(':');
@@ -379,14 +406,12 @@ try {
     await page.locator('.chat-gate').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#chatInput').count(), 0, 'must not show local chat when Nextcloud is disconnected');
 
-    // Connect Nextcloud from Settings -> Integrations (locked URL & locked PM login, password-only entry)
-    await page.locator('.chat-gate [data-view="settings/integrations"]').click();
-    await page.locator('#ncAppPwForm').waitFor({ state: 'visible' });
-    assert.deepEqual(await page.locator('#ncAppPwForm input[name=baseUrl]').evaluate(el => ({ ro: el.readOnly, val: el.value })), { ro: true, val: ncUrl });
-    assert.deepEqual(await page.locator('#ncAppPwForm input[name=loginName]').evaluate(el => ({ ro: el.readOnly, val: el.value })), { ro: true, val: 'alice@example.invalid' });
-    await page.locator('#ncAppPwForm input[name=appPassword]').fill(nc.pass);
-    await page.locator('#ncAppPwForm button[type=submit]').click();
+    // Connect Nextcloud directly from Chat gate via official Nextcloud Login Flow v2 (no manual password form)
+    await page.locator('#btnChatConnectNc').click();
+    await page.locator('[data-talk-open="room-eng"]').waitFor({ state: 'visible', timeout: 15000 });
+    await page.evaluate(() => { location.hash = 'settings/integrations'; });
     await page.waitForFunction(() => document.body.innerText.includes('Talk (v4)'));
+    assert.equal(await page.locator('#ncAppPwForm').count(), 0, 'manual Nextcloud password form must not exist');
     assert.equal((await page.content()).includes(nc.pass), false, 'Nextcloud app password never exposed in DOM');
 
     // Mock Google OAuth round-trip via full-page redirect and callback endpoint

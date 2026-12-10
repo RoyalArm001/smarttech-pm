@@ -152,7 +152,8 @@ export const TABLE_SPECS = [
       'id', 'db_mode', 'mysql_host', 'mysql_port', 'mysql_database', 'mysql_user',
       'mysql_password_enc', 'mysql_ssl_ca', 'mysql_server_version', 'mysql_initialized_at',
       'mysql_schema_version', 'last_migrated_at', 'last_migration_summary', 'setup_completed_at',
-      'setup_locked', 'updated_at',
+      'setup_locked', 'google_client_id', 'google_client_secret_enc', 'google_api_key',
+      'google_app_id', 'google_redirect_uri', 'updated_at',
     ],
     defaults: {
       db_mode: 'mysql_only',
@@ -169,6 +170,11 @@ export const TABLE_SPECS = [
       last_migration_summary: '',
       setup_completed_at: null,
       setup_locked: 0,
+      google_client_id: '',
+      google_client_secret_enc: null,
+      google_api_key: '',
+      google_app_id: '',
+      google_redirect_uri: '',
     },
   },
   {
@@ -485,6 +491,30 @@ export const TABLE_SPECS = [
     cols: ['user_id', 'mime', 'data_b64', 'version', 'updated_at'],
     defaults: { version: 1 },
   },
+  {
+    table: 'external_file_links',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: [
+      'id', 'provider', 'remote_file_id', 'file_name', 'mime_type', 'size_bytes',
+      'web_url', 'preview_url', 'target_type', 'project_id', 'task_id', 'comment_id',
+      'owner_user_id', 'doc_scope', 'attached_by', 'created_at',
+    ],
+    defaults: {
+      provider: 'google_drive',
+      mime_type: 'application/octet-stream',
+      size_bytes: 0,
+      preview_url: '',
+      project_id: null,
+      task_id: null,
+      comment_id: null,
+      owner_user_id: null,
+      doc_scope: '',
+      attached_by: null,
+    },
+  },
 ];
 
 export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {
@@ -530,7 +560,30 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       last_migration_summary TEXT NOT NULL DEFAULT '',
       setup_completed_at TEXT DEFAULT NULL,
       setup_locked INTEGER NOT NULL DEFAULT 0 CHECK (setup_locked IN (0, 1)),
+      google_client_id TEXT NOT NULL DEFAULT '',
+      google_client_secret_enc TEXT DEFAULT NULL,
+      google_api_key TEXT NOT NULL DEFAULT '',
+      google_app_id TEXT NOT NULL DEFAULT '',
+      google_redirect_uri TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS external_file_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      provider TEXT NOT NULL DEFAULT 'google_drive',
+      remote_file_id TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      web_url TEXT NOT NULL,
+      preview_url TEXT NOT NULL DEFAULT '',
+      target_type TEXT NOT NULL,
+      project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+      task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+      comment_id INTEGER REFERENCES comments(id) ON DELETE CASCADE,
+      owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      doc_scope TEXT NOT NULL DEFAULT '',
+      attached_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     DROP TABLE IF EXISTS backup_history;
     CREATE TABLE backup_history (

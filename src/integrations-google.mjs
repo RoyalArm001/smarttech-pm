@@ -1,11 +1,16 @@
 import crypto from 'node:crypto';
-import { isLoopbackHost } from './config.mjs';
-import { randomToken } from './crypto.mjs';
-import { utcShiftSql } from './db.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { parseEnv } from 'node:util';
+import { hardenFilePermissions, isLoopbackHost, isPlaceholderValue } from './config.mjs';
+import { decryptField, deriveSubkey, encryptField, randomToken } from './crypto.mjs';
+import { utcNowSql, utcShiftSql } from './db.mjs';
 import { allowLocalIntegrations, safeOutboundRequest } from './integrations-net.mjs';
 import { getIntegrationWithSecrets, updateIntegrationStatus, updateIntegrationTokens } from './integrations-store.mjs';
+import { isMissingSchemaError } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 
+const GOOGLE_SYSTEM_AAD = 'system:google_oauth:client_secret';
 const GOOGLE_FILE_ID_RE = /^[A-Za-z0-9_-]{4,200}$/;
 const SAFE_GOOGLE_LINK_HOSTS = new Set([
   'drive.google.com',
@@ -15,7 +20,7 @@ const SAFE_GOOGLE_LINK_HOSTS = new Set([
   'forms.google.com',
   'www.googleapis.com',
 ]);
-const GOOGLE_FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,webViewLink,iconLink,parents,shared,owners(displayName,emailAddress)';
+const GOOGLE_FILE_FIELDS = 'id,name,mimeType,size,modifiedTime,webViewLink,iconLink,parents,shared,driveId,owners(displayName,emailAddress)';
 const DRIVE_PREVIEW_BASES = Object.freeze({
   'application/vnd.google-apps.document': 'https://docs.google.com/document/d/',
   'application/vnd.google-apps.spreadsheet': 'https://docs.google.com/spreadsheets/d/',
@@ -39,10 +44,268 @@ export function assertGoogleConfigured(cfg) {
   if (!cfg?.integrations?.google?.configured) {
     throw new HttpError(
       503,
-      'Google Drive OAuth не настроен администратором (требуются GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET)',
+      'Интеграция Google Drive ещё не настроена администратором системы',
       'INTEGRATION_NOT_CONFIGURED'
     );
   }
+}
+
+function googleSystemSubkey(cfg) {
+  return deriveSubkey(cfg.dataKey, 'system-google-oauth-v1');
+}
+
+function defaultGoogleRedirectUri(cfg) {
+  return cfg.appOrigin ? `${cfg.appOrigin}/api/v1/integrations/google/callback` : '';
+}
+
+function serializeEnvLineMap(entries) {
+  const lines = [];
+  for (const [k, v] of Object.entries(entries)) {
+    if (v === undefined || v === null) continue;
+    const val = String(v).replace(/[\r\n]/g, '');
+    if (/[\s#"'$]/.test(val)) {
+      lines.push(`${k}="${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+    } else {
+      lines.push(`${k}=${val}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+function syncCentralGoogleToSharedEnv(cfg, { clientId, clientSecret, apiKey, appId, redirectUri }) {
+  const sharedDir = cfg.sharedDir;
+  if (!sharedDir || cfg.isTest) return false;
+  const envPath = path.join(sharedDir, '.env');
+  if (!fs.existsSync(envPath)) return false;
+  try {
+    const existing = parseEnv(fs.readFileSync(envPath, 'utf8'));
+    const next = { ...existing };
+    const setOrDel = (key, val) => {
+      if (val) next[key] = val;
+      else delete next[key];
+    };
+    setOrDel('GOOGLE_CLIENT_ID', clientId);
+    setOrDel('GOOGLE_CLIENT_SECRET', clientSecret);
+    setOrDel('GOOGLE_API_KEY', apiKey);
+    setOrDel('GOOGLE_APP_ID', appId);
+    setOrDel('GOOGLE_REDIRECT_URI', redirectUri && redirectUri !== defaultGoogleRedirectUri(cfg) ? redirectUri : '');
+    const tmpPath = `${envPath}.tmp-google-${process.pid}`;
+    fs.writeFileSync(tmpPath, serializeEnvLineMap(next), { mode: 0o600 });
+    fs.renameSync(tmpPath, envPath);
+    hardenFilePermissions(envPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function applyCentralGoogleConfigToCfg(cfg, {
+  clientId = '',
+  clientSecret = '',
+  apiKey = '',
+  appId = '',
+  redirectUri = '',
+  source = 'unconfigured',
+}) {
+  const g = cfg?.integrations?.google;
+  if (!g) return;
+  const cleanClientId = String(clientId || '').trim();
+  const cleanSecret = String(clientSecret || '').trim();
+  const cleanApiKey = String(apiKey || '').trim();
+  const cleanAppId = String(appId || '').trim();
+  const cleanRedirect = String(redirectUri || '').trim() || defaultGoogleRedirectUri(cfg);
+
+  g.clientId = cleanClientId;
+  g.apiKey = cleanApiKey;
+  g.appId = cleanAppId;
+  g.redirectUri = cleanRedirect;
+  g.configured = Boolean(cleanClientId && cleanSecret);
+  g.pickerEnabled = Boolean(cleanClientId && cleanSecret && cleanApiKey);
+  g.configSource = g.configured ? source : 'unconfigured';
+  Object.defineProperty(g, 'clientSecret', {
+    value: cleanSecret,
+    enumerable: false,
+    writable: true,
+    configurable: true,
+  });
+}
+
+/**
+ * Loads the centrally saved Google OAuth / Picker configuration from MySQL `system_settings`
+ * and merges it with `.env` fallback so configuration persists across updates, restarts, and rollbacks.
+ */
+export function hydrateCentralGoogleConfig(db, cfg) {
+  if (!db || db.isSetupMemory || !cfg?.integrations?.google || !cfg.dataKey) return false;
+  let row = null;
+  try {
+    row = db.get(
+      `SELECT google_client_id, google_client_secret_enc, google_api_key, google_app_id, google_redirect_uri
+       FROM system_settings
+       WHERE id = 1`
+    );
+  } catch (err) {
+    if (isMissingSchemaError(err)) return false;
+    return false;
+  }
+  if (!row) return false;
+
+  const dbClientId = String(row.google_client_id || '').trim();
+  const dbApiKey = String(row.google_api_key || '').trim();
+  const dbAppId = String(row.google_app_id || '').trim();
+  const dbRedirect = String(row.google_redirect_uri || '').trim();
+  let dbClientSecret = '';
+  if (row.google_client_secret_enc) {
+    try {
+      dbClientSecret = decryptField(String(row.google_client_secret_enc), googleSystemSubkey(cfg), GOOGLE_SYSTEM_AAD);
+    } catch {
+      dbClientSecret = '';
+    }
+  }
+
+  const hasAnyDbValue = Boolean(dbClientId || dbClientSecret || dbApiKey || dbAppId || dbRedirect);
+  if (!hasAnyDbValue) return false;
+
+  const cur = cfg.integrations.google;
+  const effectiveClientId = dbClientId || cur.clientId || '';
+  const effectiveSecret = dbClientSecret || cur.clientSecret || '';
+  const effectiveApiKey = dbApiKey || cur.apiKey || '';
+  const effectiveAppId = dbAppId || cur.appId || '';
+  const effectiveRedirect = dbRedirect || cur.redirectUri || defaultGoogleRedirectUri(cfg);
+
+  applyCentralGoogleConfigToCfg(cfg, {
+    clientId: effectiveClientId,
+    clientSecret: effectiveSecret,
+    apiKey: effectiveApiKey,
+    appId: effectiveAppId,
+    redirectUri: effectiveRedirect,
+    source: dbClientId && dbClientSecret ? 'database' : (cur.configSource || 'env'),
+  });
+  return true;
+}
+
+export function getPublicAdminGoogleConfig(db, cfg, fallbackRedirectUri = '') {
+  hydrateCentralGoogleConfig(db, cfg);
+  const g = cfg.integrations.google;
+  const defUri = defaultGoogleRedirectUri(cfg) || fallbackRedirectUri;
+  return {
+    configured: Boolean(g.configured),
+    pickerEnabled: Boolean(g.pickerEnabled),
+    clientId: g.clientId || '',
+    hasClientSecret: Boolean(g.clientSecret),
+    apiKey: g.apiKey || '',
+    appId: g.appId || '',
+    redirectUri: g.redirectUri || defUri,
+    defaultRedirectUri: defUri,
+    source: g.configSource || (g.configured ? 'env' : 'unconfigured'),
+    scopes: g.scopes,
+    readOnly: true,
+  };
+}
+
+export function saveCentralGoogleConfig(db, cfg, input = {}, fallbackRedirectUri = '') {
+  if (!db || db.isSetupMemory) {
+    throw new HttpError(503, 'Сохранение центральной конфигурации Google доступно после настройки базы данных MySQL');
+  }
+  hydrateCentralGoogleConfig(db, cfg);
+
+  const clientId = String(input.clientId ?? '').trim();
+  const submittedSecret = String(input.clientSecret ?? '').trim();
+  const clearClientSecret = Boolean(input.clearClientSecret);
+  const apiKey = String(input.apiKey ?? '').trim();
+  const appId = String(input.appId ?? '').trim();
+  const rawRedirect = String(input.redirectUri ?? '').trim();
+
+  for (const [label, val] of [
+    ['Google Client ID', clientId],
+    ['Google Client Secret', submittedSecret],
+    ['Google Picker API Key', apiKey],
+    ['Google App ID', appId],
+  ]) {
+    if (val && isPlaceholderValue(val)) {
+      throw new HttpError(400, `${label} не может содержать значение-заглушку`);
+    }
+  }
+  if (clientId.length > 255) throw new HttpError(400, 'Google Client ID слишком длинный (макс. 255 символов)');
+  if (submittedSecret.length > 512) throw new HttpError(400, 'Google Client Secret слишком длинный');
+  if (apiKey.length > 255) throw new HttpError(400, 'Google Picker API Key слишком длинный');
+  if (appId && !/^[A-Za-z0-9._-]{1,128}$/.test(appId)) {
+    throw new HttpError(400, 'Google App ID (Project Number) должен содержать только цифры или латинские символы');
+  }
+
+  let redirectUri = '';
+  if (rawRedirect) {
+    let parsed;
+    try { parsed = new URL(rawRedirect); } catch {
+      throw new HttpError(400, 'Некорректный формат Redirect URI');
+    }
+    if (parsed.username || parsed.password || parsed.hash) {
+      throw new HttpError(400, 'Redirect URI не должен содержать учётные данные или фрагмент');
+    }
+    if (cfg.isProduction && parsed.protocol !== 'https:' && !isLoopbackHost(parsed.hostname)) {
+      throw new HttpError(400, 'В production Redirect URI должен использовать HTTPS');
+    }
+    if (!['https:', 'http:'].includes(parsed.protocol)) {
+      throw new HttpError(400, 'Redirect URI должен начинаться с https:// или http://');
+    }
+    redirectUri = parsed.toString().replace(/\/+$/, '');
+  }
+
+  const effectiveSecret = clearClientSecret
+    ? ''
+    : (submittedSecret || (clientId ? cfg.integrations.google.clientSecret || '' : ''));
+
+  if (clientId && !effectiveSecret) {
+    throw new HttpError(400, 'Укажите Google Client Secret для завершения центральной настройки OAuth');
+  }
+  if (!clientId && effectiveSecret) {
+    throw new HttpError(400, 'Укажите Google Client ID вместе с Google Client Secret');
+  }
+
+  const encSecret = effectiveSecret
+    ? encryptField(effectiveSecret, googleSystemSubkey(cfg), GOOGLE_SYSTEM_AAD)
+    : null;
+  const nowSql = utcNowSql();
+
+  db.run(
+    `INSERT INTO system_settings (
+       id, google_client_id, google_client_secret_enc, google_api_key, google_app_id, google_redirect_uri, updated_at
+     ) VALUES (1, ?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       google_client_id = VALUES(google_client_id),
+       google_client_secret_enc = VALUES(google_client_secret_enc),
+       google_api_key = VALUES(google_api_key),
+       google_app_id = VALUES(google_app_id),
+       google_redirect_uri = VALUES(google_redirect_uri),
+       updated_at = VALUES(updated_at)`,
+    clientId,
+    encSecret,
+    apiKey,
+    appId,
+    redirectUri,
+    nowSql
+  );
+
+  applyCentralGoogleConfigToCfg(cfg, {
+    clientId,
+    clientSecret: effectiveSecret,
+    apiKey,
+    appId,
+    redirectUri: redirectUri || defaultGoogleRedirectUri(cfg) || fallbackRedirectUri,
+    source: clientId && effectiveSecret ? 'database' : 'unconfigured',
+  });
+
+  const envSynced = syncCentralGoogleToSharedEnv(cfg, {
+    clientId,
+    clientSecret: effectiveSecret,
+    apiKey,
+    appId,
+    redirectUri,
+  });
+
+  return {
+    ...getPublicAdminGoogleConfig(db, cfg, fallbackRedirectUri),
+    envSynced,
+  };
 }
 
 export function sanitizeGoogleWebUrl(rawUrl, cfg) {
@@ -273,21 +536,75 @@ function normalizeGoogleFile(raw, cfg) {
     modifiedAt: raw.modifiedTime || null,
     webUrl: webViewLink,
     previewUrl,
+    driveId: raw.driveId ? String(raw.driveId) : '',
     readOnly: true,
     shared: Boolean(raw.shared),
     ownerName: raw.owners?.[0]?.displayName || raw.owners?.[0]?.emailAddress || '',
   };
 }
 
-export async function listGoogleFiles(accessToken, cfg, { query = '', folderId = '', pageToken = '', pageSize = 25 } = {}) {
+export async function listGoogleSharedDrives(accessToken, cfg, { pageToken = '', pageSize = 50 } = {}) {
+  const params = new URLSearchParams({
+    pageSize: String(Math.max(1, Math.min(100, Number(pageSize) || 50))),
+    fields: 'nextPageToken,drives(id,name)',
+  });
+  if (pageToken) params.set('pageToken', String(pageToken).slice(0, 500));
+  const url = `${cfg.integrations.google.apiBaseUrl}/drive/v3/drives?${params.toString()}`;
+  const res = await safeOutboundRequest(url, cfg, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+    allowedHosts: allowedGoogleApiHosts(cfg),
+    maxBytes: 512 * 1024,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw mapGoogleError(res.status, res.retryAfterSec, 'Не удалось получить список общих дисков Google Drive');
+  }
+  const json = parseJsonSafe(res.body) || {};
+  const drives = Array.isArray(json.drives)
+    ? json.drives
+      .filter(d => d && GOOGLE_FILE_ID_RE.test(String(d.id || '')))
+      .map(d => ({
+        id: String(d.id),
+        name: String(d.name || 'Shared Drive').slice(0, 200),
+      }))
+    : [];
+  return {
+    drives,
+    nextPageToken: typeof json.nextPageToken === 'string' ? json.nextPageToken : '',
+  };
+}
+
+export async function listGoogleFiles(accessToken, cfg, {
+  query = '',
+  folderId = '',
+  driveMode = 'my_drive',
+  driveId = '',
+  pageToken = '',
+  pageSize = 25,
+} = {}) {
+  const mode = ['my_drive', 'shared_drives', 'shared_with_me'].includes(driveMode) ? driveMode : 'my_drive';
+  const cleanDriveId = driveId ? assertValidGoogleFileId(driveId) : '';
   const clauses = ['trashed = false'];
   const cleanQuery = String(query || '').trim();
   if (cleanQuery) {
     clauses.push(`name contains '${escapeDriveQueryLiteral(cleanQuery.slice(0, 120))}'`);
+  } else if (mode === 'shared_with_me') {
+    if (folderId && folderId !== 'root') {
+      const cleanFolder = assertValidGoogleFileId(folderId);
+      clauses.push(`'${escapeDriveQueryLiteral(cleanFolder)}' in parents`);
+    } else {
+      clauses.push('sharedWithMe = true');
+    }
+  } else if (mode === 'shared_drives' && cleanDriveId) {
+    const parentRef = folderId && folderId !== 'root' ? assertValidGoogleFileId(folderId) : cleanDriveId;
+    clauses.push(`'${escapeDriveQueryLiteral(parentRef)}' in parents`);
   } else if (folderId) {
     const cleanFolder = folderId === 'root' ? 'root' : assertValidGoogleFileId(folderId);
     clauses.push(`'${escapeDriveQueryLiteral(cleanFolder)}' in parents`);
+  } else if (mode === 'my_drive') {
+    clauses.push("'root' in parents");
   }
+
   const params = new URLSearchParams({
     q: clauses.join(' and '),
     pageSize: String(Math.max(1, Math.min(50, Number(pageSize) || 25))),
@@ -296,6 +613,12 @@ export async function listGoogleFiles(accessToken, cfg, { query = '', folderId =
     supportsAllDrives: 'true',
     includeItemsFromAllDrives: 'true',
   });
+  if (cleanDriveId) {
+    params.set('corpora', 'drive');
+    params.set('driveId', cleanDriveId);
+  } else if (cleanQuery || mode === 'shared_with_me') {
+    params.set('corpora', 'allDrives');
+  }
   if (pageToken) params.set('pageToken', String(pageToken).slice(0, 500));
   const url = `${cfg.integrations.google.apiBaseUrl}/drive/v3/files?${params.toString()}`;
   const res = await safeOutboundRequest(url, cfg, {
@@ -309,7 +632,9 @@ export async function listGoogleFiles(accessToken, cfg, { query = '', folderId =
   }
   const json = parseJsonSafe(res.body) || {};
   return {
-    folderId: folderId || (cleanQuery ? '' : 'root'),
+    driveMode: mode,
+    driveId: cleanDriveId,
+    folderId: folderId || (cleanQuery ? '' : (cleanDriveId || (mode === 'shared_with_me' ? '' : 'root'))),
     nextPageToken: typeof json.nextPageToken === 'string' ? json.nextPageToken : '',
     items: Array.isArray(json.files) ? json.files.map(f => normalizeGoogleFile(f, cfg)) : [],
   };

@@ -2135,11 +2135,45 @@ export function createRoutes(db, cfg, opts = {}) {
       });
       throw new HttpError(403, 'Нет доступа к комментариям этой задачи');
     }
-    return workDb.all(
+    const comments = workDb.all(
       `SELECT c.id, c.user_id AS userId, COALESCE(u.name, 'Удалённый пользователь') AS userName, c.body, c.created_at AS createdAt
        FROM comments c LEFT JOIN users u ON u.id = c.user_id WHERE c.task_id = ? ORDER BY c.id`,
       params.id
     );
+    if (!comments.length) return comments;
+    let links = [];
+    try {
+      links = workDb.all(
+        `SELECT id, provider, remote_file_id AS fileId, file_name AS name, mime_type AS mimeType,
+                size_bytes AS sizeBytes, web_url AS webUrl, preview_url AS previewUrl,
+                comment_id AS commentId, attached_by AS attachedBy, created_at AS createdAt
+         FROM external_file_links
+         WHERE target_type = 'comment' AND task_id = ?
+         ORDER BY id ASC`,
+        params.id
+      );
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+    const byComment = new Map();
+    for (const l of links) {
+      const cid = Number(l.commentId);
+      if (!byComment.has(cid)) byComment.set(cid, []);
+      byComment.get(cid).push({
+        id: Number(l.id),
+        provider: l.provider || 'google_drive',
+        fileId: l.fileId,
+        name: l.name,
+        mimeType: l.mimeType || 'application/octet-stream',
+        sizeBytes: Number(l.sizeBytes || 0),
+        webUrl: l.webUrl,
+        previewUrl: l.previewUrl || '',
+        attachedBy: l.attachedBy ? Number(l.attachedBy) : null,
+        createdAt: l.createdAt,
+        readOnly: true,
+      });
+    }
+    return comments.map(c => ({ ...c, attachments: byComment.get(Number(c.id)) || [] }));
   });
 
   route('POST', '/api/tasks/:id/comments', {}, ({ user, params, body }) => {

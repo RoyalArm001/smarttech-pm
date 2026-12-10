@@ -2,13 +2,27 @@
 /* Smart Tech — Nextcloud Talk (exclusive chat), Nextcloud Files & read-only Google Drive UI module */
 (function initSmartTechIntegrations() {
   let ctx = null;
-  let ncFlow = null; // { flowId, loginUrl, baseUrl, expiresAt, timer }
+  let ncFlow = null; // { flowId, loginUrl, baseUrl, expiresAt, returnView, timer }
+  let ncAuthWin = null;
+  let ncFlowInFlight = false;
+  const NC_FLOW_STORAGE_KEY = 'smarttech:nc-login-flow';
   let cachedStatus = null;
   let filesSource = 'internal'; // 'internal' | 'nextcloud' | 'google_drive'
   const ncBrowser = { path: '/', q: '', searchMode: 'browse' };
-  const gdBrowser = { folderId: 'root', stack: [{ id: 'root', name: 'Мой диск' }], q: '', items: [], nextPageToken: '' };
+  const gdBrowser = {
+    mode: 'my_drive',
+    driveId: '',
+    driveName: '',
+    drives: [],
+    folderId: 'root',
+    stack: [{ id: 'root', name: 'Мой диск' }],
+    q: '',
+    items: [],
+    nextPageToken: '',
+  };
   let gapiPickerPromise = null;
   let pendingOAuthNotice = null;
+  let pendingGoogleConnectCallback = null;
   let oauthListenerAttached = false;
 
   const chat = {
@@ -59,6 +73,51 @@
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
   }
 
+  function saveNcFlowStorage(flow) {
+    try {
+      if (!flow?.flowId) return;
+      sessionStorage.setItem(NC_FLOW_STORAGE_KEY, JSON.stringify({
+        flowId: flow.flowId,
+        loginUrl: flow.loginUrl,
+        baseUrl: flow.baseUrl,
+        expiresAt: flow.expiresAt,
+        returnView: flow.returnView || 'chat',
+      }));
+    } catch { /* storage unavailable */ }
+  }
+
+  function clearNcFlowStorage() {
+    try { sessionStorage.removeItem(NC_FLOW_STORAGE_KEY); } catch { /* ignore */ }
+  }
+
+  function loadNcFlowStorage() {
+    try {
+      const raw = sessionStorage.getItem(NC_FLOW_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.flowId !== 'string' || !parsed.flowId) {
+        clearNcFlowStorage();
+        return null;
+      }
+      if (parsed.expiresAt && Date.parse(parsed.expiresAt) <= Date.now()) {
+        clearNcFlowStorage();
+        return null;
+      }
+      return { ...parsed, timer: null };
+    } catch {
+      clearNcFlowStorage();
+      return null;
+    }
+  }
+
+  function closeNcAuthWindowAndFocus() {
+    try {
+      if (ncAuthWin && !ncAuthWin.closed) ncAuthWin.close();
+    } catch { /* cross-origin / COOP */ }
+    ncAuthWin = null;
+    try { window.focus(); } catch { /* ignore */ }
+  }
+
   function stopNcFlowPoll() {
     if (ncFlow?.timer) {
       clearTimeout(ncFlow.timer);
@@ -74,10 +133,13 @@
   }
 
   function stopAllTimers({ resetState = false } = {}) {
-    stopNcFlowPoll();
     stopChatSync();
     if (resetState) {
+      stopNcFlowPoll();
+      closeNcAuthWindowAndFocus();
+      clearNcFlowStorage();
       ncFlow = null;
+      ncFlowInFlight = false;
       cachedStatus = null;
       chat.state = null;
       chat.activeToken = '';
@@ -92,11 +154,182 @@
       filesSource = 'internal';
       ncBrowser.path = '/';
       ncBrowser.q = '';
+      gdBrowser.mode = 'my_drive';
+      gdBrowser.driveId = '';
+      gdBrowser.driveName = '';
+      gdBrowser.drives = [];
       gdBrowser.folderId = 'root';
       gdBrowser.stack = [{ id: 'root', name: 'Мой диск' }];
       gdBrowser.q = '';
       gdBrowser.items = [];
       gdBrowser.nextPageToken = '';
+      pendingGoogleConnectCallback = null;
+    }
+  }
+
+  function pendingNcFlowBannerHtml() {
+    if (!ncFlow || !ctx) return '';
+    const { esc, tr } = ctx;
+    const loginHref = safeExternalUrl(ncFlow.loginUrl);
+    return `
+      <div class="alert-banner alert-warn mt-12" id="ncPendingBanner">
+        <div><b>${tr('Ожидание подтверждения в Nextcloud…')}</b></div>
+        <div class="sub">${tr('Завершите вход в открывшейся вкладке Nextcloud. После подтверждения статус обновится автоматически.')}</div>
+        <div class="hdr-actions mt-8">
+          ${loginHref ? `<a class="btn sm primary" href="${esc(loginHref)}" target="_blank" rel="noopener noreferrer">${tr('Открыть страницу входа')}</a>` : ''}
+          <button type="button" class="btn sm" id="btnNcPollNow">${tr('Проверить сейчас')}</button>
+          <button type="button" class="btn sm danger-ghost" id="btnNcFlowCancel">${tr('Отмена')}</button>
+        </div>
+      </div>`;
+  }
+
+  function bindPendingNcFlowBanner(rootEl) {
+    if (!rootEl) return;
+    const pollBtn = rootEl.querySelector('#btnNcPollNow');
+    if (pollBtn) pollBtn.onclick = () => pollNcFlowOnce({ manual: true });
+    const cancelBtn = rootEl.querySelector('#btnNcFlowCancel');
+    if (cancelBtn) cancelBtn.onclick = () => cancelNcFlow();
+  }
+
+  async function cancelNcFlow() {
+    const fid = ncFlow?.flowId;
+    const curView = String(ctx?.getView?.() || 'chat');
+    stopNcFlowPoll();
+    closeNcAuthWindowAndFocus();
+    clearNcFlowStorage();
+    ncFlow = null;
+    if (fid && ctx) {
+      ctx.api('POST', '/api/integrations/nextcloud/login/cancel', { flowId: fid }).catch(() => {});
+    }
+    if (ctx?.getMe?.()) ctx.go(curView);
+  }
+
+  function scheduleNcFlowPoll(delayMs = 2000) {
+    if (!ncFlow) return;
+    stopNcFlowPoll();
+    ncFlow.timer = setTimeout(() => pollNcFlowOnce({ manual: false }), delayMs);
+  }
+
+  async function pollNcFlowOnce({ manual = false } = {}) {
+    if (!ncFlow || ncFlowInFlight || !ctx?.getMe?.()) return;
+    if (ncFlow.expiresAt && Date.parse(ncFlow.expiresAt) <= Date.now()) {
+      stopNcFlowPoll();
+      closeNcAuthWindowAndFocus();
+      clearNcFlowStorage();
+      ncFlow = null;
+      ctx.toast('Сессия подключения Nextcloud истекла. Начните вход заново.', true);
+      ctx.go(String(ctx.getView() || 'chat'));
+      return;
+    }
+    ncFlowInFlight = true;
+    const flowId = ncFlow.flowId;
+    try {
+      const res = await ctx.api('POST', '/api/integrations/nextcloud/login/poll', { flowId });
+      if (!ncFlow || ncFlow.flowId !== flowId) return;
+      if (res.status === 'connected') {
+        const returnView = ncFlow.returnView || String(ctx.getView() || 'chat');
+        stopNcFlowPoll();
+        ncFlow = null;
+        clearNcFlowStorage();
+        closeNcAuthWindowAndFocus();
+        cachedStatus = null;
+        chat.state = null;
+        ctx.toast('Nextcloud успешно подключён');
+        ctx.go(returnView);
+        return;
+      }
+      if (manual) ctx.toast('Подтверждение в Nextcloud ещё не завершено');
+      scheduleNcFlowPoll(2000);
+    } catch (err) {
+      if (!ncFlow || ncFlow.flowId !== flowId) return;
+      stopNcFlowPoll();
+      const terminal = err.code === 'FLOW_EXPIRED'
+        || err.code === 'NEXTCLOUD_LOGIN_MISMATCH'
+        || err.status === 401
+        || err.status === 403
+        || err.status === 404;
+      if (terminal) {
+        ncFlow = null;
+        clearNcFlowStorage();
+        closeNcAuthWindowAndFocus();
+        ctx.toast(err.message, true);
+        ctx.go(String(ctx.getView() || 'chat'));
+      } else {
+        if (manual) ctx.toast(err.message, true);
+        scheduleNcFlowPoll(3000);
+      }
+    } finally {
+      ncFlowInFlight = false;
+    }
+  }
+
+  function resumeNcFlowIfPending() {
+    if (!ctx?.getMe?.()) return;
+    if (!ncFlow) ncFlow = loadNcFlowStorage();
+    if (ncFlow) {
+      stopNcFlowPoll();
+      pollNcFlowOnce({ manual: false });
+    }
+  }
+
+  async function startNextcloudLoginFlow({ baseUrl = '', returnView = '', triggerBtn = null } = {}) {
+    if (!ctx) return;
+    const targetReturn = returnView || String(ctx.getView() || 'chat');
+    if (triggerBtn) triggerBtn.disabled = true;
+
+    // Open authorization window synchronously inside the user click gesture so browsers allow it,
+    // and retain the handle to automatically close it and return focus to SmartTech PM once authorized.
+    let authWin = null;
+    try {
+      authWin = window.open('about:blank', 'smarttech-nextcloud-auth');
+      if (authWin && authWin.document) {
+        authWin.document.title = 'Nextcloud';
+        authWin.document.body.textContent = AppI18n.translate('Переход на страницу авторизации Nextcloud…');
+      }
+    } catch {
+      authWin = null;
+    }
+
+    try {
+      if (ncFlow?.flowId) {
+        const oldId = ncFlow.flowId;
+        stopNcFlowPoll();
+        ctx.api('POST', '/api/integrations/nextcloud/login/cancel', { flowId: oldId }).catch(() => {});
+      }
+      const cleanBaseUrl = typeof baseUrl === 'string' ? baseUrl.trim() : '';
+      const payload = cleanBaseUrl ? { baseUrl: cleanBaseUrl } : {};
+      const started = await ctx.api('POST', '/api/integrations/nextcloud/login/start', payload);
+      const loginHref = safeExternalUrl(started.loginUrl);
+      if (!loginHref) throw new Error('Некорректный адрес авторизации Nextcloud');
+
+      ncFlow = { ...started, returnView: targetReturn, timer: null };
+      saveNcFlowStorage(ncFlow);
+
+      if (authWin && !authWin.closed) {
+        ncAuthWin = authWin;
+        try {
+          authWin.location.replace(loginHref);
+          authWin.focus();
+        } catch {
+          try { authWin.close(); } catch { /* ignore */ }
+          ncAuthWin = null;
+          location.assign(loginHref);
+          return;
+        }
+      } else {
+        ncAuthWin = null;
+        location.assign(loginHref);
+        return;
+      }
+
+      scheduleNcFlowPoll(2000);
+      if (String(ctx.getView() || '') === targetReturn) {
+        ctx.go(targetReturn);
+      }
+    } catch (err) {
+      try { if (authWin && !authWin.closed) authWin.close(); } catch { /* ignore */ }
+      ctx.toast(err.message, true);
+      if (triggerBtn) triggerBtn.disabled = false;
     }
   }
 
@@ -116,10 +349,11 @@
     const provider = params.get('integration');
     const status = params.get('status');
     const reason = params.get('reason') || '';
+    const isPopup = params.get('popup') === '1';
     if (!provider || !status) return null;
     const msg = { type: 'smarttech:integration-oauth', provider, status, reason };
     const hasOpener = Boolean(window.opener && window.opener !== window);
-    if (hasOpener || window.name === 'smarttech-google-oauth') {
+    if (hasOpener || window.name === 'smarttech-google-oauth' || isPopup) {
       try {
         if (hasOpener) window.opener.postMessage(msg, location.origin);
         if (typeof BroadcastChannel === 'function') {
@@ -128,16 +362,58 @@
           ch.close();
         }
         window.close();
-        if (hasOpener) return null;
+        if (hasOpener || isPopup) return null;
       } catch { /* fall through to redirect handling */ }
     }
     params.delete('integration');
     params.delete('status');
     params.delete('reason');
+    params.delete('popup');
     const cleanQuery = params.toString();
-    history.replaceState(null, '', location.pathname + (cleanQuery ? '?' + cleanQuery : '') + '#settings/integrations');
+    const targetHash = location.hash && location.hash !== '#' ? location.hash : '#settings/integrations';
+    history.replaceState(null, '', location.pathname + (cleanQuery ? '?' + cleanQuery : '') + targetHash);
     pendingOAuthNotice = formatOAuthNotice(status, reason);
     return pendingOAuthNotice;
+  }
+
+  async function startGoogleOAuthFlow({ returnView = '', popup = true, triggerBtn = null, onConnected = null } = {}) {
+    if (!ctx) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    const targetReturn = String(returnView || ctx.getView() || 'settings/integrations').replace(/^#/, '') || 'settings/integrations';
+    let authWin = null;
+    if (popup) {
+      try {
+        authWin = window.open('about:blank', 'smarttech-google-oauth', 'width=540,height=680');
+      } catch {
+        authWin = null;
+      }
+    }
+    try {
+      const res = await ctx.api('POST', '/api/integrations/google/start', {
+        returnView: targetReturn,
+        popup: Boolean(authWin && !authWin.closed),
+      });
+      const authHref = safeExternalUrl(res.authUrl);
+      if (!authHref) throw new Error('Некорректный адрес Google OAuth');
+      if (authWin && !authWin.closed) {
+        pendingGoogleConnectCallback = typeof onConnected === 'function' ? onConnected : null;
+        try {
+          authWin.location.replace(authHref);
+          authWin.focus();
+          if (triggerBtn) triggerBtn.disabled = false;
+          return;
+        } catch {
+          try { authWin.close(); } catch { /* ignore */ }
+        }
+      }
+      pendingGoogleConnectCallback = null;
+      location.assign(authHref);
+    } catch (err) {
+      try { if (authWin && !authWin.closed) authWin.close(); } catch { /* ignore */ }
+      pendingGoogleConnectCallback = null;
+      ctx.toast(err.message, true);
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
   }
 
   function flushOAuthNotice() {
@@ -161,9 +437,23 @@
     return ctx.badge('Не подключено', 'b-mute');
   }
 
+  function ensureExtDialog() {
+    let dlg = document.getElementById('extDlg');
+    let form = document.getElementById('extDlgForm');
+    if (!dlg) {
+      dlg = document.createElement('dialog');
+      dlg.id = 'extDlg';
+      form = document.createElement('form');
+      form.id = 'extDlgForm';
+      form.method = 'dialog';
+      dlg.appendChild(form);
+      document.body.appendChild(dlg);
+    }
+    return { dlg, form };
+  }
+
   function openSafeDialog(innerHtml, { wide = false } = {}) {
-    const dlg = document.getElementById('dlg');
-    const form = document.getElementById('dlgForm');
+    const { dlg, form } = ensureExtDialog();
     if (!dlg || !form) return null;
     dlg.classList.toggle('dlg-wide', wide);
     form.innerHTML = innerHtml;
@@ -175,7 +465,7 @@
   }
 
   function closeDialog() {
-    const dlg = document.getElementById('dlg');
+    const dlg = document.getElementById('extDlg');
     if (dlg?.open) dlg.close();
   }
 
@@ -272,22 +562,78 @@
   async function launchGooglePicker(onPickedFile) {
     const tokenInfo = await ctx.api('POST', '/api/integrations/google/picker-token', {});
     if (!tokenInfo.pickerEnabled || !tokenInfo.apiKey) {
-      throw new Error('Google Picker требует GOOGLE_API_KEY в настройках сервера. Используйте поиск Google Drive ниже.');
+      const err = new Error('Google Picker недоступен');
+      err.code = 'PICKER_DISABLED';
+      throw err;
     }
     const pickerNs = await loadGooglePickerApi();
+
+    // Native <dialog>.showModal() sits in the browser top-layer above regular DOM z-index.
+    // Temporarily suspend an open #dlg while Google Picker is visible, preserving all DOM/form state.
+    const parentDlg = document.getElementById('dlg');
+    let suspendedDlg = null;
+    let prevDlgOnClose = null;
+    if (parentDlg?.open) {
+      suspendedDlg = parentDlg;
+      prevDlgOnClose = parentDlg.onclose;
+      parentDlg.onclose = null;
+      parentDlg.close();
+    }
+    const restoreParentDialog = () => {
+      if (!suspendedDlg) return;
+      const d = suspendedDlg;
+      const oc = prevDlgOnClose;
+      suspendedDlg = null;
+      prevDlgOnClose = null;
+      try {
+        if (!d.open) d.showModal();
+        d.onclose = oc;
+      } catch { /* ignore if detached */ }
+    };
+
     return new Promise((resolve, reject) => {
       try {
-        const docsView = new pickerNs.DocsView(pickerNs.ViewId.DOCS)
+        const myDriveView = new pickerNs.DocsView(pickerNs.ViewId.DOCS)
           .setIncludeFolders(true)
           .setSelectFolderEnabled(false);
+        if (typeof myDriveView.setLabel === 'function') {
+          myDriveView.setLabel(AppI18n.translate('Мой диск'));
+        }
+
+        const sharedDrivesView = new pickerNs.DocsView(pickerNs.ViewId.DOCS)
+          .setIncludeFolders(true)
+          .setSelectFolderEnabled(false);
+        if (typeof sharedDrivesView.setEnableDrives === 'function') {
+          sharedDrivesView.setEnableDrives(true);
+        }
+        if (typeof sharedDrivesView.setLabel === 'function') {
+          sharedDrivesView.setLabel(AppI18n.translate('Общие диски'));
+        }
+
+        const sharedWithMeView = new pickerNs.DocsView(pickerNs.ViewId.DOCS)
+          .setIncludeFolders(true)
+          .setSelectFolderEnabled(false);
+        if (typeof sharedWithMeView.setOwnedByMe === 'function') {
+          sharedWithMeView.setOwnedByMe(false);
+        }
+        if (typeof sharedWithMeView.setLabel === 'function') {
+          sharedWithMeView.setLabel(AppI18n.translate('Доступные мне'));
+        }
+
         const builder = new pickerNs.PickerBuilder()
-          .addView(docsView)
+          .addView(myDriveView)
+          .addView(sharedDrivesView)
+          .addView(sharedWithMeView)
           .setOAuthToken(tokenInfo.accessToken)
           .setDeveloperKey(tokenInfo.apiKey)
           .setOrigin(location.origin)
           .setCallback(async data => {
-            if (data.action === pickerNs.Action.CANCEL) return resolve(null);
+            if (data.action === pickerNs.Action.CANCEL) {
+              restoreParentDialog();
+              return resolve(null);
+            }
             if (data.action === pickerNs.Action.PICKED && data.docs?.[0]?.id) {
+              restoreParentDialog();
               try {
                 const verified = await ctx.api('GET', `/api/integrations/google/files/${encodeURIComponent(data.docs[0].id)}`);
                 if (onPickedFile) await onPickedFile(verified.file);
@@ -298,11 +644,215 @@
               }
             }
           });
+        if (pickerNs.Feature?.SUPPORT_DRIVES && typeof builder.enableFeature === 'function') {
+          builder.enableFeature(pickerNs.Feature.SUPPORT_DRIVES);
+        }
         if (tokenInfo.appId) builder.setAppId(tokenInfo.appId);
         builder.build().setVisible(true);
       } catch (err) {
+        restoreParentDialog();
         reject(err);
       }
+    });
+  }
+
+  function googleDriveFileBadge(mimeType) {
+    const m = String(mimeType || '').toLowerCase();
+    if (m === 'application/vnd.google-apps.folder') return 'Folder';
+    if (m === 'application/vnd.google-apps.document') return 'Docs';
+    if (m === 'application/vnd.google-apps.spreadsheet') return 'Sheets';
+    if (m === 'application/vnd.google-apps.presentation') return 'Slides';
+    if (m === 'application/vnd.google-apps.form') return 'Forms';
+    if (m === 'application/pdf') return 'PDF';
+    if (m.startsWith('image/')) return 'Image';
+    if (m.startsWith('video/')) return 'Video';
+    if (m.includes('wordprocessingml') || m.includes('msword')) return 'DOCX';
+    if (m.includes('spreadsheetml') || m.includes('excel')) return 'XLSX';
+    if (m.includes('presentationml') || m.includes('powerpoint')) return 'PPTX';
+    return 'Drive';
+  }
+
+  async function pickGoogleDriveFile({ returnView = '', onPicked = null } = {}) {
+    if (!ctx) return null;
+    let status;
+    try {
+      status = await fetchStatus();
+    } catch (err) {
+      ctx.toast(err.message, true);
+      return null;
+    }
+    const cfgInfo = status?.config || {};
+    const gd = status?.googleDrive || {};
+    if (!cfgInfo.googleConfigured) {
+      ctx.toast('Google Drive ещё не настроен администратором системы', true);
+      return null;
+    }
+    if (gd.status !== 'connected') {
+      await startGoogleOAuthFlow({
+        returnView: returnView || String(ctx.getView() || ''),
+        popup: true,
+        onConnected: () => {
+          pickGoogleDriveFile({ returnView, onPicked });
+        },
+      });
+      return null;
+    }
+    if (cfgInfo.googlePickerEnabled) {
+      try {
+        return await launchGooglePicker(onPicked);
+      } catch (err) {
+        if (err?.code === 'INTEGRATION_REAUTH_REQUIRED' || err?.code === 'INTEGRATION_NOT_CONNECTED') {
+          cachedStatus = null;
+          await startGoogleOAuthFlow({
+            returnView: returnView || String(ctx.getView() || ''),
+            popup: true,
+            onConnected: () => { pickGoogleDriveFile({ returnView, onPicked }); },
+          });
+          return null;
+        }
+        // Gracefully fall back to built-in read-only Drive browser (My Drive + Shared Drives + Shared with me)
+      }
+    }
+    return new Promise(resolve => {
+      openAttachPickerModal('google_drive', async file => {
+        if (onPicked) await onPicked(file);
+        resolve(file);
+      }, {
+        pickerEnabled: Boolean(cfgInfo.googlePickerEnabled),
+        returnView: returnView || String(ctx.getView() || ''),
+        onCancel: () => resolve(null),
+      });
+    });
+  }
+
+  async function attachFromGoogleDrive({
+    targetType,
+    projectId = null,
+    taskId = null,
+    commentId = null,
+    ownerUserId = null,
+    docScope = '',
+    returnView = '',
+    onAttached = null,
+  }) {
+    return pickGoogleDriveFile({
+      returnView: returnView || String(ctx.getView() || ''),
+      onPicked: async file => {
+        if (!file?.fileId && !file?.id) return;
+        const payload = {
+          fileId: file.fileId || file.id,
+          targetType,
+        };
+        if (projectId) payload.projectId = Number(projectId);
+        if (taskId) payload.taskId = Number(taskId);
+        if (commentId) payload.commentId = Number(commentId);
+        if (ownerUserId) payload.ownerUserId = Number(ownerUserId);
+        if (docScope) payload.docScope = docScope;
+        try {
+          const res = await ctx.api('POST', '/api/integrations/google/attachments', payload);
+          ctx.toast(res.alreadyAttached ? 'Ссылка Google Drive уже прикреплена' : 'Файл Google Drive прикреплён');
+          if (onAttached) await onAttached(res.attachment);
+        } catch (err) {
+          ctx.toast(err.message, true);
+        }
+      },
+    });
+  }
+
+  async function detachGoogleAttachment(attachmentId) {
+    if (!confirm(AppI18n.translate('Убрать ссылку на файл? Файл в Google Drive не будет удалён.'))) return false;
+    await ctx.api('DELETE', `/api/integrations/google/attachments/${Number(attachmentId)}`);
+    ctx.toast('Ссылка Google Drive удалена');
+    return true;
+  }
+
+  function renderGoogleAttachmentRows(attachments, { canDeleteFn = null } = {}) {
+    const { esc, tr, fmtBytes } = ctx;
+    if (!Array.isArray(attachments) || !attachments.length) return '';
+    return attachments.map((att, idx) => {
+      const safeWeb = safeExternalUrl(att.webUrl);
+      const safePrev = safeGooglePreviewUrl(att.previewUrl);
+      const typeLabel = googleDriveFileBadge(att.mimeType);
+      const canDel = typeof canDeleteFn === 'function' ? Boolean(canDeleteFn(att)) : false;
+      const meta = [
+        att.sizeBytes ? fmtBytes(att.sizeBytes) : '',
+        att.attachedByName || '',
+      ].filter(Boolean).join(' · ');
+      return `<div class="comment gd-attach-row">
+        <div class="h">
+          <span class="gd-attach-main">
+            <span class="badge b-ok gd-type-badge">Google Drive · ${esc(typeLabel)}</span>
+            ${safeWeb
+              ? `<a class="gd-file-link" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${esc(att.name)}</a>`
+              : `<b>${esc(att.name)}</b>`}
+          </span>
+          <span class="sub">${esc(meta)}</span>
+          <span class="gd-attach-actions">
+            ${safePrev ? `<button type="button" class="link" data-gd-att-prev="${idx}">${tr('Просмотр')}</button>` : ''}
+            ${safeWeb ? `<a class="link" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${tr('Открыть')}</a>` : ''}
+            ${canDel ? `<button type="button" class="link danger-link" data-gd-att-del="${att.id}">${tr('Открепить')}</button>` : ''}
+          </span>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function bindGoogleAttachmentRows(containerEl, attachments, { onDeleted = null } = {}) {
+    if (!containerEl || !Array.isArray(attachments)) return;
+    containerEl.querySelectorAll('[data-gd-att-prev]').forEach(btn => {
+      btn.onclick = () => {
+        const item = attachments[Number(btn.dataset.gdAttPrev)];
+        if (item) openGooglePreviewModal(item);
+      };
+    });
+    containerEl.querySelectorAll('[data-gd-att-del]').forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          const ok = await detachGoogleAttachment(Number(btn.dataset.gdAttDel));
+          if (ok && onDeleted) await onDeleted();
+        } catch (err) {
+          ctx.toast(err.message, true);
+        }
+      };
+    });
+  }
+
+  function renderGoogleAttachmentChips(attachments, { canDeleteFn = null, draft = false } = {}) {
+    const { esc, tr } = ctx;
+    if (!Array.isArray(attachments) || !attachments.length) return '';
+    return `<div class="gd-chips">${attachments.map((att, idx) => {
+      const safeWeb = safeExternalUrl(att.webUrl);
+      const safePrev = safeGooglePreviewUrl(att.previewUrl);
+      const typeLabel = googleDriveFileBadge(att.mimeType);
+      const canDel = draft || (typeof canDeleteFn === 'function' && Boolean(canDeleteFn(att)));
+      return `<span class="gd-chip">
+        <span class="gd-chip-tag">${esc(typeLabel)}</span>
+        ${safeWeb
+          ? `<a href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer" class="gd-chip-name">${esc(att.name)}</a>`
+          : `<span class="gd-chip-name">${esc(att.name)}</span>`}
+        ${!draft && safePrev ? `<button type="button" class="gd-chip-btn" data-gd-chip-prev="${idx}" title="${tr('Просмотр')}">👁</button>` : ''}
+        ${canDel ? `<button type="button" class="gd-chip-btn" data-gd-chip-del="${draft ? idx : att.id}" title="${tr(draft ? 'Убрать' : 'Открепить')}">×</button>` : ''}
+      </span>`;
+    }).join('')}</div>`;
+  }
+
+  function bindGoogleAttachmentChips(containerEl, attachments, { onDeleted = null } = {}) {
+    if (!containerEl || !Array.isArray(attachments)) return;
+    containerEl.querySelectorAll('[data-gd-chip-prev]').forEach(btn => {
+      btn.onclick = () => {
+        const item = attachments[Number(btn.dataset.gdChipPrev)];
+        if (item) openGooglePreviewModal(item);
+      };
+    });
+    containerEl.querySelectorAll('[data-gd-chip-del]').forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          const ok = await detachGoogleAttachment(Number(btn.dataset.gdChipDel));
+          if (ok && onDeleted) await onDeleted();
+        } catch (err) {
+          ctx.toast(err.message, true);
+        }
+      };
     });
   }
 
@@ -311,7 +861,11 @@
     const { esc, tr } = ctx;
     stopNcFlowPoll();
     shell(`<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`);
-    const info = await fetchStatus(true);
+    const isSuperAdmin = ctx.getMe?.()?.access === 'super_admin';
+    const [info, adminGoogleCfg] = await Promise.all([
+      fetchStatus(true),
+      isSuperAdmin ? ctx.api('GET', '/api/admin/integrations/google/config').catch(() => null) : Promise.resolve(null),
+    ]);
     if (!isCurrent()) return;
     const nc = info.nextcloud || {};
     const gd = info.googleDrive || {};
@@ -329,7 +883,6 @@
     const defaultUrl = formatNcDisplayUrl(rawDefaultUrl);
     const lockedUrl = cfgInfo.nextcloudLockedUrl !== false && Boolean(defaultUrl);
     const pmLogin = cfgInfo.nextcloudLoginName || ctx.getMe?.()?.email || '';
-    const lockedLogin = cfgInfo.nextcloudLockedLogin !== false && Boolean(pmLogin);
 
     const capChips = ncHasRecord ? [
       caps.serverVersion ? `Nextcloud ${caps.serverVersion}` : '',
@@ -340,16 +893,46 @@
       caps.talkReadStatus ? 'Статус прочтения' : '',
     ].filter(Boolean).map(c => `<span class="badge b-mute">${esc(AppI18n.translate(c))}</span>`).join(' ') : '';
 
-    const pendingFlowHtml = ncFlow ? `
-      <div class="alert-banner alert-warn mt-12">
-        <div><b>${tr('Ожидание подтверждения в Nextcloud…')}</b></div>
-        <div class="sub">${tr('Завершите вход в открывшейся вкладке Nextcloud. После подтверждения статус обновится автоматически.')}</div>
-        <div class="hdr-actions mt-8">
-          <a class="btn sm primary" href="${esc(safeExternalUrl(ncFlow.loginUrl))}" target="_blank" rel="noopener noreferrer">${tr('Открыть страницу входа')}</a>
-          <button type="button" class="btn sm" id="btnNcPollNow">${tr('Проверить сейчас')}</button>
-          <button type="button" class="btn sm danger-ghost" id="btnNcFlowCancel">${tr('Отмена')}</button>
-        </div>
-      </div>` : '';
+    if (!ncFlow) ncFlow = loadNcFlowStorage();
+    const pendingFlowHtml = pendingNcFlowBannerHtml();
+
+    const adminGoogleHtml = isSuperAdmin && adminGoogleCfg ? `
+      <details class="gd-admin-box mt-12" ${adminGoogleCfg.configured ? '' : 'open'}>
+        <summary class="gd-admin-summary">
+          <span><b>${tr('Центральная настройка Google OAuth и Google Picker (для всей системы)')}</b></span>
+          <span class="gd-admin-badges">
+            <span class="badge ${adminGoogleCfg.configured ? 'b-ok' : 'b-warn'}">${tr(adminGoogleCfg.configured ? 'OAuth настроен' : 'Требуется настройка')}</span>
+            <span class="badge ${adminGoogleCfg.pickerEnabled ? 'b-ok' : 'b-mute'}">${tr(adminGoogleCfg.pickerEnabled ? 'Google Picker включён' : 'Picker без API Key')}</span>
+          </span>
+        </summary>
+        <div class="sub mt-8">${tr('Настраивается один раз администратором для всей компании. Сотрудникам не нужно создавать API-ключи или Client ID — каждый подключает только свой аккаунт Google. Конфигурация сохраняется в MySQL и переживает обновления, перезапуски и откаты.')}</div>
+        <form id="adminGoogleCfgForm" class="profile-fields mt-12" novalidate>
+          <label class="full">${tr('Authorized Redirect URI (скопируйте в Google Cloud Console)')}
+            <div class="gd-copy-row">
+              <input type="text" id="adminGoogleRedirectDisplay" value="${esc(adminGoogleCfg.redirectUri || adminGoogleCfg.defaultRedirectUri || '')}" readonly aria-readonly="true" class="ro-input">
+              <button type="button" class="btn sm" id="btnCopyGdRedirect">${tr('Копировать')}</button>
+            </div>
+          </label>
+          <label class="full">Google OAuth Client ID *
+            <input type="text" name="clientId" value="${esc(adminGoogleCfg.clientId || '')}" placeholder="1234567890-xxxx.apps.googleusercontent.com" autocomplete="off">
+          </label>
+          <label class="full">Google OAuth Client Secret ${adminGoogleCfg.hasClientSecret ? `<span class="badge b-ok">${tr('Сохранён (зашифрован)')}</span>` : '*'}
+            <input type="password" name="clientSecret" value="" placeholder="${tr(adminGoogleCfg.hasClientSecret ? 'Оставьте пустым, чтобы сохранить текущий секрет' : 'GOCSPX-…')}" autocomplete="new-password">
+          </label>
+          <label>Google Picker API Key
+            <input type="text" name="apiKey" value="${esc(adminGoogleCfg.apiKey || '')}" placeholder="AIzaSy…" autocomplete="off">
+          </label>
+          <label>Google App ID (Project Number)
+            <input type="text" name="appId" value="${esc(adminGoogleCfg.appId || '')}" placeholder="123456789012" autocomplete="off">
+          </label>
+          <label class="full">${tr('Пользовательский Redirect URI (опционально)')}
+            <input type="url" name="redirectUri" value="${esc(adminGoogleCfg.redirectUri && adminGoogleCfg.redirectUri !== adminGoogleCfg.defaultRedirectUri ? adminGoogleCfg.redirectUri : '')}" placeholder="${esc(adminGoogleCfg.defaultRedirectUri || 'https://bebest.am/api/v1/integrations/google/callback')}" autocomplete="off">
+          </label>
+          <div class="full actions">
+            <button type="submit" class="btn primary" id="btnSaveAdminGoogle">${tr('Сохранить для всей системы')}</button>
+          </div>
+        </form>
+      </details>` : '';
 
     shell(`
       <section class="panel">
@@ -373,28 +956,18 @@
             <button type="button" class="btn sm danger-ghost" id="btnNcDisconnect">${tr('Отключить')}</button>
           </div>` : ''}
         ${!ncConnected ? `
-          ${cfgInfo.nextcloudAllowAppPassword ? `
-            <form id="ncAppPwForm" class="profile-fields mt-12" novalidate>
-              <label class="full">${tr('HTTPS-адрес сервера Nextcloud')}
-                <input type="url" name="baseUrl" placeholder="https://smartcloud.royalarm.uk/" value="${esc(defaultUrl)}" ${lockedUrl ? 'readonly aria-readonly="true" class="ro-input"' : 'autocomplete="url" required'}>
-              </label>
-              <label>${tr('Логин Nextcloud (из Smart Tech PM)')}
-                <input type="text" name="loginName" value="${esc(pmLogin)}" ${lockedLogin ? 'readonly aria-readonly="true" class="ro-input"' : 'autocomplete="off" required'}>
-              </label>
-              <label>${tr('Пароль Nextcloud')}
-                <input type="password" name="appPassword" autocomplete="current-password" placeholder="${tr('Введите пароль Nextcloud')}" required>
-              </label>
-              <div class="full sub">${tr(lockedUrl && lockedLogin
-                ? 'Сервер Nextcloud и логин зафиксированы по вашему аккаунту Smart Tech PM. Введите только пароль Nextcloud и нажмите «Войти».'
-                : 'Введите пароль Nextcloud (или пароль приложения) и нажмите «Войти».')}</div>
-              <div class="full actions">
-                <button type="submit" class="btn primary" id="btnNcAppPwConnect">${tr('Войти')}</button>
-              </div>
-            </form>` : ''}
-          <form id="ncLoginFlowForm" class="integ-flow-row mt-12" novalidate>
-            <input type="${lockedUrl ? 'hidden' : 'url'}" name="baseUrl" placeholder="https://smartcloud.royalarm.uk/" value="${esc(defaultUrl)}" ${lockedUrl ? '' : 'autocomplete="url" required'}>
-            <button type="submit" class="btn sm" id="btnNcStartFlow">${tr('Войти через Nextcloud')}</button>
-            <span class="sub">${tr('Для входа через браузер или при включённой в Nextcloud 2FA')}</span>
+          <form id="ncLoginFlowForm" class="profile-fields mt-12" novalidate>
+            <label class="full">${tr('HTTPS-адрес сервера Nextcloud')}
+              <input type="url" name="baseUrl" placeholder="https://smartcloud.royalarm.uk/" value="${esc(defaultUrl)}" ${lockedUrl ? 'readonly aria-readonly="true" class="ro-input"' : 'autocomplete="url" required'}>
+            </label>
+            ${pmLogin ? `
+              <label class="full">${tr('Логин Nextcloud (из Smart Tech PM)')}
+                <input type="text" value="${esc(pmLogin)}" readonly aria-readonly="true" class="ro-input">
+              </label>` : ''}
+            <div class="full sub">${tr('Авторизация выполняется через официальный Nextcloud Login Flow v2; после подтверждения вы автоматически вернётесь в Smart Tech PM.')}</div>
+            <div class="full actions">
+              <button type="submit" class="btn primary" id="btnNcStartFlow">${tr(nc.status === 'needs_reauth' ? 'Подключить заново' : 'Подключить Nextcloud')}</button>
+            </div>
           </form>
           ${pendingFlowHtml}
         ` : ''}
@@ -404,23 +977,24 @@
         <div class="integ-head">
           <div>
             <h2>Google Drive</h2>
-            <div class="sub">${tr('Подключение только для чтения через Google OAuth 2.0 (PKCE). Smart Tech не изменяет, не удаляет, не копирует файлы и не меняет права доступа.')}</div>
+            <div class="sub">${tr('Подключите личный аккаунт Google через официальную страницу авторизации. Вы сможете просматривать свой Диск и общие диски компании и прикреплять файлы в задачах, проектах, комментариях и документах как ссылки без копирования.')}</div>
           </div>
           ${statusBadge(gd)}
         </div>
-        ${!cfgInfo.googleConfigured ? `
+        ${!cfgInfo.googleConfigured && !isSuperAdmin ? `
           <div class="alert-banner alert-warn mt-12">
-            ${tr('Google Drive OAuth ещё не настроен на сервере. Администратору нужно указать GOOGLE_CLIENT_ID и GOOGLE_CLIENT_SECRET в .env (и GOOGLE_API_KEY для Google Picker).')}
+            ${tr('Интеграция Google Drive ещё не включена администратором системы.')}
           </div>` : ''}
         ${gdHasRecord ? `
           <div class="ro-grid mt-12">
             <div><span>${tr('Аккаунт Google')}</span>${esc(gd.accountName || '—')}</div>
             <div><span>${tr('Эл. почта')}</span>${esc(gd.accountEmail || '—')}</div>
-            <div><span>Google Picker</span>${esc(AppI18n.translate(cfgInfo.googlePickerEnabled ? 'Включён' : 'Не задан GOOGLE_API_KEY (доступен просмотр и поиск API)'))}</div>
+            <div><span>${tr('Общие диски и Мой диск')}</span>${tr('Доступны согласно вашим правам Google')}</div>
           </div>
           <div class="integ-caps mt-12">
             <span class="badge b-ok">${tr('Только чтение')}</span>
             <span class="badge b-mute">${tr('Без изменения прав доступа')}</span>
+            ${cfgInfo.googlePickerEnabled ? `<span class="badge b-ok">Google Picker</span>` : ''}
           </div>
           ${gd.lastError ? `<div class="alert-banner alert-warn mt-12">${esc(gd.lastError)}</div>` : ''}
           <div class="actions mt-12">
@@ -431,91 +1005,27 @@
           <div class="actions mt-12">
             <button type="button" class="btn primary" id="btnGdConnect">${tr('Подключить Google Drive')}</button>
           </div>` : '')}
+        ${adminGoogleHtml}
       </section>`);
 
     flushOAuthNotice();
 
-    const pollOnce = async ({ manual = false } = {}) => {
-      if (!ncFlow || !isCurrent()) return;
-      try {
-        const res = await ctx.api('POST', '/api/integrations/nextcloud/login/poll', { flowId: ncFlow.flowId });
-        if (!isCurrent()) return;
-        if (res.status === 'connected') {
-          stopNcFlowPoll();
-          ncFlow = null;
-          cachedStatus = null;
-          chat.state = null;
-          ctx.toast('Nextcloud успешно подключён');
-          return renderIntegrationsSettings({ shell, isCurrent });
-        }
-        if (manual) ctx.toast('Подтверждение в Nextcloud ещё не завершено');
-        stopNcFlowPoll();
-        ncFlow.timer = setTimeout(() => pollOnce({ manual: false }), 2500);
-      } catch (err) {
-        if (!isCurrent()) return;
-        stopNcFlowPoll();
-        if (err.code === 'FLOW_EXPIRED') ncFlow = null;
-        ctx.toast(err.message, true);
-        if (err.code === 'FLOW_EXPIRED') renderIntegrationsSettings({ shell, isCurrent });
-      }
-    };
-
-    if (ncFlow) ncFlow.timer = setTimeout(() => pollOnce({ manual: false }), 2500);
+    if (ncFlow && !ncConnected) scheduleNcFlowPoll(1500);
 
     const startForm = document.getElementById('ncLoginFlowForm');
     if (startForm) {
-      startForm.onsubmit = async e => {
+      startForm.onsubmit = e => {
         e.preventDefault();
         const btn = document.getElementById('btnNcStartFlow');
-        btn.disabled = true;
-        try {
-          const started = await ctx.api('POST', '/api/integrations/nextcloud/login/start', { baseUrl: startForm.baseUrl.value.trim() });
-          if (!isCurrent()) return;
-          ncFlow = { ...started, timer: null };
-          const loginHref = safeExternalUrl(started.loginUrl);
-          if (loginHref) window.open(loginHref, '_blank', 'noopener,noreferrer');
-          renderIntegrationsSettings({ shell, isCurrent });
-        } catch (err) {
-          ctx.toast(err.message, true);
-          btn.disabled = false;
-        }
+        startNextcloudLoginFlow({
+          baseUrl: startForm.baseUrl.value.trim(),
+          returnView: 'settings/integrations',
+          triggerBtn: btn,
+        });
       };
     }
 
-    const pollBtn = document.getElementById('btnNcPollNow');
-    if (pollBtn) pollBtn.onclick = () => pollOnce({ manual: true });
-    const cancelBtn = document.getElementById('btnNcFlowCancel');
-    if (cancelBtn) cancelBtn.onclick = async () => {
-      const fid = ncFlow?.flowId;
-      stopNcFlowPoll();
-      ncFlow = null;
-      if (fid) ctx.api('POST', '/api/integrations/nextcloud/login/cancel', { flowId: fid }).catch(() => {});
-      renderIntegrationsSettings({ shell, isCurrent });
-    };
-
-    const appPwForm = document.getElementById('ncAppPwForm');
-    if (appPwForm) {
-      appPwForm.onsubmit = async e => {
-        e.preventDefault();
-        const btn = appPwForm.querySelector('button[type=submit]');
-        btn.disabled = true;
-        try {
-          await ctx.api('POST', '/api/integrations/nextcloud/app-password', {
-            baseUrl: appPwForm.baseUrl.value.trim(),
-            loginName: appPwForm.loginName.value.trim(),
-            appPassword: appPwForm.appPassword.value,
-          });
-          appPwForm.appPassword.value = '';
-          cachedStatus = null;
-          chat.state = null;
-          ctx.toast('Nextcloud успешно подключён');
-          renderIntegrationsSettings({ shell, isCurrent });
-        } catch (err) {
-          ctx.toast(err.message, true);
-          btn.disabled = false;
-        }
-      };
-    }
+    bindPendingNcFlowBanner(document.getElementById('view'));
 
     const ncTest = document.getElementById('btnNcTest');
     if (ncTest) ncTest.onclick = async () => {
@@ -546,18 +1056,49 @@
     };
 
     const gdConnect = document.getElementById('btnGdConnect');
-    if (gdConnect) gdConnect.onclick = async () => {
-      gdConnect.disabled = true;
+    if (gdConnect) gdConnect.onclick = () => {
+      startGoogleOAuthFlow({ returnView: 'settings/integrations', popup: false, triggerBtn: gdConnect });
+    };
+
+    const copyRedirectBtn = document.getElementById('btnCopyGdRedirect');
+    if (copyRedirectBtn) copyRedirectBtn.onclick = async () => {
+      const inp = document.getElementById('adminGoogleRedirectDisplay');
+      const val = inp?.value || '';
+      if (!val) return;
       try {
-        const res = await ctx.api('POST', '/api/integrations/google/start', {});
-        const authHref = safeExternalUrl(res.authUrl);
-        if (!authHref) throw new Error('Некорректный адрес Google OAuth');
-        location.assign(authHref);
-      } catch (err) {
-        ctx.toast(err.message, true);
-        gdConnect.disabled = false;
+        await navigator.clipboard.writeText(val);
+        ctx.toast('Redirect URI скопирован');
+      } catch {
+        inp?.select();
+        ctx.toast('Скопируйте адрес из поля вручную');
       }
     };
+
+    const adminGoogleForm = document.getElementById('adminGoogleCfgForm');
+    if (adminGoogleForm) {
+      adminGoogleForm.onsubmit = async e => {
+        e.preventDefault();
+        const saveBtn = document.getElementById('btnSaveAdminGoogle');
+        if (saveBtn) saveBtn.disabled = true;
+        try {
+          const payload = {
+            clientId: adminGoogleForm.clientId.value.trim(),
+            apiKey: adminGoogleForm.apiKey.value.trim(),
+            appId: adminGoogleForm.appId.value.trim(),
+            redirectUri: adminGoogleForm.redirectUri.value.trim(),
+          };
+          const sec = adminGoogleForm.clientSecret.value.trim();
+          if (sec) payload.clientSecret = sec;
+          await ctx.api('PUT', '/api/admin/integrations/google/config', payload);
+          cachedStatus = null;
+          ctx.toast('Центральная конфигурация Google сохранена');
+          if (isCurrent()) renderIntegrationsSettings({ shell, isCurrent });
+        } catch (err) {
+          ctx.toast(err.message, true);
+          if (saveBtn) saveBtn.disabled = false;
+        }
+      };
+    }
 
     const gdTest = document.getElementById('btnGdTest');
     if (gdTest) gdTest.onclick = async () => {
@@ -632,7 +1173,14 @@
             <button type="button" class="btn sm primary" id="shConnect">${tr('Подключить Nextcloud')}</button>
             <button type="button" class="btn sm" id="shClose">${tr('Закрыть')}</button>
           </div>`;
-        opened.form.querySelector('#shConnect').onclick = () => { closeDialog(); ctx.go('settings/integrations'); };
+        opened.form.querySelector('#shConnect').onclick = e => {
+          closeDialog();
+          if (!listing.connected) {
+            startNextcloudLoginFlow({ returnView: String(ctx.getView() || 'files'), triggerBtn: e.currentTarget });
+          } else {
+            ctx.go('settings/integrations');
+          }
+        };
         opened.form.querySelector('#shClose').onclick = closeDialog;
         return;
       }
@@ -788,26 +1336,101 @@
         });
       } catch (err) {
         if (!isCurrent()) return;
-        viewEl.innerHTML = `${filesSourceBarHtml()}<section class="panel"><div class="empty">${esc(err.message)}</div><div class="actions mt-12"><button type="button" class="btn sm primary" data-act="nav" data-view="settings/integrations">${tr('Перейти в Настройки → Интеграции')}</button></div></section>`;
+        const needsConnect = err.code === 'INTEGRATION_NOT_CONNECTED' || err.code === 'INTEGRATION_REAUTH_REQUIRED';
+        if (!ncFlow) ncFlow = loadNcFlowStorage();
+        viewEl.innerHTML = `${filesSourceBarHtml()}<section class="panel"><div class="empty">${esc(err.message)}</div><div class="actions mt-12">${needsConnect
+          ? `<button type="button" class="btn sm primary" id="btnFilesConnectNc">${tr(err.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'Подключить заново' : 'Подключить Nextcloud')}</button>`
+          : `<button type="button" class="btn sm primary" data-act="nav" data-view="settings/integrations">${tr('Перейти в Настройки → Интеграции')}</button>`}</div>${needsConnect ? pendingNcFlowBannerHtml() : ''}</section>`;
         bindFilesSourceBar(viewEl, rerenderFiles);
+        const fConnect = viewEl.querySelector('#btnFilesConnectNc');
+        if (fConnect) {
+          fConnect.onclick = () => startNextcloudLoginFlow({ returnView: 'files', triggerBtn: fConnect });
+        }
+        if (needsConnect) {
+          bindPendingNcFlowBanner(viewEl);
+          if (ncFlow) scheduleNcFlowPoll(1500);
+        }
       }
       return;
     }
 
-    // Google Drive tab (strictly read-only: browse, search, preview, open, share existing link to Talk)
+    // Google Drive tab (strictly read-only: My Drive, Shared Company Drives, Shared with me, Picker, search, preview, open, share)
     try {
       const status = await fetchStatus();
-      const q = new URLSearchParams({ pageSize: '25' });
-      if (gdBrowser.q) q.set('q', gdBrowser.q);
-      else q.set('folderId', gdBrowser.folderId || 'root');
-      const data = await ctx.api('GET', `/api/integrations/google/files?${q.toString()}`);
-      if (!isCurrent()) return;
-      gdBrowser.items = data.items || [];
-      gdBrowser.nextPageToken = data.nextPageToken || '';
       const pickerEnabled = Boolean(status?.config?.googlePickerEnabled);
+      const googleConfigured = Boolean(status?.config?.googleConfigured);
+      const gdConn = status?.googleDrive || {};
+      if (!googleConfigured) {
+        viewEl.innerHTML = `${filesSourceBarHtml()}<section class="panel"><div class="empty">${tr('Интеграция Google Drive ещё не включена администратором системы.')}</div>${ctx.getMe?.()?.access === 'super_admin' ? `<div class="actions mt-12"><button type="button" class="btn sm primary" data-act="nav" data-view="settings/integrations">${tr('Настроить Google Drive')}</button></div>` : ''}</section>`;
+        bindFilesSourceBar(viewEl, rerenderFiles);
+        return;
+      }
+      if (gdConn.status !== 'connected') {
+        viewEl.innerHTML = `${filesSourceBarHtml()}<section class="panel"><div class="empty">${tr('Подключите ваш аккаунт Google для просмотра личного Диска и общих дисков компании.')}</div><div class="actions mt-12"><button type="button" class="btn sm primary" id="btnFilesConnectGd">${tr(gdConn.status === 'needs_reauth' ? 'Подключить заново' : 'Подключить Google Drive')}</button></div></section>`;
+        bindFilesSourceBar(viewEl, rerenderFiles);
+        const btn = viewEl.querySelector('#btnFilesConnectGd');
+        if (btn) btn.onclick = () => startGoogleOAuthFlow({
+          returnView: 'files',
+          popup: true,
+          triggerBtn: btn,
+          onConnected: () => renderExternalFilesTab(rerenderFiles),
+        });
+        return;
+      }
+
+      const showingDrivesRoot = gdBrowser.mode === 'shared_drives' && !gdBrowser.driveId && !gdBrowser.q;
+      if (showingDrivesRoot) {
+        const dRes = await ctx.api('GET', '/api/integrations/google/drives');
+        if (!isCurrent()) return;
+        gdBrowser.drives = dRes.drives || [];
+        gdBrowser.items = [];
+        gdBrowser.nextPageToken = '';
+      } else {
+        const q = new URLSearchParams({ pageSize: '25', driveMode: gdBrowser.mode });
+        if (gdBrowser.driveId) q.set('driveId', gdBrowser.driveId);
+        if (gdBrowser.q) q.set('q', gdBrowser.q);
+        else if (gdBrowser.folderId) q.set('folderId', gdBrowser.folderId);
+        const data = await ctx.api('GET', `/api/integrations/google/files?${q.toString()}`);
+        if (!isCurrent()) return;
+        gdBrowser.items = data.items || [];
+        gdBrowser.nextPageToken = data.nextPageToken || '';
+      }
 
       const drawGd = () => {
         const crumbs = gdBrowser.stack.map((c, i) => `${i > 0 ? '<span class="muted">/</span> ' : ''}<button type="button" class="link" data-gd-crumb="${i}">${esc(i === 0 ? AppI18n.translate(c.name) : c.name)}</button>`).join(' ');
+        const modeTabsHtml = `<div class="filters tabs mb-8">
+          <button type="button" class="btn sm ${gdBrowser.mode === 'my_drive' ? 'primary' : ''}" data-gd-mode="my_drive">${tr('Мой диск')}</button>
+          <button type="button" class="btn sm ${gdBrowser.mode === 'shared_drives' ? 'primary' : ''}" data-gd-mode="shared_drives">${tr('Общие диски')}</button>
+          <button type="button" class="btn sm ${gdBrowser.mode === 'shared_with_me' ? 'primary' : ''}" data-gd-mode="shared_with_me">${tr('Доступные мне')}</button>
+        </div>`;
+        const tableHtml = showingDrivesRoot
+          ? (gdBrowser.drives.length
+            ? `<table><tr><th>${tr('Общий диск')}</th><th></th></tr>
+                ${gdBrowser.drives.map((d, idx) => `<tr>
+                  <td><button type="button" class="link" data-gd-drive="${idx}">🏢 ${esc(d.name)}</button></td>
+                  <td class="row-actions"><button type="button" class="btn sm" data-gd-drive="${idx}">${tr('Открыть')}</button></td>
+                </tr>`).join('')}
+              </table>`
+            : `<div class="empty">${tr('Общих дисков компании не найдено')}</div>`)
+          : (gdBrowser.items.length
+            ? `<table><tr><th>${tr('Файл')}</th><th>${tr('Размер')}</th><th>${tr('Изменён')}</th><th></th></tr>
+                ${gdBrowser.items.map((item, idx) => `<tr>
+                  <td>${item.isDir
+                    ? `<button type="button" class="link" data-gd-dir="${idx}">📁 ${esc(item.name)}</button>`
+                    : `<b>${esc(item.name)}</b><div class="sub">${esc(googleDriveFileBadge(item.mimeType))} · ${esc(item.mimeType)}</div>`}</td>
+                  <td>${item.isDir || !item.sizeBytes ? '—' : esc(fmtBytes(item.sizeBytes))}</td>
+                  <td class="sub">${item.modifiedAt ? esc(fmtDateTime(item.modifiedAt)) : '—'}</td>
+                  <td class="row-actions">
+                    ${item.isDir
+                      ? `<button type="button" class="btn sm" data-gd-dir="${idx}">${tr('Открыть')}</button>`
+                      : `${safeGooglePreviewUrl(item.previewUrl) ? `<button type="button" class="btn sm" data-gd-prev="${idx}">${tr('Просмотр')}</button>` : ''}
+                         ${safeExternalUrl(item.webUrl) ? `<a class="btn sm" href="${esc(safeExternalUrl(item.webUrl))}" target="_blank" rel="noopener noreferrer">${tr('Открыть')}</a>` : ''}
+                         <button type="button" class="btn sm primary" data-gd-share="${idx}">${tr('В Talk')}</button>`}
+                  </td>
+                </tr>`).join('')}
+              </table>`
+            : `<div class="empty">${tr('Файлов не найдено')}</div>`);
+
         viewEl.innerHTML = `
           ${filesSourceBarHtml()}
           <section class="panel">
@@ -820,27 +1443,41 @@
               ${gdBrowser.q ? `<button type="button" class="btn sm" id="gdClearBtn">×</button>` : ''}
               <button type="button" class="btn sm" id="gdRefreshBtn">${tr('Обновить')}</button>
             </div>
-            ${!gdBrowser.q ? `<div class="cloud-crumbs">${crumbs}</div>` : ''}
+            ${modeTabsHtml}
+            ${!gdBrowser.q && !showingDrivesRoot ? `<div class="cloud-crumbs">${crumbs}</div>` : ''}
             <div class="sub mb-8">${tr('Режим только для чтения. Файлы не копируются, не изменяются и их права доступа в Google Drive не меняются.')}</div>
-            ${gdBrowser.items.length ? `<table><tr><th>${tr('Файл')}</th><th>${tr('Размер')}</th><th>${tr('Изменён')}</th><th></th></tr>
-              ${gdBrowser.items.map((item, idx) => `<tr>
-                <td>${item.isDir
-                  ? `<button type="button" class="link" data-gd-dir="${idx}">📁 ${esc(item.name)}</button>`
-                  : `<b>${esc(item.name)}</b><div class="sub">${esc(item.mimeType)}</div>`}</td>
-                <td>${item.isDir || !item.sizeBytes ? '—' : esc(fmtBytes(item.sizeBytes))}</td>
-                <td class="sub">${item.modifiedAt ? esc(fmtDateTime(item.modifiedAt)) : '—'}</td>
-                <td class="row-actions">
-                  ${item.isDir
-                    ? `<button type="button" class="btn sm" data-gd-dir="${idx}">${tr('Открыть')}</button>`
-                    : `${safeGooglePreviewUrl(item.previewUrl) ? `<button type="button" class="btn sm" data-gd-prev="${idx}">${tr('Просмотр')}</button>` : ''}
-                       ${safeExternalUrl(item.webUrl) ? `<a class="btn sm" href="${esc(safeExternalUrl(item.webUrl))}" target="_blank" rel="noopener noreferrer">${tr('Открыть')}</a>` : ''}
-                       <button type="button" class="btn sm primary" data-gd-share="${idx}">${tr('В Talk')}</button>`}
-                </td>
-              </tr>`).join('')}
-            </table>` : `<div class="empty">${tr('Файлов не найдено')}</div>`}
+            ${tableHtml}
             ${gdBrowser.nextPageToken ? `<div class="actions mt-12"><button type="button" class="btn sm" id="gdMoreBtn">${tr('Загрузить ещё')}</button></div>` : ''}
           </section>`;
         bindFilesSourceBar(viewEl, rerenderFiles);
+        viewEl.querySelectorAll('[data-gd-mode]').forEach(b => b.onclick = () => {
+          const nextMode = b.dataset.gdMode;
+          gdBrowser.mode = nextMode;
+          gdBrowser.driveId = '';
+          gdBrowser.driveName = '';
+          gdBrowser.q = '';
+          if (nextMode === 'my_drive') {
+            gdBrowser.folderId = 'root';
+            gdBrowser.stack = [{ id: 'root', name: 'Мой диск' }];
+          } else if (nextMode === 'shared_drives') {
+            gdBrowser.folderId = '';
+            gdBrowser.stack = [{ id: '', name: 'Общие диски' }];
+          } else {
+            gdBrowser.folderId = '';
+            gdBrowser.stack = [{ id: '', name: 'Доступные мне' }];
+          }
+          renderExternalFilesTab(rerenderFiles);
+        });
+        viewEl.querySelectorAll('[data-gd-drive]').forEach(b => b.onclick = () => {
+          const drv = gdBrowser.drives[Number(b.dataset.gdDrive)];
+          if (!drv) return;
+          gdBrowser.driveId = drv.id;
+          gdBrowser.driveName = drv.name;
+          gdBrowser.folderId = drv.id;
+          gdBrowser.stack = [{ id: '', name: 'Общие диски' }, { id: drv.id, name: drv.name }];
+          gdBrowser.q = '';
+          renderExternalFilesTab(rerenderFiles);
+        });
         if (viewEl.querySelector('#gdPickerBtn')) {
           viewEl.querySelector('#gdPickerBtn').onclick = () => launchGooglePicker(file => openShareToTalkModal(file)).catch(err => ctx.toast(err.message, true));
         }
@@ -849,15 +1486,26 @@
         viewEl.querySelector('#gdSearchInput').onkeydown = e => { if (e.key === 'Enter') runSearch(); };
         if (viewEl.querySelector('#gdClearBtn')) viewEl.querySelector('#gdClearBtn').onclick = () => { gdBrowser.q = ''; renderExternalFilesTab(rerenderFiles); };
         viewEl.querySelector('#gdRefreshBtn').onclick = async () => {
-          const rq = new URLSearchParams({ pageSize: '25', force: '1' });
-          if (gdBrowser.q) rq.set('q', gdBrowser.q); else rq.set('folderId', gdBrowser.folderId || 'root');
-          await ctx.api('GET', `/api/integrations/google/files?${rq.toString()}`).catch(() => {});
+          if (showingDrivesRoot) {
+            await ctx.api('GET', '/api/integrations/google/drives?force=1').catch(() => {});
+          } else {
+            const rq = new URLSearchParams({ pageSize: '25', force: '1', driveMode: gdBrowser.mode });
+            if (gdBrowser.driveId) rq.set('driveId', gdBrowser.driveId);
+            if (gdBrowser.q) rq.set('q', gdBrowser.q); else if (gdBrowser.folderId) rq.set('folderId', gdBrowser.folderId);
+            await ctx.api('GET', `/api/integrations/google/files?${rq.toString()}`).catch(() => {});
+          }
           renderExternalFilesTab(rerenderFiles);
         };
         viewEl.querySelectorAll('[data-gd-crumb]').forEach(b => b.onclick = () => {
           const idx = Number(b.dataset.gdCrumb);
           gdBrowser.stack = gdBrowser.stack.slice(0, idx + 1);
-          gdBrowser.folderId = gdBrowser.stack[idx].id;
+          if (gdBrowser.mode === 'shared_drives' && idx === 0) {
+            gdBrowser.driveId = '';
+            gdBrowser.driveName = '';
+            gdBrowser.folderId = '';
+          } else {
+            gdBrowser.folderId = gdBrowser.stack[idx].id;
+          }
           gdBrowser.q = '';
           renderExternalFilesTab(rerenderFiles);
         });
@@ -882,8 +1530,9 @@
             const btn = viewEl.querySelector('#gdMoreBtn');
             btn.disabled = true;
             try {
-              const mq = new URLSearchParams({ pageSize: '25', pageToken: gdBrowser.nextPageToken });
-              if (gdBrowser.q) mq.set('q', gdBrowser.q); else mq.set('folderId', gdBrowser.folderId || 'root');
+              const mq = new URLSearchParams({ pageSize: '25', pageToken: gdBrowser.nextPageToken, driveMode: gdBrowser.mode });
+              if (gdBrowser.driveId) mq.set('driveId', gdBrowser.driveId);
+              if (gdBrowser.q) mq.set('q', gdBrowser.q); else if (gdBrowser.folderId) mq.set('folderId', gdBrowser.folderId);
               const more = await ctx.api('GET', `/api/integrations/google/files?${mq.toString()}`);
               if (!isCurrent()) return;
               gdBrowser.items = [...gdBrowser.items, ...(more.items || [])];
@@ -899,13 +1548,23 @@
       drawGd();
     } catch (err) {
       if (!isCurrent()) return;
-      viewEl.innerHTML = `${filesSourceBarHtml()}<section class="panel"><div class="empty">${esc(err.message)}</div><div class="actions mt-12"><button type="button" class="btn sm primary" data-act="nav" data-view="settings/integrations">${tr('Перейти в Настройки → Интеграции')}</button></div></section>`;
+      const gdNeedsConnect = err.code === 'INTEGRATION_NOT_CONNECTED' || err.code === 'INTEGRATION_REAUTH_REQUIRED';
+      viewEl.innerHTML = `${filesSourceBarHtml()}<section class="panel"><div class="empty">${esc(err.message)}</div><div class="actions mt-12">${gdNeedsConnect
+        ? `<button type="button" class="btn sm primary" id="btnFilesConnectGd">${tr(err.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'Подключить заново' : 'Подключить Google Drive')}</button>`
+        : `<button type="button" class="btn sm primary" data-act="nav" data-view="settings/integrations">${tr('Перейти в Настройки → Интеграции')}</button>`}</div></section>`;
       bindFilesSourceBar(viewEl, rerenderFiles);
+      const btn = viewEl.querySelector('#btnFilesConnectGd');
+      if (btn) btn.onclick = () => startGoogleOAuthFlow({
+        returnView: 'files',
+        popup: true,
+        triggerBtn: btn,
+        onConnected: () => renderExternalFilesTab(rerenderFiles),
+      });
     }
   }
 
-  /* ---- Attachment Picker Dialog for Nextcloud Talk Composer ---- */
-  async function openAttachPickerModal(provider, onSelect) {
+  /* ---- Attachment Picker Dialog (Nextcloud Files & Read-Only Google Drive w/ Shared Drives) ---- */
+  async function openAttachPickerModal(provider, onSelect, opts = {}) {
     const { esc, tr, fmtBytes } = ctx;
     if (provider === 'google_picker') {
       try {
@@ -916,6 +1575,7 @@
           sizeBytes: file.sizeBytes,
           mimeType: file.mimeType,
           webUrl: file.webUrl,
+          previewUrl: file.previewUrl || '',
         }));
       } catch (err) {
         ctx.toast(err.message, true);
@@ -926,45 +1586,110 @@
     const opened = openSafeDialog(`<h3>${esc(label)}</h3><div class="empty">${tr('Загрузка…')}</div>`, { wide: true });
     if (!opened) return;
     let curPath = '/';
+    let curMode = 'my_drive';
+    let curDriveId = '';
     let curFolder = 'root';
     let curQuery = '';
+    let sharedDrives = [];
+
+    const finishCancel = () => {
+      closeDialog();
+      if (typeof opts.onCancel === 'function') opts.onCancel();
+    };
 
     const load = async () => {
       try {
         let items = [];
+        let showingDrives = false;
         if (provider === 'nextcloud') {
           const q = new URLSearchParams({ path: curPath });
           if (curQuery) q.set('q', curQuery);
           items = (await ctx.api('GET', `/api/integrations/nextcloud/files?${q.toString()}`)).items || [];
+        } else if (curMode === 'shared_drives' && !curDriveId && !curQuery) {
+          showingDrives = true;
+          sharedDrives = (await ctx.api('GET', '/api/integrations/google/drives')).drives || [];
         } else {
-          const q = new URLSearchParams({ pageSize: '25' });
-          if (curQuery) q.set('q', curQuery); else q.set('folderId', curFolder);
+          const q = new URLSearchParams({ pageSize: '25', driveMode: curMode });
+          if (curDriveId) q.set('driveId', curDriveId);
+          if (curQuery) q.set('q', curQuery);
+          else if (curFolder) q.set('folderId', curFolder);
           items = (await ctx.api('GET', `/api/integrations/google/files?${q.toString()}`)).items || [];
         }
         const footNote = provider === 'nextcloud'
           ? 'Файл отправляется через Nextcloud Talk без дублирования на сервере Smart Tech.'
-          : 'Отправляется существующая ссылка Google Drive без изменения прав доступа.';
+          : 'Прикрепляется прямая ссылка Google Drive без копирования и изменения прав доступа.';
+        const modeBar = provider === 'google_drive' ? `
+          <div class="filters tabs mb-8">
+            <button type="button" class="btn sm ${curMode === 'my_drive' ? 'primary' : ''}" data-pk-mode="my_drive">${tr('Мой диск')}</button>
+            <button type="button" class="btn sm ${curMode === 'shared_drives' ? 'primary' : ''}" data-pk-mode="shared_drives">${tr('Общие диски')}</button>
+            <button type="button" class="btn sm ${curMode === 'shared_with_me' ? 'primary' : ''}" data-pk-mode="shared_with_me">${tr('Доступные мне')}</button>
+            ${opts.pickerEnabled ? `<button type="button" class="btn sm" id="pkNativePicker">Google Picker</button>` : ''}
+          </div>` : '';
+        const listHtml = showingDrives
+          ? (sharedDrives.length ? sharedDrives.map((d, i) => `
+              <button type="button" class="picker-row" data-pk-drive="${i}">
+                <span class="picker-name">🏢 ${esc(d.name)}</span>
+                <span class="sub">${tr('Общий диск')}</span>
+              </button>`).join('') : `<div class="empty">${tr('Общих дисков компании не найдено')}</div>`)
+          : (items.length ? items.map((it, i) => `
+              <button type="button" class="picker-row" data-pk-idx="${i}">
+                <span class="picker-name">${it.isDir ? '📁 ' : '📄 '}${esc(it.name)}</span>
+                <span class="sub">${it.isDir ? tr('Папка') : ([provider === 'google_drive' ? googleDriveFileBadge(it.mimeType) : '', it.sizeBytes ? fmtBytes(it.sizeBytes) : ''].filter(Boolean).join(' · '))}</span>
+              </button>`).join('') : `<div class="empty">${tr('Файлов не найдено')}</div>`);
+
+        const showUp = (provider === 'nextcloud' && curPath !== '/')
+          || (provider === 'google_drive' && (curFolder && curFolder !== 'root' || curDriveId));
+
         opened.form.innerHTML = `
           <h3>${esc(label)}</h3>
+          ${modeBar}
           <div class="hdr-actions mb-8">
             <input id="pkSearch" class="w-auto" placeholder="${tr('Поиск…')}" value="${esc(curQuery)}">
             <button type="button" class="btn sm" id="pkGo">${tr('Найти')}</button>
-            ${(provider === 'nextcloud' && curPath !== '/') ? `<button type="button" class="btn sm" id="pkUp">↑ ${tr('Наверх')}</button>` : ''}
-            ${(provider === 'google_drive' && curFolder !== 'root') ? `<button type="button" class="btn sm" id="pkUp">↑ ${tr('Корень')}</button>` : ''}
+            ${showUp ? `<button type="button" class="btn sm" id="pkUp">↑ ${tr('Наверх')}</button>` : ''}
           </div>
-          <div class="picker-list">
-            ${items.length ? items.map((it, i) => `
-              <button type="button" class="picker-row" data-pk-idx="${i}">
-                <span class="picker-name">${it.isDir ? '📁 ' : '📄 '}${esc(it.name)}</span>
-                <span class="sub">${it.isDir ? tr('Папка') : (it.sizeBytes ? esc(fmtBytes(it.sizeBytes)) : '')}</span>
-              </button>`).join('') : `<div class="empty">${tr('Файлов не найдено')}</div>`}
-          </div>
+          <div class="picker-list">${listHtml}</div>
           <div class="sub mt-8">${tr(footNote)}</div>
           <div class="actions mt-12">
             <button type="button" class="btn sm" id="pkClose">${tr('Отмена')}</button>
           </div>`;
         if (window.AppI18n?.localize) window.AppI18n.localize(opened.form);
-        opened.form.querySelector('#pkClose').onclick = closeDialog;
+        opened.form.querySelector('#pkClose').onclick = finishCancel;
+        const nativeBtn = opened.form.querySelector('#pkNativePicker');
+        if (nativeBtn) {
+          nativeBtn.onclick = async () => {
+            closeDialog();
+            try {
+              await launchGooglePicker(file => onSelect({
+                provider: 'google_drive',
+                fileId: file.id,
+                name: file.name,
+                sizeBytes: file.sizeBytes,
+                mimeType: file.mimeType,
+                webUrl: file.webUrl || '',
+                previewUrl: file.previewUrl || '',
+              }));
+            } catch (err) {
+              ctx.toast(err.message, true);
+              if (typeof opts.onCancel === 'function') opts.onCancel();
+            }
+          };
+        }
+        opened.form.querySelectorAll('[data-pk-mode]').forEach(btn => btn.onclick = () => {
+          curMode = btn.dataset.pkMode;
+          curDriveId = '';
+          curFolder = curMode === 'my_drive' ? 'root' : '';
+          curQuery = '';
+          load();
+        });
+        opened.form.querySelectorAll('[data-pk-drive]').forEach(btn => btn.onclick = () => {
+          const drv = sharedDrives[Number(btn.dataset.pkDrive)];
+          if (!drv) return;
+          curDriveId = drv.id;
+          curFolder = drv.id;
+          curQuery = '';
+          load();
+        });
         const doSearch = () => { curQuery = opened.form.querySelector('#pkSearch').value.trim(); load(); };
         opened.form.querySelector('#pkGo').onclick = doSearch;
         opened.form.querySelector('#pkSearch').onkeydown = e => { if (e.key === 'Enter') doSearch(); };
@@ -974,8 +1699,11 @@
             const parts = curPath.split('/').filter(Boolean);
             parts.pop();
             curPath = parts.length ? '/' + parts.join('/') : '/';
+          } else if (curMode === 'shared_drives') {
+            if (curFolder && curFolder !== curDriveId) curFolder = curDriveId;
+            else { curDriveId = ''; curFolder = ''; }
           } else {
-            curFolder = 'root';
+            curFolder = curMode === 'my_drive' ? 'root' : '';
           }
           curQuery = '';
           load();
@@ -998,12 +1726,25 @@
             sizeBytes: it.sizeBytes,
             mimeType: it.mimeType,
             webUrl: it.webUrl || '',
+            previewUrl: it.previewUrl || '',
           });
         });
       } catch (err) {
-        opened.form.innerHTML = `<h3>${esc(label)}</h3><div class="empty">${esc(err.message)}</div><div class="actions mt-12"><button type="button" class="btn sm primary" id="pkCfg">${tr('Интеграции')}</button><button type="button" class="btn sm" id="pkClose">${tr('Закрыть')}</button></div>`;
-        opened.form.querySelector('#pkCfg').onclick = () => { closeDialog(); ctx.go('settings/integrations'); };
-        opened.form.querySelector('#pkClose').onclick = closeDialog;
+        const ncNeedsConnect = provider === 'nextcloud' && (err.code === 'INTEGRATION_NOT_CONNECTED' || err.code === 'INTEGRATION_REAUTH_REQUIRED');
+        const gdNeedsConnect = provider === 'google_drive' && (err.code === 'INTEGRATION_NOT_CONNECTED' || err.code === 'INTEGRATION_REAUTH_REQUIRED');
+        const btnLabel = ncNeedsConnect ? 'Подключить Nextcloud' : (gdNeedsConnect ? 'Подключить Google Drive' : 'Интеграции');
+        opened.form.innerHTML = `<h3>${esc(label)}</h3><div class="empty">${esc(err.message)}</div><div class="actions mt-12"><button type="button" class="btn sm primary" id="pkCfg">${tr(btnLabel)}</button><button type="button" class="btn sm" id="pkClose">${tr('Закрыть')}</button></div>`;
+        opened.form.querySelector('#pkCfg').onclick = () => {
+          closeDialog();
+          if (ncNeedsConnect) startNextcloudLoginFlow({ returnView: String(opts.returnView || ctx.getView() || 'chat') });
+          else if (gdNeedsConnect) startGoogleOAuthFlow({
+            returnView: String(opts.returnView || ctx.getView() || ''),
+            popup: true,
+            onConnected: () => openAttachPickerModal(provider, onSelect, opts),
+          });
+          else ctx.go('settings/integrations');
+        };
+        opened.form.querySelector('#pkClose').onclick = finishCancel;
       }
     };
     load();
@@ -1163,9 +1904,11 @@
     banner.innerHTML = `<span>${esc(chat.syncError.message || AppI18n.translate('Nextcloud Talk временно недоступен'))}</span>
       <div class="hdr-actions">
         ${needsAuth
-          ? `<button type="button" class="btn sm" data-act="nav" data-view="settings/integrations">${tr('Подключить Nextcloud')}</button>`
+          ? `<button type="button" class="btn sm" id="btnChatReconnectNc">${tr('Подключить Nextcloud')}</button>`
           : `<button type="button" class="btn sm" id="btnChatRetrySync">${tr('Повторить')}</button>`}
       </div>`;
+    const rnc = banner.querySelector('#btnChatReconnectNc');
+    if (rnc) rnc.onclick = () => startNextcloudLoginFlow({ returnView: 'chat', triggerBtn: rnc });
     const rb = banner.querySelector('#btnChatRetrySync');
     if (rb) rb.onclick = () => { chat.syncDelayMs = 5000; syncActiveMessages({ incremental: chat.messages.length > 0, force: true }); };
   }
@@ -1357,6 +2100,7 @@
     // Exclusive Nextcloud Talk policy: when disconnected, never enable a local fallback chat.
     if (!st.connected || !st.talkInstalled) {
       stopChatSync();
+      if (!st.connected && !ncFlow) ncFlow = loadNcFlowStorage();
       const title = !st.connected ? 'Чат работает через Nextcloud Talk' : 'Nextcloud Talk не установлен';
       const detail = st.error || (!st.connected
         ? 'Подключите ваш личный аккаунт Nextcloud, чтобы видеть беседы, группы, вложения и отправлять сообщения. Smart Tech не хранит копии переписки.'
@@ -1366,9 +2110,20 @@
           <h2>${tr(title)}</h2>
           <p class="sub">${esc(AppI18n.translate(detail))}</p>
           <div class="actions">
-            <button type="button" class="btn primary" data-act="nav" data-view="settings/integrations">${tr(st.status === 'needs_reauth' ? 'Подключить заново' : 'Подключить Nextcloud')}</button>
+            ${!st.connected
+              ? `<button type="button" class="btn primary" id="btnChatConnectNc">${tr(st.status === 'needs_reauth' ? 'Подключить заново' : 'Подключить Nextcloud')}</button>`
+              : `<button type="button" class="btn primary" data-act="nav" data-view="settings/integrations">${tr('Интеграции')}</button>`}
           </div>
+          ${!st.connected ? pendingNcFlowBannerHtml() : ''}
         </section>`;
+      const chatConnectBtn = viewEl.querySelector('#btnChatConnectNc');
+      if (chatConnectBtn) {
+        chatConnectBtn.onclick = () => startNextcloudLoginFlow({ returnView: 'chat', triggerBtn: chatConnectBtn });
+      }
+      if (!st.connected) {
+        bindPendingNcFlowBanner(viewEl);
+        if (ncFlow) scheduleNcFlowPoll(1500);
+      }
       return;
     }
 
@@ -1563,9 +2318,12 @@
   function handleVisibilityChange() {
     if (document.visibilityState === 'hidden') {
       stopChatSync();
-    } else if (isChatActiveView() && chat.activeToken && ctx.isOnline()) {
-      chat.syncDelayMs = 5000;
-      syncActiveMessages({ incremental: true });
+    } else {
+      resumeNcFlowIfPending();
+      if (isChatActiveView() && chat.activeToken && ctx.isOnline()) {
+        chat.syncDelayMs = 5000;
+        syncActiveMessages({ incremental: true });
+      }
     }
   }
 
@@ -1573,6 +2331,7 @@
     init(helpers) {
       ctx = helpers;
       consumeUrlOAuthParams();
+      if (!ncFlow) ncFlow = loadNcFlowStorage();
       if (!oauthListenerAttached) {
         oauthListenerAttached = true;
         const handleOAuthSignal = d => {
@@ -1580,6 +2339,12 @@
           cachedStatus = null;
           const notice = formatOAuthNotice(d.status, d.reason);
           ctx.toast(notice.msg, notice.err);
+          const cb = pendingGoogleConnectCallback;
+          pendingGoogleConnectCallback = null;
+          if (d.provider === 'google_drive' && d.status === 'connected' && typeof cb === 'function') {
+            cb();
+            return;
+          }
           if (String(ctx.getView() || '').startsWith('settings/integrations')) {
             ctx.go('settings/integrations');
           }
@@ -1595,6 +2360,8 @@
           } catch { /* ignore */ }
         }
         document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('focus', resumeNcFlowIfPending);
+        window.addEventListener('pageshow', resumeNcFlowIfPending);
       }
     },
     getFilesSource: () => filesSource,
@@ -1603,6 +2370,17 @@
     renderExternalFilesTab,
     renderIntegrationsSettings,
     renderChat,
+    getUnreadTalkCount: () => (chat.state?.rooms || []).reduce((sum, r) => sum + Number(r?.unreadCount || 0), 0),
+    startGoogleOAuthFlow,
+    pickGoogleDriveFile,
+    attachFromGoogleDrive,
+    detachGoogleAttachment,
+    openGooglePreviewModal,
+    googleDriveFileBadge,
+    renderGoogleAttachmentRows,
+    bindGoogleAttachmentRows,
+    renderGoogleAttachmentChips,
+    bindGoogleAttachmentChips,
     stopChatSync,
     stopAllTimers,
   };

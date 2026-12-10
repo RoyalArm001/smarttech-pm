@@ -1,5 +1,6 @@
 import { parseCookies } from './auth.mjs';
 import { randomToken, sha256Hex } from './crypto.mjs';
+import { canAccessDocument, canDeleteDocument, canUploadDocument } from './files.mjs';
 import { getRequestHost, isHttpsRequest, RAW_RESPONSE } from './http.mjs';
 import {
   assertGoogleConfigured,
@@ -10,9 +11,13 @@ import {
   exchangeGoogleCode,
   fetchGoogleUserInfo,
   getGoogleFileMetadata,
+  getPublicAdminGoogleConfig,
+  hydrateCentralGoogleConfig,
   listGoogleFiles,
+  listGoogleSharedDrives,
   revokeGoogleToken,
   sanitizeGoogleWebUrl,
+  saveCentralGoogleConfig,
 } from './integrations-google.mjs';
 import {
   sanitizeContentDispositionFilename,
@@ -51,7 +56,15 @@ import {
   updateIntegrationStatus,
   upsertIntegration,
 } from './integrations-store.mjs';
-import { isMissingSchemaError } from './rbac.mjs';
+import {
+  canAccessProject,
+  canEditProject,
+  canEditTask,
+  canViewTask,
+  hasPermission,
+  isAdminOrAbove,
+  isMissingSchemaError,
+} from './rbac.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
 function wrapSchemaGuard(fn) {
@@ -67,9 +80,15 @@ function wrapSchemaGuard(fn) {
   };
 }
 
-function integrationRedirectLocation(params) {
+function sanitizeReturnView(raw) {
+  const clean = String(raw || '').trim().replace(/^#/, '');
+  if (!clean || clean.length > 80) return 'settings/integrations';
+  return /^[a-z0-9/_-]+$/i.test(clean) ? clean : 'settings/integrations';
+}
+
+function integrationRedirectLocation(params, hash = 'settings/integrations') {
   const qs = new URLSearchParams(params).toString();
-  return `/?${qs}#settings/integrations`;
+  return `/?${qs}#${sanitizeReturnView(hash)}`;
 }
 
 function pipeUpstreamStream(res, up, { inline = false, cacheControl = 'no-store' } = {}) {
@@ -175,7 +194,16 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     }
   }
 
+  let lastCentralGoogleSyncAt = 0;
+  function syncCentralGoogleConfig(force = false) {
+    const now = Date.now();
+    if (!force && cfg.integrations.google.configured && now - lastCentralGoogleSyncAt < 10_000) return;
+    lastCentralGoogleSyncAt = now;
+    hydrateCentralGoogleConfig(db, cfg);
+  }
+
   async function withGoogleCall(userId, fn) {
+    syncCentralGoogleConfig();
     let conn = await ensureFreshGoogleConnection(db, cfg, userId, singleFlight);
     try {
       return await fn(conn);
@@ -262,24 +290,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return str(rawInput || nc.defaultBaseUrl, 'Адрес Nextcloud', { required: true, max: 300 });
   }
 
-  function resolveNextcloudLoginName(user, rawLoginName) {
-    const nc = cfg.integrations.nextcloud;
-    const pmLogin = String(user.email || '').trim();
-    if (nc.lockLoginName) {
-      if (!pmLogin) {
-        throw new HttpError(400, 'В профиле не указан email/логин Smart Tech PM');
-      }
-      if (rawLoginName !== undefined && String(rawLoginName).trim() !== '') {
-        if (String(rawLoginName).trim().toLowerCase() !== pmLogin.toLowerCase()) {
-          throw new HttpError(403, 'Логин Nextcloud совпадает с вашим логином Smart Tech PM и не может быть изменён', 'NEXTCLOUD_LOGIN_LOCKED');
-        }
-      }
-      return pmLogin.toLowerCase();
-    }
-    return str(rawLoginName || pmLogin, 'Логин Nextcloud', { required: true, max: 190 });
-  }
-
   route('GET', '/api/integrations', {}, ({ user }) => {
+    syncCentralGoogleConfig();
     const map = listPublicIntegrations(db, user.id);
     const nc = cfg.integrations.nextcloud;
     const g = cfg.integrations.google;
@@ -292,7 +304,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         nextcloudLockedLogin: Boolean(nc.lockLoginName),
         nextcloudLoginName: String(user.email || '').trim().toLowerCase(),
         nextcloudAllowedHosts: [...nc.allowedHosts],
-        nextcloudAllowAppPassword: nc.allowAppPassword,
+        nextcloudAllowAppPassword: false,
         googleConfigured: g.configured,
         googlePickerEnabled: g.pickerEnabled,
         googleClientId: g.configured ? g.clientId : '',
@@ -301,6 +313,37 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         googleReadOnly: true,
       },
     };
+  });
+
+  /* ---- Central Google OAuth & Picker Config (Super Admin only, configured once for entire system) ---- */
+
+  route('GET', '/api/admin/integrations/google/config', { roles: ['super_admin'] }, ({ req }) => {
+    let fallbackUri = '';
+    try {
+      const proto = isHttpsRequest(cfg, req) ? 'https' : 'http';
+      const host = getRequestHost(cfg, req);
+      if (host) fallbackUri = `${proto}://${host}/api/v1/integrations/google/callback`;
+    } catch { /* ignore */ }
+    return getPublicAdminGoogleConfig(db, cfg, fallbackUri);
+  });
+
+  route('PUT', '/api/admin/integrations/google/config', { roles: ['super_admin'], maxBodyBytes: 16 * 1024 }, ({ req, user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['clientId', 'clientSecret', 'clearClientSecret', 'apiKey', 'appId', 'redirectUri']);
+    let fallbackUri = '';
+    try {
+      const proto = isHttpsRequest(cfg, req) ? 'https' : 'http';
+      const host = getRequestHost(cfg, req);
+      if (host) fallbackUri = `${proto}://${host}/api/v1/integrations/google/callback`;
+    } catch { /* ignore */ }
+    const saved = saveCentralGoogleConfig(db, cfg, body || {}, fallbackUri);
+    lastCentralGoogleSyncAt = Date.now();
+    audit(user, 'system.google_oauth_config_updated', 'integration', 'google_drive', 'success', ip, userAgent, {
+      configured: saved.configured,
+      pickerEnabled: saved.pickerEnabled,
+      source: saved.source,
+      envSynced: Boolean(saved.envSynced),
+    });
+    return saved;
   });
 
   route('POST', '/api/integrations/nextcloud/login/start', { maxBodyBytes: 8 * 1024 }, async ({ user, body, ip, userAgent }) => {
@@ -391,53 +434,6 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return { ok: true };
   });
 
-  route('POST', '/api/integrations/nextcloud/app-password', { maxBodyBytes: 8 * 1024 }, async ({ user, body, ip, userAgent }) => {
-    authLimiter.check(`nc-auth:${user.id}`);
-    if (!cfg.integrations.nextcloud.allowAppPassword) {
-      throw new HttpError(403, 'Подключение по паролю приложения отключено администратором; используйте Login Flow v2.', 'AUTH_METHOD_DISABLED');
-    }
-    rejectUnknownFields(body, ['baseUrl', 'loginName', 'appPassword']);
-    const rawUrl = resolveNextcloudBaseUrl(body.baseUrl);
-    const loginName = resolveNextcloudLoginName(user, body.loginName);
-    const appPassword = typeof body.appPassword === 'string' ? body.appPassword.trim() : '';
-    if (!appPassword || appPassword.length > 256) {
-      throw new HttpError(400, 'Укажите пароль Nextcloud');
-    }
-    let profile;
-    try {
-      profile = await fetchNextcloudProfileAndCapabilities({ baseUrl: rawUrl, loginName, appPassword }, cfg);
-    } catch (err) {
-      if (err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED') {
-        throw new HttpError(
-          401,
-          'Неверный пароль Nextcloud. Если в Nextcloud включена 2FA, используйте пароль приложения или вход через Nextcloud.',
-          'INVALID_NEXTCLOUD_CREDENTIALS'
-        );
-      }
-      throw err;
-    }
-    const saved = upsertIntegration(db, cfg, {
-      userId: user.id,
-      provider: 'nextcloud',
-      baseUrl: profile.baseUrl,
-      authType: 'app_password',
-      accountId: profile.accountId,
-      loginName: profile.loginName,
-      accountEmail: profile.accountEmail,
-      accountName: profile.accountName,
-      accessSecret: appPassword,
-      capabilities: profile.capabilities,
-      status: 'connected',
-    });
-    clearUserCaches(user.id);
-    audit(user, 'integration.connected', 'integration', 'nextcloud', 'success', ip, userAgent, {
-      baseUrl: profile.baseUrl,
-      authType: 'app_password',
-      talkInstalled: profile.capabilities.talkInstalled,
-    });
-    return { status: 'connected', integration: saved };
-  });
-
   route('POST', '/api/integrations/nextcloud/test', {}, async ({ user }) => {
     authLimiter.check(`nc-test:${user.id}`);
     const conn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
@@ -477,9 +473,13 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return `${GOOGLE_BIND_COOKIE}=${val}; Path=/api/v1/integrations/google/callback; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${sec}`;
   };
 
-  route('POST', '/api/integrations/google/start', {}, ({ req, res, user, ip, userAgent }) => {
+  route('POST', '/api/integrations/google/start', { maxBodyBytes: 8 * 1024 }, ({ req, res, user, body, ip, userAgent }) => {
     authLimiter.check(`g-auth:${user.id}`);
+    syncCentralGoogleConfig();
     assertGoogleConfigured(cfg);
+    rejectUnknownFields(body || {}, ['returnView', 'popup']);
+    const returnView = sanitizeReturnView(body?.returnView);
+    const popup = Boolean(body?.popup);
     const redirectUri = resolveGoogleRedirectUri(req);
     const { codeVerifier, codeChallenge } = createPkcePair();
     const bindToken = randomToken(24);
@@ -487,7 +487,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       userId: user.id,
       provider: 'google_drive',
       redirectUri,
-      payload: { codeVerifier, bindHash: sha256Hex(bindToken) },
+      payload: { codeVerifier, bindHash: sha256Hex(bindToken), returnView, popup },
       ttlMs: 10 * 60_000,
     });
     res.setHeader('Set-Cookie', buildGoogleBindCookie(bindToken, 600));
@@ -497,8 +497,14 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   });
 
   route('GET', '/api/integrations/google/callback', { public: true }, async ({ req, res, url, auth, ip, userAgent }) => {
+    syncCentralGoogleConfig();
+    let returnView = 'settings/integrations';
+    let isPopup = false;
     const finish = (status, reason = '') => {
-      const location = integrationRedirectLocation(reason ? { integration: 'google_drive', status, reason } : { integration: 'google_drive', status });
+      const qParams = { integration: 'google_drive', status };
+      if (reason) qParams.reason = reason;
+      if (isPopup) qParams.popup = '1';
+      const location = integrationRedirectLocation(qParams, returnView);
       res.writeHead(302, {
         Location: location,
         'Set-Cookie': buildGoogleBindCookie('', 0),
@@ -515,8 +521,11 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const bindToken = cookies[GOOGLE_BIND_COOKIE] || '';
     if (auth?.restricted) return finish('error', 'auth_required');
     if (oauthErr) {
-      if (auth?.user) deleteFlowState(db, stateToken, auth.user.id, 'google_drive');
-      else if (bindToken) consumeGoogleFlowByBindCookie(db, cfg, { token: stateToken, bindToken });
+      let deniedFlow = null;
+      if (auth?.user) deniedFlow = readFlowState(db, cfg, { token: stateToken, userId: auth.user.id, provider: 'google_drive', consume: true });
+      else if (bindToken) deniedFlow = consumeGoogleFlowByBindCookie(db, cfg, { token: stateToken, bindToken });
+      if (deniedFlow?.payload?.returnView) returnView = sanitizeReturnView(deniedFlow.payload.returnView);
+      if (deniedFlow?.payload?.popup) isPopup = true;
       audit(auth?.user || null, 'integration.google_oauth_denied', 'integration', 'google_drive', 'denied', ip, userAgent, { error: oauthErr.slice(0, 80) });
       return finish('error', 'denied');
     }
@@ -543,6 +552,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       audit(targetUser, 'integration.google_oauth_state_invalid', 'integration', 'google_drive', 'denied', ip, userAgent);
       return finish('error', 'invalid_state');
     }
+    if (flow.payload?.returnView) returnView = sanitizeReturnView(flow.payload.returnView);
+    if (flow.payload?.popup) isPopup = true;
     try {
       const exchanged = await exchangeGoogleCode(cfg, {
         code,
@@ -583,6 +594,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   route('POST', '/api/integrations/google/picker-token', {}, async ({ user }) => {
     filesLimiter.check(`g-picker:${user.id}`);
+    syncCentralGoogleConfig();
     const conn = await ensureFreshGoogleConnection(db, cfg, user.id, singleFlight);
     const g = cfg.integrations.google;
     return {
@@ -652,20 +664,45 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return pipeUpstreamStream(res, up, { inline: up.inline, cacheControl: up.inline ? 'private, max-age=60' : 'no-store' });
   });
 
-  route('GET', '/api/integrations/google/files', {}, async ({ user, url }) => {
-    filesLimiter.check(`g-files:${user.id}`);
-    const query = str(url.searchParams.get('q') || '', 'Поиск', { max: 120 });
-    const folderId = str(url.searchParams.get('folderId') || '', 'folderId', { max: 200 });
+  route('GET', '/api/integrations/google/drives', {}, async ({ user, url }) => {
+    filesLimiter.check(`g-drives:${user.id}`);
     const pageToken = str(url.searchParams.get('pageToken') || '', 'pageToken', { max: 500 });
-    const pageSize = Number(url.searchParams.get('pageSize') || 25);
+    const pageSize = Number(url.searchParams.get('pageSize') || 50);
     const force = url.searchParams.get('force') === '1';
-    const cacheKey = `u:${user.id}:g-files:${folderId}:${query}:${pageToken}:${pageSize}`;
+    const cacheKey = `u:${user.id}:g-drives:${pageToken}:${pageSize}`;
     if (!force) {
       const hit = metaCache.get(cacheKey);
       if (hit) return hit;
     }
     const result = await singleFlight.run(cacheKey, () =>
-      withGoogleCall(user.id, conn => listGoogleFiles(conn.accessSecret, cfg, { query, folderId, pageToken, pageSize }))
+      withGoogleCall(user.id, conn => listGoogleSharedDrives(conn.accessSecret, cfg, { pageToken, pageSize }))
+    );
+    return metaCache.set(cacheKey, result);
+  });
+
+  route('GET', '/api/integrations/google/files', {}, async ({ user, url }) => {
+    filesLimiter.check(`g-files:${user.id}`);
+    const query = str(url.searchParams.get('q') || '', 'Поиск', { max: 120 });
+    const folderId = str(url.searchParams.get('folderId') || '', 'folderId', { max: 200 });
+    const driveMode = str(url.searchParams.get('driveMode') || 'my_drive', 'driveMode', { max: 32 });
+    const driveId = str(url.searchParams.get('driveId') || '', 'driveId', { max: 200 });
+    const pageToken = str(url.searchParams.get('pageToken') || '', 'pageToken', { max: 500 });
+    const pageSize = Number(url.searchParams.get('pageSize') || 25);
+    const force = url.searchParams.get('force') === '1';
+    const cacheKey = `u:${user.id}:g-files:${driveMode}:${driveId}:${folderId}:${query}:${pageToken}:${pageSize}`;
+    if (!force) {
+      const hit = metaCache.get(cacheKey);
+      if (hit) return hit;
+    }
+    const result = await singleFlight.run(cacheKey, () =>
+      withGoogleCall(user.id, conn => listGoogleFiles(conn.accessSecret, cfg, {
+        query,
+        folderId,
+        driveMode,
+        driveId,
+        pageToken,
+        pageSize,
+      }))
     );
     return metaCache.set(cacheKey, result);
   });
@@ -675,6 +712,305 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const fileId = assertValidGoogleFileId(params.id);
     const file = await withGoogleCall(user.id, conn => getGoogleFileMetadata(conn.accessSecret, cfg, fileId));
     return { file };
+  });
+
+  /* ---- Google Drive Reference-Only Attachments (Tasks, Projects, Comments, Documents) ---- */
+
+  const VALID_ATTACHMENT_TARGETS = new Set(['task', 'project', 'comment', 'document']);
+  const VALID_DOC_SCOPES = new Set(['company', 'employee_self', 'employee_hr', 'project', 'task']);
+
+  function parseOptionalPositiveId(raw, label) {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n <= 0) throw new HttpError(400, `Некорректный идентификатор (${label})`);
+    return n;
+  }
+
+  function loadTaskForAttachmentRbac(taskId) {
+    const t = workDb.get(
+      `SELECT id, project_id AS projectId, assignee_id AS assigneeId, created_by AS createdBy,
+              manager_id AS managerId, director_id AS directorId
+       FROM tasks WHERE id = ?`,
+      taskId
+    );
+    if (!t) return null;
+    const members = workDb.all('SELECT user_id AS userId, role FROM task_members WHERE task_id = ?', taskId);
+    t.coassignees = members.filter(m => m.role === 'coassignee').map(m => Number(m.userId));
+    t.watchers = members.filter(m => m.role === 'watcher').map(m => Number(m.userId));
+    return t;
+  }
+
+  function formatExternalFileLink(row) {
+    return {
+      id: Number(row.id),
+      provider: row.provider || 'google_drive',
+      fileId: row.remote_file_id,
+      name: row.file_name,
+      mimeType: row.mime_type || 'application/octet-stream',
+      sizeBytes: Number(row.size_bytes || 0),
+      webUrl: row.web_url,
+      previewUrl: row.preview_url || '',
+      targetType: row.target_type,
+      projectId: row.project_id ? Number(row.project_id) : null,
+      taskId: row.task_id ? Number(row.task_id) : null,
+      commentId: row.comment_id ? Number(row.comment_id) : null,
+      ownerUserId: row.owner_user_id ? Number(row.owner_user_id) : null,
+      docScope: row.doc_scope || '',
+      attachedBy: row.attached_by ? Number(row.attached_by) : null,
+      attachedByName: row.attached_by_name || '',
+      createdAt: row.created_at,
+      readOnly: true,
+    };
+  }
+
+  function canReadExternalLink(user, row) {
+    if (row.target_type === 'task' || row.target_type === 'comment') {
+      const task = row.task_id ? loadTaskForAttachmentRbac(Number(row.task_id)) : null;
+      return Boolean(task && canViewTask(workDb, user, task));
+    }
+    if (row.target_type === 'project') {
+      return Boolean(row.project_id && canAccessProject(workDb, user, Number(row.project_id)));
+    }
+    if (row.target_type === 'document') {
+      const scope = row.doc_scope || 'company';
+      if (scope === 'company') return hasPermission(user, 'files');
+      return canAccessDocument(workDb, user, {
+        scope,
+        ownerUserId: row.owner_user_id ? Number(row.owner_user_id) : null,
+        projectId: row.project_id ? Number(row.project_id) : null,
+        taskId: row.task_id ? Number(row.task_id) : null,
+      });
+    }
+    return false;
+  }
+
+  route('GET', '/api/integrations/google/attachments', {}, ({ user, url }) => {
+    const targetType = str(url.searchParams.get('targetType') || '', 'targetType', { max: 32 });
+    const docScope = str(url.searchParams.get('docScope') || '', 'docScope', { max: 32 });
+    const taskId = parseOptionalPositiveId(url.searchParams.get('taskId'), 'taskId');
+    const projectId = parseOptionalPositiveId(url.searchParams.get('projectId'), 'projectId');
+    const commentId = parseOptionalPositiveId(url.searchParams.get('commentId'), 'commentId');
+    const ownerUserId = parseOptionalPositiveId(url.searchParams.get('ownerUserId'), 'ownerUserId');
+
+    if (targetType && !VALID_ATTACHMENT_TARGETS.has(targetType)) {
+      throw new HttpError(400, 'Некорректный тип привязки вложения');
+    }
+    if (docScope && !VALID_DOC_SCOPES.has(docScope)) {
+      throw new HttpError(400, 'Некорректная область документа');
+    }
+
+    const where = ["l.provider = 'google_drive'"];
+    const args = [];
+    if (targetType) { where.push('l.target_type = ?'); args.push(targetType); }
+    if (docScope) { where.push('l.doc_scope = ?'); args.push(docScope); }
+    if (taskId) { where.push('l.task_id = ?'); args.push(taskId); }
+    if (projectId) { where.push('l.project_id = ?'); args.push(projectId); }
+    if (commentId) { where.push('l.comment_id = ?'); args.push(commentId); }
+    if (ownerUserId) { where.push('l.owner_user_id = ?'); args.push(ownerUserId); }
+
+    const rows = workDb.all(
+      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+              COALESCE(u.name, '') AS attached_by_name
+       FROM external_file_links l
+       LEFT JOIN users u ON u.id = l.attached_by
+       WHERE ${where.join(' AND ')}
+       ORDER BY l.id DESC
+       LIMIT 200`,
+      ...args
+    );
+    return {
+      attachments: rows.filter(r => canReadExternalLink(user, r)).map(formatExternalFileLink),
+    };
+  });
+
+  route('POST', '/api/integrations/google/attachments', { maxBodyBytes: 16 * 1024 }, async ({ user, body, ip, userAgent }) => {
+    filesLimiter.check(`g-attach:${user.id}`);
+    rejectUnknownFields(body || {}, ['fileId', 'targetType', 'projectId', 'taskId', 'commentId', 'ownerUserId', 'docScope']);
+    const fileId = assertValidGoogleFileId(body?.fileId);
+    const targetType = str(body?.targetType, 'targetType', { required: true, max: 32 });
+    if (!VALID_ATTACHMENT_TARGETS.has(targetType)) {
+      throw new HttpError(400, 'Неподдерживаемый тип объекта для прикрепления');
+    }
+
+    let projectId = parseOptionalPositiveId(body?.projectId, 'projectId');
+    let taskId = parseOptionalPositiveId(body?.taskId, 'taskId');
+    let commentId = parseOptionalPositiveId(body?.commentId, 'commentId');
+    let ownerUserId = parseOptionalPositiveId(body?.ownerUserId, 'ownerUserId');
+    let docScope = str(body?.docScope || '', 'docScope', { max: 32 });
+
+    if (targetType === 'task') {
+      if (!taskId) throw new HttpError(400, 'Укажите ID задачи');
+      const task = loadTaskForAttachmentRbac(taskId);
+      if (!task) throw new HttpError(404, 'Задача не найдена');
+      if (!canViewTask(workDb, user, task) || user.access === 'hr') {
+        throw new HttpError(403, 'Нет прав прикреплять файлы к этой задаче');
+      }
+      projectId = Number(task.projectId);
+      commentId = null;
+      ownerUserId = null;
+      docScope = '';
+    } else if (targetType === 'project') {
+      if (!projectId) throw new HttpError(400, 'Укажите ID проекта');
+      const proj = workDb.get('SELECT id FROM projects WHERE id = ?', projectId);
+      if (!proj) throw new HttpError(404, 'Проект не найден');
+      if (!canAccessProject(workDb, user, projectId) || user.access === 'hr') {
+        throw new HttpError(403, 'Нет прав прикреплять файлы к этому проекту');
+      }
+      taskId = null;
+      commentId = null;
+      ownerUserId = null;
+      docScope = '';
+    } else if (targetType === 'comment') {
+      if (!commentId) throw new HttpError(400, 'Укажите ID комментария');
+      const cm = workDb.get('SELECT id, task_id AS taskId, user_id AS userId FROM comments WHERE id = ?', commentId);
+      if (!cm) throw new HttpError(404, 'Комментарий не найден');
+      const task = loadTaskForAttachmentRbac(Number(cm.taskId));
+      if (!task || !canViewTask(workDb, user, task)) {
+        throw new HttpError(403, 'Нет доступа к комментарию задачи');
+      }
+      if (Number(cm.userId) !== user.id && !isAdminOrAbove(user)) {
+        throw new HttpError(403, 'Можно прикреплять файлы только к собственному комментарию');
+      }
+      taskId = Number(task.id);
+      projectId = Number(task.projectId);
+      ownerUserId = null;
+      docScope = '';
+    } else if (targetType === 'document') {
+      if (!docScope) {
+        if (ownerUserId) docScope = 'employee_self';
+        else if (taskId) docScope = 'task';
+        else if (projectId) docScope = 'project';
+        else docScope = 'company';
+      }
+      if (!VALID_DOC_SCOPES.has(docScope)) {
+        throw new HttpError(400, 'Недопустимая область документа');
+      }
+      if (docScope === 'company') {
+        if (!hasPermission(user, 'files')) {
+          throw new HttpError(403, 'Нет прав доступа к разделу файлов и документов');
+        }
+        projectId = null;
+        taskId = null;
+        commentId = null;
+        ownerUserId = null;
+      } else {
+        if (!canUploadDocument(workDb, user, { scope: docScope, ownerUserId, projectId, taskId })) {
+          throw new HttpError(403, 'Нет прав прикреплять документ в указанном разделе');
+        }
+        commentId = null;
+      }
+    }
+
+    // Authoritative read-only check against the employee's connected Google Drive account.
+    // Never downloads bytes, never modifies files or sharing permissions.
+    const meta = await withGoogleCall(user.id, conn => getGoogleFileMetadata(conn.accessSecret, cfg, fileId));
+    const safeWebUrl = sanitizeGoogleWebUrl(meta.webUrl, cfg);
+    if (!safeWebUrl) {
+      throw new HttpError(400, 'Некорректная ссылка файла Google Drive');
+    }
+    const safePreviewUrl = meta.previewUrl ? sanitizeGoogleWebUrl(meta.previewUrl, cfg) : '';
+
+    // Avoid duplicate reference rows for the exact same file on the same target
+    const existing = workDb.get(
+      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+              COALESCE(u.name, '') AS attached_by_name
+       FROM external_file_links l
+       LEFT JOIN users u ON u.id = l.attached_by
+       WHERE l.provider = 'google_drive'
+         AND l.remote_file_id = ?
+         AND l.target_type = ?
+         AND l.project_id <=> ?
+         AND l.task_id <=> ?
+         AND l.comment_id <=> ?
+         AND l.owner_user_id <=> ?
+         AND l.doc_scope = ?
+       LIMIT 1`,
+      meta.fileId,
+      targetType,
+      projectId,
+      taskId,
+      commentId,
+      ownerUserId,
+      docScope
+    );
+    if (existing) {
+      return { attachment: formatExternalFileLink(existing), alreadyAttached: true };
+    }
+
+    const r = workDb.run(
+      `INSERT INTO external_file_links (
+         provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+         target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+       ) VALUES ('google_drive', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      meta.fileId,
+      meta.name,
+      meta.mimeType || 'application/octet-stream',
+      Number(meta.sizeBytes || 0),
+      safeWebUrl,
+      safePreviewUrl,
+      targetType,
+      projectId,
+      taskId,
+      commentId,
+      ownerUserId,
+      docScope,
+      user.id
+    );
+    const createdId = Number(r.lastInsertRowid);
+    const createdRow = workDb.get(
+      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+              COALESCE(u.name, '') AS attached_by_name
+       FROM external_file_links l
+       LEFT JOIN users u ON u.id = l.attached_by
+       WHERE l.id = ?`,
+      createdId
+    );
+    audit(user, 'integration.google_attach', targetType, String(commentId || taskId || projectId || ownerUserId || createdId), 'success', ip, userAgent, {
+      fileId: meta.fileId,
+      fileName: meta.name,
+      docScope,
+    });
+    return { attachment: formatExternalFileLink(createdRow), alreadyAttached: false };
+  });
+
+  route('DELETE', '/api/integrations/google/attachments/:id', {}, ({ user, params, ip, userAgent }) => {
+    const id = parseOptionalPositiveId(params.id, 'id');
+    const row = workDb.get('SELECT * FROM external_file_links WHERE id = ?', id);
+    if (!row) throw new HttpError(404, 'Ссылка на файл не найдена');
+
+    let allowed = Number(row.attached_by) === user.id || isAdminOrAbove(user);
+    if (!allowed && row.target_type === 'task' && row.task_id) {
+      const t = loadTaskForAttachmentRbac(Number(row.task_id));
+      allowed = Boolean(t && canEditTask(workDb, user, t));
+    } else if (!allowed && row.target_type === 'project' && row.project_id) {
+      const p = workDb.get('SELECT id, owner_id AS ownerId FROM projects WHERE id = ?', row.project_id);
+      allowed = Boolean(p && canEditProject(user, p));
+    } else if (!allowed && row.target_type === 'document' && row.doc_scope && row.doc_scope !== 'company') {
+      allowed = canDeleteDocument(workDb, user, {
+        scope: row.doc_scope,
+        ownerUserId: row.owner_user_id ? Number(row.owner_user_id) : null,
+        projectId: row.project_id ? Number(row.project_id) : null,
+        taskId: row.task_id ? Number(row.task_id) : null,
+        uploadedBy: row.attached_by ? Number(row.attached_by) : null,
+      });
+    }
+    if (!allowed) {
+      throw new HttpError(403, 'Нет прав удалить ссылку на файл Google Drive');
+    }
+
+    // Deletes ONLY the SmartTech PM reference row; never modifies or deletes the file in Google Drive.
+    workDb.run('DELETE FROM external_file_links WHERE id = ?', id);
+    audit(user, 'integration.google_detach', row.target_type, String(row.id), 'success', ip, userAgent, {
+      fileId: row.remote_file_id,
+      fileName: row.file_name,
+    });
+    return { ok: true };
   });
 
   /* ==================== 3. Exclusive Nextcloud Talk Chat ==================== */

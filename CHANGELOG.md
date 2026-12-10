@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.2 — 2026-12-11
+
+- **Redesigned Enterprise Mobile Navigation Menu (`public/app.js`, `public/app.css`, `public/i18n.js`, `public/integrations.js`):**
+  - Replaced the crowded 2-column mobile sheet button grid with a structured vertical enterprise drawer organized into **Workspace**, **Projects & Tasks**, **Files & Communication**, **Administration**, and a clearly separated **Settings & Logout** sticky footer.
+  - Added a top user profile card (avatar, full name, role pill, subtitle), consistent SVG icons, active-page highlights, live unread/task/update counters (including dock badge sync), smooth slide/fade open and close animations with `prefers-reduced-motion` support, dark/light theme parity, small-device layout polish, and full RU/EN/AM translations while preserving all RBAC permissions.
+- **Centralized Google Drive & Google Picker Integration (`src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/integrations-google.mjs`, `src/integrations-routes.mjs`, `src/routes.mjs`, `src/http.mjs`, `public/integrations.js`, `public/app.js`, `public/i18n.js`):**
+  - Moved Google OAuth & Google Picker configuration to a one-time **Super Admin** central settings card (`GET/PUT /api/v1/admin/integrations/google/config`), stored AES-256-GCM encrypted in MySQL `system_settings` (synced to `shared/.env` and preserved in encrypted SQLite recovery backups across updates, restarts, and rollbacks); employees never create API keys or Client IDs.
+  - Added read-only **Shared Company Drives** (`GET /api/integrations/google/drives`) and **Shared with me** support in both Google Picker (`Feature.SUPPORT_DRIVES`) and the built-in browser.
+  - Added **Attach from Google Drive** across **tasks**, **projects**, **comments**, and **documents** (`external_file_links`, `GET/POST/DELETE /api/v1/integrations/google/attachments`), storing strictly read-only file references without copying, modifying, deleting, or changing Google Drive permissions.
+- **Direct Nextcloud Login Flow v2 (`src/config.mjs`, `src/integrations-routes.mjs`, `public/integrations.js`, `.env.example`):**
+  - Removed manual Nextcloud password entry and `POST /api/v1/integrations/nextcloud/app-password`; clicking **Connect Nextcloud** immediately starts official Nextcloud Login Flow v2 and automatically returns to SmartTech PM upon confirmation.
+
 ## 1.6.1 — 2026-12-10
 
 - Fixed `tests/mysql-dual-ci.mjs` password hash assertion for Node.js 22.23.5 (`scrypt2$`) alongside Node.js 24+ (`$argon2id$`) so `mysql-staging` and automated GitHub Release publishing succeed cleanly across all supported Node runtimes alongside the `v1.6.0` Single-Database MySQL/MariaDB architecture below.

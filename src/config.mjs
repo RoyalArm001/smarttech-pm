@@ -274,15 +274,16 @@ function loadIntegrationsConfig(env, { nodeEnv, appOrigin }) {
     revokeUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_OAUTH_REVOKE_URL)) || 'https://oauth2.googleapis.com/revoke',
     userInfoUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_OAUTH_USERINFO_URL)) || 'https://www.googleapis.com/oauth2/v3/userinfo',
     apiBaseUrl: (allowLocalInTest && normalizeBaseUrl(env.GOOGLE_DRIVE_API_BASE_URL)) || 'https://www.googleapis.com',
+    configSource: clientId && clientSecret ? 'env' : 'unconfigured',
   };
-  Object.defineProperty(google, 'clientSecret', { value: clientSecret, enumerable: false });
+  Object.defineProperty(google, 'clientSecret', { value: clientSecret, enumerable: false, writable: true, configurable: true });
 
   return {
     allowLocalInTest,
     nextcloud: {
       defaultBaseUrl: nextcloudBaseUrl,
       allowedHosts: nextcloudAllowedHosts,
-      allowAppPassword: env.NEXTCLOUD_ALLOW_APP_PASSWORD !== '0',
+      allowAppPassword: false,
       lockBaseUrl,
       lockLoginName,
     },

@@ -357,8 +357,11 @@ function createMockNextcloud() {
       rooms.get(token).messages.push(msg);
       return msg;
     },
-    approveAllFlows() {
-      for (const f of flows.values()) f.approved = true;
+    approveAllFlows(userId = 'alice') {
+      for (const f of flows.values()) {
+        f.approved = true;
+        f.userId = userId;
+      }
     },
     async start() {
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -455,6 +458,13 @@ function createMockGoogle() {
     if (req.method === 'GET' && url.pathname === '/userinfo') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(profiles[who]));
+    }
+    if (req.method === 'GET' && url.pathname === '/drive/v3/drives') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({
+        drives: who === 'alice' ? [{ id: 'shared_drv_company', name: 'SmartTech Shared Drive' }] : [],
+        nextPageToken: '',
+      }));
     }
     if (req.method === 'GET' && url.pathname === '/drive/v3/files') {
       state.lastQuery = url.searchParams.get('q') || '';
@@ -703,27 +713,20 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal((await bob.client.req('GET', '/api/v1/integrations/nextcloud/files')).status, 409);
     app.db.run("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'", bob.id);
 
-    // Bob cannot spoof another Nextcloud URL, spoof Alice's login, or connect with wrong password; password-only works with locked PM login
-    const lockedUrlPw = await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
-      baseUrl: 'https://evil.example.com', loginName: 'bob@test.local', appPassword: 'nc-app-bob-secret-password',
-    });
-    assert.equal(lockedUrlPw.status, 403);
-    assert.equal(lockedUrlPw.json.code, 'NEXTCLOUD_URL_LOCKED');
-    const lockedLoginPw = await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
-      baseUrl: ncUrl, loginName: 'alice@test.local', appPassword: 'nc-app-bob-secret-password',
-    });
-    assert.equal(lockedLoginPw.status, 403);
-    assert.equal(lockedLoginPw.json.code, 'NEXTCLOUD_LOGIN_LOCKED');
-    const wrongPw = await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
-      appPassword: 'wrong-password',
-    });
-    assert.equal(wrongPw.status, 401);
-    assert.equal(wrongPw.json.code, 'INVALID_NEXTCLOUD_CREDENTIALS');
-
-    // Bob connects independently using password + locked PM login; admin stays disconnected
-    assert.equal((await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
+    // Manual Nextcloud password login endpoint is permanently removed; only official Login Flow v2 is supported
+    assert.equal(stRes.json.config.nextcloudAllowAppPassword, false);
+    const removedAppPw = await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
       appPassword: 'nc-app-bob-secret-password',
-    })).status, 200);
+    });
+    assert.equal(removedAppPw.status, 404);
+
+    // Bob connects independently via official Nextcloud Login Flow v2; admin stays disconnected
+    const bobFlow2 = await bob.client.req('POST', '/api/v1/integrations/nextcloud/login/start', {});
+    assert.equal(bobFlow2.status, 200, bobFlow2.text);
+    nc.approveAllFlows('bob');
+    const bobDone = await bob.client.req('POST', '/api/v1/integrations/nextcloud/login/poll', { flowId: bobFlow2.json.flowId });
+    assert.equal(bobDone.status, 200, bobDone.text);
+    assert.equal(bobDone.json.status, 'connected');
     assert.equal((await admin.req('GET', '/api/v1/integrations')).json.nextcloud.connected, false);
     assert.equal((await bob.client.req('GET', '/api/v1/chat/talk/room-alice-only/messages')).status, 404);
 
@@ -846,6 +849,68 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     })).status, 404);
     assert.equal(gd.state.mutationCalls, 0, 'zero Google Drive write/permission mutations allowed');
     assert.equal(gd.state.mediaDownloadCalls, 0, 'zero server-side Google Drive media copying allowed');
+
+    // 4b. Central Super Admin Google OAuth/Picker config (persisted encrypted in MySQL), Shared Drives & reference-only attachments
+    assert.equal((await alice.client.req('GET', '/api/v1/admin/integrations/google/config')).status, 403);
+    const gAdminCfg = await admin.req('GET', '/api/v1/admin/integrations/google/config');
+    assert.equal(gAdminCfg.status, 200);
+    assert.equal(gAdminCfg.json.configured, true);
+    assert.ok(!gAdminCfg.text.includes('test-google-client-secret-never-leak'));
+    const gSavedCfg = await admin.req('PUT', '/api/v1/admin/integrations/google/config', {
+      clientId: 'test-google-client-id',
+      apiKey: 'test-google-picker-api-key',
+      appId: '123456789012',
+    });
+    assert.equal(gSavedCfg.status, 200, gSavedCfg.text);
+    assert.equal(gSavedCfg.json.configured, true);
+    assert.equal(gSavedCfg.json.pickerEnabled, true);
+    const rawSysGoogle = app.db.get('SELECT google_client_id, google_client_secret_enc FROM system_settings WHERE id = 1');
+    assert.equal(rawSysGoogle.google_client_id, 'test-google-client-id');
+    assert.ok(String(rawSysGoogle.google_client_secret_enc || '').startsWith('enc:v1:'));
+
+    const sharedDrives = await alice.client.req('GET', '/api/v1/integrations/google/drives');
+    assert.equal(sharedDrives.status, 200);
+    assert.equal(sharedDrives.json.drives.length, 1);
+    assert.equal(sharedDrives.json.drives[0].id, 'shared_drv_company');
+
+    // Attach Google Drive references to project, task, comment, and company documents (RBAC enforced, reference-only)
+    app.db.run("INSERT IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pRes.json.id, alice.id);
+    const attProj = await alice.client.req('POST', '/api/v1/integrations/google/attachments', {
+      fileId: 'gfile_budget_2026',
+      targetType: 'project',
+      projectId: pRes.json.id,
+    });
+    assert.equal(attProj.status, 200, attProj.text);
+    assert.equal(attProj.json.attachment.webUrl, 'https://drive.google.com/file/d/gfile_budget_2026/view');
+    const attTask = await alice.client.req('POST', '/api/v1/integrations/google/attachments', {
+      fileId: 'gdoc_spec_2026',
+      targetType: 'task',
+      taskId: tRes.json.id,
+    });
+    assert.equal(attTask.status, 200, attTask.text);
+    const cRes = await alice.client.req('POST', `/api/v1/tasks/${tRes.json.id}/comments`, { body: 'With Drive spec' });
+    assert.equal(cRes.status, 200);
+    const attComment = await alice.client.req('POST', '/api/v1/integrations/google/attachments', {
+      fileId: 'gdoc_spec_2026',
+      targetType: 'comment',
+      commentId: cRes.json.id,
+    });
+    assert.equal(attComment.status, 200, attComment.text);
+    const commentsWithDrive = await alice.client.req('GET', `/api/v1/tasks/${tRes.json.id}/comments`);
+    assert.equal(commentsWithDrive.status, 200);
+    assert.equal(commentsWithDrive.json.find(c => c.id === cRes.json.id).attachments[0].fileId, 'gdoc_spec_2026');
+    const attDoc = await alice.client.req('POST', '/api/v1/integrations/google/attachments', {
+      fileId: 'gfile_budget_2026',
+      targetType: 'document',
+      docScope: 'company',
+    });
+    assert.equal(attDoc.status, 200, attDoc.text);
+    // Bob cannot read Alice's non-member project attachments or delete Alice's attachment
+    assert.equal((await bob.client.req('GET', `/api/v1/integrations/google/attachments?targetType=project&projectId=${pRes.json.id}`)).json.attachments.length, 0);
+    assert.equal((await bob.client.req('DELETE', `/api/v1/integrations/google/attachments/${attProj.json.attachment.id}`)).status, 403);
+    assert.equal((await alice.client.req('DELETE', `/api/v1/integrations/google/attachments/${attDoc.json.attachment.id}`)).status, 200);
+    assert.equal(gd.state.mutationCalls, 0);
+    assert.equal(gd.state.mediaDownloadCalls, 0);
 
     // 5. Zero idle background polling & Nextcloud outage does not interrupt main SmartTech PM app
     const beforeIdle = nc.state.requests;
