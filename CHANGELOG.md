@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.4 — 2026-12-10
+
+- Fixed `tests/mysql-dual-ci.mjs` variable references (`projId`/`mgrId` -> `projNew.json.id`/`1`) and added end-to-end MySQL 8.4 `/api/state` verification for the Bitrix-style ticketing/checklist two-stage approval pipeline so CI `mysql-staging` and GitHub Release publishing complete cleanly alongside `v1.5.3` changes below.
+
 ## 1.5.3 — 2026-12-10
 
 - **Office Ticketing, Checklists & Two-Stage Approval Workflow (`migrations/010_task_approvals_and_checklists.sql`, `src/routes.mjs`, `src/rbac.mjs`, `public/app.js`, `mobile/App.js`):**

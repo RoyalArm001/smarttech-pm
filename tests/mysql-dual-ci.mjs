@@ -266,21 +266,23 @@ test('Real MySQL 8.4 End-to-End Dual Database Initialization, Migration & Full W
   assert.equal((await reqJson(url, '/api/v1/me/preferences', { method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { theme: 'light' } })).status, 200);
   assert.equal(Number(w2.get('SELECT COUNT(*) AS n FROM tasks').n), 2);
 
-  // v1.5.3: Office ticket checklist + two-stage Manager -> Director approval pipeline on MySQL
+  // v1.5.3+: Office ticket checklist + two-stage Manager -> Director approval pipeline on MySQL
   const tkCreate = await reqJson(url, '/api/v1/tasks', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
     body: {
-      projectId: projId, title: 'MySQL Approval Ticket', workflowType: 'ticket',
-      managerId: mgrId, directorId: 1, checklist: ['Verify specs'], submitForApproval: true,
+      projectId: projNew.json.id, title: 'MySQL Approval Ticket', workflowType: 'ticket',
+      managerId: 1, directorId: 1, checklist: ['Verify specs'], submitForApproval: true,
     },
   });
   assert.equal(tkCreate.status, 200, tkCreate.text);
   assert.equal(tkCreate.json.approvalStage, 'manager_review');
   const tkCl = await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/checklist`, { headers: hdr, cookie });
   assert.equal(tkCl.status, 200, tkCl.text);
-  await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/checklist/${tkCl.json.items[0].id}`, {
+  const tkTick = await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/checklist/${tkCl.json.items[0].id}`, {
     method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { done: true },
   });
+  assert.equal(tkTick.status, 200, tkTick.text);
+  assert.equal(tkTick.json.checklistDone, 1);
   const tkMgr = await reqJson(url, `/api/v1/tasks/${tkCreate.json.id}/approval`, {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie, body: { action: 'manager_approve', directorId: 1 },
   });
@@ -291,6 +293,12 @@ test('Real MySQL 8.4 End-to-End Dual Database Initialization, Migration & Full W
   });
   assert.equal(tkDir.status, 200, tkDir.text);
   assert.equal(tkDir.json.approvalStage, 'approved');
+  const st3 = await reqJson(url, '/api/v1/state', { headers: hdr, cookie });
+  assert.equal(st3.status, 200, st3.text);
+  const tkFromState = st3.json.tasks.find(x => x.id === tkCreate.json.id);
+  assert.equal(tkFromState?.checklistTotal, 1);
+  assert.equal(tkFromState?.checklistDone, 1);
+  assert.equal(tkFromState?.approvalStage, 'approved');
 
   // Security check: auth hashes & TOTP secrets NEVER copied to MySQL!
   const wdb = app.dualDb.getWorkDb();
