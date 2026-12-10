@@ -116,7 +116,7 @@ const WORKSPACE_TABLES_DDL = [
       manager_approved_at DATETIME DEFAULT NULL,
       director_approved_by BIGINT DEFAULT NULL,
       director_approved_at DATETIME DEFAULT NULL,
-      approval_note VARCHAR(1000) NOT NULL DEFAULT '',
+      approval_note TEXT DEFAULT NULL,
       checklist_total INT NOT NULL DEFAULT 0,
       checklist_done INT NOT NULL DEFAULT 0,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -150,6 +150,19 @@ const WORKSPACE_TABLES_DDL = [
       CONSTRAINT fk_tci_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
       CONSTRAINT fk_tci_checker FOREIGN KEY (checked_by) REFERENCES users(id) ON DELETE SET NULL,
       CONSTRAINT fk_tci_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+    fallbackSql: `CREATE TABLE IF NOT EXISTS task_checklist_items (
+      id BIGINT NOT NULL AUTO_INCREMENT,
+      task_id BIGINT NOT NULL,
+      position INT NOT NULL DEFAULT 0,
+      title VARCHAR(500) NOT NULL,
+      done TINYINT NOT NULL DEFAULT 0,
+      checked_by BIGINT DEFAULT NULL,
+      checked_at DATETIME DEFAULT NULL,
+      created_by BIGINT DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_task_checklist_task (task_id, position, id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   },
   {
@@ -459,13 +472,24 @@ const WORKSPACE_TABLES_DDL = [
  */
 export function upgradeMysqlWorkspace(wdb) {
   let current;
+  let tasksReady = false;
+  let checklistReady = false;
   try {
     current = wdb.get('SELECT version FROM work_schema_migrations WHERE version = ?', MYSQL_WORKSPACE_SCHEMA_VERSION);
+    const cols = new Set(
+      wdb.raw.query(
+        "SELECT COLUMN_NAME AS name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tasks'"
+      ).map(r => String(r.name ?? r.COLUMN_NAME ?? '').toLowerCase())
+    );
+    tasksReady = TASK_APPROVAL_COLUMNS.every(([name]) => cols.has(name));
+    checklistReady = wdb.raw.query(
+      "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'task_checklist_items'"
+    ).length > 0;
   } catch {
     return null; // never initialized: the setup wizard creates the full schema
   }
-  if (current) return null;
-  return initializeMysqlWorkspace(wdb, wdb.raw.config?.database || '').schemaVersion;
+  if (current && tasksReady && checklistReady) return null;
+  return initializeMysqlWorkspace(wdb, wdb.raw.config?.database || '', { skipForeignKeyAudit: true }).schemaVersion;
 }
 
 const TASK_APPROVAL_COLUMNS = [
@@ -477,7 +501,7 @@ const TASK_APPROVAL_COLUMNS = [
   ['manager_approved_at', 'DATETIME DEFAULT NULL'],
   ['director_approved_by', 'BIGINT DEFAULT NULL'],
   ['director_approved_at', 'DATETIME DEFAULT NULL'],
-  ['approval_note', "VARCHAR(1000) NOT NULL DEFAULT ''"],
+  ['approval_note', 'TEXT DEFAULT NULL'],
   ['checklist_total', 'INT NOT NULL DEFAULT 0'],
   ['checklist_done', 'INT NOT NULL DEFAULT 0'],
 ];
@@ -523,11 +547,11 @@ export function sortFoldersParentFirst(rows) {
   return ordered;
 }
 
-export function initializeMysqlWorkspace(wdb, databaseName = '') {
+export function initializeMysqlWorkspace(wdb, databaseName = '', { skipForeignKeyAudit = false } = {}) {
   const lockName = 'smarttech-ws-' + crypto.createHash('sha256').update(String(databaseName || 'default')).digest('hex').slice(0, 24);
   let lockAcquired = false;
   try {
-    const lockRow = wdb.raw.query('SELECT GET_LOCK(?, 20) AS acquired', [lockName])[0];
+    const lockRow = wdb.raw.query('SELECT GET_LOCK(?, 8) AS acquired', [lockName])[0];
     const acquired = lockRow?.acquired === null || lockRow?.acquired === undefined ? null : Number(lockRow.acquired);
     if (acquired === 0) {
       throw new HttpError(409, 'Другая инициализация MySQL/MariaDB уже выполняется');
@@ -540,21 +564,47 @@ export function initializeMysqlWorkspace(wdb, databaseName = '') {
   try {
     let createdOrVerified = 0;
     for (const tbl of WORKSPACE_TABLES_DDL) {
-      wdb.raw.query(tbl.sql);
+      try {
+        wdb.raw.query(tbl.sql);
+      } catch (err) {
+        if (tbl.fallbackSql && (err?.errno === 1005 || err?.errno === 150 || err?.errno === 1215 || err?.errno === 1142 || /foreign key|ER_CANT_CREATE_TABLE|errno:\s*150/i.test(String(err?.message || '')))) {
+          wdb.raw.query(tbl.fallbackSql);
+        } else {
+          throw err;
+        }
+      }
       createdOrVerified++;
     }
-    // Ensure additive columns exist on pre-existing MySQL tasks tables from v1.4/v1.5
+    // Ensure additive columns exist on pre-existing MySQL/MariaDB tasks tables from v1.4/v1.5
     const existingTaskCols = new Set(
       wdb.raw.query(
         "SELECT COLUMN_NAME AS name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tasks'"
-      ).map(r => String(r.name || '').toLowerCase())
+      ).map(r => String(r.name ?? r.COLUMN_NAME ?? '').toLowerCase())
     );
+    let addedTaskCol = false;
     for (const [colName, colDef] of TASK_APPROVAL_COLUMNS) {
       if (!existingTaskCols.has(colName)) {
-        wdb.raw.query(`ALTER TABLE tasks ADD COLUMN ${mysqlIdentifier(colName)} ${colDef}`);
+        try {
+          wdb.raw.query(`ALTER TABLE tasks ADD COLUMN ${mysqlIdentifier(colName)} ${colDef}`);
+          addedTaskCol = true;
+        } catch (err) {
+          if (err?.errno !== 1060 && err?.code !== 'ER_DUP_FIELDNAME') throw err;
+        }
       }
     }
+    if (addedTaskCol) {
+      try {
+        wdb.raw.query('CREATE INDEX idx_tasks_approval_stage ON tasks (approval_stage, manager_id, director_id)');
+      } catch { /* ignore if index already exists or non-critical */ }
+    }
     wdb.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
+
+    if (!skipForeignKeyAudit) {
+      const fkErrors = wdb.raw.foreignKeyErrors();
+      if (fkErrors.length) {
+        throw new HttpError(400, `Проверка внешних ключей MySQL не пройдена: ${fkErrors.map(e => e.table).join(', ')}`);
+      }
+    }
 
     const checksum = crypto.createHash('sha256').update(WORKSPACE_TABLES_DDL.map(t => t.sql).join('\n')).digest('hex');
     const applied = wdb.get('SELECT checksum FROM work_schema_migrations WHERE version = ?', MYSQL_WORKSPACE_SCHEMA_VERSION);
@@ -565,10 +615,6 @@ export function initializeMysqlWorkspace(wdb, databaseName = '') {
         `${MYSQL_WORKSPACE_SCHEMA_VERSION}_workspace_baseline.sql`,
         checksum
       );
-    }
-    const fkErrors = wdb.raw.foreignKeyErrors();
-    if (fkErrors.length) {
-      throw new HttpError(400, `Проверка внешних ключей MySQL не пройдена: ${fkErrors.map(e => e.table).join(', ')}`);
     }
     return {
       ok: true,

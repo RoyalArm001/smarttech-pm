@@ -1,7 +1,7 @@
 import { decryptField, deriveSubkey, encryptField } from './crypto.mjs';
 import { utcNowSql } from './db.mjs';
 import { MysqlDatabase, wrapMysqlHelpers } from './mysql-db.mjs';
-import { initializeMysqlWorkspace, migrateSqliteToMysql, upgradeMysqlWorkspace } from './mysql-schema.mjs';
+import { initializeMysqlWorkspace, migrateSqliteToMysql, MYSQL_WORKSPACE_SCHEMA_VERSION, normalizeMysqlDatetime, upgradeMysqlWorkspace } from './mysql-schema.mjs';
 import { HttpError } from './validation.mjs';
 
 const MYSQL_UNAVAILABLE_CODES = new Set([
@@ -49,6 +49,8 @@ export class DualDatabaseManager {
     this.cfg = cfg;
     this.mysqlDb = null;
     this.lastError = null;
+    this.workspaceSchemaError = null;
+    this.workspaceSchemaChecked = false;
     this.lastServerVersion = '';
     this._hasSettingsTable = null;
     this._settingsCache = null;
@@ -244,15 +246,19 @@ export class DualDatabaseManager {
       this.lastError = null;
       this.lastServerVersion = raw.serverVersion || '';
       if (!this.workspaceSchemaChecked) {
-        this.workspaceSchemaChecked = true;
         try {
           const upgraded = upgradeMysqlWorkspace(this.mysqlDb);
-          if (upgraded && this.hasSettingsTable()) {
-            this.controlDb.run('UPDATE system_settings SET mysql_schema_version = ?, updated_at = ? WHERE id = 1', upgraded, utcNowSql());
+          this.workspaceSchemaChecked = true;
+          this.workspaceSchemaError = null;
+          const curVer = this.getSettings().mysqlSchemaVersion;
+          const targetVer = upgraded || MYSQL_WORKSPACE_SCHEMA_VERSION;
+          if (this.hasSettingsTable() && (upgraded || curVer !== targetVer)) {
+            this.controlDb.run('UPDATE system_settings SET mysql_schema_version = ?, updated_at = ? WHERE id = 1', targetVer, utcNowSql());
             this.invalidateCache();
           }
         } catch (err) {
-          console.warn('[workspace] MySQL schema upgrade failed:', String(err?.message || err).slice(0, 200));
+          this.workspaceSchemaError = String(err?.message || err).slice(0, 240);
+          console.warn('[workspace] MySQL schema upgrade failed:', this.workspaceSchemaError);
         }
       }
       return this.mysqlDb;
@@ -300,6 +306,7 @@ export class DualDatabaseManager {
         connected: true,
         initialized: Boolean(s.mysqlInitializedAt),
         serverVersion: wdb.raw.serverVersion || s.mysqlServerVersion || '',
+        schemaError: this.workspaceSchemaError || null,
         error: null,
       };
     } catch (err) {
@@ -429,12 +436,14 @@ export class DualDatabaseManager {
       row.active ?? 1,
       passwordSync ? (row.must_change_password ?? 0) : (row.must_change_password ?? 0),
       row.permissions_json ?? null,
-      row.created_at,
-      row.updated_at
+      normalizeMysqlDatetime(row.created_at),
+      normalizeMysqlDatetime(row.updated_at)
     );
   }
 
   resetMysqlHandle() {
+    this.workspaceSchemaChecked = false;
+    this.workspaceSchemaError = null;
     if (this.mysqlDb) {
       try { this.mysqlDb.close(); } catch { /* ignore */ }
       this.mysqlDb = null;

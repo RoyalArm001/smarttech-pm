@@ -187,6 +187,44 @@ test('Bitrix-style ticketing: checklist builder, Manager item check -> Director 
     const empNotifs = await reqJson(base, 'GET', '/api/v1/notifications', { bearer: emp.token });
     assert.equal(empNotifs.status, 200);
     assert.ok(empNotifs.json.notifications.some(n => n.taskId === taskId && n.title.includes('Утверждено директором')));
+
+    // Legacy 009 DB resilience: /api/state and task creation keep working without HTTP 500 if 010 DDL hasn't run yet
+    app.db.run('DROP TABLE task_checklist_items');
+    app.db.run('DROP INDEX IF EXISTS idx_tasks_approval_stage');
+    for (const col of [
+      'workflow_type', 'approval_stage', 'manager_id', 'director_id',
+      'manager_approved_by', 'manager_approved_at', 'director_approved_by',
+      'director_approved_at', 'approval_note', 'checklist_total', 'checklist_done',
+    ]) {
+      app.db.run(`ALTER TABLE tasks DROP COLUMN ${col}`);
+    }
+
+    const stateDir009 = await reqJson(base, 'GET', '/api/v1/state', { bearer: dirToken });
+    assert.equal(stateDir009.status, 200, stateDir009.text);
+    assert.equal(stateDir009.json.tasks.length, 1);
+    assert.equal(stateDir009.json.tasks[0].approvalStage, 'none');
+
+    const stateEmp009 = await reqJson(base, 'GET', '/api/v1/state', { bearer: emp.token });
+    assert.equal(stateEmp009.status, 200, stateEmp009.text);
+    assert.equal(stateEmp009.json.tasks.length, 1);
+
+    const legacyCreate = await reqJson(base, 'POST', '/api/v1/tasks', {
+      bearer: emp.token,
+      body: { projectId: projId, title: 'Legacy schema task', assigneeId: emp.id },
+    });
+    assert.equal(legacyCreate.status, 200, legacyCreate.text);
+    assert.equal(legacyCreate.json.approvalStage, 'none');
+
+    const clFallback = await reqJson(base, 'GET', `/api/v1/tasks/${legacyCreate.json.id}/checklist`, { bearer: emp.token });
+    assert.equal(clFallback.status, 200, clFallback.text);
+    assert.deepEqual(clFallback.json.items, []);
+
+    const apOutdated = await reqJson(base, 'POST', `/api/v1/tasks/${legacyCreate.json.id}/approval`, {
+      bearer: emp.token,
+      body: { action: 'submit_manager', managerId: mgr.id },
+    });
+    assert.equal(apOutdated.status, 503);
+    assert.equal(apOutdated.json.code, 'WORKSPACE_SCHEMA_OUTDATED');
   } finally {
     await app.stop();
     fs.rmSync(dir, { recursive: true, force: true });

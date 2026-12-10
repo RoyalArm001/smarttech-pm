@@ -18,7 +18,7 @@ import { loadConfig } from '../src/config.mjs';
 import { runMigrations } from '../src/migrate.mjs';
 import { bindMysqlParams, mysqlSql } from '../src/mysql-db.mjs';
 import { connectMysqlWire } from '../src/mysql-wire.mjs';
-import { normalizeMysqlDatetime, sortFoldersParentFirst } from '../src/mysql-schema.mjs';
+import { MYSQL_WORKSPACE_SCHEMA_VERSION, normalizeMysqlDatetime, sortFoldersParentFirst, upgradeMysqlWorkspace } from '../src/mysql-schema.mjs';
 
 function reqJson(baseUrl, pathname, { method = 'GET', headers = {}, body, cookie } = {}) {
   return new Promise((resolve, reject) => {
@@ -478,4 +478,62 @@ test('MySQL migration normalizes ISO datetimes, clears empty strings, and sorts 
     { id: 2, parent_id: null, name: 'Root' },
   ];
   assert.deepEqual(sortFoldersParentFirst(shuffled).map(r => r.id), [2, 3, 5, 1]);
+});
+
+test('upgradeMysqlWorkspace recovers partial 010 state, handles checklist FK fallback, and avoids startup FK audit aborts', () => {
+  const executed = [];
+  const taskCols = ['id', 'project_id', 'title', 'description', 'status', 'priority', 'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at'];
+  let hasChecklistTable = false;
+  let fkCheckCalled = false;
+
+  const mockWdb = {
+    get(sql, ...params) {
+      if (/FROM work_schema_migrations/i.test(sql)) {
+        // Simulate partial earlier upgrade that recorded 010 before ALTER TABLE tasks ran
+        return params[0] === MYSQL_WORKSPACE_SCHEMA_VERSION ? { version: '010', checksum: 'abc' } : null;
+      }
+      return null;
+    },
+    run(sql, ...params) { executed.push({ sql, params }); return { changes: 1, lastInsertRowid: 0 }; },
+    raw: {
+      config: { database: 'cpanel_maria' },
+      serverVersion: '10.11.20-MariaDB-cll-lve',
+      foreignKeyErrors() {
+        fkCheckCalled = true;
+        return [{ table: 'unrelated_table' }];
+      },
+      query(sql) {
+        executed.push({ sql });
+        if (/FROM information_schema\.columns/i.test(sql)) {
+          return taskCols.map(c => ({ name: c }));
+        }
+        if (/FROM information_schema\.tables/i.test(sql)) {
+          return hasChecklistTable ? [{ ok: 1 }] : [];
+        }
+        if (/CREATE TABLE IF NOT EXISTS task_checklist_items/i.test(sql)) {
+          if (/CONSTRAINT fk_tci_task/i.test(sql)) {
+            const err = new Error('Can\'t create table `cpanel_maria`.`task_checklist_items` (errno: 150 "Foreign key constraint is incorrectly formed")');
+            err.errno = 1005;
+            throw err;
+          }
+          hasChecklistTable = true;
+          return [];
+        }
+        const alterMatch = /ALTER TABLE tasks ADD COLUMN `([a-z0-9_]+)`/i.exec(sql);
+        if (alterMatch) {
+          assert.ok(!/VARCHAR\(1000\)/i.test(sql), 'approval_note uses TEXT instead of large inline VARCHAR');
+          taskCols.push(alterMatch[1]);
+        }
+        return [];
+      },
+    },
+  };
+
+  const ver = upgradeMysqlWorkspace(mockWdb);
+  assert.equal(ver, MYSQL_WORKSPACE_SCHEMA_VERSION);
+  assert.equal(hasChecklistTable, true, 'created task_checklist_items using non-FK fallback');
+  assert.equal(fkCheckCalled, false, 'live upgrade skips unrelated foreignKeyErrors() audit');
+  assert.ok(taskCols.includes('workflow_type'));
+  assert.ok(taskCols.includes('approval_note'));
+  assert.equal(upgradeMysqlWorkspace(mockWdb), null, 'second run returns null once all tables & columns are verified');
 });

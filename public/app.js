@@ -1092,8 +1092,10 @@ async function renderSetup() {
     $('#view').innerHTML = `
       ${info.setupMode
         ? `<div class="alert-banner alert-warn">Активен <b>Setup Mode</b>. Настройте домен, ключи (<code>shared/.env</code>), проверьте и инициализируйте MySQL/MariaDB и перенесите рабочие данные без потерь.</div>`
-        : dual.mode === 'dual_mysql' && !dualLive.connected
-          ? `<div class="alert-banner alert-bad">Рабочая БД MySQL/MariaDB временно недоступна (${esc(dualLive.error || 'ошибка соединения')}). Локальный вход Super Admin, безопасность и обновления через <code>smarttech.db</code> продолжают работать.</div>`
+        : dual.mode === 'dual_mysql' && (!dualLive.connected || dualLive.schemaError)
+          ? `<div class="alert-banner alert-bad">${!dualLive.connected
+              ? `Рабочая БД MySQL/MariaDB временно недоступна (${esc(dualLive.error || 'ошибка соединения')}). Локальный вход Super Admin, безопасность и обновления через <code>smarttech.db</code> продолжают работать.`
+              : `Обновление схемы MySQL/MariaDB до v010 требует проверки (${esc(dualLive.schemaError)}). Нажмите «3. Инициализировать БД» ниже для диагностики и применения таблиц.`}</div>`
           : `<div class="alert-banner alert-ok">Система защищена (<code>shared/.env</code> активен). Выбранный режим: <b>${esc(dualLabel)}</b>.</div>`}
       <div class="cards">
         <div class="stat"><div class="v">SQLite OK</div><div class="l">Системная БД (smarttech.db): Auth, Settings, Security, Updates</div></div>

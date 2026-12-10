@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.5 — 2026-12-10
+
+- **MariaDB 10.11 / Schema v009 Login & Database Upgrade Resilience (`src/mysql-schema.mjs`, `src/dual-db.mjs`, `src/rbac.mjs`, `src/routes.mjs`, `public/app.js`):**
+  - Prevented post-login `GET /api/v1/state` HTTP 500 lockouts by adding backward-compatible fallback queries in `rbac.mjs` and `routes.mjs` when an existing `009` MySQL/MariaDB database has not yet applied `010` columns/tables, and expanded `super_admin` recovery mode to surface any workspace MySQL/MariaDB schema error cleanly inside Admin Panel instead of failing login.
+  - Made `upgradeMysqlWorkspace()` (`009 → 010`) resilient on MariaDB 10.11+: switched `approval_note` from inline `VARCHAR(1000)` to `TEXT DEFAULT NULL` to avoid InnoDB row-size limits, added non-FK fallback for `task_checklist_items` on errno 150/1005, skipped startup `foreignKeyErrors()` audit during live automatic schema upgrades, verified actual column/table presence even after partial runs, and exposed `schemaError` in `dualDb` diagnostics without locking retry state on failure.
+
 ## 1.5.4 — 2026-12-10
 
 - Fixed `tests/mysql-dual-ci.mjs` variable references (`projId`/`mgrId` -> `projNew.json.id`/`1`) and added end-to-end MySQL 8.4 `/api/state` verification for the Bitrix-style ticketing/checklist two-stage approval pipeline so CI `mysql-staging` and GitHub Release publishing complete cleanly alongside `v1.5.3` changes below.

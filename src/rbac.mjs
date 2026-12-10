@@ -184,11 +184,24 @@ export function canEditEmployeeHrFields(actor) {
   return actor.access === 'super_admin' || actor.access === 'hr';
 }
 
+export function isMissingSchemaError(err) {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '');
+  return (
+    code === 'ER_BAD_FIELD_ERROR'
+    || code === 'ER_NO_SUCH_TABLE'
+    || err?.errno === 1054
+    || err?.errno === 1146
+    || /no such (?:column|table)|has no column named|Unknown column|doesn't exist/i.test(msg)
+  );
+}
+
 export function canAccessProject(db, user, projectId) {
   if (!user) return false;
   if (isAdminOrAbove(user)) return true;
-  if (user.access === 'hr') {
-    // HR can see projects they own/member/participate in, or project directory metadata is scoped
+  const runCheck = withApprovals => {
+    const extraTaskRoles = withApprovals ? ' OR t.manager_id = ? OR t.director_id = ?' : '';
+    const extraParams = withApprovals ? [user.id, user.id] : [];
     const hit = db.get(
       `SELECT 1 FROM projects p
        WHERE p.id = ? AND (
@@ -197,31 +210,21 @@ export function canAccessProject(db, user, projectId) {
          OR EXISTS (
            SELECT 1 FROM tasks t
            WHERE t.project_id = p.id AND (
-             t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
+             t.assignee_id = ? OR t.created_by = ?${extraTaskRoles}
              OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
            )
          )
        )`,
-      projectId, user.id, user.id, user.id, user.id, user.id, user.id, user.id
+      projectId, user.id, user.id, user.id, user.id, ...extraParams, user.id
     );
     return Boolean(hit);
+  };
+  try {
+    return runCheck(true);
+  } catch (err) {
+    if (isMissingSchemaError(err)) return runCheck(false);
+    throw err;
   }
-  const hit = db.get(
-    `SELECT 1 FROM projects p
-     WHERE p.id = ? AND (
-       p.owner_id = ?
-       OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = ?)
-       OR EXISTS (
-         SELECT 1 FROM tasks t
-         WHERE t.project_id = p.id AND (
-           t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
-           OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
-         )
-       )
-     )`,
-    projectId, user.id, user.id, user.id, user.id, user.id, user.id, user.id
-  );
-  return Boolean(hit);
 }
 
 /**
@@ -231,20 +234,31 @@ export function canAccessProject(db, user, projectId) {
 export function accessibleProjectIds(db, user) {
   if (!user) return new Set();
   if (isAdminOrAbove(user)) return null; // null = all
-  const rows = db.all(
-    `SELECT p.id FROM projects p
-     WHERE p.owner_id = ?
-        OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = ?)
-        OR EXISTS (
-          SELECT 1 FROM tasks t
-          WHERE t.project_id = p.id AND (
-            t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
-            OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
-          )
-        )`,
-    // Plain positional parameters: node:sqlite in Node 22.13 rejects reused numbered parameters (?1).
-    user.id, user.id, user.id, user.id, user.id, user.id, user.id
-  );
+  const fetchIds = withApprovals => {
+    const extraTaskRoles = withApprovals ? ' OR t.manager_id = ? OR t.director_id = ?' : '';
+    const extraParams = withApprovals ? [user.id, user.id] : [];
+    return db.all(
+      `SELECT p.id FROM projects p
+       WHERE p.owner_id = ?
+          OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.user_id = ?)
+          OR EXISTS (
+            SELECT 1 FROM tasks t
+            WHERE t.project_id = p.id AND (
+              t.assignee_id = ? OR t.created_by = ?${extraTaskRoles}
+              OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
+            )
+          )`,
+      // Plain positional parameters: node:sqlite in Node 22.13 rejects reused numbered parameters (?1).
+      user.id, user.id, user.id, user.id, ...extraParams, user.id
+    );
+  };
+  let rows;
+  try {
+    rows = fetchIds(true);
+  } catch (err) {
+    if (isMissingSchemaError(err)) rows = fetchIds(false);
+    else throw err;
+  }
   return new Set(rows.map(r => r.id));
 }
 

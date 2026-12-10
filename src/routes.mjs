@@ -62,6 +62,7 @@ import {
   canViewSensitiveHrFields,
   canViewTask,
   isAdminOrAbove,
+  isMissingSchemaError,
   hasPermission,
   resolveUserPermissions,
   sanitizePermissionsInput,
@@ -95,8 +96,30 @@ const TASK_COLS = `id, project_id AS projectId, title, description, status, prio
   approval_stage AS approvalStage, manager_id AS managerId, director_id AS directorId,
   manager_approved_by AS managerApprovedBy, manager_approved_at AS managerApprovedAt,
   director_approved_by AS directorApprovedBy, director_approved_at AS directorApprovedAt,
-  approval_note AS approvalNote, checklist_total AS checklistTotal, checklist_done AS checklistDone,
+  COALESCE(approval_note, '') AS approvalNote, checklist_total AS checklistTotal, checklist_done AS checklistDone,
   created_at AS createdAt, updated_at AS updatedAt`;
+const LEGACY_TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
+  due_date AS due, estimate, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
+
+function hydrateTaskDefaults(t) {
+  return t ? {
+    workflowType: 'task',
+    approvalStage: 'none',
+    managerId: null,
+    directorId: null,
+    managerApprovedBy: null,
+    managerApprovedAt: null,
+    directorApprovedBy: null,
+    directorApprovedAt: null,
+    approvalNote: '',
+    checklistTotal: 0,
+    checklistDone: 0,
+    ...t,
+    approvalNote: t.approvalNote || '',
+    checklistTotal: Number(t.checklistTotal || 0),
+    checklistDone: Number(t.checklistDone || 0),
+  } : t;
+}
 
 export function createRoutes(db, cfg, dualDb = null) {
   const workDb = dualDb ? dualDb.workDb : db;
@@ -136,9 +159,15 @@ export function createRoutes(db, cfg, dualDb = null) {
 
   function getTaskOrThrow(id) {
     if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Некорректный ID задачи');
-    const t = workDb.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
+    let t;
+    try {
+      t = workDb.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      t = workDb.get(`SELECT ${LEGACY_TASK_COLS} FROM tasks WHERE id = ?`, id);
+    }
     if (!t) throw new HttpError(404, 'Задача не найдена');
-    return withMembers([t])[0];
+    return withMembers([hydrateTaskDefaults(t)])[0];
   }
 
   function saveTaskMembers(taskId, t) {
@@ -994,34 +1023,46 @@ export function createRoutes(db, cfg, dualDb = null) {
       let projects;
       let tasks;
       let workLogs = [];
+      const queryTaskRows = (whereSql = '', legacyWhereSql = whereSql, params = [], legacyParams = params) => {
+        try {
+          return workDb.all(`SELECT ${TASK_COLS} FROM tasks t${whereSql ? ' ' + whereSql : ''} ORDER BY t.id`, ...params).map(hydrateTaskDefaults);
+        } catch (err) {
+          if (!isMissingSchemaError(err)) throw err;
+          return workDb.all(`SELECT ${LEGACY_TASK_COLS} FROM tasks t${legacyWhereSql ? ' ' + legacyWhereSql : ''} ORDER BY t.id`, ...legacyParams).map(hydrateTaskDefaults);
+        }
+      };
+
       if (!allowProjects && !allowBoard) {
         projects = [];
         tasks = [];
       } else if (visible === null) {
         projects = workDb.all(`SELECT ${PROJECT_COLS} FROM projects ORDER BY id`);
-        tasks = allowBoard ? withMembers(workDb.all(`SELECT ${TASK_COLS} FROM tasks ORDER BY id`)) : [];
+        tasks = allowBoard ? withMembers(queryTaskRows()) : [];
       } else {
         const visList = [...visible];
         if (visList.length) {
           const ph = inPlaceholders(visList);
           projects = workDb.all(`SELECT ${PROJECT_COLS} FROM projects WHERE id IN (${ph}) ORDER BY id`, ...visList)
             .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
-          tasks = allowBoard ? withMembers(workDb.all(
-            `SELECT ${TASK_COLS} FROM tasks t
-             WHERE t.project_id IN (${ph})
+          tasks = allowBoard ? withMembers(queryTaskRows(
+            `WHERE t.project_id IN (${ph})
                 OR t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
-                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
-             ORDER BY t.id`,
-            ...visList, user.id, user.id, user.id, user.id, user.id
+                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
+            `WHERE t.project_id IN (${ph})
+                OR t.assignee_id = ? OR t.created_by = ?
+                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
+            [...visList, user.id, user.id, user.id, user.id, user.id],
+            [...visList, user.id, user.id, user.id]
           )) : [];
         } else {
           projects = [];
-          tasks = allowBoard ? withMembers(workDb.all(
-            `SELECT ${TASK_COLS} FROM tasks t
-             WHERE t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
-                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)
-             ORDER BY t.id`,
-            user.id, user.id, user.id, user.id, user.id
+          tasks = allowBoard ? withMembers(queryTaskRows(
+            `WHERE t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
+                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
+            `WHERE t.assignee_id = ? OR t.created_by = ?
+                OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
+            [user.id, user.id, user.id, user.id, user.id],
+            [user.id, user.id, user.id]
           )) : [];
         }
       }
@@ -1075,7 +1116,14 @@ export function createRoutes(db, cfg, dualDb = null) {
         dualDb: dualStatus,
       };
     } catch (err) {
-      if (err.code === 'WORKSPACE_DB_UNAVAILABLE' && user.access === 'super_admin') {
+      const isWorkspaceMysqlError = dualDb?.isDualMysqlEnabled() && (
+        err.code === 'WORKSPACE_DB_UNAVAILABLE'
+        || err.code === 'MYSQL_UNAVAILABLE'
+        || isMissingSchemaError(err)
+        || String(err?.code || '').startsWith('ER_')
+        || Number.isInteger(err?.errno)
+      );
+      if (isWorkspaceMysqlError && user.access === 'super_admin') {
         return {
           me: { ...user, superAdmin: true, csrfToken: auth.csrfCookie || undefined },
           users: [],
@@ -1501,15 +1549,31 @@ export function createRoutes(db, cfg, dualDb = null) {
 
     const nowSql = utcNowSql();
     const id = workDb.tx(() => {
-      const r = workDb.run(
-        `INSERT INTO tasks (
-           project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
-           workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
-        workflowType, approvalStage, managerId, directorId, initialChecklist.length, nowSql, nowSql
-      );
-      const newId = Number(r.lastInsertRowid);
+      let newId;
+      try {
+        const r = workDb.run(
+          `INSERT INTO tasks (
+             project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
+             workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
+          workflowType, approvalStage, managerId, directorId, initialChecklist.length, nowSql, nowSql
+        );
+        newId = Number(r.lastInsertRowid);
+      } catch (err) {
+        if (!isMissingSchemaError(err) || submitForApproval || initialChecklist.length) {
+          if (isMissingSchemaError(err)) {
+            throw new HttpError(503, 'Для заявок и чек-листов требуется схема БД v010 (откройте раздел БД / ENV -> Инициализировать БД)');
+          }
+          throw err;
+        }
+        const r = workDb.run(
+          `INSERT INTO tasks (project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id, nowSql, nowSql
+        );
+        newId = Number(r.lastInsertRowid);
+      }
       saveTaskMembers(newId, t);
       for (const [idx, title] of initialChecklist.entries()) {
         workDb.run(
@@ -1579,12 +1643,20 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
 
     workDb.tx(() => {
-      workDb.run(
-        `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
-         workflow_type=?, manager_id=?, director_id=?, updated_at=? WHERE id=?`,
-        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate,
-        t.workflowType, t.managerId, t.directorId, utcNowSql(), params.id
-      );
+      try {
+        workDb.run(
+          `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
+           workflow_type=?, manager_id=?, director_id=?, updated_at=? WHERE id=?`,
+          t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate,
+          t.workflowType, t.managerId, t.directorId, utcNowSql(), params.id
+        );
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        workDb.run(
+          `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?, updated_at=? WHERE id=?`,
+          t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, utcNowSql(), params.id
+        );
+      }
       saveTaskMembers(params.id, t);
     });
     const prevMembers = new Set([cur.assigneeId, ...(cur.coassignees || []), ...(cur.watchers || [])].filter(Boolean));
@@ -1632,13 +1704,30 @@ export function createRoutes(db, cfg, dualDb = null) {
       });
       throw new HttpError(403, 'Нет доступа к чек-листу этой задачи');
     }
+    let items = [];
+    try {
+      items = listTaskChecklist(task.id);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
     return {
-      items: listTaskChecklist(task.id),
+      items,
       checklistTotal: Number(task.checklistTotal || 0),
       checklistDone: Number(task.checklistDone || 0),
       approvalStage: task.approvalStage || 'none',
     };
   });
+
+  function requireApprovalSchema(fn) {
+    try {
+      return fn();
+    } catch (err) {
+      if (isMissingSchemaError(err)) {
+        throw new HttpError(503, 'Для согласования и чек-листов требуется обновить схему БД до v010 (откройте раздел БД / ENV -> Инициализировать БД).', 'WORKSPACE_SCHEMA_OUTDATED');
+      }
+      throw err;
+    }
+  }
 
   route('POST', '/api/tasks/:id/checklist', {}, ({ user, params, body }) => {
     const task = getTaskOrThrow(params.id);
@@ -1650,19 +1739,21 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
     const clean = pickAllowed(body, ['title']);
     const title = str(clean.title, 'Пункт чек-листа', { required: true, max: 500 });
-    const countRow = workDb.get('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS maxPos FROM task_checklist_items WHERE task_id = ?', task.id);
-    if (Number(countRow?.n || 0) >= 100) {
-      throw new HttpError(400, 'Максимум 100 пунктов чек-листа на одну задачу');
-    }
-    const nowSql = utcNowSql();
-    const summary = workDb.tx(() => {
-      workDb.run(
-        'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
-        task.id, Number(countRow?.maxPos || 0) + 1, title, user.id, nowSql
-      );
-      return syncTaskChecklistSummary(task.id);
+    return requireApprovalSchema(() => {
+      const countRow = workDb.get('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS maxPos FROM task_checklist_items WHERE task_id = ?', task.id);
+      if (Number(countRow?.n || 0) >= 100) {
+        throw new HttpError(400, 'Максимум 100 пунктов чек-листа на одну задачу');
+      }
+      const nowSql = utcNowSql();
+      const summary = workDb.tx(() => {
+        workDb.run(
+          'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+          task.id, Number(countRow?.maxPos || 0) + 1, title, user.id, nowSql
+        );
+        return syncTaskChecklistSummary(task.id);
+      });
+      return { items: listTaskChecklist(task.id), ...summary };
     });
-    return { items: listTaskChecklist(task.id), ...summary };
   });
 
   route('PUT', '/api/tasks/:id/checklist/:itemId', {}, ({ user, params, body }) => {
@@ -1675,22 +1766,24 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
     const itemId = Number(params.itemId);
     if (!Number.isInteger(itemId) || itemId <= 0) throw new HttpError(400, 'Некорректный ID пункта');
-    const item = workDb.get('SELECT * FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
-    if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
-    const clean = pickAllowed(body, ['title', 'done', 'position']);
-    const nextTitle = clean.title !== undefined ? str(clean.title, 'Пункт чек-листа', { required: true, max: 500 }) : item.title;
-    const nextDone = clean.done !== undefined ? Boolean(clean.done) : Boolean(item.done);
-    const nextPos = clean.position !== undefined ? Math.max(0, Math.round(Number(clean.position) || 0)) : item.position;
-    const checkedBy = nextDone ? (item.done ? item.checked_by : user.id) : null;
-    const checkedAt = nextDone ? (item.done ? item.checked_at : utcNowSql()) : null;
-    const summary = workDb.tx(() => {
-      workDb.run(
-        'UPDATE task_checklist_items SET title = ?, done = ?, position = ?, checked_by = ?, checked_at = ? WHERE id = ? AND task_id = ?',
-        nextTitle, nextDone ? 1 : 0, nextPos, checkedBy, checkedAt, itemId, task.id
-      );
-      return syncTaskChecklistSummary(task.id);
+    return requireApprovalSchema(() => {
+      const item = workDb.get('SELECT * FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
+      if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
+      const clean = pickAllowed(body, ['title', 'done', 'position']);
+      const nextTitle = clean.title !== undefined ? str(clean.title, 'Пункт чек-листа', { required: true, max: 500 }) : item.title;
+      const nextDone = clean.done !== undefined ? Boolean(clean.done) : Boolean(item.done);
+      const nextPos = clean.position !== undefined ? Math.max(0, Math.round(Number(clean.position) || 0)) : item.position;
+      const checkedBy = nextDone ? (item.done ? item.checked_by : user.id) : null;
+      const checkedAt = nextDone ? (item.done ? item.checked_at : utcNowSql()) : null;
+      const summary = workDb.tx(() => {
+        workDb.run(
+          'UPDATE task_checklist_items SET title = ?, done = ?, position = ?, checked_by = ?, checked_at = ? WHERE id = ? AND task_id = ?',
+          nextTitle, nextDone ? 1 : 0, nextPos, checkedBy, checkedAt, itemId, task.id
+        );
+        return syncTaskChecklistSummary(task.id);
+      });
+      return { items: listTaskChecklist(task.id), ...summary };
     });
-    return { items: listTaskChecklist(task.id), ...summary };
   });
 
   route('DELETE', '/api/tasks/:id/checklist/:itemId', {}, ({ user, params }) => {
@@ -1703,16 +1796,19 @@ export function createRoutes(db, cfg, dualDb = null) {
     }
     const itemId = Number(params.itemId);
     if (!Number.isInteger(itemId) || itemId <= 0) throw new HttpError(400, 'Некорректный ID пункта');
-    const item = workDb.get('SELECT id FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
-    if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
-    const summary = workDb.tx(() => {
-      workDb.run('DELETE FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
-      return syncTaskChecklistSummary(task.id);
+    return requireApprovalSchema(() => {
+      const item = workDb.get('SELECT id FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
+      if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
+      const summary = workDb.tx(() => {
+        workDb.run('DELETE FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, task.id);
+        return syncTaskChecklistSummary(task.id);
+      });
+      return { items: listTaskChecklist(task.id), ...summary };
     });
-    return { items: listTaskChecklist(task.id), ...summary };
   });
 
   route('POST', '/api/tasks/:id/approval', {}, ({ user, params, body, ip, userAgent }) => {
+    return requireApprovalSchema(() => {
     const cur = getTaskOrThrow(params.id);
     const clean = pickAllowed(body, ['action', 'managerId', 'directorId', 'note', 'markDone']);
     const action = oneOf(clean.action, APPROVAL_ACTIONS, '', 'Действие согласования');
@@ -1887,6 +1983,7 @@ export function createRoutes(db, cfg, dualDb = null) {
       });
     }
     return getTaskOrThrow(cur.id);
+    });
   });
 
   route('DELETE', '/api/tasks/:id', {}, ({ user, params }) => {
