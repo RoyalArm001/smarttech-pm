@@ -2592,12 +2592,31 @@ export function createRoutes(db, cfg, dualDb = null) {
   });
 
   route('PUT', '/api/employees/me', {}, ({ user, body, ip, userAgent }) => {
-    const allowed = ['phone', 'address', 'emergencyContact'];
+    if (dualDb?.isDualMysqlEnabled()) workDb.ping();
+    const allowed = ['name', 'firstName', 'lastName', 'phone', 'address', 'emergencyContact'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
+    const curUser = db.get('SELECT id, name FROM users WHERE id = ?', user.id);
+    if (!curUser) throw new HttpError(404, 'Пользователь не найден');
+
+    let nextName = null;
+    if (clean.firstName !== undefined || clean.lastName !== undefined) {
+      const first = str(clean.firstName, 'Имя', { required: true, min: 1, max: 60 }).replace(/\s+/g, ' ').trim();
+      const last = clean.lastName !== undefined
+        ? str(clean.lastName, 'Фамилия', { required: false, max: 60 }).replace(/\s+/g, ' ').trim()
+        : '';
+      nextName = [first, last].filter(Boolean).join(' ');
+      if (nextName.length > 120) {
+        throw new HttpError(400, 'Поле «Имя и фамилия» длиннее 120 символов');
+      }
+    } else if (clean.name !== undefined) {
+      nextName = str(clean.name, 'Имя и фамилия', { required: true, min: 1, max: 120 }).replace(/\s+/g, ' ').trim();
+    }
+
     const key = piiSubkey(cfg);
     const aad = `emp:${user.id}`;
     const cur = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
+    const hasContactPatch = clean.phone !== undefined || clean.address !== undefined || clean.emergencyContact !== undefined;
 
     const phone = clean.phone !== undefined ? str(clean.phone, 'Телефон', { max: 60 }) : decryptField(cur?.phone_enc, key, aad);
     const address = clean.address !== undefined ? str(clean.address, 'Адрес', { max: 300 }) : decryptField(cur?.address_enc, key, aad);
@@ -2605,21 +2624,33 @@ export function createRoutes(db, cfg, dualDb = null) {
       ? str(clean.emergencyContact, 'Экстренный контакт', { max: 200 })
       : decryptField(cur?.emergency_contact_enc, key, aad);
 
-    workDb.run(
-      `INSERT INTO employee_profiles (user_id, phone_enc, address_enc, emergency_contact_enc, updated_by, updated_at)
-       VALUES (?, ?, ?, ?, ?, datetime('now'))
-       ON CONFLICT(user_id) DO UPDATE SET
-         phone_enc=excluded.phone_enc,
-         address_enc=excluded.address_enc,
-         emergency_contact_enc=excluded.emergency_contact_enc,
-         updated_by=excluded.updated_by,
-         updated_at=datetime('now')`,
-      user.id,
-      encryptField(phone, key, aad),
-      encryptField(address, key, aad),
-      encryptField(emergency, key, aad),
-      user.id
-    );
+    const nameChanged = Boolean(nextName && nextName !== curUser.name);
+    if (nameChanged) {
+      db.run("UPDATE users SET name = ?, updated_at = datetime('now') WHERE id = ?", nextName, user.id);
+      if (dualDb?.isDualMysqlEnabled()) {
+        dualDb.syncUserToWorkDb(user.id);
+      }
+      user.name = nextName;
+    }
+
+    if (hasContactPatch || !cur) {
+      workDb.run(
+        `INSERT INTO employee_profiles (user_id, phone_enc, address_enc, emergency_contact_enc, updated_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id) DO UPDATE SET
+           phone_enc=excluded.phone_enc,
+           address_enc=excluded.address_enc,
+           emergency_contact_enc=excluded.emergency_contact_enc,
+           updated_by=excluded.updated_by,
+           updated_at=datetime('now')`,
+        user.id,
+        encryptField(phone, key, aad),
+        encryptField(address, key, aad),
+        encryptField(emergency, key, aad),
+        user.id
+      );
+    }
+
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -2629,6 +2660,7 @@ export function createRoutes(db, cfg, dualDb = null) {
       status: 'success',
       ipAddress: ip,
       userAgent,
+      details: { nameChanged, contactUpdated: hasContactPatch },
     });
     const u = workDb.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', user.id);
     const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);

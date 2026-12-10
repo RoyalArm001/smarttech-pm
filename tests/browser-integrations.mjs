@@ -76,11 +76,11 @@ function startMockNextcloudBrowserServer() {
     const auth = String(req.headers.authorization || '');
     if (!auth.startsWith('Basic ')) { res.writeHead(401); return res.end(); }
     const [u, p] = Buffer.from(auth.slice(6), 'base64').toString('utf8').split(':');
-    if (u !== 'alice' || p !== pass) { res.writeHead(401); return res.end(); }
+    if ((u !== 'alice' && u.toLowerCase() !== 'alice@example.invalid') || p !== pass) { res.writeHead(401); return res.end(); }
 
     if (req.method === 'GET' && url.pathname === '/ocs/v2.php/cloud/user') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ ocs: { data: { id: 'alice', 'display-name': 'Alice Cloud', email: 'alice@cloud.test' } } }));
+      return res.end(JSON.stringify({ ocs: { data: { id: 'alice', 'display-name': 'Alice Cloud', email: 'alice@example.invalid' } } }));
     }
     if (req.method === 'GET' && url.pathname === '/ocs/v2.php/cloud/capabilities') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -376,12 +376,11 @@ try {
     await page.locator('.chat-gate').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#chatInput').count(), 0, 'must not show local chat when Nextcloud is disconnected');
 
-    // Connect Nextcloud from Settings -> Integrations
+    // Connect Nextcloud from Settings -> Integrations (locked URL & locked PM login, password-only entry)
     await page.locator('.chat-gate [data-view="settings/integrations"]').click();
-    await page.locator('#ncAppPwForm').waitFor({ state: 'attached' });
-    await page.locator('.integ-alt summary').click();
-    await page.locator('#ncAppPwForm input[name=baseUrl]').fill(ncUrl);
-    await page.locator('#ncAppPwForm input[name=loginName]').fill('alice');
+    await page.locator('#ncAppPwForm').waitFor({ state: 'visible' });
+    assert.deepEqual(await page.locator('#ncAppPwForm input[name=baseUrl]').evaluate(el => ({ ro: el.readOnly, val: el.value })), { ro: true, val: ncUrl });
+    assert.deepEqual(await page.locator('#ncAppPwForm input[name=loginName]').evaluate(el => ({ ro: el.readOnly, val: el.value })), { ro: true, val: 'alice@example.invalid' });
     await page.locator('#ncAppPwForm input[name=appPassword]').fill(nc.pass);
     await page.locator('#ncAppPwForm button[type=submit]').click();
     await page.waitForFunction(() => document.body.innerText.includes('Talk (v4)'));

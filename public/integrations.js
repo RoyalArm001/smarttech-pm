@@ -320,10 +320,16 @@
     const ncHasRecord = nc.status && nc.status !== 'disconnected';
     const gdHasRecord = gd.status && gd.status !== 'disconnected';
     const caps = nc.capabilities || {};
-    const defaultUrl = nc.baseUrl || ncFlow?.baseUrl || cfgInfo.nextcloudDefaultBaseUrl || '';
-    const allowedHint = cfgInfo.nextcloudAllowedHosts?.length
-      ? `${AppI18n.translate('Разрешённые домены:')} ${cfgInfo.nextcloudAllowedHosts.join(', ')}`
-      : AppI18n.translate('Укажите HTTPS-адрес вашего сервера Nextcloud.');
+    const rawDefaultUrl = nc.baseUrl || ncFlow?.baseUrl || cfgInfo.nextcloudDefaultBaseUrl || 'https://smartcloud.royalarm.uk';
+    const formatNcDisplayUrl = raw => {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      return /^https:\/\/smartcloud\.royalarm\.uk\/?$/i.test(s) ? 'https://smartcloud.royalarm.uk/' : s;
+    };
+    const defaultUrl = formatNcDisplayUrl(rawDefaultUrl);
+    const lockedUrl = cfgInfo.nextcloudLockedUrl !== false && Boolean(defaultUrl);
+    const pmLogin = cfgInfo.nextcloudLoginName || ctx.getMe?.()?.email || '';
+    const lockedLogin = cfgInfo.nextcloudLockedLogin !== false && Boolean(pmLogin);
 
     const capChips = ncHasRecord ? [
       caps.serverVersion ? `Nextcloud ${caps.serverVersion}` : '',
@@ -367,35 +373,30 @@
             <button type="button" class="btn sm danger-ghost" id="btnNcDisconnect">${tr('Отключить')}</button>
           </div>` : ''}
         ${!ncConnected ? `
-          <form id="ncLoginFlowForm" class="profile-fields mt-12" novalidate>
-            <label class="full">${tr('HTTPS-адрес сервера Nextcloud')}
-              <input type="url" name="baseUrl" placeholder="https://cloud.example.com" value="${esc(defaultUrl)}" autocomplete="url" required>
-              <small class="sub">${esc(allowedHint)}</small>
-            </label>
-            <div class="full actions">
-              <button type="submit" class="btn primary" id="btnNcStartFlow">${tr('Войти через Nextcloud')}</button>
-            </div>
+          ${cfgInfo.nextcloudAllowAppPassword ? `
+            <form id="ncAppPwForm" class="profile-fields mt-12" novalidate>
+              <label class="full">${tr('HTTPS-адрес сервера Nextcloud')}
+                <input type="url" name="baseUrl" placeholder="https://smartcloud.royalarm.uk/" value="${esc(defaultUrl)}" ${lockedUrl ? 'readonly aria-readonly="true" class="ro-input"' : 'autocomplete="url" required'}>
+              </label>
+              <label>${tr('Логин Nextcloud (из Smart Tech PM)')}
+                <input type="text" name="loginName" value="${esc(pmLogin)}" ${lockedLogin ? 'readonly aria-readonly="true" class="ro-input"' : 'autocomplete="off" required'}>
+              </label>
+              <label>${tr('Пароль Nextcloud')}
+                <input type="password" name="appPassword" autocomplete="current-password" placeholder="${tr('Введите пароль Nextcloud')}" required>
+              </label>
+              <div class="full sub">${tr(lockedUrl && lockedLogin
+                ? 'Сервер Nextcloud и логин зафиксированы по вашему аккаунту Smart Tech PM. Введите только пароль Nextcloud и нажмите «Войти».'
+                : 'Введите пароль Nextcloud (или пароль приложения) и нажмите «Войти».')}</div>
+              <div class="full actions">
+                <button type="submit" class="btn primary" id="btnNcAppPwConnect">${tr('Войти')}</button>
+              </div>
+            </form>` : ''}
+          <form id="ncLoginFlowForm" class="integ-flow-row mt-12" novalidate>
+            <input type="${lockedUrl ? 'hidden' : 'url'}" name="baseUrl" placeholder="https://smartcloud.royalarm.uk/" value="${esc(defaultUrl)}" ${lockedUrl ? '' : 'autocomplete="url" required'}>
+            <button type="submit" class="btn sm" id="btnNcStartFlow">${tr('Войти через Nextcloud')}</button>
+            <span class="sub">${tr('Для входа через браузер или при включённой в Nextcloud 2FA')}</span>
           </form>
           ${pendingFlowHtml}
-          ${cfgInfo.nextcloudAllowAppPassword ? `
-            <details class="integ-alt mt-12">
-              <summary>${tr('Подключить через пароль приложения Nextcloud')}</summary>
-              <form id="ncAppPwForm" class="profile-fields mt-8" novalidate>
-                <label class="full">${tr('HTTPS-адрес сервера Nextcloud')}
-                  <input type="url" name="baseUrl" placeholder="https://cloud.example.com" value="${esc(defaultUrl)}" required>
-                </label>
-                <label>${tr('Логин или email Nextcloud')}
-                  <input type="text" name="loginName" autocomplete="off" required>
-                </label>
-                <label>${tr('Пароль приложения')}
-                  <input type="password" name="appPassword" autocomplete="new-password" placeholder="xxxxx-xxxxx-xxxxx-xxxxx-xxxxx" required>
-                </label>
-                <div class="full sub">${tr('Создайте отдельный пароль приложения в настройках безопасности Nextcloud. Не вводите основной пароль аккаунта.')}</div>
-                <div class="full actions">
-                  <button type="submit" class="btn sm">${tr('Сохранить подключение')}</button>
-                </div>
-              </form>
-            </details>` : ''}
         ` : ''}
       </section>
 

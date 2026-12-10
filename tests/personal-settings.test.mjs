@@ -200,11 +200,22 @@ test('personal settings: validated, own account only, persisted across sessions 
     // Signed-out requests are refused.
     assert.equal((await req(ctx.base, 'GET', '/api/me/preferences')).status, 401);
 
-    // Employee profile: only personal contact fields; title/role/salary cannot be changed from here.
-    for (const body of [{ title: 'CEO' }, { access: 'admin' }, { salary: 1 }, { name: 'X' }]) {
+    // Employee profile: first/last name and personal contact fields are editable; title/role/salary/email cannot be changed from here.
+    for (const body of [{ title: 'CEO' }, { access: 'admin' }, { salary: 1 }, { email: 'evil@st.am' }, { name: '   ' }, { firstName: '' }]) {
       assert.equal((await req(ctx.base, 'PUT', '/api/employees/me', { ...auth, body })).status, 400, JSON.stringify(body));
     }
-    assert.equal((await req(ctx.base, 'PUT', '/api/employees/me', { ...auth, body: { phone: '+374 10 000000' } })).status, 200);
+    const updatedSelf = await req(ctx.base, 'PUT', '/api/employees/me', {
+      ...auth,
+      body: { firstName: 'Արման', lastName: 'Պետրոսյան', phone: '+374 10 000000' },
+    });
+    assert.equal(updatedSelf.status, 200);
+    assert.equal(updatedSelf.data.name, 'Արման Պետրոսյան');
+    const stRenamed = await req(ctx.base, 'GET', '/api/state', { bearer: mob.data.accessToken });
+    assert.equal(stRenamed.data.me.name, 'Արման Պետրոսյան');
+    assert.equal(stRenamed.data.users.find(x => x.id === u.e1.id).name, 'Արման Պետրոսյան');
+    const renamedDirect = await req(ctx.base, 'PUT', '/api/employees/me', { ...auth, body: { name: 'Arman Petrosyan' } });
+    assert.equal(renamedDirect.status, 200);
+    assert.equal(renamedDirect.data.name, 'Arman Petrosyan');
   } finally { await ctx.close(); }
 });
 

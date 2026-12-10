@@ -726,7 +726,9 @@
     ['Фото профиля удалено', 'Profile photo removed', 'Պրոֆիլի լուսանկարը հեռացվեց'],
     ['PNG, JPEG или WebP. Фото обрезается до квадрата и уменьшается до 256×256.', 'PNG, JPEG or WebP. The photo is cropped to a square and scaled to 256×256.', 'PNG, JPEG կամ WebP։ Լուսանկարը կտրվում է քառակուսու և փոքրացվում մինչև 256×256։'],
     ['Эл. почта', 'Email', 'Էլ. փոստ'],
-    ['Имя, должность, роль и права доступа меняет администратор или HR.', 'Your name, job title, role and access rights are managed by an administrator or HR.', 'Անունը, պաշտոնը, դերը և մուտքի իրավունքները փոխում է ադմինիստրատորը կամ HR-ը։'],
+    ['Должность, роль и права доступа меняет администратор или HR.', 'Your job title, role and access rights are managed by an administrator or HR.', 'Պաշտոնը, դերը և մուտքի իրավունքները փոխում է ադմինիստրատորը կամ HR-ը։'],
+    ['Личные данные', 'Personal details', 'Անձնական տվյալներ'],
+    ['Фамилия', 'Last name', 'Ազգանուն'],
     ['Контактные данные', 'Contact details', 'Կոնտակտային տվյալներ'],
     ['Профиль сохранён', 'Profile saved', 'Պրոֆիլը պահպանվեց'],
     ['Выберите изображение PNG, JPEG или WebP', 'Choose a PNG, JPEG or WebP image', 'Ընտրեք PNG, JPEG կամ WebP պատկեր'],
@@ -919,6 +921,13 @@
     ['Nextcloud Talk · основное хранилище', 'Nextcloud Talk · primary storage', 'Nextcloud Talk · հիմնական պահոց'],
     ['Синхронизация с Talk:', 'Synced with Talk:', 'Համաժամեցում Talk-ի հետ՝'],
     ['Подключить Nextcloud Talk в настройках →', 'Connect Nextcloud Talk in settings →', 'Միացնել Nextcloud Talk-ը կարգավորումներում →'],
+    ['Логин Nextcloud (из Smart Tech PM)', 'Nextcloud login (from Smart Tech PM)', 'Nextcloud մուտքանուն (Smart Tech PM-ից)'],
+    ['Пароль Nextcloud', 'Nextcloud password', 'Nextcloud գաղտնաբառ'],
+    ['Введите пароль Nextcloud', 'Enter Nextcloud password', 'Մուտքագրեք Nextcloud գաղտնաբառը'],
+    ['Сервер Nextcloud и логин зафиксированы по вашему аккаунту Smart Tech PM. Введите только пароль Nextcloud и нажмите «Войти».', 'The Nextcloud server and login are locked to your Smart Tech PM account. Enter only your Nextcloud password and click Sign in.', 'Nextcloud սերվերը և մուտքանունը կցված են ձեր Smart Tech PM հաշվին։ Մուտքագրեք միայն Nextcloud գաղտնաբառը և սեղմեք «Մուտք»։'],
+    ['Введите пароль Nextcloud (или пароль приложения) и нажмите «Войти».', 'Enter your Nextcloud password (or app password) and click Sign in.', 'Մուտքագրեք Nextcloud գաղտնաբառը (կամ հավելվածի գաղտնաբառը) և սեղմեք «Մուտք»։'],
+    ['Войти', 'Sign in', 'Մուտք'],
+    ['Для входа через браузер или при включённой в Nextcloud 2FA', 'For browser sign-in or Nextcloud accounts with 2FA enabled', 'Դիտարկիչով մուտքի կամ Nextcloud-ում միացված 2FA-ի համար'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };

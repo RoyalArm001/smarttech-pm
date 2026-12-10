@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.7 — 2026-12-10
+
+- **Locked Nextcloud Server & PM Login Sync (`src/config.mjs`, `src/integrations-routes.mjs`, `public/integrations.js`, `.env.example`):**
+  - Fixed the company Nextcloud server URL to `https://smartcloud.royalarm.uk/` by default (`NEXTCLOUD_BASE_URL` / `NEXTCLOUD_ALLOWED_HOSTS`), rendered read-only in **Settings → Integrations** and strictly enforced server-side (`NEXTCLOUD_URL_LOCKED`).
+  - Locked each employee's Nextcloud username/login to their signed-in Smart Tech PM account login (`user.email`), rendered read-only in the UI and enforced server-side for both password login (`NEXTCLOUD_LOGIN_LOCKED`) and Login Flow v2 (`NEXTCLOUD_LOGIN_MISMATCH`), leaving only password entry and Sign In interactive.
+- **Employee Name Editing (`src/routes.mjs`, `public/app.js`, `public/i18n.js`):**
+  - Enabled employees to update their own first and last name (`firstName` / `lastName` / `name`) in **Settings → Profile** via `PUT /api/employees/me` (synchronized across SQLite control DB and Dual-DB MySQL/MariaDB `users`), refreshing sidebar, mobile navigation, top-bar profile button, and initials live while keeping job title, role, email, permissions, and HR/salary fields protected.
+- **Brand Identity & App Icons (`public/logo.svg`, `public/index.html`, `public/app.css`, `public/icon-*.png`, `public/apple-touch-icon.png`, `mobile/app.json`, `mobile/assets/*.png`):**
+  - Updated the Smart Tech PM cobalt/cyan logo across the web SVG, animated login screen, PWA/iOS icons, and Android/iOS Expo adaptive icon assets (`#2563eb`).
+
 ## 1.5.6 — 2026-12-10
 
 - **Nextcloud Talk (Exclusive Chat), Nextcloud Files & Read-Only Google Drive (`migrations/011_user_integrations.sql`, `src/integrations-*.mjs`, `public/integrations.js`):**

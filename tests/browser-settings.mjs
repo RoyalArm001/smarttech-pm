@@ -103,10 +103,14 @@ try {
     await page.waitForFunction(() => !document.querySelector('.profile-head .avatar.has-photo'));
     assert.equal(await page.locator('.profile-head .avatar').innerText(), 'ЕС');
 
-    // Contact details are saved; name/title/role are read-only information.
+    // Employee can edit first/last name and contact details; title/role remain read-only.
+    await page.locator('#profForm input[name=firstName]').fill('Анна');
+    await page.locator('#profForm input[name=lastName]').fill('Смирнова');
     await page.locator('#profForm input[name=phone]').fill('+374 10 123456');
     await page.locator('#profForm button[type=submit]').click();
     await page.waitForFunction(() => document.querySelector('#profSaved')?.textContent.trim());
+    assert.equal(await page.locator('.profile-head .who-main b').innerText(), 'Анна Смирнова');
+    assert.equal(await page.locator('.profile-head .avatar').innerText(), 'АС');
     assert.equal(await page.locator('#profForm input[name=title], #profForm input[name=access], #profForm select').count(), 0);
 
     // Security: 2FA is optional for an employee (turn on, no "mandatory" text), password change and sessions.
@@ -175,6 +179,7 @@ try {
     watch(page, 'desktop');
     await login(page, 'employee');
     await page.waitForFunction(() => location.hash === '#mine');
+    assert.ok((await page.locator('#me').innerText()).includes('Анна Смирнова'), 'updated full name persists on desktop');
     const root = await page.evaluate(() => ({ ...document.documentElement.dataset, lang: document.documentElement.lang }));
     assert.equal(root.theme, 'dark');
     assert.equal(root.accent, 'teal');

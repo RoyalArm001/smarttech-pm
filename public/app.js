@@ -3089,6 +3089,11 @@ async function renderSettings(section) {
       const prof = await api('GET', '/api/employees/me');
       if (!isCurrent()) return;
       const hasPhoto = Number(S.me.avatarVersion || 0) > 0;
+      const splitFullName = full => {
+        const parts = String(full || '').trim().split(/\s+/).filter(Boolean);
+        return { firstName: parts[0] || '', lastName: parts.slice(1).join(' ') };
+      };
+      const { firstName, lastName } = splitFullName(prof.name || S.me.name);
       shell(`
         <section class="panel"><h2>${tr('Профиль')}</h2>
           <div class="profile-head">
@@ -3106,10 +3111,12 @@ async function renderSettings(section) {
             <div><span>${tr('Должность')}</span>${esc(prof.title || '—')}</div>
             <div><span>${tr('Роль')}</span>${esc(ACCESS[S.me.access] || S.me.access)}</div>
           </div>
-          <p class="sub mt-12">${tr('Имя, должность, роль и права доступа меняет администратор или HR.')}</p>
+          <p class="sub mt-12">${tr('Должность, роль и права доступа меняет администратор или HR.')}</p>
         </section>
-        <section class="panel"><h2>${tr('Контактные данные')}</h2>
+        <section class="panel"><h2>${tr('Личные данные')}</h2>
           <form id="profForm" class="profile-fields" novalidate>
+            <label>${tr('Имя')}<input name="firstName" maxlength="60" autocomplete="given-name" value="${esc(firstName)}" required></label>
+            <label>${tr('Фамилия')}<input name="lastName" maxlength="60" autocomplete="family-name" value="${esc(lastName)}"></label>
             <label>${tr('Личный телефон')}<input name="phone" maxlength="60" autocomplete="tel" inputmode="tel" value="${esc(prof.phone || '')}"></label>
             <label>${tr('Экстренный контакт')}<input name="emergencyContact" maxlength="200" value="${esc(prof.emergencyContact || '')}"></label>
             <label class="full">${tr('Адрес проживания')}<input name="address" maxlength="300" autocomplete="street-address" value="${esc(prof.address || '')}"></label>
@@ -3138,7 +3145,27 @@ async function renderSettings(section) {
         const f = e.target, btn = f.querySelector('button[type=submit]');
         btn.disabled = true;
         try {
-          await api('PUT', '/api/employees/me', {phone: f.phone.value, emergencyContact: f.emergencyContact.value, address: f.address.value});
+          const savedProf = await api('PUT', '/api/employees/me', {
+            firstName: f.firstName.value.trim(),
+            lastName: f.lastName.value.trim(),
+            phone: f.phone.value,
+            emergencyContact: f.emergencyContact.value,
+            address: f.address.value,
+          });
+          if (savedProf?.name) {
+            S.me.name = savedProf.name;
+            const u = S.users.find(x => x.id === S.me.id);
+            if (u) u.name = savedProf.name;
+            const headName = document.querySelector('.profile-head .who-main b');
+            if (headName) headName.textContent = savedProf.name;
+            const headAv = document.querySelector('.profile-head .avatar');
+            if (headAv && !headAv.classList.contains('has-photo')) headAv.textContent = initials(savedProf.name);
+            const parts = splitFullName(savedProf.name);
+            f.firstName.value = parts.firstName;
+            f.lastName.value = parts.lastName;
+            renderMe();
+            renderMobileNavigation();
+          }
           $('#profSaved').textContent = AppI18n.translate('Сохранено');
           toast('Профиль сохранён');
         } catch (err) { toast(err.message, true); }

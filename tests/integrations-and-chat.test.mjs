@@ -41,8 +41,8 @@ function readBody(req) {
 
 function createMockNextcloud() {
   const users = {
-    alice: { id: 'alice', displayName: 'Alice Cloud', email: 'alice@cloud.example', password: 'nc-app-alice-secret-password' },
-    bob: { id: 'bob', displayName: 'Bob Cloud', email: 'bob@cloud.example', password: 'nc-app-bob-secret-password' },
+    alice: { id: 'alice', displayName: 'Alice Cloud', email: 'alice@test.local', password: 'nc-app-alice-secret-password' },
+    bob: { id: 'bob', displayName: 'Bob Cloud', email: 'bob@test.local', password: 'nc-app-bob-secret-password' },
   };
   const files = {
     alice: new Map([
@@ -99,7 +99,8 @@ function createMockNextcloud() {
     const h = String(req.headers.authorization || '');
     if (!h.startsWith('Basic ')) return null;
     const [u, p] = Buffer.from(h.slice(6), 'base64').toString('utf8').split(':');
-    const found = users[u];
+    const low = String(u || '').trim().toLowerCase();
+    const found = users[low] || Object.values(users).find(rec => rec.email.toLowerCase() === low);
     return found && found.password === p ? found : null;
   }
 
@@ -562,6 +563,17 @@ test('SSRF guard, traversal, XXE, read-only Drive scopes, and Talk-only share re
       );
     }
 
+    // Default production config sets locked https://smartcloud.royalarm.uk and PM login lock
+    const defProd = loadConfig(makeEnv(dir, {
+      NODE_ENV: 'production',
+      APP_URL: 'https://bebest.am',
+      SMARTTECH_DATA_DIR: path.join(dir, 'prod-ext'),
+    }));
+    assert.equal(defProd.integrations.nextcloud.defaultBaseUrl, 'https://smartcloud.royalarm.uk');
+    assert.equal(defProd.integrations.nextcloud.lockBaseUrl, true);
+    assert.equal(defProd.integrations.nextcloud.lockLoginName, true);
+    assert.ok(defProd.integrations.nextcloud.allowedHosts.has('smartcloud.royalarm.uk'));
+
     // Write scopes for Google Drive are strictly stripped/rejected in config loader
     const cfg = loadConfig(makeEnv(dir, {
       GOOGLE_DRIVE_SCOPES: 'https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.file',
@@ -609,6 +621,9 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal((await admin.req('POST', '/api/v1/login', { email: 'admin@test.local', password: 'AdminPassword!2026' })).status, 200);
     const stRes = await admin.req('GET', '/api/v1/integrations');
     assert.equal(stRes.status, 200);
+    assert.equal(stRes.json.config.nextcloudLockedUrl, true);
+    assert.equal(stRes.json.config.nextcloudLockedLogin, true);
+    assert.equal(stRes.json.config.nextcloudLoginName, 'admin@test.local');
     assert.equal(stRes.json.config.googleReadOnly, true);
     assert.ok(stRes.headers.get('content-security-policy').includes('https://apis.google.com'));
     assert.ok(stRes.headers.get('content-security-policy').includes('https://drive.google.com'));
@@ -642,12 +657,23 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.deepEqual(discRooms.json.rooms, []);
     assert.equal((await alice.client.req('POST', '/api/v1/chat/talk/room-eng/messages', { body: 'hi' })).status, 409);
 
-    // 1. Alice connects Nextcloud via official Login Flow v2
-    const started = await alice.client.req('POST', '/api/v1/integrations/nextcloud/login/start', { baseUrl: ncUrl });
+    // Locked URL and locked PM login cannot be bypassed by client tampering
+    const lockedUrlStart = await alice.client.req('POST', '/api/v1/integrations/nextcloud/login/start', { baseUrl: 'https://evil.example.com' });
+    assert.equal(lockedUrlStart.status, 403);
+    assert.equal(lockedUrlStart.json.code, 'NEXTCLOUD_URL_LOCKED');
+
+    // 1. Alice connects Nextcloud via official Login Flow v2 (default locked server when baseUrl omitted)
+    const started = await alice.client.req('POST', '/api/v1/integrations/nextcloud/login/start', {});
     assert.equal(started.status, 200, started.text);
     assert.equal((await bob.client.req('POST', '/api/v1/integrations/nextcloud/login/poll', { flowId: started.json.flowId })).status, 404);
     assert.equal((await alice.client.req('POST', '/api/v1/integrations/nextcloud/login/poll', { flowId: started.json.flowId })).json.status, 'pending');
+    // Mismatched Login Flow v2 user cannot bind Alice's PM account to Bob's Nextcloud account
+    const bobFlowStart = await bob.client.req('POST', '/api/v1/integrations/nextcloud/login/start', { baseUrl: ncUrl });
     nc.approveAllFlows();
+    const bobMismatch = await bob.client.req('POST', '/api/v1/integrations/nextcloud/login/poll', { flowId: bobFlowStart.json.flowId });
+    assert.equal(bobMismatch.status, 403);
+    assert.equal(bobMismatch.json.code, 'NEXTCLOUD_LOGIN_MISMATCH');
+
     const doneNc = await alice.client.req('POST', '/api/v1/integrations/nextcloud/login/poll', { flowId: started.json.flowId });
     assert.equal(doneNc.status, 200);
     assert.equal(doneNc.json.status, 'connected');
@@ -664,9 +690,26 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal((await bob.client.req('GET', '/api/v1/integrations/nextcloud/files')).status, 409);
     app.db.run("DELETE FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'", bob.id);
 
-    // Bob connects independently; admin stays disconnected
+    // Bob cannot spoof another Nextcloud URL, spoof Alice's login, or connect with wrong password; password-only works with locked PM login
+    const lockedUrlPw = await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
+      baseUrl: 'https://evil.example.com', loginName: 'bob@test.local', appPassword: 'nc-app-bob-secret-password',
+    });
+    assert.equal(lockedUrlPw.status, 403);
+    assert.equal(lockedUrlPw.json.code, 'NEXTCLOUD_URL_LOCKED');
+    const lockedLoginPw = await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
+      baseUrl: ncUrl, loginName: 'alice@test.local', appPassword: 'nc-app-bob-secret-password',
+    });
+    assert.equal(lockedLoginPw.status, 403);
+    assert.equal(lockedLoginPw.json.code, 'NEXTCLOUD_LOGIN_LOCKED');
+    const wrongPw = await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
+      appPassword: 'wrong-password',
+    });
+    assert.equal(wrongPw.status, 401);
+    assert.equal(wrongPw.json.code, 'INVALID_NEXTCLOUD_CREDENTIALS');
+
+    // Bob connects independently using password + locked PM login; admin stays disconnected
     assert.equal((await bob.client.req('POST', '/api/v1/integrations/nextcloud/app-password', {
-      baseUrl: ncUrl, loginName: 'bob', appPassword: 'nc-app-bob-secret-password',
+      appPassword: 'nc-app-bob-secret-password',
     })).status, 200);
     assert.equal((await admin.req('GET', '/api/v1/integrations')).json.nextcloud.connected, false);
     assert.equal((await bob.client.req('GET', '/api/v1/chat/talk/room-alice-only/messages')).status, 404);

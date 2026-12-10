@@ -19,6 +19,7 @@ import {
   SingleFlight,
   TtlLruCache,
   UserRateLimiter,
+  validateIntegrationUrl,
 } from './integrations-net.mjs';
 import {
   createNextcloudScopedShare,
@@ -242,6 +243,42 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   /* ==================== 1. Employee Account Connections ==================== */
 
+  function resolveNextcloudBaseUrl(rawInput) {
+    const nc = cfg.integrations.nextcloud;
+    if (nc.lockBaseUrl && nc.defaultBaseUrl) {
+      if (rawInput !== undefined && String(rawInput).trim() !== '') {
+        let parsed;
+        try {
+          parsed = validateIntegrationUrl(rawInput, cfg, { allowedHosts: null, asBaseUrl: true });
+        } catch {
+          throw new HttpError(403, 'Адрес сервера Nextcloud зафиксирован администратором', 'NEXTCLOUD_URL_LOCKED');
+        }
+        if (parsed.normalized !== nc.defaultBaseUrl) {
+          throw new HttpError(403, 'Адрес сервера Nextcloud зафиксирован администратором', 'NEXTCLOUD_URL_LOCKED');
+        }
+      }
+      return nc.defaultBaseUrl;
+    }
+    return str(rawInput || nc.defaultBaseUrl, 'Адрес Nextcloud', { required: true, max: 300 });
+  }
+
+  function resolveNextcloudLoginName(user, rawLoginName) {
+    const nc = cfg.integrations.nextcloud;
+    const pmLogin = String(user.email || '').trim();
+    if (nc.lockLoginName) {
+      if (!pmLogin) {
+        throw new HttpError(400, 'В профиле не указан email/логин Smart Tech PM');
+      }
+      if (rawLoginName !== undefined && String(rawLoginName).trim() !== '') {
+        if (String(rawLoginName).trim().toLowerCase() !== pmLogin.toLowerCase()) {
+          throw new HttpError(403, 'Логин Nextcloud совпадает с вашим логином Smart Tech PM и не может быть изменён', 'NEXTCLOUD_LOGIN_LOCKED');
+        }
+      }
+      return pmLogin.toLowerCase();
+    }
+    return str(rawLoginName || pmLogin, 'Логин Nextcloud', { required: true, max: 190 });
+  }
+
   route('GET', '/api/integrations', {}, ({ user }) => {
     const map = listPublicIntegrations(db, user.id);
     const nc = cfg.integrations.nextcloud;
@@ -251,6 +288,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       googleDrive: map.google_drive || { provider: 'google_drive', connected: false, status: 'disconnected' },
       config: {
         nextcloudDefaultBaseUrl: nc.defaultBaseUrl,
+        nextcloudLockedUrl: Boolean(nc.lockBaseUrl && nc.defaultBaseUrl),
+        nextcloudLockedLogin: Boolean(nc.lockLoginName),
+        nextcloudLoginName: String(user.email || '').trim().toLowerCase(),
         nextcloudAllowedHosts: [...nc.allowedHosts],
         nextcloudAllowAppPassword: nc.allowAppPassword,
         googleConfigured: g.configured,
@@ -266,7 +306,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   route('POST', '/api/integrations/nextcloud/login/start', { maxBodyBytes: 8 * 1024 }, async ({ user, body, ip, userAgent }) => {
     authLimiter.check(`nc-auth:${user.id}`);
     rejectUnknownFields(body, ['baseUrl']);
-    const rawUrl = str(body.baseUrl || cfg.integrations.nextcloud.defaultBaseUrl, 'Адрес Nextcloud', { required: true, max: 300 });
+    const rawUrl = resolveNextcloudBaseUrl(body.baseUrl);
     const started = await startNextcloudLoginFlow(rawUrl, cfg);
     const state = createFlowState(db, cfg, {
       userId: user.id,
@@ -304,6 +344,24 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       loginName: polled.loginName,
       appPassword: polled.appPassword,
     }, cfg);
+    if (cfg.integrations.nextcloud.lockLoginName) {
+      const pmLogin = String(user.email || '').trim().toLowerCase();
+      const matched = [profile.loginName, profile.accountId, profile.accountEmail]
+        .map(v => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+        .includes(pmLogin);
+      if (!matched) {
+        await revokeNextcloudAppPassword(
+          { baseUrl: profile.baseUrl, loginName: profile.loginName, accessSecret: polled.appPassword },
+          cfg
+        );
+        throw new HttpError(
+          403,
+          'Аккаунт Nextcloud должен совпадать с вашим логином Smart Tech PM',
+          'NEXTCLOUD_LOGIN_MISMATCH'
+        );
+      }
+    }
     const saved = upsertIntegration(db, cfg, {
       userId: user.id,
       provider: 'nextcloud',
@@ -339,13 +397,25 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       throw new HttpError(403, 'Подключение по паролю приложения отключено администратором; используйте Login Flow v2.', 'AUTH_METHOD_DISABLED');
     }
     rejectUnknownFields(body, ['baseUrl', 'loginName', 'appPassword']);
-    const rawUrl = str(body.baseUrl || cfg.integrations.nextcloud.defaultBaseUrl, 'Адрес Nextcloud', { required: true, max: 300 });
-    const loginName = str(body.loginName, 'Логин Nextcloud', { required: true, max: 190 });
+    const rawUrl = resolveNextcloudBaseUrl(body.baseUrl);
+    const loginName = resolveNextcloudLoginName(user, body.loginName);
     const appPassword = typeof body.appPassword === 'string' ? body.appPassword.trim() : '';
-    if (appPassword.length < 8 || appPassword.length > 256) {
-      throw new HttpError(400, 'Укажите корректный пароль приложения Nextcloud');
+    if (!appPassword || appPassword.length > 256) {
+      throw new HttpError(400, 'Укажите пароль Nextcloud');
     }
-    const profile = await fetchNextcloudProfileAndCapabilities({ baseUrl: rawUrl, loginName, appPassword }, cfg);
+    let profile;
+    try {
+      profile = await fetchNextcloudProfileAndCapabilities({ baseUrl: rawUrl, loginName, appPassword }, cfg);
+    } catch (err) {
+      if (err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED') {
+        throw new HttpError(
+          401,
+          'Неверный пароль Nextcloud. Если в Nextcloud включена 2FA, используйте пароль приложения или вход через Nextcloud.',
+          'INVALID_NEXTCLOUD_CREDENTIALS'
+        );
+      }
+      throw err;
+    }
     const saved = upsertIntegration(db, cfg, {
       userId: user.id,
       provider: 'nextcloud',

@@ -625,16 +625,18 @@ label.chk input{width:auto;margin:0}
   animation:logoPulse 3.4s ease-in-out infinite;
 }
 .brand-logo{width:44px;height:44px;display:block;filter:drop-shadow(0 6px 14px rgba(37,99,235,.28))}
-.logo-ribbon{
-  stroke-width:5.2;
-  stroke-linecap:round;
-  stroke-linejoin:round;
-  stroke-dasharray:46;
-  stroke-dashoffset:46;
-  animation:checkDraw .72s .1s cubic-bezier(.22,1,.36,1) forwards;
+.logo-bar{
+  transform-box:fill-box;
+  transform-origin:left center;
+  opacity:0;
+  transform:scaleX(.25);
+  animation:barSlide .48s cubic-bezier(.22,1,.36,1) forwards;
 }
-.logo-ribbon-bot{animation-delay:.2s}
-.logo-dot{fill:#ecfeff;animation:dotPulse 2.6s ease-in-out infinite}
+.logo-bar-1{animation-delay:.06s}
+.logo-bar-2{animation-delay:.16s}
+.logo-bar-3{animation-delay:.26s}
+.logo-node{transform-box:fill-box;transform-origin:center;animation:nodePulse 2.8s ease-in-out infinite}
+.logo-node-2{animation-delay:.5s}
 
 .pw-wrap{position:relative;display:flex;align-items:center}
 .pw-wrap input{padding-right:38px}
@@ -698,12 +700,12 @@ label.chk input{width:auto;margin:0}
   0%,100%{opacity:.55;transform:scale(.96)}
   50%{opacity:.95;transform:scale(1.07)}
 }
-@keyframes checkDraw{
-  to{stroke-dashoffset:0}
+@keyframes barSlide{
+  to{opacity:1;transform:scaleX(1)}
 }
-@keyframes dotPulse{
-  0%,100%{opacity:.65}
-  50%{opacity:1}
+@keyframes nodePulse{
+  0%,100%{opacity:.78;transform:scale(.95)}
+  50%{opacity:1;transform:scale(1.08)}
 }
 @keyframes fadeSlide{
   from{opacity:0;transform:translateY(-6px)}
@@ -715,8 +717,8 @@ label.chk input{width:auto;margin:0}
 }
 
 @media (prefers-reduced-motion:reduce){
-  .login-ambient,.login-card,.logo-wrap::after,.logo-ribbon,.logo-dot,.mfa-box,dialog[open]{animation:none!important}
-  .logo-ribbon{stroke-dashoffset:0}
+  .login-ambient,.login-card,.logo-wrap::after,.logo-bar,.logo-node,.mfa-box,dialog[open]{animation:none!important}
+  .logo-bar{opacity:1;transform:none}
   .stat,.task,.btn,nav button,#toast{transition:none!important}
 }
 @media (max-width:1120px){.two,.grid2{grid-template-columns:1fr}}
@@ -1388,6 +1390,8 @@ main{padding-top:calc(68px + env(safe-area-inset-top));transition:padding-top .2
 .integ-head h2{margin:0 0 4px}
 .integ-caps{display:flex;flex-wrap:wrap;gap:6px}
 .integ-alt summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);padding:4px 0}
+.ro-input,input[readonly].ro-input{background:var(--panel-alt);color:var(--muted);cursor:not-allowed;opacity:.92}
+.integ-flow-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:12px;border-top:1px solid var(--line)}
 .cloud-tabs{margin-bottom:12px;flex-wrap:wrap}
 .cloud-crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-bottom:8px;font-size:13px}
 .cloud-file-pill{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-alt);display:flex;flex-direction:column;gap:2px}

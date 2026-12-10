@@ -4,6 +4,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+export const DEFAULT_NEXTCLOUD_BASE_URL = 'https://smartcloud.royalarm.uk';
+
 /** Canonical textual IP: strips IPv4-mapped IPv6 prefix and IPv6 zone/brackets. Returns '' for non-IP input. */
 export function normalizeIp(value) {
   let s = String(value || '').trim().toLowerCase();
@@ -223,7 +225,17 @@ function loadIntegrationsConfig(env, { nodeEnv, appOrigin }) {
       })
       .filter(Boolean)
   );
-  const nextcloudBaseUrl = normalizeBaseUrl(env.NEXTCLOUD_BASE_URL);
+  const rawNcBase = env.NEXTCLOUD_BASE_URL === undefined || String(env.NEXTCLOUD_BASE_URL).trim() === ''
+    ? DEFAULT_NEXTCLOUD_BASE_URL
+    : env.NEXTCLOUD_BASE_URL;
+  const nextcloudBaseUrl = normalizeBaseUrl(rawNcBase) || (String(env.NEXTCLOUD_BASE_URL || '').trim() ? '' : DEFAULT_NEXTCLOUD_BASE_URL);
+  const lockBaseUrl = env.NEXTCLOUD_ALLOW_CUSTOM_URL !== '1';
+  const lockLoginName = env.NEXTCLOUD_ALLOW_CUSTOM_LOGIN !== '1';
+  if (lockBaseUrl && nextcloudBaseUrl && nextcloudAllowedHosts.size === 0) {
+    try {
+      nextcloudAllowedHosts.add(new URL(nextcloudBaseUrl).hostname.toLowerCase());
+    } catch { /* ignore */ }
+  }
   const clientId = String(env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = isPlaceholderValue(env.GOOGLE_CLIENT_SECRET) ? '' : String(env.GOOGLE_CLIENT_SECRET || '').trim();
   const apiKey = isPlaceholderValue(env.GOOGLE_API_KEY) ? '' : String(env.GOOGLE_API_KEY || '').trim();
@@ -267,6 +279,8 @@ function loadIntegrationsConfig(env, { nodeEnv, appOrigin }) {
       defaultBaseUrl: nextcloudBaseUrl,
       allowedHosts: nextcloudAllowedHosts,
       allowAppPassword: env.NEXTCLOUD_ALLOW_APP_PASSWORD !== '0',
+      lockBaseUrl,
+      lockLoginName,
     },
     google,
   };
