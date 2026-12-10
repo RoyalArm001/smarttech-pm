@@ -1,7 +1,7 @@
 import { decryptField, deriveSubkey, encryptField } from './crypto.mjs';
 import { utcNowSql } from './db.mjs';
 import { MysqlDatabase, wrapMysqlHelpers } from './mysql-db.mjs';
-import { initializeMysqlWorkspace, migrateSqliteToMysql } from './mysql-schema.mjs';
+import { initializeMysqlWorkspace, migrateSqliteToMysql, upgradeMysqlWorkspace } from './mysql-schema.mjs';
 import { HttpError } from './validation.mjs';
 
 const MYSQL_UNAVAILABLE_CODES = new Set([
@@ -224,6 +224,18 @@ export class DualDatabaseManager {
       this.mysqlDb = wrapMysqlHelpers(raw, this.controlDb);
       this.lastError = null;
       this.lastServerVersion = raw.serverVersion || '';
+      if (!this.workspaceSchemaChecked) {
+        this.workspaceSchemaChecked = true;
+        try {
+          const upgraded = upgradeMysqlWorkspace(this.mysqlDb);
+          if (upgraded && this.hasSettingsTable()) {
+            this.controlDb.run('UPDATE system_settings SET mysql_schema_version = ?, updated_at = ? WHERE id = 1', upgraded, utcNowSql());
+            this.invalidateCache();
+          }
+        } catch (err) {
+          console.warn('[workspace] MySQL schema upgrade failed:', String(err?.message || err).slice(0, 200));
+        }
+      }
       return this.mysqlDb;
     } catch (err) {
       this.lastError = String(err.message || 'MySQL/MariaDB connection failed');

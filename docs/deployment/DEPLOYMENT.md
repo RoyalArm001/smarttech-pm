@@ -138,7 +138,7 @@ Tested end to end with the real worker, release bundles and server processes on 
    - creates and verifies an encrypted `pre_update` backup;
    - builds the release, applies migration `005` transactionally, switches `active.json` and checks health.
 5. **After the update:**
-   - Super Admin, Admin and HR accounts without 2FA see the 2FA enrolment screen at sign-in. They need their password and an authenticator app; nobody is locked out.
+   - Super Admin and Admin accounts without 2FA (HR, managers and employees: voluntary since v1.5.0) see the 2FA enrolment screen at sign-in. They need their password and an authenticator app; nobody is locked out.
    - Their existing sessions are restricted immediately.
    - Employee and Manager sessions keep working.
    - The mobile app asks privileged users without 2FA to enrol in the web version first.

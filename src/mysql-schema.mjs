@@ -3,7 +3,7 @@ import { createEncryptedBackup } from './backup.mjs';
 import { utcNowSql } from './db.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_WORKSPACE_SCHEMA_VERSION = '008';
+export const MYSQL_WORKSPACE_SCHEMA_VERSION = '009';
 
 /**
  * DDL statements compatible with BOTH MySQL 8.x/9.x and MariaDB 10.2+/11.x (cPanel standard).
@@ -395,7 +395,44 @@ const WORKSPACE_TABLES_DDL = [
       CONSTRAINT fk_notif_actor FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   },
+  {
+    name: 'user_preferences',
+    sql: `CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id BIGINT NOT NULL,
+      prefs_json TEXT NOT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id),
+      CONSTRAINT fk_uprefs_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
+  {
+    name: 'user_avatars',
+    sql: `CREATE TABLE IF NOT EXISTS user_avatars (
+      user_id BIGINT NOT NULL,
+      mime VARCHAR(32) NOT NULL,
+      data_b64 MEDIUMTEXT NOT NULL,
+      version INT NOT NULL DEFAULT 1,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id),
+      CONSTRAINT fk_uavatar_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  },
 ];
+
+/**
+ * Additive upgrade of an already initialized workspace (new tables only, CREATE TABLE IF NOT EXISTS), run once per
+ * process on the first connection. Returns the schema version when it ran, null when nothing had to change.
+ */
+export function upgradeMysqlWorkspace(wdb) {
+  let current;
+  try {
+    current = wdb.get('SELECT version FROM work_schema_migrations WHERE version = ?', MYSQL_WORKSPACE_SCHEMA_VERSION);
+  } catch {
+    return null; // never initialized: the setup wizard creates the full schema
+  }
+  if (current) return null;
+  return initializeMysqlWorkspace(wdb, wdb.raw.config?.database || '').schemaVersion;
+}
 
 export function initializeMysqlWorkspace(wdb, databaseName = '') {
   const lockName = 'smarttech-ws-' + crypto.createHash('sha256').update(String(databaseName || 'default')).digest('hex').slice(0, 24);
@@ -548,6 +585,16 @@ const MIGRATION_SPECS = [
     pk: ['id'],
     autoInc: true,
     cols: ['id', 'user_id', 'type', 'title', 'body', 'task_id', 'project_id', 'actor_user_id', 'read_at', 'created_at'],
+  },
+  {
+    table: 'user_preferences',
+    pk: ['user_id'],
+    cols: ['user_id', 'prefs_json', 'updated_at'],
+  },
+  {
+    table: 'user_avatars',
+    pk: ['user_id'],
+    cols: ['user_id', 'mime', 'data_b64', 'version', 'updated_at'],
   },
 ];
 

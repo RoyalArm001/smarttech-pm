@@ -113,10 +113,14 @@ AppI18n.localize(document.body);
 AppI18n.updateControls();
 $('#languageSelect').addEventListener('change', e => {
   AppI18n.setLanguage(e.target.value);
+  if (S.me && !S.setupMode && !S.workspaceUnavailable) savePrefs({language: e.target.value}).catch(err => toast(err.message, true));
   if (S.me) render();
 });
 $('#themeToggle').addEventListener('click', () => {
-  AppI18n.setTheme(AppI18n.currentTheme() === 'dark' ? 'light' : 'dark');
+  const next = AppI18n.currentTheme() === 'dark' ? 'light' : 'dark';
+  AppI18n.setTheme(next);
+  if (S.me && !S.setupMode && !S.workspaceUnavailable) savePrefs({theme: next}).catch(err => toast(err.message, true));
+  if (S.me && view.startsWith('settings')) render();
 });
 
 const isSuperAdmin = () => S.me?.access === 'super_admin';
@@ -163,11 +167,11 @@ function progress(pid) {
   return ts.length ? Math.round(ts.filter(t => t.status === 'done').length / ts.length * 100) : 0;
 }
 
-const who = id => { const u = user(id); return u ? `<span class="who"><span class="avatar">${esc(initials(u.name))}</span>${esc(u.name)}</span>` : '<span class="muted">—</span>'; };
+const who = id => { const u = user(id); return u ? `<span class="who">${avatarHtml(u)}${esc(u.name)}</span>` : '<span class="muted">—</span>'; };
 const avatars = (ids = [], max = 4) => {
   if (!ids.length) return '<span class="muted">—</span>';
   const list = ids.map(user).filter(Boolean);
-  return `<span class="stack" title="${esc(list.map(u => u.name).join(', '))}">${list.slice(0, max).map(u => `<span class="avatar">${esc(initials(u.name))}</span>`).join('')}${list.length > max ? `<span class="avatar more">+${list.length - max}</span>` : ''}</span>`;
+  return `<span class="stack" title="${esc(list.map(u => u.name).join(', '))}">${list.slice(0, max).map(u => avatarHtml(u)).join('')}${list.length > max ? `<span class="avatar more">+${list.length - max}</span>` : ''}</span>`;
 };
 const badge = (txt, cls = '') => `<span class="badge ${cls}">${esc(txt)}</span>`;
 const progBar = v => `<div class="prog"><progress class="pbar" value="${Number(v)}" max="100"></progress><span>${Number(v)}%</span></div>`;
@@ -194,6 +198,9 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
 // Per user: notification ids are global, so a shared key mixed users of one browser.
 let lastSeenNotifId = 0;
+let prefsSessionApplied = false; // workspace defaults and start page: once per sign-in
+let startViewPending = !location.hash.slice(1); // no deep link: open the user's start page
+let prefsWriteSeq = 0;
 let renderedBase = ''; // section currently drawn in #view
 const lastNotifKey = () => `smarttech-last-notif-id-${S.me?.id || 0}`;
 let lastOfferCheckMs = 0;
@@ -245,6 +252,8 @@ function showLogin() {
   renderRevision++;
   renderedBase = '';
   sessionEpoch++;
+  if (S.me) startViewPending = true;
+  prefsSessionApplied = false;
   S.me = null;
   notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
   lastSeenNotifId = 0;
@@ -488,12 +497,14 @@ const resetTokenFromUrl = takeResetTokenFromUrl();
 if (resetTokenFromUrl) view = 'dashboard';
 
 async function refresh() {
+  const prevPrefs = S.me?.preferences, seqAtStart = prefsWriteSeq;
   S = await api('GET', '/api/state');
   if (!Array.isArray(S.workLogs)) S.workLogs = [];
   if (S.me?.csrfToken) csrfToken = S.me.csrfToken;
   if (S.me?.id) lastSeenNotifId = Math.max(lastSeenNotifId, Number(localStorage.getItem(lastNotifKey()) || 0));
   $('#login').hidden = true; $('#app').hidden = false;
-  $('#me').innerHTML = `${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small>`;
+  await syncPreferencesOnLoad(prevPrefs, seqAtStart);
+  renderMe();
   const inSetup = Boolean(S.setupMode);
   const wsDown = Boolean(S.workspaceUnavailable);
   updateQuickActionIcons();
@@ -892,7 +903,7 @@ function openMobileSheet() {
     <div class="sheet-handle"></div>
     <div class="sheet-user">
       <span class="who">
-        <span class="avatar">${esc(initials(S.me.name))}</span>
+        ${avatarHtml(S.me)}
         <span><b>${esc(S.me.name)}</b><div class="sub">${esc(ACCESS[S.me.access] || S.me.access)}</div></span>
       </span>
       <button type="button" class="btn sm" id="mobileSheetClose">✕</button>
@@ -906,9 +917,8 @@ function openMobileSheet() {
       }).join('')}
     </div>
     <div class="sheet-actions">
-      <button type="button" class="btn sm" data-act="profile">${esc(AppI18n.translate('Профиль и 2FA'))}</button>
+      ${canOpenView('settings') ? `<button type="button" class="btn sm ${curBase === 'settings' ? 'active' : ''}" data-act="nav" data-view="settings">${esc(AppI18n.translate('⚙ Настройки'))}</button>` : ''}
       <button type="button" class="btn sm" data-act="notifications">${esc(AppI18n.translate('Уведомления о задачах'))}${notifState.unreadCount ? ` (${notifState.unreadCount})` : ''}</button>
-      <button type="button" class="btn sm" data-act="password">${esc(AppI18n.translate('Сменить пароль'))}</button>
       ${!S.setupMode && isAdmin() && adminViews.has(base) ? `<button type="button" class="btn sm" data-act="download-backup">${esc(AppI18n.translate('⬇ Зашифр. резервная копия'))}</button>` : ''}
       ${!S.setupMode && !isAppDownloaded() ? `<button type="button" class="btn sm" data-act="mobile-app">${esc(AppI18n.translate('📱 Мобильное приложение'))}</button>` : ''}
       <button type="button" class="btn sm danger full" data-act="logout">${esc(AppI18n.translate('Выйти'))}</button>
@@ -928,6 +938,7 @@ function canOpenView(name) {
   const base = name.split('/')[0];
   if (base === 'unavailable') return true;
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
+  if (base === 'settings') return !S.workspaceUnavailable; // personal settings: every signed-in user
   if (S.workspaceUnavailable && !['admin', 'setup', 'system', 'security'].includes(base)) return false;
   if (['setup', 'system'].includes(base)) return isSuperAdmin();
   if (base === 'admin') return ['users', 'storage', 'security', 'setup', 'system'].some(canOpenView);
@@ -965,6 +976,12 @@ function syncNavigation() {
     if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
   $('#backupBtn').hidden = !admin || Boolean(S.setupMode) || !isAdmin();
+  const settingsBtn = $('#settingsBtn');
+  if (settingsBtn) {
+    settingsBtn.hidden = !canOpenView('settings');
+    settingsBtn.classList.toggle('active', base === 'settings');
+    if (base === 'settings') settingsBtn.setAttribute('aria-current', 'page'); else settingsBtn.removeAttribute('aria-current');
+  }
 }
 function go(v) { closeMobileSheet(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); }
 window.addEventListener('hashchange', () => { const next = location.hash.slice(1) || navigationFallback(); if (next !== view) { view = next; closeMobileSheet(); render(); } });
@@ -989,6 +1006,7 @@ function render() {
   if (base === 'system') return renderSystem();
   if (base === 'setup') return renderSetup();
   if (base === 'project') return renderProject(Number(arg));
+  if (base === 'settings') return renderSettings(arg);
   ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage, security:renderSecurity}[base] || renderDashboard)();
 }
 function renderAdmin() {
@@ -1377,7 +1395,7 @@ async function renderWorkLogs() {
         { name: 'projectId', label: 'Проект', type: 'select', required: true, options: S.projects.map(p => ({ value: p.id, label: p.name })) },
         { name: 'taskId', label: 'Задача (необязательно)', type: 'select', options: [{ value: '', label: 'Без привязки к задаче' }, ...S.tasks.map(t => ({ value: t.id, label: t.title }))] },
         { name: 'workDate', label: 'Дата', type: 'date', default: today(), required: true },
-        { name: 'hours', label: 'Часы (0.1 - 24)', type: 'number', default: 1, required: true },
+        { name: 'hours', label: 'Часы (0.1 - 24)', type: 'number', default: prefs().workspace.worklogHours || 1, required: true },
         { name: 'billable', label: 'Оплачиваемое время', type: 'select', options: [{ value: '1', label: 'Да' }, { value: '0', label: 'Нет' }], default: '1' },
         { name: 'description', label: 'Описание выполненной работы', type: 'textarea', full: true },
       ],
@@ -1407,24 +1425,32 @@ const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задач
 
 /* ---------- Обзор ---------- */
 function renderDashboard() {
-  setHeader('Обзор', hasPerm('tasks_manage') ? btnNewTask : '');
-  const open = S.tasks.filter(t => t.status !== 'done');
+  const dash = prefs().dashboard;
+  const customize = `<button class="btn" data-act="nav" data-view="settings/dashboard" title="${esc(AppI18n.translate('Настроить обзор'))}">${esc(AppI18n.translate('⚙ Настроить'))}</button>`;
+  setHeader('Обзор', `<div class="hdr-actions">${customize}${hasPerm('tasks_manage') ? btnNewTask : ''}</div>`);
+  // "Only my tasks": statistics and deadlines count the tasks I take part in (assignee, co-assignee, watcher).
+  const scope = dash.mineOnly ? S.tasks.filter(t => isParticipant(t, S.me.id) || (t.watchers || []).includes(S.me.id)) : S.tasks;
+  const open = scope.filter(t => t.status !== 'done');
   const overdue = open.filter(isOverdue);
-  const done = S.tasks.length - open.length;
-  const rate = S.tasks.length ? Math.round(done / S.tasks.length * 100) : 0;
+  const done = scope.length - open.length;
+  const rate = scope.length ? Math.round(done / scope.length * 100) : 0;
   const upcoming = open.filter(t => t.due).sort((a, b) => a.due.localeCompare(b.due)).slice(0, 8);
   const activeUsers = S.users.filter(u => u.active);
-  const showProj = hasPerm('projects');
-  const showTeam = hasPerm('team');
+  const showProj = hasPerm('projects') && dash.projects;
+  const showTeam = hasPerm('team') && dash.team;
+  const showDeadlines = dash.deadlines;
+  const nothing = !dash.stats && !showProj && !showDeadlines && !showTeam;
 
-  $('#view').innerHTML = `
-    <div class="cards">
-      ${showProj ? `<div class="stat"><div class="v">${S.projects.length}</div><div class="l">Доступных проектов</div></div>
+  $('#view').innerHTML = nothing
+    ? `<div class="panel"><div class="empty">${esc(AppI18n.translate('Все блоки обзора скрыты.'))} <button class="link" data-act="nav" data-view="settings/dashboard">${esc(AppI18n.translate('Настроить обзор'))}</button></div></div>`
+    : `
+    ${dash.stats ? `<div class="cards">
+      ${hasPerm('projects') ? `<div class="stat"><div class="v">${S.projects.length}</div><div class="l">Доступных проектов</div></div>
       <div class="stat"><div class="v">${S.projects.filter(p => p.status === 'active').length}</div><div class="l">Активных проектов</div></div>` : ''}
       <div class="stat"><div class="v">${open.length}</div><div class="l">Открытых задач</div></div>
       <div class="stat"><div class="v ${overdue.length ? 'bad' : ''}">${overdue.length}</div><div class="l">Просрочено</div></div>
       <div class="stat"><div class="v">${rate}%</div><div class="l">Задач выполнено</div></div>
-    </div>
+    </div>` : ''}
     ${showProj ? `<div class="panel"><h2>Проекты</h2>
       ${S.projects.length ? `<table><tr><th>Проект</th><th>Статус</th><th>Руководитель</th><th>Дедлайн</th><th class="w-180">Прогресс</th></tr>
       ${S.projects.map(p => `<tr>
@@ -1433,16 +1459,16 @@ function renderDashboard() {
         <td>${who(p.ownerId)}</td><td>${deadlineCell(p)}</td><td>${progBar(progress(p.id))}</td></tr>`).join('')}</table>`
       : '<div class="empty">Проектов пока нет</div>'}
     </div>` : ''}
-    <div class="${showTeam ? 'two' : ''}">
-      <div class="panel"><h2>Ближайшие сроки</h2>
+    <div class="${showTeam && showDeadlines ? 'two' : ''}">
+      ${showDeadlines ? `<div class="panel"><h2>Ближайшие сроки</h2>
         ${upcoming.length ? `<table>${upcoming.map(t => `<tr>
           <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}</div></td>
           <td>${who(t.assigneeId)}</td><td>${dueCell(t)}</td></tr>`).join('')}</table>`
         : '<div class="empty">Нет открытых задач со сроками</div>'}
-      </div>
+      </div>` : ''}
       ${showTeam ? `<div class="panel"><h2>Загрузка команды</h2>
         ${activeUsers.length ? `<table><tr><th>Сотрудник</th><th>Открыто</th><th>Просрочено</th><th>Часы (оценка)</th></tr>
-        ${activeUsers.map(u => { const ts = open.filter(t => t.assigneeId === u.id);
+        ${activeUsers.map(u => { const ts = S.tasks.filter(t => t.status !== 'done' && t.assigneeId === u.id);
           return `<tr><td>${who(u.id)}</td><td>${ts.length}</td><td>${ts.filter(isOverdue).length || '—'}</td><td>${ts.reduce((s, t) => s + (+t.estimate || 0), 0)} ч</td></tr>`; }).join('')}</table>`
         : '<div class="empty">Нет сотрудников</div>'}
       </div>` : ''}
@@ -1536,7 +1562,7 @@ function taskCard(t) {
       ${t.estimate ? `<span>⏱ ${esc(t.estimate)} ч</span>` : ''}
       ${t.watchers?.length ? `<span title="Наблюдатели: ${esc(t.watchers.map(id => user(id)?.name).filter(Boolean).join(', '))}">👁 ${t.watchers.length}</span>` : ''}
       <span class="stack people" title="${esc(['Исполнитель: ' + (a?.name || 'не назначен'), ...(t.coassignees?.length ? ['Соисполнители: ' + t.coassignees.map(id => user(id)?.name).filter(Boolean).join(', ')] : [])].join('\n'))}">
-        <span class="avatar">${esc(a ? initials(a.name) : '?')}</span>${t.coassignees?.length ? `<span class="avatar more">+${t.coassignees.length}</span>` : ''}</span></div>
+        ${avatarHtml(a)}${t.coassignees?.length ? `<span class="avatar more">+${t.coassignees.length}</span>` : ''}</span></div>
   </div>`;
 }
 
@@ -2586,81 +2612,6 @@ async function openHrProfile(userId) {
   } catch (err) { toast(err.message, true); }
 }
 
-async function openMyProfile() {
-  try {
-    const [prof, sessions] = await Promise.all([
-      api('GET', '/api/employees/me'),
-      api('GET', '/api/auth/sessions'),
-    ]);
-    openForm({
-      title: 'Мой профиль, 2FA и активные сессии',
-      values: prof,
-      fields: [
-        {name:'phone', label:'Личный телефон'},
-        {name:'emergencyContact', label:'Экстренный контакт'},
-        {name:'address', label:'Адрес проживания', full:true},
-      ],
-      onSave: d => api('PUT', '/api/employees/me', d),
-      extra: `
-        <div class="sec-block">
-          <h3>Мобильное приложение и уведомления</h3>
-          <div class="hdr-actions">
-            <button type="button" class="btn sm" id="btnProfMobApp">📱 Мобильное приложение</button>
-            <button type="button" class="btn sm" id="btnProfNotifs">🔔 Уведомления о задачах</button>
-          </div>
-        </div>
-        <div class="sec-block">
-          <h3>Двухфакторная аутентификация (2FA / TOTP): ${S.me.mfaEnabled ? badge('Включена', 'b-ok') : badge('Выключена', 'b-mute')}</h3>
-          <div class="hdr-actions">
-            ${S.me.mfaEnabled
-              ? `<button type="button" class="btn sm" id="btnMfaReplace">Заменить устройство 2FA</button>
-                 ${['super_admin', 'admin', 'hr'].includes(S.me.access) ? '' : '<button type="button" class="btn sm danger" id="btnMfaDisable">Отключить 2FA</button>'}`
-              : '<button type="button" class="btn sm" id="btnMfaSetup">Настроить 2FA (TOTP)</button>'}
-          </div>
-          <div id="mfaBox"></div>
-        </div>
-        <div class="sec-block">
-          <h3>Активные сессии (${sessions.length})</h3>
-          <div id="sessList">${sessions.map(s => `<div class="comment"><div class="h">
-            <b>${esc(s.clientType.toUpperCase())}${s.current ? ' (текущая)' : ''}</b>
-            <span class="sub">${esc(s.ipAddress)} · ${esc(fmtDateTime(new Date(s.lastUsedAt).toISOString()))}</span>
-            ${s.current ? '' : `<button type="button" class="link" data-revoke-sess="${esc(s.id)}">завершить</button>`}
-          </div></div>`).join('')}</div>
-          <button type="button" class="btn sm danger mt-12" id="btnLogoutAll">Выйти со всех устройств</button>
-        </div>`,
-      afterOpen: () => {
-        if ($('#btnProfMobApp')) $('#btnProfMobApp').onclick = () => openMobileAppModal();
-        if ($('#btnProfNotifs')) $('#btnProfNotifs').onclick = () => openNotificationsModal();
-        if ($('#btnMfaSetup')) $('#btnMfaSetup').onclick = () => renderMfaSetup($('#mfaBox'));
-        if ($('#btnMfaReplace')) $('#btnMfaReplace').onclick = () => renderMfaSetup($('#mfaBox'), {replacing: true});
-        if ($('#btnMfaDisable')) {
-          $('#btnMfaDisable').onclick = () => {
-            $('#mfaBox').innerHTML = `<div class="hdr-actions mt-12">
-              <input type="password" id="mfaDisPw" placeholder="Текущий пароль">
-              <input id="mfaDisCode" placeholder="Код 2FA">
-              <button type="button" class="btn sm danger" id="btnMfaDisGo">Подтвердить отключение</button></div>`;
-            $('#btnMfaDisGo').onclick = async () => {
-              try {
-                await api('POST', '/api/auth/mfa/disable', {currentPassword: $('#mfaDisPw').value, code: $('#mfaDisCode').value});
-                S.me.mfaEnabled = false;
-                toast('2FA отключена');
-                $('#dlg').close();
-              } catch (err) { toast(err.message, true); }
-            };
-          };
-        }
-        document.querySelectorAll('[data-revoke-sess]').forEach(btn => btn.onclick = async () => {
-          try { await api('DELETE', `/api/auth/sessions/${encodeURIComponent(btn.dataset.revokeSess)}`); btn.closest('.comment').remove(); toast('Сессия завершена'); }
-          catch (err) { toast(err.message, true); }
-        });
-        $('#btnLogoutAll').onclick = async () => {
-          try { await api('POST', '/api/auth/logout-all'); showLogin(); }
-          catch (err) { toast(err.message, true); }
-        };
-      },
-    });
-  } catch (err) { toast(err.message, true); }
-}
 
 async function downloadDocument(docId) {
   try {
@@ -2719,6 +2670,363 @@ function changePassword(forced = false) {
   });
 }
 
+/* ---------- Личные настройки (v1.5.0) ---------- */
+// Everything here changes only the signed-in account (PUT /api/me/...): no role, permission or HR field is editable.
+const PREF_DEFAULTS = {
+  theme: 'system', accent: 'blue', language: 'ru', density: 'comfortable', contentWidth: 'full', startView: 'dashboard',
+  dashboard: {stats: true, projects: true, deadlines: true, team: true, mineOnly: false},
+  workspace: {boardAssignee: 'all', projectsStatus: '', worklogHours: 1},
+};
+const prefs = () => S.me?.preferences || PREF_DEFAULTS;
+const PRIVILEGED_MFA_ROLES = ['super_admin', 'admin'];
+
+function applyPreferences(p) {
+  if (!p) return;
+  if (AppI18n.themeChoice !== p.theme) AppI18n.setTheme(p.theme);
+  AppI18n.setLayout('accent', p.accent);
+  AppI18n.setLayout('density', p.density);
+  AppI18n.setLayout('width', p.contentWidth);
+  if (AppI18n.language !== p.language) AppI18n.setLanguage(p.language);
+}
+
+/** Called by refresh(): applies the account's settings; workspace defaults and the start page once per sign-in. */
+async function syncPreferencesOnLoad(prevPrefs, seqAtStart) {
+  if (!S.me || S.setupMode || S.workspaceUnavailable || !S.me.preferences) return;
+  // A setting changed while this refresh was in flight must not be reverted by the older server copy.
+  if (seqAtStart !== prefsWriteSeq && prevPrefs) S.me.preferences = prevPrefs;
+  if (!S.me.preferencesStored && !prefsSessionApplied) {
+    // First sign-in after the update: keep what this device already uses and store it for the account.
+    const root = document.documentElement.dataset;
+    try {
+      const r = await api('PUT', '/api/me/preferences', {
+        theme: AppI18n.themeChoice, language: AppI18n.language,
+        accent: root.accent || 'blue', density: root.density || 'comfortable', contentWidth: root.width || 'full',
+      });
+      S.me.preferences = r.preferences;
+      S.me.preferencesStored = true;
+    } catch { /* keep defaults */ }
+  }
+  applyPreferences(S.me.preferences);
+  if (!prefsSessionApplied) {
+    prefsSessionApplied = true;
+    const w = S.me.preferences.workspace;
+    boardFilter.assignee = w.boardAssignee === 'me' ? String(S.me.id) : '';
+    projFilter.status = w.projectsStatus || '';
+    if (startViewPending && canOpenView(S.me.preferences.startView)) view = S.me.preferences.startView;
+  }
+  startViewPending = false;
+}
+
+async function savePrefs(patch) {
+  prefsWriteSeq++;
+  const before = prefs();
+  const optimistic = {...before, ...patch, dashboard: {...before.dashboard, ...(patch.dashboard || {})}, workspace: {...before.workspace, ...(patch.workspace || {})}};
+  applyPreferences(optimistic);
+  if (S.me) S.me.preferences = optimistic;
+  try {
+    const r = await api('PUT', '/api/me/preferences', patch);
+    if (S.me) { S.me.preferences = r.preferences; S.me.preferencesStored = true; }
+    applyPreferences(r.preferences);
+    return r.preferences;
+  } catch (err) {
+    if (S.me) S.me.preferences = before;
+    applyPreferences(before);
+    throw err;
+  }
+}
+
+/* Profile photo or initials. Photos are served same-origin (CSP img-src 'self'). */
+function avatarHtml(u, extraCls = '') {
+  if (!u) return `<span class="avatar ${extraCls}">?</span>`;
+  const v = Number(u.avatarVersion || 0);
+  return v
+    ? `<span class="avatar has-photo ${extraCls}" data-initials="${esc(initials(u.name))}"><img src="/api/v1/users/${Number(u.id)}/avatar?v=${v}" alt="" loading="lazy" decoding="async"></span>`
+    : `<span class="avatar ${extraCls}">${esc(initials(u.name))}</span>`;
+}
+document.addEventListener('error', e => {
+  const img = e.target;
+  const box = img instanceof HTMLImageElement ? img.parentElement : null;
+  if (!box?.classList.contains('has-photo')) return;
+  box.classList.remove('has-photo');
+  box.textContent = box.dataset.initials || '?';
+}, true);
+
+function setMyAvatarVersion(v) {
+  if (!S.me) return;
+  S.me.avatarVersion = v;
+  const u = S.users.find(x => x.id === S.me.id);
+  if (u) u.avatarVersion = v;
+  renderMe();
+}
+function renderMe() {
+  if (!S.me) return;
+  $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span>${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
+}
+
+/** Square 256×256 JPEG from the chosen picture (centre crop); never uploads the original file. */
+async function prepareAvatar(file) {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) throw new Error('Выберите изображение PNG, JPEG или WebP');
+  if (file.size > 15 * 1024 * 1024) throw new Error('Файл слишком большой: максимум 15 МБ');
+  let src;
+  try { src = await createImageBitmap(file); } catch {
+    src = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => { const img = new Image(); img.onload = () => resolve(img); img.onerror = () => reject(new Error('Не удалось прочитать изображение')); img.src = reader.result; };
+      reader.onerror = () => reject(new Error('Не удалось прочитать изображение'));
+      reader.readAsDataURL(file);
+    });
+  }
+  const w = src.width, h = src.height, side = Math.min(w, h);
+  if (!side) throw new Error('Не удалось прочитать изображение');
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.drawImage(src, (w - side) / 2, (h - side) / 2, side, side, 0, 0, 256, 256);
+  src.close?.();
+  for (const q of [0.86, 0.72, 0.6]) {
+    const url = canvas.toDataURL('image/jpeg', q);
+    if (url.length * 0.75 < 240 * 1024) return url;
+  }
+  throw new Error('Не удалось уменьшить изображение');
+}
+
+const SETTINGS_SECTIONS = [
+  ['profile', 'Профиль', '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'],
+  ['security', 'Безопасность и 2FA', '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'],
+  ['appearance', 'Оформление', '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'],
+  ['interface', 'Язык и макет', '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>'],
+  ['dashboard', 'Обзор', '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>'],
+  ['notifications', 'Уведомления', '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'],
+  ['workspace', 'Рабочее пространство', '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'],
+];
+const tr = text => esc(AppI18n.translate(text));
+const setRow = (label, hint, control) => `<div class="set-row"><div class="set-label"><b>${tr(label)}</b>${hint ? `<span>${tr(hint)}</span>` : ''}</div>${control}</div>`;
+const segControl = (pref, options, current) => `<div class="seg" role="group">${options.map(([v, label]) =>
+  `<button type="button" data-pref="${esc(pref)}" data-value="${esc(v)}" aria-pressed="${String(String(current) === String(v))}">${tr(label)}</button>`).join('')}</div>`;
+const switchControl = (pref, checked, label) => `<label class="switch"><input type="checkbox" data-pref="${esc(pref)}" ${checked ? 'checked' : ''} aria-label="${tr(label)}"><span></span></label>`;
+const selectControl = (pref, options, current, label) => `<select data-pref="${esc(pref)}" aria-label="${tr(label)}">${options.map(([v, l]) =>
+  `<option value="${esc(v)}" ${String(current) === String(v) ? 'selected' : ''}>${tr(l)}</option>`).join('')}</select>`;
+const VIEW_LABELS = {dashboard: 'Обзор', mine: 'Мои задачи', board: 'Доска задач', projects: 'Проекты', worklogs: 'Учёт времени', files: 'Файлы'};
+
+async function renderSettings(section) {
+  const sec = SETTINGS_SECTIONS.some(([k]) => k === section) ? section : 'profile';
+  setHeader('Настройки');
+  const isCurrent = beginPageLoad(view);
+  const nav = `<nav class="settings-nav" aria-label="${tr('Настройки')}">${SETTINGS_SECTIONS.map(([k, label, icon]) =>
+    `<button type="button" data-act="nav" data-view="settings/${k}" ${k === sec ? 'aria-current="page"' : ''}>${dockSvg(icon)}<span>${tr(label)}</span></button>`).join('')}</nav>`;
+  const shell = body => { $('#view').innerHTML = `<div class="settings-layout">${nav}<div class="settings-section" id="settingsSection">${body}</div></div>`; };
+  const p = prefs();
+  try {
+    if (sec === 'profile') {
+      shell(`<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`);
+      const prof = await api('GET', '/api/employees/me');
+      if (!isCurrent()) return;
+      const hasPhoto = Number(S.me.avatarVersion || 0) > 0;
+      shell(`
+        <section class="panel"><h2>${tr('Профиль')}</h2>
+          <div class="profile-head">
+            ${avatarHtml(S.me, 'xl')}
+            <div class="who-main"><b>${esc(S.me.name)}</b><span class="sub">${esc(ACCESS[S.me.access] || S.me.access)}${prof.title ? ' · ' + esc(prof.title) : ''}</span></div>
+            <div class="hdr-actions">
+              <label class="btn sm primary" for="avatarFile">${tr(hasPhoto ? 'Заменить фото' : 'Загрузить фото')}</label>
+              <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp" hidden>
+              ${hasPhoto ? `<button type="button" class="btn sm danger-ghost" id="btnAvatarRemove">${tr('Удалить фото')}</button>` : ''}
+            </div>
+          </div>
+          <p class="sub mt-12">${tr('PNG, JPEG или WebP. Фото обрезается до квадрата и уменьшается до 256×256.')}</p>
+          <div class="ro-grid">
+            <div><span>${tr('Эл. почта')}</span>${esc(prof.email || '—')}</div>
+            <div><span>${tr('Должность')}</span>${esc(prof.title || '—')}</div>
+            <div><span>${tr('Роль')}</span>${esc(ACCESS[S.me.access] || S.me.access)}</div>
+          </div>
+          <p class="sub mt-12">${tr('Имя, должность, роль и права доступа меняет администратор или HR.')}</p>
+        </section>
+        <section class="panel"><h2>${tr('Контактные данные')}</h2>
+          <form id="profForm" class="profile-fields" novalidate>
+            <label>${tr('Личный телефон')}<input name="phone" maxlength="60" autocomplete="tel" inputmode="tel" value="${esc(prof.phone || '')}"></label>
+            <label>${tr('Экстренный контакт')}<input name="emergencyContact" maxlength="200" value="${esc(prof.emergencyContact || '')}"></label>
+            <label class="full">${tr('Адрес проживания')}<input name="address" maxlength="300" autocomplete="street-address" value="${esc(prof.address || '')}"></label>
+            <div class="full actions"><span class="settings-saved left" id="profSaved"></span><button type="submit" class="btn primary">${tr('Сохранить')}</button></div>
+          </form>
+        </section>`);
+      $('#avatarFile').onchange = async e => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        try {
+          const image = await prepareAvatar(file);
+          const r = await api('PUT', '/api/me/avatar', {image});
+          setMyAvatarVersion(r.avatarVersion);
+          toast('Фото профиля обновлено');
+          renderSettings('profile');
+        } catch (err) { toast(err.message, true); }
+      };
+      if ($('#btnAvatarRemove')) $('#btnAvatarRemove').onclick = async () => {
+        if (!confirm(AppI18n.translate('Удалить фото профиля?'))) return;
+        try { await api('DELETE', '/api/me/avatar'); setMyAvatarVersion(0); toast('Фото профиля удалено'); renderSettings('profile'); }
+        catch (err) { toast(err.message, true); }
+      };
+      $('#profForm').onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target, btn = f.querySelector('button[type=submit]');
+        btn.disabled = true;
+        try {
+          await api('PUT', '/api/employees/me', {phone: f.phone.value, emergencyContact: f.emergencyContact.value, address: f.address.value});
+          $('#profSaved').textContent = AppI18n.translate('Сохранено');
+          toast('Профиль сохранён');
+        } catch (err) { toast(err.message, true); }
+        finally { btn.disabled = false; }
+      };
+      return;
+    }
+
+    if (sec === 'security') {
+      shell(`<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`);
+      const sessions = await api('GET', '/api/auth/sessions');
+      if (!isCurrent()) return;
+      const mandatory = PRIVILEGED_MFA_ROLES.includes(S.me.access);
+      shell(`
+        <section class="panel"><h2>${tr('Пароль')}</h2>
+          ${setRow('Пароль для входа', 'Минимум 10 символов и 3 категории (заглавные, строчные, цифры, спецсимволы)', `<button type="button" class="btn sm" id="btnSetPassword">${tr('Сменить пароль')}</button>`)}
+        </section>
+        <section class="panel"><h2>${tr('Двухфакторная аутентификация (2FA / TOTP)')} ${S.me.mfaEnabled ? badge('Включена', 'b-ok') : badge('Выключена', 'b-mute')}</h2>
+          <p class="hint">${tr(mandatory
+            ? 'Для вашей роли 2FA обязательна. Её можно заменить на новое устройство, но не отключить.'
+            : 'Необязательно, но рекомендуется: при входе понадобится код из приложения-аутентификатора (Google Authenticator, Microsoft Authenticator и др.).')}</p>
+          <div class="hdr-actions">
+            ${S.me.mfaEnabled
+              ? `<button type="button" class="btn sm" id="btnMfaReplace">${tr('Заменить устройство 2FA')}</button>
+                 ${mandatory ? '' : `<button type="button" class="btn sm danger" id="btnMfaDisable">${tr('Отключить 2FA')}</button>`}`
+              : `<button type="button" class="btn sm primary" id="btnMfaSetup">${tr('Включить 2FA')}</button>`}
+          </div>
+          <div id="mfaBox"></div>
+        </section>
+        <section class="panel"><h2>${tr('Активные сессии')} (${sessions.length})</h2>
+          <div id="sessList">${sessions.map(s => `<div class="comment"><div class="h">
+            <b>${esc(String(s.clientType || '').toUpperCase())}${s.current ? ' ' + tr('(текущая)') : ''}</b>
+            <span class="sub">${esc(s.ipAddress)} · ${esc(fmtDateTime(new Date(s.lastUsedAt).toISOString()))}</span>
+            ${s.current ? '' : `<button type="button" class="link" data-revoke-sess="${esc(s.id)}">${tr('завершить')}</button>`}
+          </div></div>`).join('')}</div>
+          <button type="button" class="btn sm danger mt-12" id="btnLogoutAll">${tr('Выйти со всех устройств')}</button>
+        </section>`);
+      $('#btnSetPassword').onclick = () => changePassword();
+      if ($('#btnMfaSetup')) $('#btnMfaSetup').onclick = () => renderMfaSetup($('#mfaBox'));
+      if ($('#btnMfaReplace')) $('#btnMfaReplace').onclick = () => renderMfaSetup($('#mfaBox'), {replacing: true});
+      if ($('#btnMfaDisable')) $('#btnMfaDisable').onclick = () => {
+        $('#mfaBox').innerHTML = `<div class="hdr-actions mt-12">
+          <input type="password" id="mfaDisPw" placeholder="${tr('Текущий пароль')}" autocomplete="current-password">
+          <input id="mfaDisCode" placeholder="${tr('Код 2FA')}" inputmode="numeric" autocomplete="one-time-code">
+          <button type="button" class="btn sm danger" id="btnMfaDisGo">${tr('Подтвердить отключение')}</button></div>`;
+        $('#btnMfaDisGo').onclick = async () => {
+          try {
+            await api('POST', '/api/auth/mfa/disable', {currentPassword: $('#mfaDisPw').value, code: $('#mfaDisCode').value.trim()});
+            S.me.mfaEnabled = false;
+            toast('2FA отключена');
+            renderSettings('security');
+          } catch (err) { toast(err.message, true); }
+        };
+      };
+      document.querySelectorAll('[data-revoke-sess]').forEach(btn => btn.onclick = async () => {
+        try { await api('DELETE', `/api/auth/sessions/${encodeURIComponent(btn.dataset.revokeSess)}`); btn.closest('.comment').remove(); toast('Сессия завершена'); }
+        catch (err) { toast(err.message, true); }
+      });
+      $('#btnLogoutAll').onclick = async () => {
+        if (!confirm(AppI18n.translate('Выйти со всех устройств, включая это?'))) return;
+        try { await api('POST', '/api/auth/logout-all'); showLogin(); }
+        catch (err) { toast(err.message, true); }
+      };
+      return;
+    }
+
+    if (sec === 'appearance') {
+      const accents = [['blue', 'Синий'], ['violet', 'Фиолетовый'], ['green', 'Зелёный'], ['teal', 'Бирюзовый'], ['orange', 'Оранжевый'], ['rose', 'Малиновый']];
+      shell(`<section class="panel"><h2>${tr('Оформление')}</h2>
+        ${setRow('Тема', 'Как в системе — следует светлому или тёмному режиму устройства', segControl('theme', [['light', 'Светлая'], ['dark', 'Тёмная'], ['system', 'Как в системе']], p.theme))}
+        ${setRow('Акцентный цвет', 'Кнопки, ссылки и выделение в рабочем пространстве', `<div class="swatches" role="group">${accents.map(([k, label]) =>
+          `<button type="button" class="swatch" data-pref="accent" data-value="${k}" aria-pressed="${String(p.accent === k)}" title="${tr(label)}" aria-label="${tr(label)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></button>`).join('')}</div>`)}
+        ${setRow('Плотность', 'Компактная показывает больше строк на экране', segControl('density', [['comfortable', 'Обычная'], ['compact', 'Компактная']], p.density))}
+        </section>`);
+    } else if (sec === 'interface') {
+      const starts = Object.keys(VIEW_LABELS).filter(canOpenView).map(v => [v, VIEW_LABELS[v]]);
+      shell(`<section class="panel"><h2>${tr('Язык и макет')}</h2>
+        ${setRow('Язык интерфейса', '', selectControl('language', [['ru', 'Русский'], ['en', 'English'], ['am', 'Հայերեն']], p.language, 'Язык интерфейса'))}
+        ${setRow('Стартовая страница', 'Открывается после входа', selectControl('startView', starts, canOpenView(p.startView) ? p.startView : (starts[0]?.[0] || ''), 'Стартовая страница'))}
+        ${setRow('Ширина страницы', 'На широких экранах', segControl('contentWidth', [['full', 'Во всю ширину'], ['centered', 'По центру']], p.contentWidth))}
+        </section>`);
+    } else if (sec === 'dashboard') {
+      const d = p.dashboard;
+      shell(`<section class="panel"><h2>${tr('Обзор')}</h2><p class="hint">${tr('Какие блоки показывать на главной странице')}</p>
+        ${setRow('Показатели', 'Карточки с числом задач и проектов', switchControl('dashboard.stats', d.stats, 'Показатели'))}
+        ${hasPerm('projects') ? setRow('Проекты', 'Таблица проектов с прогрессом', switchControl('dashboard.projects', d.projects, 'Проекты')) : ''}
+        ${setRow('Ближайшие сроки', '', switchControl('dashboard.deadlines', d.deadlines, 'Ближайшие сроки'))}
+        ${hasPerm('team') ? setRow('Загрузка команды', '', switchControl('dashboard.team', d.team, 'Загрузка команды')) : ''}
+        ${setRow('Только мои задачи', 'Показатели и сроки только по задачам, где я участник', switchControl('dashboard.mineOnly', d.mineOnly, 'Только мои задачи'))}
+        <div class="actions"><button type="button" class="btn sm" data-act="nav" data-view="dashboard">${tr('Открыть обзор')}</button></div>
+        </section>`);
+    } else if (sec === 'notifications') {
+      shell(`<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`);
+      await syncNotifications().catch(() => {});
+      if (!isCurrent()) return;
+      const n = notifState.preferences || {};
+      const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+      shell(`<section class="panel"><h2>${tr('Уведомления')}</h2>
+        ${setRow('Уведомления о задачах', 'В приложении и на телефоне', switchControl('notif.enabled', n.enabled, 'Уведомления о задачах'))}
+        ${setRow('Новые назначения', 'Когда мне назначают задачу', switchControl('notif.notifyAssigned', n.notifyAssigned, 'Новые назначения'))}
+        ${setRow('Изменения в моих задачах', 'Статус, сроки и комментарии', switchControl('notif.notifyUpdated', n.notifyUpdated, 'Изменения в моих задачах'))}
+        ${setRow('Уведомления браузера', perm === 'granted' ? 'Разрешены' : perm === 'denied' ? 'Заблокированы в настройках браузера' : perm === 'unsupported' ? 'Браузер не поддерживает' : 'Не запрошены',
+          perm === 'default' ? `<button type="button" class="btn sm" id="btnAskNotifPerm">${tr('Разрешить')}</button>` : '')}
+        <div class="actions"><button type="button" class="btn sm" data-act="notifications">${tr('Центр уведомлений')}</button></div>
+        </section>`);
+      if ($('#btnAskNotifPerm')) $('#btnAskNotifPerm').onclick = async () => { await Notification.requestPermission().catch(() => {}); renderSettings('notifications'); };
+    } else if (sec === 'workspace') {
+      const w = p.workspace;
+      shell(`<section class="panel"><h2>${tr('Рабочее пространство')}</h2>
+        ${canOpenView('board') ? setRow('Доска задач по умолчанию', 'Фильтр при входе', segControl('workspace.boardAssignee', [['all', 'Все задачи'], ['me', 'Только мои']], w.boardAssignee)) : ''}
+        ${canOpenView('projects') ? setRow('Проекты по умолчанию', 'Фильтр статуса при входе', selectControl('workspace.projectsStatus', [['', 'Все статусы'], ...Object.entries(STATUS_P)], w.projectsStatus, 'Проекты по умолчанию')) : ''}
+        ${canOpenView('worklogs') ? setRow('Часы в новой записи', 'Значение по умолчанию в учёте времени', selectControl('workspace.worklogHours', [[0.5, '0.5 ч'], [1, '1 ч'], [2, '2 ч'], [4, '4 ч'], [8, '8 ч']], w.worklogHours, 'Часы в новой записи')) : ''}
+        </section>`);
+    }
+    bindSettingsControls(sec);
+  } catch (err) {
+    if (!isCurrent()) return;
+    shell(`<div class="panel"><div class="empty">${esc(err.message)}</div></div>`);
+  }
+}
+
+function bindSettingsControls(sec) {
+  const root = $('#settingsSection');
+  if (!root) return;
+  const patchFor = (path, value) => {
+    const [a, b] = path.split('.');
+    return b ? {[a]: {[b]: value}} : {[a]: value};
+  };
+  const save = async (path, value) => {
+    try {
+      if (path.startsWith('notif.')) {
+        const key = path.slice(6);
+        const res = await api('PUT', '/api/notifications/preferences', {[key]: value, mobilePlatform: 'web'});
+        notifState.preferences = res.preferences;
+        if (S.me?.id && key === 'enabled') {
+          if (value) localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
+          else localStorage.removeItem(`smarttech-notif-activated-${S.me.id}`);
+        }
+        updateQuickActionIcons();
+      } else {
+        await savePrefs(patchFor(path, value));
+        if (path === 'workspace.boardAssignee') boardFilter.assignee = value === 'me' ? String(S.me.id) : '';
+        if (path === 'workspace.projectsStatus') projFilter.status = value;
+      }
+      toast('Настройки сохранены');
+    } catch (err) { toast(err.message, true); }
+    renderSettings(sec);
+  };
+  root.querySelectorAll('button[data-pref]').forEach(b => b.onclick = () => save(b.dataset.pref, b.dataset.value));
+  root.querySelectorAll('input[type=checkbox][data-pref]').forEach(i => i.onchange = () => save(i.dataset.pref, i.checked));
+  root.querySelectorAll('select[data-pref]').forEach(s => s.onchange = () => save(s.dataset.pref, s.dataset.pref === 'workspace.worklogHours' ? Number(s.value) : s.value));
+}
+
 /* ---------- Обработка кликов ---------- */
 document.addEventListener('click', async e => {
   const el = e.target.closest('[data-act]');
@@ -2757,7 +3065,7 @@ document.addEventListener('click', async e => {
     case 'new-user': editUser(); break;
     case 'edit-user': editUser(id); break;
     case 'hr-profile': openHrProfile(id); break;
-    case 'profile': openMyProfile(); break;
+    case 'profile': go('settings/profile'); break;
     case 'mobile-app': openMobileAppModal(); break;
     case 'notifications': openNotificationsModal(); break;
     case 'password': changePassword(); break;

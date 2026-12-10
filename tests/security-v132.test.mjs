@@ -761,11 +761,11 @@ test('Migration 005 upgrades a v1.3.1 (schema 4) database without data loss and 
     db = openDatabase(cfg.dbPath);
     try {
       const r5 = runMigrations(db, cfg);
-      assert.equal(r5.currentVersion, '008');
+      assert.equal(r5.currentVersion, '009');
       const row = db.get("SELECT mfa_enabled, mfa_secret_enc, mfa_pending_secret_enc, mfa_last_used_step FROM users WHERE email = 'old@st.am'");
       assert.deepEqual({ ...row }, { mfa_enabled: 1, mfa_secret_enc: 'enc:v1:dummy', mfa_pending_secret_enc: null, mfa_last_used_step: null });
       assert.equal(db.get("SELECT COUNT(*) AS n FROM projects WHERE name = 'Legacy'").n, 1);
-      assert.equal(db.get('PRAGMA user_version').user_version, 8);
+      assert.equal(db.get('PRAGMA user_version').user_version, 9);
       assert.equal(db.get('PRAGMA integrity_check').integrity_check, 'ok');
       assert.ok(fs.readdirSync(cfg.backupsDir).length >= 1, 'pre-migration encrypted backup created');
     } finally {

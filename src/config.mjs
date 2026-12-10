@@ -437,7 +437,8 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     refreshTokenDays: Math.max(1, Number(env.REFRESH_TOKEN_DAYS) || 14),
     sessionIdleHours: Math.max(1, Number(env.SESSION_IDLE_HOURS) || 24),
     requireMfaForPrivileged,
-    mfaPrivilegedRoles: new Set(['super_admin', 'admin', 'hr']),
+    // HR and other roles enable 2FA voluntarily (v1.5.0); an account that has 2FA keeps it.
+    mfaPrivilegedRoles: new Set(['super_admin', 'admin']),
     restrictedSessionMinutes: 15,
     allowedHosts,
     httpsRedirect: env.HTTPS_REDIRECT !== '0',
