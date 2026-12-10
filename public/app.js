@@ -1179,7 +1179,7 @@ async function renderSetup() {
   if (view !== 'setup') return;
   const isCurrent = beginPageLoad('setup');
   if (!isSuperAdmin()) { go('dashboard'); return; }
-  setHeader('Dual Database Architecture · Настройка ENV / SQLite / MySQL');
+  setHeader('Система · Настройка ENV / SQLite');
   $('#view').innerHTML = '<div class="panel">Загрузка параметров системы и баз данных…</div>';
   try {
     const info = await api('GET', '/api/setup/config');
@@ -1191,32 +1191,29 @@ async function renderSetup() {
     const pending = [...(info.placeholderKeys || []), ...(info.missingKeys || []), ...(info.invalidKeys || [])];
     const encSummary = info.encryptedSummary || {};
     const needKeyConfirm = Boolean(encSummary.any && !info.hasValidDataKey);
-    const dualLabel = dual.mode === 'dual_mysql'
-      ? (dualLive.connected ? 'Dual DB (MySQL OK)' : 'Dual DB (MySQL недоступна)')
+    const workspaceLabel = dual.mode === 'dual_mysql'
+      ? (dualLive.connected ? 'MySQL активна (сохранена)' : 'MySQL недоступна (сохранена)')
       : 'Только SQLite';
-    const mysqlBadge = dual.mode === 'dual_mysql'
-      ? (dualLive.connected ? badge('Подключена', 'b-ok') : badge('Недоступна', 'b-bad'))
-      : (dual.initialized ? badge('Инициализирована', 'b-ok') : badge('Ожидает настройки', 'b-warn'));
 
     $('#view').innerHTML = `
       ${info.setupMode
-        ? `<div class="alert-banner alert-warn">Активен <b>Setup Mode</b>. Настройте домен, ключи (<code>shared/.env</code>), проверьте и инициализируйте MySQL/MariaDB и перенесите рабочие данные без потерь.</div>`
+        ? `<div class="alert-banner alert-warn">Активен <b>Setup Mode</b>. Настройте домен, ключи (<code>shared/.env</code>) и SQLite. После подтверждения настройки будут сохранены и не потребуют повторной настройки.</div>`
         : dual.mode === 'dual_mysql' && (!dualLive.connected || dualLive.schemaError)
           ? `<div class="alert-banner alert-bad">${!dualLive.connected
               ? `Рабочая БД MySQL/MariaDB временно недоступна (${esc(dualLive.error || 'ошибка соединения')}). Локальный вход Super Admin, безопасность и обновления через <code>smarttech.db</code> продолжают работать.`
-              : `Обновление схемы MySQL/MariaDB до v010 требует проверки (${esc(dualLive.schemaError)}). Нажмите «3. Инициализировать БД» ниже для диагностики и применения таблиц.`}</div>`
-          : `<div class="alert-banner alert-ok">Система защищена (<code>shared/.env</code> активен). Выбранный режим: <b>${esc(dualLabel)}</b>.</div>`}
+              : `Обновление схемы MySQL/MariaDB до v010 требует проверки (${esc(dualLive.schemaError)}). Существующее рабочее хранилище не изменяется.`}</div>`
+          : `<div class="alert-banner alert-ok">Система защищена (<code>shared/.env</code> активен). Для системных настроек используется <b>SQLite</b>.</div>`}
       <div class="cards">
         <div class="stat"><div class="v">SQLite OK</div><div class="l">Системная БД (smarttech.db): Auth, Settings, Security, Updates</div></div>
-        <div class="stat"><div class="v">${esc(dualLabel)}</div><div class="l">Рабочая БД: Сотрудники, Проекты, Задачи, Время, Файлы</div></div>
-        <div class="stat"><div class="v">${dual.initialized ? esc('v' + (dual.schemaVersion || '006')) : 'Нет'}</div><div class="l">Инициализация MySQL/MariaDB</div></div>
+        <div class="stat"><div class="v">${esc(workspaceLabel)}</div><div class="l">Существующее рабочее хранилище (не изменяется)</div></div>
         <div class="stat"><div class="v">${pending.length}</div><div class="l">Ненастроенных ключей ENV</div></div>
       </div>
       ${encSummary.any ? `<section class="panel"><h2>Существующие данные SQLite (сохраняются полностью)</h2>
         <p>Записей: 2FA=${Number(encSummary.mfaCount || 0)}, зашифр. профили=${Number(encSummary.piiCount || 0)}, документы=${Number(encSummary.docCount || 0)}, файлы=${Number(encSummary.fileCount || 0)}. Исходная база <code>smarttech.db</code> не удаляется.</p></section>` : ''}
       <section class="panel">
-        <h2>Параметры системы, ключи (.env) и подключение MySQL / MariaDB ${mysqlBadge}</h2>
+        <h2>Параметры системы и ключи (.env) · SQLite</h2>
         <form id="setupConfigForm" class="fgrid">
+          <input type="hidden" name="dbType" value="sqlite">
           <label class="full">Production URL (домен) *
             <input type="url" name="appUrl" value="${esc(d.appUrl || 'https://bebest.am')}" placeholder="https://bebest.am" required>
           </label>
@@ -1226,28 +1223,9 @@ async function renderSetup() {
           <label>Пароль Super Admin ${info.hasUsers ? '(оставьте пустым, чтобы не менять)' : '*'}
             <input type="password" name="adminPassword" autocomplete="new-password" placeholder="${info.hasUsers ? 'Текущий пароль сохраняется' : 'Минимум 10 символов'}">
           </label>
-          <label class="full">Архитектура баз данных *
-            <select name="dbType" id="setupDbType">
-              <option value="mysql" ${(d.dbType === 'mysql' || dual.mode === 'dual_mysql' || Boolean(d.dbName)) ? 'selected' : ''}>Dual Database: SQLite (система/авторизация) + MySQL/MariaDB (рабочие данные)</option>
-              <option value="sqlite" ${(d.dbType === 'sqlite' && dual.mode !== 'dual_mysql' && !d.dbName) ? 'selected' : ''}>Только SQLite (без подключения MySQL)</option>
-            </select>
-          </label>
           <label class="full" id="setupSqliteGroup">Путь к системной БД SQLite (DB_PATH) *
             <input type="text" name="dbPath" value="${esc(d.dbPath)}" placeholder="/home/.../employees-app/shared/data/smarttech.db" required>
           </label>
-          <div class="fgrid full" id="setupMysqlGroup">
-            <label>MySQL / MariaDB Host <input type="text" name="dbHost" value="${esc(d.dbHost || 'localhost')}" placeholder="localhost"></label>
-            <label>Port <input type="number" name="dbPort" value="${esc(d.dbPort || 3306)}"></label>
-            <label>Database Name <input type="text" name="dbName" value="${esc(d.dbName)}" placeholder="cpanel_employees_db"></label>
-            <label>Username <input type="text" name="dbUser" value="${esc(d.dbUser)}" placeholder="cpanel_employees_user"></label>
-            <label>Password ${dual.hasEncryptedPassword ? badge('Зашифрован в SQLite', 'b-ok') : ''}
-              <input type="password" name="dbPassword" autocomplete="new-password" placeholder="${dual.hasEncryptedPassword ? 'Сохранён зашифрованный пароль (пусто = оставить)' : 'Пароль пользователя MySQL'}">
-            </label>
-            <label>SSL CA File (только для удалённого MySQL)
-              <input type="text" name="dbSslCaFile" value="${esc(d.dbSslCaFile || '')}" placeholder="Оставьте пустым для localhost">
-            </label>
-            <div class="hint full">Пароль MySQL шифруется через AES-256-GCM в <code>smarttech.db</code>, а ключ шифрования <code>DATA_ENCRYPTION_KEY</code> хранится отдельно в <code>shared/.env</code> (0600).</div>
-          </div>
           <details class="full panel" ${needKeyConfirm ? 'open' : ''}>
             <summary>Ключи шифрования (.env — отдельно от баз данных)</summary>
             <div class="fgrid mt-12">
@@ -1263,12 +1241,11 @@ async function renderSetup() {
               ${needKeyConfirm ? `<label class="chk full"><input type="checkbox" name="confirmNewKeysOnEncryptedDb" id="confirmNewKeysChk"><span>Подтверждаю генерацию новых ключей, если исходный DATA_ENCRYPTION_KEY отсутствует</span></label>` : ''}
             </div>
           </details>
+          ${!info.setupMode ? `<label class="chk full"><input type="checkbox" name="confirmSystemSettingsChange" id="confirmSystemSettingsChangeChk"><span>Подтверждаю явное изменение системных настроек Super Admin</span></label>` : ''}
           <div id="setupTestResult" class="full" hidden></div>
           <div class="actions full">
             <button type="button" class="btn" id="btnTestDbConn">1. Проверить подключение (Test Connection)</button>
             <button type="submit" class="btn" id="btnSaveSetup">2. Сохранить настройки и .env</button>
-            <button type="button" class="btn" id="btnInitMysql">3. Инициализировать БД (Initialize DB)</button>
-            <button type="button" class="btn primary" id="btnMigrateMysql">4. Перенести данные и включить Dual DB</button>
           </div>
         </form>
       </section>
@@ -1278,31 +1255,17 @@ async function renderSetup() {
         </table></section>` : ''}`;
 
     const form = $('#setupConfigForm');
-    const toggleDb = () => {
-      const isMysql = $('#setupDbType').value === 'mysql';
-      $('#setupMysqlGroup').hidden = !isMysql;
-      $('#btnInitMysql').hidden = !isMysql;
-      $('#btnMigrateMysql').hidden = !isMysql;
-    };
-    $('#setupDbType').onchange = toggleDb;
-    toggleDb();
-
     const readPayload = () => ({
       appUrl: form.appUrl.value.trim(),
       adminEmail: form.adminEmail.value.trim(),
       adminPassword: form.adminPassword.value,
-      dbType: form.dbType.value,
+      dbType: 'sqlite',
       dbPath: form.dbPath.value.trim(),
-      dbHost: form.dbHost.value.trim(),
-      dbPort: Number(form.dbPort.value || 3306),
-      dbName: form.dbName.value.trim(),
-      dbUser: form.dbUser.value.trim(),
-      dbPassword: form.dbPassword.value,
-      dbSslCaFile: form.dbSslCaFile.value.trim(),
       dataEncryptionKey: form.dataEncryptionKey.value.trim(),
       authTokenSecret: form.authTokenSecret.value.trim(),
       backupEncryptionKey: form.backupEncryptionKey.value.trim(),
       confirmNewKeysOnEncryptedDb: Boolean($('#confirmNewKeysChk')?.checked),
+      confirmSystemSettingsChange: Boolean($('#confirmSystemSettingsChangeChk')?.checked),
     });
 
     const showBox = (ok, msg) => {
@@ -1315,7 +1278,7 @@ async function renderSetup() {
 
     const setBusy = busy => {
       if (!isCurrent()) return;
-      for (const id of ['#btnTestDbConn', '#btnSaveSetup', '#btnInitMysql', '#btnMigrateMysql']) {
+      for (const id of ['#btnTestDbConn', '#btnSaveSetup']) {
         if ($(id)) $(id).disabled = busy;
       }
     };
@@ -1328,44 +1291,6 @@ async function renderSetup() {
       } catch (err) {
         showBox(false, err.message);
       } finally { setBusy(false); }
-    };
-
-    $('#btnInitMysql').onclick = async () => {
-      setBusy(true);
-      try {
-        if (setupStatus?.setupMode) {
-          const res = await api('POST', '/api/setup/save', { ...readPayload(), initializeMysql: true });
-          if (res.csrfToken) csrfToken = res.csrfToken;
-          showBox(true, 'Файл .env (chmod 600) сохранён и схема MySQL/MariaDB инициализирована. Настраиваем вход…');
-          toast('Схема MySQL/MariaDB инициализирована');
-          setTimeout(() => { location.href = '/'; }, 1100);
-          return;
-        }
-        const res = await api('POST', '/api/setup/mysql/initialize', readPayload());
-        showBox(true, res.message);
-        toast('Схема MySQL/MariaDB инициализирована');
-        await renderSetup();
-      } catch (err) {
-        if (err?.code === 'MFA_SETUP_REQUIRED') { location.href = '/'; return; }
-        showBox(false, err.message);
-        setBusy(false);
-      }
-    };
-
-    $('#btnMigrateMysql').onclick = async () => {
-      setBusy(true);
-      try {
-        const payload = { ...readPayload(), initializeMysql: true, migrateToMysql: true, activateDualDb: true };
-        const res = await api('POST', '/api/setup/save', payload);
-        if (res.csrfToken) csrfToken = res.csrfToken;
-        showBox(true, res.message);
-        toast('Dual Database Mode активирован');
-        setTimeout(() => { location.href = '/'; }, 1200);
-      } catch (err) {
-        if (err?.code === 'MFA_SETUP_REQUIRED') { location.href = '/'; return; }
-        showBox(false, err.message);
-        setBusy(false);
-      }
     };
 
     form.onsubmit = async ev => {

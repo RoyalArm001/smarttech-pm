@@ -434,9 +434,16 @@ export function createRoutes(db, cfg, dualDb = null) {
       'appUrl', 'adminEmail', 'adminPassword',
       'dbType', 'dbPath', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile',
       'dataEncryptionKey', 'authTokenSecret', 'backupEncryptionKey', 'confirmNewKeysOnEncryptedDb',
+      'confirmSystemSettingsChange',
       'initializeMysql', 'migrateToMysql', 'activateDualDb',
     ]);
-    const result = await applySetupConfiguration(db, cfg, clean, { actorUserId: user.id, ip, userAgent, dualDb });
+    const result = await applySetupConfiguration(db, cfg, clean, {
+      actorUserId: user.id,
+      ip,
+      userAgent,
+      dualDb,
+      confirmSystemSettingsChange: clean.confirmSystemSettingsChange === true,
+    });
     let nextCsrf = createCsrfToken(auth.sessionId, cfg.authSecret);
     if (auth.authType === 'cookie') {
       const nextSess = issueDirectWebSession(db, cfg, { user, ip, userAgent });

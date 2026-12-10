@@ -16,10 +16,12 @@ import { openOperations, save } from '../lib/operations.mjs';
 import { pack } from '../lib/release.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { openDatabase } from '../src/db.mjs';
+import { DualDatabaseManager } from '../src/dual-db.mjs';
 import { runMigrations } from '../src/migrate.mjs';
 import { hashPasswordSync, encryptField } from '../src/crypto.mjs';
 import { piiSubkey, mfaSubkey } from '../src/auth.mjs';
 import { generateTotpSecret } from '../src/crypto.mjs';
+import { applySetupConfiguration } from '../src/setup.mjs';
 import { root, start } from './helpers.mjs';
 
 function reqJson(baseUrl, pathname, { method = 'GET', headers = {}, body, cookie } = {}) {
@@ -273,6 +275,50 @@ test('Setup Mode: boots without .env, auto-creates active.json, verifies SQLite/
   assert.equal(prodHealth.json.setupMode, false);
   const envChk = spawnSync(process.execPath, [path.join(root, 'scripts/env-check.mjs'), ctx.root, path.join(ctx.shared, '.env')], { encoding: 'utf8' });
   assert.equal(envChk.status, 0, envChk.stderr);
+  await server.stop();
+
+  // Once setup is confirmed, a later Super Admin settings change requires explicit confirmation.
+  // Saving SQLite system settings must not disable an already-active MySQL workspace.
+  const activeMysqlDb = openDatabase(ctx.dbPath);
+  try {
+    activeMysqlDb.run("UPDATE system_settings SET db_mode = 'dual_mysql' WHERE id = 1");
+  } finally {
+    activeMysqlDb.close();
+  }
+  const persistedEnv = parseEnv(fs.readFileSync(path.join(ctx.shared, '.env'), 'utf8'));
+  const persistedCfg = loadConfig({ ...persistedEnv, SHARED_DIR: ctx.shared });
+  const controlDb = openDatabase(ctx.dbPath);
+  const dualDb = new DualDatabaseManager(controlDb, persistedCfg);
+  try {
+    assert.equal(dualDb.getSettings().dbMode, 'dual_mysql');
+    await assert.rejects(
+      applySetupConfiguration(controlDb, persistedCfg, {
+        appUrl: 'https://bebest.am',
+        adminEmail: 'admin@bebest.am',
+        dbType: 'sqlite',
+        dbPath: ctx.dbPath,
+      }, { actorUserId: 1, ip: '127.0.0.1', userAgent: 'setup-wizard-test', dualDb }),
+      /явное подтверждение/
+    );
+    const changed = await applySetupConfiguration(controlDb, persistedCfg, {
+      appUrl: 'https://bebest.am',
+      adminEmail: 'admin@bebest.am',
+      dbType: 'sqlite',
+      dbPath: ctx.dbPath,
+    }, {
+      actorUserId: 1,
+      ip: '127.0.0.1',
+      userAgent: 'setup-wizard-test',
+      dualDb,
+      confirmSystemSettingsChange: true,
+    });
+    assert.equal(changed.dualDbMode, 'dual_mysql');
+    assert.equal(controlDb.get('SELECT db_mode FROM system_settings WHERE id = 1')?.db_mode, 'dual_mysql');
+  } finally {
+    controlDb.close();
+  }
+  const changedEnv = parseEnv(fs.readFileSync(path.join(ctx.shared, '.env'), 'utf8'));
+  assert.equal(changedEnv.DB_TYPE, 'sqlite');
 });
 
 test('Setup Mode preserves existing encrypted DB, verifies original DATA_ENCRYPTION_KEY & allows doctor.mjs check', async t => {

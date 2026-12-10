@@ -257,7 +257,16 @@ export async function testDatabaseConnection(cfg, input, dualDb = null) {
   }
 }
 
-export async function applySetupConfiguration(db, cfg, payload, { actorUserId, ip, userAgent, dualDb = null }) {
+export async function applySetupConfiguration(
+  db,
+  cfg,
+  payload,
+  { actorUserId, ip, userAgent, dualDb = null, confirmSystemSettingsChange = false }
+) {
+  if (!cfg.setupMode && !confirmSystemSettingsChange) {
+    throw new HttpError(403, 'Для изменения системных настроек требуется явное подтверждение Super Admin');
+  }
+
   const rawType = String(payload.dbType || 'sqlite').trim().toLowerCase();
   const dbType = rawType === 'dual_mysql' ? 'mysql' : rawType;
   if (!['sqlite', 'mysql'].includes(dbType)) throw new HttpError(400, 'Недопустимый тип БД (выберите sqlite или mysql)');
@@ -575,7 +584,7 @@ export async function applySetupConfiguration(db, cfg, payload, { actorUserId, i
           if (payload.migrateToMysql) {
             dualMigrateResult = dualDb.migrateDataAndActivate({ ...mysqlSettings, activate: true });
           }
-        } else {
+        } else if (dualDb.getSettings().dbMode !== 'dual_mysql') {
           dualDb.saveMysqlSettings({ dbMode: 'sqlite_only', setupCompleted: true });
         }
         dualDb.markSetupLocked();
