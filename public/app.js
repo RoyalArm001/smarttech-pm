@@ -1490,16 +1490,18 @@ function renderProjects() {
       ${list.map(p => {
         const ts = S.tasks.filter(t => t.projectId === p.id);
         const canEditP = isAdmin() || (S.me?.access === 'manager' && p.ownerId === S.me.id);
+        // Opens the task board filtered to this project.
+        const tasksBtn = canOpenView('board') ? `<button class="btn sm" data-act="open-board" data-id="${p.id}" title="${esc(AppI18n.translate('Открыть задачи проекта'))}">${esc(AppI18n.translate('Задачи'))}</button>` : '';
         return `<tr>
-        <td><button class="link" data-act="open-project" data-id="${p.id}">${esc(p.name)}</button><div class="sub">${esc(p.client)}</div></td>
+        <td><button class="link" data-act="open-project" data-id="${p.id}">${esc(p.name)}</button><div class="sub">${esc(p.client)}</div>${tasksBtn ? `<div class="only-phone mt-4">${tasksBtn}</div>` : ''}</td>
         <td>${badge(STATUS_P[p.status], PSTAT_CLS[p.status])}</td>
         <td>${badge(PRIO[p.priority], PRIO_CLS[p.priority])}</td>
         <td>${who(p.ownerId)}</td>
         <td class="sub">${esc(fmtDate(p.start))} → ${deadlineCell(p)}</td>
         <td>${p.budget != null ? esc(Number(p.budget).toLocaleString(AppI18n.locale)) + ' $' : '—'}</td>
-        <td>${ts.filter(t => t.status === 'done').length}/${ts.length}</td>
+        <td>${canOpenView('board') ? `<button class="link" data-act="open-board" data-id="${p.id}" title="${esc(AppI18n.translate('Открыть задачи проекта'))}">${ts.filter(t => t.status === 'done').length}/${ts.length}</button>` : `${ts.filter(t => t.status === 'done').length}/${ts.length}`}</td>
         <td>${progBar(progress(p.id))}</td>
-        <td class="row-actions"><button class="btn sm" data-act="edit-project" data-id="${p.id}">${canEditP ? 'Изменить' : 'Открыть'}</button></td></tr>`; }).join('')}
+        <td class="row-actions">${tasksBtn}<button class="btn sm" data-act="edit-project" data-id="${p.id}">${canEditP ? 'Изменить' : 'Открыть'}</button></td></tr>`; }).join('')}
     </table>` : '<div class="empty">Проекты не найдены</div>'}</div>`;
   bindSearch('#pq', v => projFilter.q = v, renderProjects);
   $('#ps').onchange = e => { projFilter.status = e.target.value; renderProjects(); };
