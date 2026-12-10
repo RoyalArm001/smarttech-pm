@@ -446,6 +446,19 @@ export function registerStorageRoutes(route, db, cfg) {
     return { ok: true };
   });
 
+  route('GET', '/api/admin/storage/quotas/:userId', { roles: ['super_admin', 'admin'] }, ({ params }) => {
+    const uid = Number(params.userId);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID пользователя');
+    const target = db.get('SELECT id FROM users WHERE id = ?', uid);
+    if (!target) throw new HttpError(404, 'Пользователь не найден');
+    const customRow = db.get('SELECT max_storage_bytes FROM user_storage_quotas WHERE user_id = ?', uid);
+    return {
+      ...getEffectiveUserQuota(db, uid),
+      defaultMaxStorageBytes: getStorageSettings(db).default_max_storage_bytes,
+      hasCustomMaxStorage: customRow?.max_storage_bytes !== null && customRow?.max_storage_bytes !== undefined,
+    };
+  });
+
   route('PUT', '/api/admin/storage/quotas/:userId', { roles: ['super_admin', 'admin'] }, ({ user, params, body, ip, userAgent }) => {
     const uid = Number(params.userId);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID пользователя');
@@ -461,21 +474,26 @@ export function registerStorageRoutes(route, db, cfg) {
     ];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
+    const curRow = db.get('SELECT * FROM user_storage_quotas WHERE user_id = ?', uid);
 
     const optNum = (v, label, min = 1024, max = 1e14) =>
       v === undefined || v === null || v === '' ? null : num(v, label, { min, max });
+    const keepOrOptNum = (key, curCol, min = 1024, max = 1e14) =>
+      Object.hasOwn(clean, key) ? optNum(clean[key], key, min, max) : (curRow?.[curCol] ?? null);
 
     const q = {
-      maxStorageBytes: optNum(clean.maxStorageBytes, 'maxStorageBytes'),
-      maxFileBytes: optNum(clean.maxFileBytes, 'maxFileBytes'),
-      dailyUploadBytes: optNum(clean.dailyUploadBytes, 'dailyUploadBytes'),
-      dailyDownloadBytes: optNum(clean.dailyDownloadBytes, 'dailyDownloadBytes'),
-      allowedExtensions: clean.allowedExtensions === undefined || clean.allowedExtensions === null || clean.allowedExtensions === ''
-        ? null
-        : str(clean.allowedExtensions, 'allowedExtensions', { max: 500 }),
-      canUpload: clean.canUpload === undefined ? 1 : (clean.canUpload ? 1 : 0),
-      canDownload: clean.canDownload === undefined ? 1 : (clean.canDownload ? 1 : 0),
-      retentionDays: optNum(clean.retentionDays, 'retentionDays', 0, 3650),
+      maxStorageBytes: keepOrOptNum('maxStorageBytes', 'max_storage_bytes'),
+      maxFileBytes: keepOrOptNum('maxFileBytes', 'max_file_bytes'),
+      dailyUploadBytes: keepOrOptNum('dailyUploadBytes', 'daily_upload_bytes'),
+      dailyDownloadBytes: keepOrOptNum('dailyDownloadBytes', 'daily_download_bytes'),
+      allowedExtensions: !Object.hasOwn(clean, 'allowedExtensions')
+        ? (curRow?.allowed_extensions ?? null)
+        : (clean.allowedExtensions === null || clean.allowedExtensions === ''
+            ? null
+            : str(clean.allowedExtensions, 'allowedExtensions', { max: 500 })),
+      canUpload: Object.hasOwn(clean, 'canUpload') ? (clean.canUpload ? 1 : 0) : (curRow?.can_upload ?? 1),
+      canDownload: Object.hasOwn(clean, 'canDownload') ? (clean.canDownload ? 1 : 0) : (curRow?.can_download ?? 1),
+      retentionDays: keepOrOptNum('retentionDays', 'retention_days', 0, 3650),
     };
 
     db.run(

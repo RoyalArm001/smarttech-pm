@@ -928,6 +928,12 @@
     ['Введите пароль Nextcloud (или пароль приложения) и нажмите «Войти».', 'Enter your Nextcloud password (or app password) and click Sign in.', 'Մուտքագրեք Nextcloud գաղտնաբառը (կամ հավելվածի գաղտնաբառը) և սեղմեք «Մուտք»։'],
     ['Войти', 'Sign in', 'Մուտք'],
     ['Для входа через браузер или при включённой в Nextcloud 2FA', 'For browser sign-in or Nextcloud accounts with 2FA enabled', 'Դիտարկիչով մուտքի կամ Nextcloud-ում միացված 2FA-ի համար'],
+    ['Квота хранилища (МБ)', 'Storage quota (MB)', 'Պահոցի քվոտա (ՄԲ)'],
+    ['По умолчанию', 'Default', 'Լռելյայն'],
+    ['Оставьте пустым для лимита по умолчанию. Быстрый выбор ниже.', 'Leave blank for the default limit. Quick select below.', 'Թողեք դատարկ՝ սկզբնական սահմանաչափի համար։ Արագ ընտրությունը ստորև։'],
+    ['Укажите квоту хранилища от 1 МБ', 'Specify a storage quota starting from 1 MB', 'Նշեք պահոցի քվոտան՝ սկսած 1 ՄԲ-ից'],
+    ['Текущий лимит:', 'Current limit:', 'Ընթացիկ սահմանաչափ՝'],
+    ['Использовано:', 'Used:', 'Օգտագործված է՝'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
@@ -1132,6 +1138,9 @@
       const active = btn.getAttribute('data-lang') === language;
       btn.setAttribute('aria-pressed', String(active));
       btn.classList?.toggle('active', active);
+      btn.tabIndex = active ? 0 : -1;
+      if (active) btn.removeAttribute('aria-hidden');
+      else btn.setAttribute('aria-hidden', 'true');
     }
     const preferences = document.getElementById('preferences');
     if (preferences) preferences.setAttribute('aria-label', translate('Preferences'));

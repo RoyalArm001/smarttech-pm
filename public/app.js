@@ -141,6 +141,7 @@ function applyTopBarState(hidden, { persist = false } = {}) {
 }
 try { applyTopBarState(localStorage.getItem(TOPBAR_STORAGE_KEY) === '1'); } catch { /* ignore */ }
 
+const LANG_CYCLE = ['en', 'am', 'ru'];
 function selectLanguage(lang) {
   if (!lang || AppI18n.language === lang) return;
   AppI18n.setLanguage(lang);
@@ -148,6 +149,10 @@ function selectLanguage(lang) {
   labelMobileTables();
   if (S.me && !S.setupMode && !S.workspaceUnavailable) savePrefs({language: lang}).catch(err => toast(err.message, true));
   if (S.me) { renderMe(); render(); }
+}
+function cycleLanguage() {
+  const idx = LANG_CYCLE.indexOf(AppI18n.language);
+  selectLanguage(LANG_CYCLE[(idx + 1) % LANG_CYCLE.length]);
 }
 $('#themeToggle').addEventListener('click', () => {
   const next = AppI18n.currentTheme() === 'dark' ? 'light' : 'dark';
@@ -2324,7 +2329,7 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     }
     if (fl.type === 'select') input = `<select name="${fl.name}" ${dis}>${fl.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
     else if (fl.type === 'textarea') input = `<textarea name="${fl.name}" ${dis}>${esc(v)}</textarea>`;
-    else input = `<input type="${fl.type || 'text'}" name="${fl.name}" value="${esc(v)}" ${dis} ${fl.type === 'number' ? 'min="0" step="any"' : ''} ${fl.autocomplete ? `autocomplete="${fl.autocomplete}"` : ''}>`;
+    else input = `<input type="${fl.type || 'text'}" name="${fl.name}" value="${esc(v)}" ${dis} ${fl.type === 'number' ? `min="${fl.min ?? 0}" step="${fl.step ?? 'any'}"` : ''} ${fl.placeholder ? `placeholder="${esc(fl.placeholder)}"` : ''} ${fl.autocomplete ? `autocomplete="${fl.autocomplete}"` : ''}>`;
     return `<label class="${fl.full ? 'full' : ''}">${esc(fl.label)}${fl.required ? ' *' : ''}${input}</label>${fl.hint ? `<div class="hint full">${esc(fl.hint)}</div>` : ''}`;
   }).join('')}</div>
   <div class="form-error" id="fErr"></div>
@@ -2682,12 +2687,24 @@ function editUser(id) {
   let customPermDirty = Boolean(u?.hasCustomPermissions);
   let useDefaultPerms = !u?.hasCustomPermissions;
   const initPerms = u?.permissions ? { ...u.permissions } : { ...ROLE_DEFAULT_PERMS.employee };
+  const canEditQuota = isAdmin() && (!u || isSuperAdmin() || u.access !== 'super_admin');
+  let loadedQuota = null;
+  let quotaDirty = false;
   const canGrantPermKey = key => {
     if (isSuperAdmin()) return true;
     if (key === 'security_view' || key === 'storage_view') return S.me?.access === 'admin';
     if (key === 'projects_manage' && S.me?.access === 'hr') return false;
     return hasPerm(key);
   };
+  const quotaBlockHtml = canEditQuota ? `
+    <div class="sec-block" id="userQuotaPresets">
+      <div class="field-label">Быстрый выбор квоты хранилища (МБ)</div>
+      <div class="preset-row">
+        ${[[50, '50 МБ'], [100, '100 МБ'], [250, '250 МБ'], [500, '500 МБ'], [1024, '1 ГБ'], [2048, '2 ГБ'], [5120, '5 ГБ'], ['', 'По умолчанию']]
+          .map(([mb, lbl]) => `<button type="button" class="btn sm preset-btn" data-user-quota-mb="${mb}">${lbl}</button>`).join('')}
+      </div>
+      <div class="sub" id="userQuotaStatus"></div>
+    </div>` : '';
   const permHtml = `
     <div class="sec-block" id="permEditor">
       <div class="field-label">Доступные разделы и действия (индивидуальная настройка)</div>
@@ -2713,8 +2730,37 @@ function editUser(id) {
       ...(u ? [{name:'active', label:'Доступ', type:'select', options:[{value:'1', label:'Активен'}, {value:'0', label:'Отключён'}]}] : []),
       {name:'password', label: u ? 'Новый пароль' : 'Пароль', type:'password', required:!u, full:true, autocomplete:'new-password',
         hint: u ? 'Оставьте пустым, чтобы не менять. Минимум 10 символов и 3 категории.' : 'Минимум 10 символов и 3 категории. При первом входе потребуется смена пароля.'},
+      ...(canEditQuota ? [{
+        name:'maxStorageMb',
+        label:'Квота хранилища (МБ)',
+        type:'number',
+        min:1,
+        step:1,
+        full:true,
+        placeholder:'По умолчанию',
+        hint:'Оставьте пустым для лимита по умолчанию. Быстрый выбор ниже.',
+      }] : []),
     ],
-    onSave: d => {
+    onSave: async d => {
+      const rawQuotaMb = canEditQuota ? String(d.maxStorageMb ?? '').trim() : '';
+      delete d.maxStorageMb;
+      let nextQuotaBytes;
+      let shouldSaveQuota = false;
+      if (canEditQuota) {
+        if (rawQuotaMb !== '') {
+          const mbNum = Number(rawQuotaMb);
+          if (!Number.isFinite(mbNum) || mbNum < 1 || mbNum > 100000000) {
+            throw new Error('Укажите квоту хранилища от 1 МБ');
+          }
+          nextQuotaBytes = Math.round(mbNum * 1048576);
+          if (!u || !loadedQuota || !loadedQuota.hasCustomMaxStorage || Math.round(loadedQuota.maxStorageBytes / 1048576) !== Math.round(mbNum)) {
+            shouldSaveQuota = true;
+          }
+        } else if (u && loadedQuota?.hasCustomMaxStorage && quotaDirty) {
+          nextQuotaBytes = null;
+          shouldSaveQuota = true;
+        }
+      }
       if (u && !d.password) delete d.password;
       if (d.access === 'super_admin' || useDefaultPerms) {
         d.permissions = null;
@@ -2725,9 +2771,14 @@ function editUser(id) {
         });
         d.permissions = permObj;
       }
-      return u ? api('PUT', `/api/users/${u.id}`, d) : api('POST', '/api/users', d);
+      const savedUser = await (u ? api('PUT', `/api/users/${u.id}`, d) : api('POST', '/api/users', d));
+      const targetUid = savedUser?.id || u?.id;
+      if (shouldSaveQuota && targetUid) {
+        await api('PUT', `/api/admin/storage/quotas/${targetUid}`, { maxStorageBytes: nextQuotaBytes });
+      }
+      return savedUser;
     },
-    extra: `${permHtml}${u ? `<div class="sec-block">
+    extra: `${quotaBlockHtml}${permHtml}${u ? `<div class="sec-block">
       <div class="hdr-actions">
         <button type="button" class="btn sm" id="btnUnlockUser">Разблокировать вход</button>
         <button type="button" class="btn sm" id="btnResetToken">Отправить письмо для сброса пароля</button>
@@ -2737,6 +2788,35 @@ function editUser(id) {
       <div id="userAdminOut"></div>
     </div>` : ''}`,
     afterOpen: () => {
+      if (canEditQuota) {
+        const qInput = $('#dlgForm [name=maxStorageMb]');
+        const qStatus = $('#userQuotaStatus');
+        if (qInput) {
+          qInput.addEventListener('input', () => { quotaDirty = true; });
+        }
+        document.querySelectorAll('#userQuotaPresets [data-user-quota-mb]').forEach(btn => {
+          btn.onclick = () => {
+            if (!qInput) return;
+            qInput.value = btn.dataset.userQuotaMb;
+            quotaDirty = true;
+          };
+        });
+        if (u) {
+          api('GET', `/api/admin/storage/quotas/${u.id}`).then(q => {
+            if (!$('#dlg')?.open || !$('#userQuotaPresets')) return;
+            loadedQuota = q;
+            const curMb = Math.round((q.maxStorageBytes || 0) / 1048576);
+            const defMb = Math.round((q.defaultMaxStorageBytes || q.maxStorageBytes || 0) / 1048576);
+            if (qInput && !quotaDirty) {
+              qInput.value = q.hasCustomMaxStorage ? String(curMb) : '';
+              qInput.placeholder = `${AppI18n.translate('По умолчанию')} (${defMb} ${AppI18n.translate('МБ')})`;
+            }
+            if (qStatus) {
+              qStatus.textContent = `${AppI18n.translate('Текущий лимит:')} ${curMb} ${AppI18n.translate('МБ')} · ${AppI18n.translate('Использовано:')} ${fmtMb(q.usedBytes || 0)}`;
+            }
+          }).catch(() => {});
+        }
+      }
       const roleSel = $('#dlgForm [name=access]');
       const setPermCheckboxes = (map, asDefault = false) => {
         useDefaultPerms = asDefault;
@@ -3345,6 +3425,9 @@ document.addEventListener('click', async e => {
     }
     case 'toggle-topbar':
       applyTopBarState(document.documentElement.dataset.topbar !== 'hidden', { persist: true });
+      break;
+    case 'cycle-lang':
+      cycleLanguage();
       break;
     case 'set-lang':
       selectLanguage(el.dataset.lang);

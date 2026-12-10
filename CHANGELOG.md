@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.8 — 2026-12-10
+
+- **Per-User MB Storage Quota in Team Editor (`src/storage-routes.mjs`, `public/app.js`, `public/i18n.js`):**
+  - Added **Storage quota (MB)** (`maxStorageMb`) input and quick-select MB/GB preset chips (`50 МБ`–`5 ГБ` + default reset) directly inside the **Edit / New Employee** dialog for Admins / Super Admins, backed by `GET /api/admin/storage/quotas/:userId` and non-destructive partial updates on `PUT /api/admin/storage/quotas/:userId`.
+- **Stacked Top-Bar Language Cycler (`public/index.html`, `public/app.css`, `public/i18n.js`, `public/app.js`):**
+  - Stacked the three language flag SVG buttons (`EN`, `AM`, `RU`) into a single compact slot in `#languageSwitcher` so clicking cycles through the flag SVGs and switches the interface language immediately across RU/EN/AM.
+
 ## 1.5.7 — 2026-12-10
 
 - **Locked Nextcloud Server & PM Login Sync (`src/config.mjs`, `src/integrations-routes.mjs`, `public/integrations.js`, `.env.example`):**

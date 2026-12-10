@@ -67,8 +67,15 @@ try {
     await page.unroute('**/api/v1/files?*');
    }
    console.log('PASS delayed page responses and errors');
-   for(const language of ['ru','en','am']) {
-    await page.locator(`#languageSwitcher [data-lang="${language}"]`).click();
+   const switcherBox=await page.locator('#languageSwitcher').boundingBox();
+   assert.ok(switcherBox.width<46,'stacked language switcher occupies a single compact flag slot');
+   for(const language of ['en','am','ru']) {
+    for(let step=0;step<3;step++){
+     const cur=await page.locator('#languageSwitcher [aria-pressed="true"]').getAttribute('data-lang');
+     if(cur===language) break;
+     await page.locator('#languageSwitcher .flag-btn.active').click();
+    }
+    assert.equal(await page.locator('#languageSwitcher [aria-pressed="true"]').getAttribute('data-lang'),language);
     for(const width of [1920,1366,1024,800]) {
      await page.setViewportSize({width,height:768});
      await page.locator('#areaSwitcher [data-area=admin]').click();await page.locator('#adminNav [data-view=admin]').click();

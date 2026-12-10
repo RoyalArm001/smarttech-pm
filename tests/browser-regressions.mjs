@@ -134,8 +134,26 @@ try {
     });
     await page.goto(origin);
     await login(page, 'super_admin');
+    // Assign per-user storage quota (MB) directly from Admin -> Users -> Edit employee modal
+    await page.evaluate(() => { location.hash = 'users'; });
+    await page.locator(`[data-act="edit-user"][data-id="${empId}"]`).click();
+    await page.locator('#userQuotaPresets').waitFor({ state: 'visible' });
+    await page.locator('#userQuotaPresets [data-user-quota-mb="500"]').click();
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes(`/api/v1/admin/storage/quotas/${empId}`) && r.request().method() === 'PUT' && r.ok()),
+      page.locator('#fSave').click(),
+    ]);
+    await page.locator(`[data-act="edit-user"][data-id="${empId}"]`).click();
+    await page.waitForFunction(() => document.querySelector('#dlgForm [name=maxStorageMb]')?.value === '500');
+    await page.locator('#fCancel').click();
+
     for (const language of ['en', 'am']) {
-      await page.locator(`#languageSwitcher [data-lang="${language}"]`).click();
+      for (let step = 0; step < 3; step++) {
+        const cur = await page.locator('#languageSwitcher [aria-pressed="true"]').getAttribute('data-lang');
+        if (cur === language) break;
+        await page.locator('#languageSwitcher .flag-btn.active').click();
+      }
+      assert.equal(await page.locator('#languageSwitcher [aria-pressed="true"]').getAttribute('data-lang'), language);
       for (const view of ['files', 'system']) {
         const loaded = page.waitForResponse(r => new URL(r.url()).pathname.startsWith(view === 'system' ? '/api/v1/system' : '/api/v1/files'));
         await page.evaluate(v => { location.hash = v; }, view);

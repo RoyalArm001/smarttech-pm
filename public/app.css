@@ -200,6 +200,14 @@ main{flex:1;padding:68px 30px 24px;min-width:0}
   border:1px solid var(--line);
   border-radius:10px;
 }
+.lang-flags.lang-stack{
+  position:relative;
+  display:inline-grid;
+  place-items:center;
+  gap:0;
+  width:34px;
+  height:30px;
+}
 .flag-btn{
   all:unset;
   display:inline-flex;
@@ -213,12 +221,28 @@ main{flex:1;padding:68px 30px 24px;min-width:0}
   opacity:.72;
   transition:opacity .15s ease,transform .12s ease,border-color .15s ease,background .15s ease,box-shadow .15s ease;
 }
+.lang-flags.lang-stack .flag-btn{
+  grid-area:1/1;
+  width:28px;
+  height:24px;
+  opacity:0;
+  transform:scale(.82);
+  pointer-events:none;
+  z-index:1;
+}
 .flag-btn:hover{opacity:1;background:var(--panel)}
-.flag-btn.active,.flag-btn[aria-pressed="true"]{
+.flag-btn.active,.flag-btn[aria-pressed="true"],
+.lang-flags.lang-stack .flag-btn.active,.lang-flags.lang-stack .flag-btn[aria-pressed="true"]{
   opacity:1;
+  transform:scale(1);
+  pointer-events:auto;
+  z-index:2;
   background:var(--panel);
   border-color:var(--accent);
   box-shadow:0 1px 4px rgba(37,99,235,.2);
+}
+.lang-flags.lang-stack .flag-btn.active:hover{
+  transform:scale(1.05);
 }
 .flag-btn:focus-visible,.top-profile-btn:focus-visible,.top-bar-toggle:focus-visible,.top-bar-reveal:focus-visible{
   outline:2px solid var(--accent);

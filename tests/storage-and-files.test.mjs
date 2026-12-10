@@ -217,6 +217,20 @@ test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR
     });
     assert.equal(setQ.status, 200);
 
+    // Partial update of maxStorageBytes preserves existing per-user file/daily limits, and GET reports custom flag
+    const partialQ = await reqJson(baseUrl, 'PUT', `/api/admin/storage/quotas/${emp3.id}`, {
+      bearer: tokSa,
+      body: { maxStorageBytes: 100 * 1024 },
+    });
+    assert.equal(partialQ.status, 200);
+    assert.equal(partialQ.data.maxFileBytes, 80 * 1024);
+    assert.equal(partialQ.data.dailyUploadBytes, 120 * 1024);
+    const getQ = await reqJson(baseUrl, 'GET', `/api/admin/storage/quotas/${emp3.id}`, { bearer: tokSa });
+    assert.equal(getQ.status, 200);
+    assert.equal(getQ.data.hasCustomMaxStorage, true);
+    assert.equal(getQ.data.maxStorageBytes, 100 * 1024);
+    assert.equal((await reqJson(baseUrl, 'GET', `/api/admin/storage/quotas/${emp3.id}`, { bearer: tok1 })).status, 403);
+
     const tooBig = await uploadStream(baseUrl, tok3, 'too-big.pdf', makePdf(90 * 1024, 'BIG'));
     assert.equal(tooBig.status, 413);
 
