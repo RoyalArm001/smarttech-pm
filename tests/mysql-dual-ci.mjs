@@ -343,7 +343,8 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   assert.equal(bkRestore.json.ok, true);
   assert.ok(bkRestore.json.safetyBackupId);
 
-  // Confirm live auth hash lives directly in MySQL (no !auth-in-control-db stub)
+  // Confirm live auth hash lives directly in MySQL (no !auth-in-control-db stub; Node 22 uses scrypt2$, Node 24+ uses $argon2id$)
   const mysqlUser = app.db.get('SELECT password_hash FROM users WHERE id = 1');
-  assert.match(mysqlUser.password_hash, /^\$argon2id\$/);
+  assert.notEqual(mysqlUser.password_hash, '!auth-in-control-db');
+  assert.match(mysqlUser.password_hash, /^(\$argon2id\$|scrypt2\$)/);
 });

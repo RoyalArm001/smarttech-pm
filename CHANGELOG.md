@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1 — 2026-12-10
+
+- Fixed `tests/mysql-dual-ci.mjs` password hash assertion for Node.js 22.23.5 (`scrypt2$`) alongside Node.js 24+ (`$argon2id$`) so `mysql-staging` and automated GitHub Release publishing succeed cleanly across all supported Node runtimes alongside the `v1.6.0` Single-Database MySQL/MariaDB architecture below.
+
 ## 1.6.0 — 2026-12-10
 
 - **Single-Database MySQL/MariaDB Live Architecture (`src/mysql-schema.mjs`, `src/mysql-db.mjs`, `src/app.mjs`, `src/setup.mjs`, `src/routes.mjs`, `app.js`):**
