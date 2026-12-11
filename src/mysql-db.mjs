@@ -231,7 +231,8 @@ export class MysqlDatabase {
     const finalSql = params.length ? bindMysqlParams(sql, params) : sql;
     Atomics.store(this.flag, 0, 0);
     this.port.postMessage({ operation, sql: finalSql, timeoutMs });
-    if (Atomics.wait(this.flag, 0, 0, timeoutMs + 2000) === 'timed-out') {
+    const waitStatus = Atomics.wait(this.flag, 0, 0, timeoutMs + 2000);
+    if (waitStatus === 'timed-out') {
       this.close();
       throw Object.assign(new Error('MySQL operation timed out'), { code: 'MYSQL_UNAVAILABLE' });
     }
@@ -241,6 +242,11 @@ export class MysqlDatabase {
     }
     const result = receiveMessageOnPort(this.port)?.message;
     if (!result) {
+      if (process.env.SMARTTECH_MYSQL_DEBUG) {
+        let late = null;
+        for (let i = 0; i < 200 && !late; i++) { Atomics.wait(this.flag, 0, 1, 10); late = receiveMessageOnPort(this.port); }
+        console.error('[MYSQL-DEBUG main] no result', JSON.stringify({ waitStatus, operation, flag: Atomics.load(this.flag, 0), sql: finalSql.slice(0, 100), lateArrived: Boolean(late) }));
+      }
       throw Object.assign(new Error('MySQL worker returned no result'), { code: 'MYSQL_UNAVAILABLE' });
     }
     if (result.error) {

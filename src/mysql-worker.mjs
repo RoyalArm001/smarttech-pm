@@ -74,6 +74,7 @@ port.on('message', async ({ operation, sql, timeoutMs = 15000 }) => {
       }
     }
   } catch (error) {
+    if (process.env.SMARTTECH_MYSQL_DEBUG) console.error('[MYSQL-DEBUG worker]', JSON.stringify({ operation, code: error.code, errno: error.errno, message: String(error.message).slice(0, 300), sql: String(sql).slice(0, 100), inTransaction, alive: Boolean(client && client.isAlive()) }));
     if (inTransaction && !['tx_end'].includes(operation)) {
       // keep error propagating cleanly
     }
