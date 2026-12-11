@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,30 +29,11 @@ for (const name of filesToCheck) {
   execFileSync(process.execPath, ['--check', path.join(root, name)]);
 }
 
+// Copy public/ byte-for-byte into dist/public/ so lib/recovery.mjs verifyInstalled() matches signed release files.
+// Runtime version/build stamping for manifest.webmanifest, sw.js, and index.html is applied dynamically by src/http.mjs.
 const dest = path.join(root, 'dist', 'public');
 fs.mkdirSync(dest, { recursive: true });
 fs.cpSync(path.join(root, 'public'), dest, { recursive: true });
-
-// Keep dist/public/manifest.webmanifest and dist/public/sw.js synchronized with version.json on every build.
-const manifestPath = path.join(dest, 'manifest.webmanifest');
-const manifestJson = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-manifestJson.version = manifest.version;
-manifestJson.version_name = `v${manifest.version}`;
-fs.writeFileSync(manifestPath, JSON.stringify(manifestJson, null, 2) + '\n');
-
-const buildHash = createHash('sha256').update(manifest.version);
-for (const name of ['index.html', 'app.js', 'integrations.js', 'info.js', 'app.css', 'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest', 'logo.svg']) {
-  const f = path.join(root, 'public', name);
-  if (fs.existsSync(f)) buildHash.update(fs.readFileSync(f));
-}
-const webBuildId = buildHash.digest('hex').slice(0, 24);
-const swPath = path.join(dest, 'sw.js');
-fs.writeFileSync(
-  swPath,
-  fs.readFileSync(swPath, 'utf8')
-    .replaceAll('__APP_VERSION__', manifest.version)
-    .replaceAll('__APP_BUILD__', webBuildId)
-);
 
 for (const file of ['index.html', 'i18n.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest', 'app.js', 'app.css', 'logo.svg']) {
   if (!fs.statSync(path.join(dest, file)).size) throw new Error(`Missing web asset: ${file}`);

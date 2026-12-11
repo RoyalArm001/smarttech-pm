@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.3 — 2026-12-11
+
+- **Release Integrity Verification Fix (`scripts/build.mjs`):**
+  - Preserved strict byte-for-byte `public/` → `dist/public/` copying during release builds so `lib/recovery.mjs` (`verifyInstalled`) validates every deployed release cleanly (runtime PWA version/build stamping for `manifest.webmanifest`, `sw.js`, and `index.html` continues dynamically in `src/http.mjs`).
+  - Includes all `1.7.1` & `1.7.2` updates below (PWA Web Push & auto-updates, responsive layout & mobile Nextcloud Chat, Permanent System Configuration dashboard, redesigned Security dashboard, and MySQL → SQLite backup nullability hardening).
+
 ## 1.7.2 — 2026-12-11
 
 - **MySQL → SQLite Encrypted Backup Fix (`src/sqlite-backup.mjs`):**
