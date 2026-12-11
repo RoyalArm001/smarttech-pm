@@ -1,6 +1,6 @@
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '012';
+export const MYSQL_SCHEMA_VERSION = '013';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -653,6 +653,71 @@ export const UNIFIED_TABLES_DDL = [
     CONSTRAINT fk_efl_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_efl_attached_by FOREIGN KEY (attached_by) REFERENCES users(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  // v013: project suggestions & discussions (additive). Status history lives in project_discussion_events.
+  `CREATE TABLE IF NOT EXISTS project_discussions (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    project_id BIGINT NOT NULL,
+    kind VARCHAR(16) NOT NULL DEFAULT 'suggestion',
+    title VARCHAR(200) NOT NULL,
+    body MEDIUMTEXT NOT NULL,
+    status VARCHAR(24) NOT NULL DEFAULT 'pending',
+    author_id BIGINT NULL DEFAULT NULL,
+    converted_task_id BIGINT NULL DEFAULT NULL,
+    mentions_json TEXT NULL,
+    reply_count INT NOT NULL DEFAULT 0,
+    last_activity_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_pdis_project (project_id, last_activity_at),
+    KEY idx_pdis_status (project_id, kind, status),
+    CONSTRAINT fk_pdis_project FOREIGN KEY (project_id) REFERENCES projects (id) ON DELETE CASCADE,
+    CONSTRAINT fk_pdis_author FOREIGN KEY (author_id) REFERENCES users (id) ON DELETE SET NULL,
+    CONSTRAINT fk_pdis_task FOREIGN KEY (converted_task_id) REFERENCES tasks (id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS project_discussion_replies (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    discussion_id BIGINT NOT NULL,
+    author_id BIGINT NULL DEFAULT NULL,
+    body MEDIUMTEXT NOT NULL,
+    mentions_json TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_pdr_discussion (discussion_id, id),
+    CONSTRAINT fk_pdr_discussion FOREIGN KEY (discussion_id) REFERENCES project_discussions (id) ON DELETE CASCADE,
+    CONSTRAINT fk_pdr_author FOREIGN KEY (author_id) REFERENCES users (id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS project_discussion_attachments (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    discussion_id BIGINT NOT NULL,
+    reply_id BIGINT NULL DEFAULT NULL,
+    file_id BIGINT NOT NULL,
+    added_by BIGINT NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_pda_discussion (discussion_id),
+    KEY idx_pda_reply (reply_id),
+    KEY idx_pda_file (file_id),
+    CONSTRAINT fk_pda_discussion FOREIGN KEY (discussion_id) REFERENCES project_discussions (id) ON DELETE CASCADE,
+    CONSTRAINT fk_pda_reply FOREIGN KEY (reply_id) REFERENCES project_discussion_replies (id) ON DELETE CASCADE,
+    CONSTRAINT fk_pda_file FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE,
+    CONSTRAINT fk_pda_added_by FOREIGN KEY (added_by) REFERENCES users (id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS project_discussion_events (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    discussion_id BIGINT NOT NULL,
+    actor_id BIGINT NULL DEFAULT NULL,
+    event VARCHAR(24) NOT NULL,
+    from_status VARCHAR(24) NULL DEFAULT NULL,
+    to_status VARCHAR(24) NULL DEFAULT NULL,
+    task_id BIGINT NULL DEFAULT NULL,
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_pde_discussion (discussion_id, id),
+    CONSTRAINT fk_pde_discussion FOREIGN KEY (discussion_id) REFERENCES project_discussions (id) ON DELETE CASCADE,
+    CONSTRAINT fk_pde_actor FOREIGN KEY (actor_id) REFERENCES users (id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -670,6 +735,7 @@ const SCHEMA_LEDGER = [
   ['010', '010_task_approvals_and_checklists.sql'],
   ['011', '011_user_integrations.sql'],
   ['012', '012_unified_mysql_exclusive.sql'],
+  ['013', '013_project_discussions.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -720,12 +786,17 @@ function execUnifiedDdl(db, ddl) {
       db.raw.query(noFkDdl);
       return;
     }
+    if (isFkErrno && /CREATE TABLE IF NOT EXISTS project_discussion/i.test(ddl)) {
+      const noFkDdl = ddl.replace(/,\s*CONSTRAINT\s+fk_pd[a-z]*_[a-z_]+\s+FOREIGN KEY\s*\([^)]*\)\s*REFERENCES\s+[a-z_]+\s*\([^)]*\)(?:\s+ON DELETE\s+(?:CASCADE|SET NULL))?/gi, '');
+      db.raw.query(noFkDdl);
+      return;
+    }
     throw err;
   }
 }
 
 /**
- * Safely upgrades any pre-existing MySQL/MariaDB database (v006..v011) to unified schema v012.
+ * Safely upgrades any pre-existing MySQL/MariaDB database (v006..v012) to unified schema v013.
  * Additive only: never drops tables, never deletes or overwrites rows, never blocks on legacy triggers.
  */
 export function upgradeMysqlSchema(db) {
@@ -864,6 +935,14 @@ export function initializeMysqlSchema(db, dbName = '') {
         );
       }
     }
+
+    try {
+      db.run(
+        "UPDATE system_settings SET mysql_schema_version = ? WHERE id = 1 AND mysql_schema_version <> '' AND mysql_schema_version < ?",
+        MYSQL_SCHEMA_VERSION,
+        MYSQL_SCHEMA_VERSION
+      );
+    } catch { /* system_settings predates setup: nothing to update */ }
 
     return {
       ok: true,

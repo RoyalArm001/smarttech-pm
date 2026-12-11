@@ -148,6 +148,7 @@ function selectLanguage(lang) {
   syncSidebarTooltips();
   labelMobileTables();
   if (S.me && !S.setupMode) savePrefs({language: lang}).catch(err => toast(err.message, true));
+  renderFooters();
   if (S.me) { renderMe(); render(); }
 }
 function cycleLanguage() {
@@ -704,6 +705,7 @@ function openNotificationsModal() {
             ${n.body ? `<div class="sub">${esc(n.body)}</div>` : ''}
             <div class="hdr-actions mt-4">
               ${n.taskId ? `<button type="button" class="btn sm" data-open-ntask="${n.taskId}" data-nid="${n.id}">Открыть задачу</button>` : ''}
+              ${!n.taskId && n.projectId && /^(discussion|suggestion)_/.test(n.type || '') ? `<button type="button" class="btn sm" data-open-ndisc="${n.projectId}" data-nid="${n.id}">Открыть обсуждения</button>` : ''}
               ${n.readAt ? '' : `<button type="button" class="btn sm" data-read-nid="${n.id}">Прочитано</button>`}
             </div>
           </div>
@@ -755,6 +757,12 @@ function openNotificationsModal() {
       $('#dlg').close();
       editTask(tid);
     });
+    f.querySelectorAll('[data-open-ndisc]').forEach(btn => btn.onclick = async () => {
+      await api('POST', '/api/notifications/read', { id: Number(btn.dataset.nid) }).catch(() => {});
+      await syncNotifications().catch(() => {});
+      $('#dlg').close();
+      go(`project/${Number(btn.dataset.openNdisc)}/discussions`);
+    });
   };
   draw();
   $('#dlg').showModal();
@@ -785,6 +793,7 @@ const DOCK_ICONS = {
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
   close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
   chevron: '<polyline points="9 18 15 12 9 6"/>',
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   switchArea: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   menu: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><rect x="14" y="14" width="6" height="6" rx="2"/>',
 };
@@ -988,6 +997,13 @@ function openMobileSheet() {
         },
       ].filter(Boolean),
     },
+    {
+      title: 'Справка',
+      items: [
+        { key: 'help', label: 'Справочный центр', icon: 'help', active: curBase === 'help' },
+        { key: 'security-info', label: 'Информация о безопасности', icon: 'security', active: curBase === 'security-info' },
+      ],
+    },
   ].filter(sec => sec.items.length > 0);
 
   const areaSwitchHtml = !$('#areaSwitcher').hidden ? `
@@ -1055,6 +1071,7 @@ function openMobileSheet() {
 function canOpenView(name) {
   const base = name.split('/')[0];
   if (base === 'unavailable') return true;
+  if (base === 'help' || base === 'legal' || base === 'security-info') return true; // help & legal: every signed-in user
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
   if (base === 'settings') return true; // personal settings: every signed-in user
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
@@ -1199,7 +1216,8 @@ function render() {
   }
   if (base === 'system') return renderSystem();
   if (base === 'setup') return renderSetup();
-  if (base === 'project') return renderProject(Number(arg));
+  if (INFO_VIEWS.has(base)) return renderInfoView(base, arg);
+  if (base === 'project') return renderProject(Number(arg), view.split('/').slice(2));
   if (base === 'settings') return renderSettings(arg);
   if (base === 'chat' && window.SmartTechIntegrations) return window.SmartTechIntegrations.renderChat();
   ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage, security:renderSecurity}[base] || renderDashboard)();
@@ -1217,7 +1235,7 @@ function renderAdmin() {
   $('#view').innerHTML = `<section class="admin-intro"><h2>${tr('Управление системой')}</h2><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
     <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${icon}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span aria-hidden="true">→</span></button>`).join('')}</div>`;
 }
-function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions; }
+function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions + helpButtonHtml(); }
 function renderReleaseVersions(info) {
   const versions = new Map();
   const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
@@ -1718,9 +1736,10 @@ function renderProjects() {
 }
 
 /* ---------- Страница проекта ---------- */
-function renderProject(id) {
+function renderProject(id, rest = []) {
   const p = project(id);
   if (!p) { go('projects'); return; }
+  if (rest[0] === 'discussions') { renderProjectDiscussions(p, rest[1] ? Number(rest[1]) : null); return; }
   const canEditP = isAdmin() || (S.me?.access === 'manager' && p.ownerId === S.me.id);
   setHeader(p.name, `<div class="hdr-actions">
     ${canEditP ? `<button class="btn" data-act="edit-project" data-id="${p.id}">Изменить проект</button>` : ''}
@@ -1734,7 +1753,7 @@ function renderProject(id) {
     <td>${who(t.assigneeId)}</td><td>${avatars(t.coassignees)}</td><td>${avatars(t.watchers)}</td>
     <td>${badge(PRIO[t.priority], PRIO_CLS[t.priority])}</td><td>${dueCell(t)}</td>
     <td>${t.estimate ? esc(t.estimate) + ' ч' : '—'}</td></tr>`;
-  $('#view').innerHTML = `
+  $('#view').innerHTML = `${projectTabs(p, 'overview')}
     <div class="panel proj-info">
       <div class="kv"><span>Статус</span>${badge(STATUS_P[p.status], PSTAT_CLS[p.status])}</div>
       <div class="kv"><span>Приоритет</span>${badge(PRIO[p.priority], PRIO_CLS[p.priority])}</div>
@@ -1796,6 +1815,475 @@ function renderProject(id) {
       returnView: projectViewKey,
       onAttached: loadProjectDocs,
     });
+  }
+}
+
+/* ---------- Справочный центр, правовая информация, безопасность (v1.7.0) ---------- */
+const INFO_VIEWS = new Set(['help', 'legal', 'security-info']);
+const LEGAL_KINDS = new Set(['privacy', 'terms', 'copyright']);
+let appVersionLabel = '';
+let helpQuery = '';
+
+async function loadAppVersion() {
+  if (appVersionLabel) return appVersionLabel;
+  try {
+    const h = await api('GET', '/api/health');
+    appVersionLabel = String(h?.version || '');
+  } catch { /* the footer simply omits the version */ }
+  return appVersionLabel;
+}
+function renderFooters() {
+  if (!window.SmartTechInfo) return;
+  const html = SmartTechInfo.footerHtml({ version: appVersionLabel });
+  for (const id of ['appFooter', 'loginFooter']) {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = html;
+  }
+}
+renderFooters();
+loadAppVersion().then(renderFooters);
+
+const canSeeAdminHelp = () => Boolean(S.me) && (isAdmin() || canOpenView('admin'));
+function helpButtonHtml() {
+  if (!window.SmartTechInfo || !S.me) return '';
+  const base = view.split('/')[0];
+  if (INFO_VIEWS.has(base) || base === 'unavailable') return '';
+  const label = esc(SmartTechInfo.ui('contextHelp'));
+  return `<button type="button" class="btn icon-btn help-ctx" data-info-link="help/${esc(SmartTechInfo.helpTopicFor(view))}" title="${label}" aria-label="${label}">?</button>`;
+}
+
+function infoContent(target) {
+  const I = window.SmartTechInfo;
+  const [base, arg] = String(target || 'help').split('/');
+  if (base === 'legal') {
+    const kind = LEGAL_KINDS.has(arg) ? arg : 'privacy';
+    return { title: I.title(kind), html: I.legalHtml(kind, { version: appVersionLabel }) };
+  }
+  if (base === 'security-info') return { title: I.title('security'), html: I.securityHtml({ version: appVersionLabel }) };
+  return { title: I.title('help'), html: I.renderHelp({ topic: arg || '', query: helpQuery, canSeeAdmin: canSeeAdminHelp() }) };
+}
+
+function bindHelpSearch(root, rerender) {
+  const input = root.querySelector('#helpSearch');
+  if (!input) return;
+  let timer;
+  input.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      helpQuery = input.value;
+      const pos = input.selectionStart;
+      rerender();
+      const el = root.querySelector('#helpSearch');
+      if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    }, 150);
+  };
+}
+
+function renderInfoView(base, arg) {
+  if (!window.SmartTechInfo) return;
+  const target = arg ? `${base}/${arg}` : base;
+  const draw = () => {
+    const { title, html } = infoContent(target);
+    setHeader(title);
+    $('#view').innerHTML = html;
+    bindHelpSearch($('#view'), draw);
+  };
+  draw();
+  if (!appVersionLabel) loadAppVersion().then(() => { if (view === target) draw(); });
+}
+
+/** Pre-login (or setup) reading of help and legal pages in the dialog. */
+function openInfoDialog(target) {
+  if (!window.SmartTechInfo) return;
+  const f = $('#dlgForm');
+  let current = target;
+  const draw = () => {
+    const { title, html } = infoContent(current);
+    f.innerHTML = `<h2>${esc(title)}</h2><div class="info-dialog">${html}</div>
+      <div class="actions"><button type="button" class="btn" id="infoCloseBtn">${esc(SmartTechInfo.ui('close'))}</button></div>`;
+    $('#infoCloseBtn').onclick = () => $('#dlg').close();
+    f.onsubmit = e => e.preventDefault();
+    f.querySelectorAll('[data-help-topic]').forEach(b => b.onclick = e => {
+      e.preventDefault();
+      current = b.dataset.helpTopic ? `help/${b.dataset.helpTopic}` : 'help';
+      draw();
+    });
+    f.querySelectorAll('[data-info-link]').forEach(b => b.onclick = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      current = b.dataset.infoLink;
+      draw();
+    });
+    bindHelpSearch(f, draw);
+  };
+  draw();
+  if (!$('#dlg').open) $('#dlg').showModal();
+  if (!appVersionLabel) loadAppVersion().then(() => { if ($('#dlg').open) draw(); });
+}
+
+document.addEventListener('click', e => {
+  const topicBtn = e.target.closest('#view [data-help-topic]');
+  if (topicBtn) {
+    e.preventDefault();
+    go(topicBtn.dataset.helpTopic ? `help/${topicBtn.dataset.helpTopic}` : 'help');
+    return;
+  }
+  const link = e.target.closest('[data-info-link]');
+  if (!link || link.closest('#dlgForm .info-dialog, #dlgForm .actions')) return;
+  e.preventDefault();
+  if (S.me && !$('#app').hidden) {
+    if ($('#dlg').open) $('#dlg').close();
+    go(link.dataset.infoLink);
+  } else {
+    openInfoDialog(link.dataset.infoLink);
+  }
+});
+
+/* ---------- Предложения и обсуждения проекта (v1.7.0) ---------- */
+const SUG_STATUS = {pending:'Ожидает', under_review:'На рассмотрении', accepted:'Принято', rejected:'Отклонено', implemented:'Реализовано'};
+const DISC_STATUS = {open:'Открыто', closed:'Закрыто'};
+const DSTAT_CLS = {pending:'b-mute', under_review:'b-warn', accepted:'', rejected:'b-bad', implemented:'b-ok', open:'', closed:'b-mute'};
+const DISC_KIND = {suggestion:'Предложение', discussion:'Обсуждение'};
+const discStatusLabel = s => SUG_STATUS[s] || DISC_STATUS[s] || s;
+const discFilter = { kind: '', status: '', q: '' };
+const projectMembersCache = new Map();
+const memberNames = new Map();
+const personName = id => user(id)?.name || memberNames.get(id) || '';
+const discIco = inner => `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+const ICO_REPLY = '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>';
+const ICO_CLIP = '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>';
+
+function projectTabs(p, active) {
+  const tab = (key, label, target) => `<button type="button" role="tab" aria-selected="${active === key}" class="${active === key ? 'active' : ''}" data-act="nav" data-view="${target}">${esc(label)}</button>`;
+  return `<div class="proj-tabs" role="tablist">${tab('overview', 'Обзор проекта', `project/${p.id}`)}${tab('discussions', 'Предложения и обсуждения', `project/${p.id}/discussions`)}</div>`;
+}
+
+async function projectMembers(projectId) {
+  if (projectMembersCache.has(projectId)) return projectMembersCache.get(projectId);
+  const list = await api('GET', `/api/projects/${projectId}/members`).catch(() => []);
+  const all = Array.isArray(list) ? list : [];
+  for (const m of all) memberNames.set(m.userId, m.name);
+  const members = all.filter(m => m.userId !== S.me?.id);
+  projectMembersCache.set(projectId, members);
+  return members;
+}
+
+/** Plain text → safe HTML with line breaks and highlighted @mentions of the given employees. */
+function discBodyHtml(text, mentionIds = []) {
+  let html = esc(text).replace(/\n/g, '<br>');
+  const names = mentionIds.map(personName).filter(Boolean).sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    const needle = '@' + esc(name);
+    html = html.split(needle).join(`<span class="mention">${needle}</span>`);
+  }
+  return html;
+}
+
+function attachmentListHtml(list) {
+  if (!list.length) return '';
+  return `<div class="disc-files">${list.map(a => a.available
+    ? `<button type="button" class="disc-file" data-disc-dl="${a.fileId}">${discIco(ICO_CLIP)}<span data-no-translate>${esc(a.name)}</span><span class="sub">${esc(fmtBytes(a.sizeBytes))}</span></button>`
+    : `<span class="disc-file disabled">${discIco(ICO_CLIP)}<span data-no-translate>${esc(a.name)}</span><span class="sub">${esc(AppI18n.translate('Файл удалён'))}</span></span>`).join('')}</div>`;
+}
+
+/** Text + mentions + attachments editor used for new topics and replies. */
+function composerHtml(prefix, { placeholder = 'Текст', rows = 4 } = {}) {
+  return `<div class="composer" id="${prefix}Composer">
+    <textarea id="${prefix}Body" rows="${rows}" maxlength="10000" placeholder="${esc(AppI18n.translate(placeholder))}"></textarea>
+    <div class="composer-tools">
+      <select id="${prefix}Mention" aria-label="${esc(AppI18n.translate('Упомянуть сотрудника'))}"><option value="">@ ${esc(AppI18n.translate('Упомянуть сотрудника'))}</option></select>
+      <label class="btn sm composer-attach">${discIco(ICO_CLIP)}<span>${esc(AppI18n.translate('Прикрепить файлы'))}</span><input type="file" id="${prefix}Files" multiple hidden></label>
+    </div>
+    <div class="composer-chips" id="${prefix}Chips"></div>
+  </div>`;
+}
+function bindComposer(root, prefix, projectId) {
+  const state = { mentions: [], files: [] };
+  const body = root.querySelector(`#${prefix}Body`);
+  const sel = root.querySelector(`#${prefix}Mention`);
+  const chips = root.querySelector(`#${prefix}Chips`);
+  const fileInput = root.querySelector(`#${prefix}Files`);
+  const drawChips = () => {
+    chips.innerHTML = [
+      ...state.mentions.map(id => `<span class="chip">@<span data-no-translate>${esc(personName(id) || id)}</span><button type="button" class="chip-x" data-rm-mention="${id}" aria-label="${esc(AppI18n.translate('Убрать'))}">×</button></span>`),
+      ...state.files.map((f, i) => `<span class="chip">${discIco(ICO_CLIP)}<span data-no-translate>${esc(f.name)}</span><button type="button" class="chip-x" data-rm-file="${i}" aria-label="${esc(AppI18n.translate('Убрать'))}">×</button></span>`),
+    ].join('');
+    chips.querySelectorAll('[data-rm-mention]').forEach(b => b.onclick = () => { state.mentions = state.mentions.filter(id => id !== Number(b.dataset.rmMention)); drawChips(); });
+    chips.querySelectorAll('[data-rm-file]').forEach(b => b.onclick = () => { state.files.splice(Number(b.dataset.rmFile), 1); drawChips(); });
+  };
+  projectMembers(projectId).then(members => {
+    if (!sel.isConnected) return;
+    sel.insertAdjacentHTML('beforeend', members.map(m => `<option value="${m.userId}" data-no-translate>${esc(m.name)}</option>`).join(''));
+    sel.disabled = !members.length;
+  });
+  sel.onchange = () => {
+    const id = Number(sel.value);
+    sel.value = '';
+    if (!id || state.mentions.includes(id)) return;
+    if (state.mentions.length >= 20) { toast('Не более 20 упоминаний', true); return; }
+    state.mentions.push(id);
+    const name = personName(id);
+    if (name && !body.value.includes('@' + name)) {
+      const pos = body.selectionStart ?? body.value.length;
+      const ins = (pos > 0 && !/\s$/.test(body.value.slice(0, pos)) ? ' ' : '') + '@' + name + ' ';
+      body.value = body.value.slice(0, pos) + ins + body.value.slice(pos);
+    }
+    drawChips();
+    body.focus();
+  };
+  fileInput.onchange = () => {
+    for (const f of fileInput.files) {
+      if (state.files.length >= 10) { toast('Не более 10 файлов в сообщении', true); break; }
+      state.files.push(f);
+    }
+    fileInput.value = '';
+    drawChips();
+  };
+  return {
+    body: () => body.value.trim(),
+    mentionIds: () => [...state.mentions],
+    async uploadFiles(onStatus) {
+      const ids = [];
+      for (const [i, f] of state.files.entries()) {
+        onStatus?.(`${AppI18n.translate('Загрузка файлов')} ${i + 1}/${state.files.length}`);
+        const res = await uploadFileStream(f, { projectId });
+        if (!res?.id) throw new Error('Ошибка загрузки файла');
+        ids.push(Number(res.id));
+      }
+      return ids;
+    },
+    reset() { body.value = ''; state.mentions = []; state.files = []; drawChips(); },
+  };
+}
+
+function openDiscussionForm(p, kind) {
+  const f = $('#dlgForm');
+  const isSug = kind === 'suggestion';
+  f.innerHTML = `<h2>${esc(AppI18n.translate(isSug ? 'Новое предложение' : 'Новое обсуждение'))}</h2>
+    <div class="fgrid">
+      <label class="full">${esc(AppI18n.translate('Заголовок'))} *<input id="ndTitle" maxlength="200" autocomplete="off"></label>
+      <div class="full">${composerHtml('nd', { placeholder: isSug ? 'Опишите идею и ожидаемую пользу' : 'Опишите тему обсуждения', rows: 6 })}</div>
+    </div>
+    <div class="form-error" id="fErr"></div>
+    <div class="actions"><button type="button" class="btn" id="fCancel">${esc(AppI18n.translate('Отмена'))}</button>
+      <button type="submit" class="btn primary" id="fSave">${esc(AppI18n.translate('Опубликовать'))}</button></div>`;
+  const composer = bindComposer(f, 'nd', p.id);
+  $('#fCancel').onclick = () => $('#dlg').close();
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const title = $('#ndTitle').value.trim();
+    const err = $('#fErr');
+    if (title.length < 3) { err.textContent = AppI18n.translate('Заголовок должен содержать не менее 3 символов'); return; }
+    if (!composer.body()) { err.textContent = AppI18n.translate('Добавьте описание'); return; }
+    const btn = $('#fSave'); btn.disabled = true;
+    try {
+      const fileIds = await composer.uploadFiles(msg => { err.textContent = msg; });
+      err.textContent = '';
+      const res = await api('POST', `/api/projects/${p.id}/discussions`, { kind, title, body: composer.body(), mentionIds: composer.mentionIds(), fileIds });
+      $('#dlg').close();
+      toast(isSug ? 'Предложение опубликовано' : 'Обсуждение создано');
+      go(`project/${p.id}/discussions/${res.id}`);
+    } catch (ex) {
+      err.textContent = AppI18n.translate(ex.message);
+    } finally { btn.disabled = false; }
+  };
+  $('#dlg').showModal();
+  $('#ndTitle').focus();
+}
+
+function bindDiscussionHeader(p) {
+  $('#topActions').querySelectorAll('[data-disc-new]').forEach(b => b.onclick = () => openDiscussionForm(p, b.dataset.discNew));
+}
+const discussionHeaderActions = p => `<div class="hdr-actions">
+  <button type="button" class="btn" data-disc-new="discussion">+ ${esc(AppI18n.translate('Обсуждение'))}</button>
+  <button type="button" class="btn primary" data-disc-new="suggestion">+ ${esc(AppI18n.translate('Предложение'))}</button></div>`;
+
+async function renderProjectDiscussions(p, discussionId) {
+  setHeader(p.name, discussionHeaderActions(p));
+  bindDiscussionHeader(p);
+  if (discussionId) return renderDiscussionDetail(p, discussionId);
+  const pageKey = view;
+  const alive = beginPageLoad(pageKey);
+  const qs = new URLSearchParams();
+  if (discFilter.kind) qs.set('kind', discFilter.kind);
+  if (discFilter.status) qs.set('status', discFilter.status);
+  if (discFilter.q.trim()) qs.set('q', discFilter.q.trim());
+  if (!$('#discList')) {
+    $('#view').innerHTML = `${projectTabs(p, 'discussions')}<div class="panel empty" aria-busy="true">${esc(AppI18n.translate('Загрузка…'))}</div>`;
+  }
+  let data;
+  try {
+    data = await api('GET', `/api/projects/${p.id}/discussions?${qs}`);
+  } catch (err) {
+    if (alive()) $('#view').innerHTML = `${projectTabs(p, 'discussions')}<div class="panel empty">${esc(AppI18n.translate(err.message))}</div>`;
+    return;
+  }
+  if (!alive()) return;
+  const statusOpts = discFilter.kind === 'discussion' ? DISC_STATUS : discFilter.kind === 'suggestion' ? SUG_STATUS : {...SUG_STATUS, ...DISC_STATUS};
+  const seg = (k, label) => `<button type="button" aria-pressed="${discFilter.kind === k}" data-disc-kind="${k}">${esc(AppI18n.translate(label))}</button>`;
+  const counts = data.counts || {};
+  const sugTotal = Object.keys(SUG_STATUS).reduce((n, k) => n + (counts[k] || 0), 0);
+  const item = d => `<button type="button" class="disc-item" data-act="nav" data-view="project/${p.id}/discussions/${d.id}">
+      <span class="disc-item-head">${badge(DISC_KIND[d.kind], d.kind === 'suggestion' ? 'b-kind-sug' : 'b-kind-disc')} ${badge(discStatusLabel(d.status), DSTAT_CLS[d.status])}${d.convertedTaskId ? ' ' + badge('Задача создана', 'b-ok') : ''}</span>
+      <b class="disc-item-title" data-no-translate>${esc(d.title)}</b>
+      <span class="disc-item-meta"><span class="who" data-no-translate>${user(d.authorId) ? avatarHtml(user(d.authorId)) : ''}${esc(d.authorName || '—')}</span>
+        <span>${esc(fmtDateTime(d.lastActivityAt || d.createdAt))}</span>
+        <span class="disc-count" title="${esc(AppI18n.translate('Ответы'))}">${discIco(ICO_REPLY)}${d.replyCount}</span>
+        ${d.attachmentCount ? `<span class="disc-count" title="${esc(AppI18n.translate('Файлы'))}">${discIco(ICO_CLIP)}${d.attachmentCount}</span>` : ''}</span>
+    </button>`;
+  $('#view').innerHTML = `${projectTabs(p, 'discussions')}
+    ${sugTotal ? `<div class="disc-stats">${Object.entries(SUG_STATUS).map(([k, label]) => `<button type="button" class="disc-stat ${discFilter.status === k ? 'active' : ''}" data-disc-status="${k}"><b>${counts[k] || 0}</b><span>${esc(AppI18n.translate(label))}</span></button>`).join('')}</div>` : ''}
+    <div class="filters disc-filters">
+      <div class="seg" role="group" aria-label="${esc(AppI18n.translate('Тип'))}">${seg('', 'Все')}${seg('suggestion', 'Предложения')}${seg('discussion', 'Обсуждения')}</div>
+      <select id="discStatus" aria-label="${esc(AppI18n.translate('Статус'))}"><option value="">${esc(AppI18n.translate('Все статусы'))}</option>${Object.entries(statusOpts).map(([k, v]) => `<option value="${k}" ${discFilter.status === k ? 'selected' : ''}>${esc(AppI18n.translate(v))}</option>`).join('')}</select>
+      <input id="discQ" type="search" placeholder="${esc(AppI18n.translate('Поиск по заголовку и тексту'))}" value="${esc(discFilter.q)}" autocomplete="off">
+    </div>
+    <div class="panel disc-list" id="discList">${data.discussions.length ? data.discussions.map(item).join('')
+      : `<div class="empty">${esc(AppI18n.translate(discFilter.kind || discFilter.status || discFilter.q ? 'Ничего не найдено' : 'Пока нет предложений и обсуждений. Поделитесь первой идеей!'))}</div>`}</div>`;
+  const rerender = () => renderProjectDiscussions(p);
+  $('#view').querySelectorAll('[data-disc-kind]').forEach(b => b.onclick = () => {
+    discFilter.kind = b.dataset.discKind;
+    if (discFilter.kind === 'discussion' && SUG_STATUS[discFilter.status]) discFilter.status = '';
+    if (discFilter.kind === 'suggestion' && DISC_STATUS[discFilter.status]) discFilter.status = '';
+    rerender();
+  });
+  $('#view').querySelectorAll('[data-disc-status]').forEach(b => b.onclick = () => {
+    discFilter.status = discFilter.status === b.dataset.discStatus ? '' : b.dataset.discStatus;
+    rerender();
+  });
+  $('#discStatus').onchange = e => { discFilter.status = e.target.value; rerender(); };
+  let qTimer;
+  $('#discQ').oninput = e => {
+    clearTimeout(qTimer);
+    qTimer = setTimeout(async () => {
+      discFilter.q = e.target.value;
+      const pos = e.target.selectionStart;
+      await rerender();
+      const el = $('#discQ');
+      if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+    }, 250);
+  };
+}
+
+async function renderDiscussionDetail(p, discussionId) {
+  const pageKey = view;
+  const alive = beginPageLoad(pageKey);
+  if (!$('#discDetail')) {
+    $('#view').innerHTML = `${projectTabs(p, 'discussions')}<div class="panel empty" aria-busy="true">${esc(AppI18n.translate('Загрузка…'))}</div>`;
+  }
+  let data;
+  try {
+    await projectMembers(p.id);
+    data = await api('GET', `/api/discussions/${discussionId}`);
+  } catch (err) {
+    if (alive()) $('#view').innerHTML = `${projectTabs(p, 'discussions')}<div class="panel empty">${esc(AppI18n.translate(err.message))}</div>`;
+    return;
+  }
+  if (!alive()) return;
+  const d = data.discussion;
+  if (d.projectId !== p.id) { go(`project/${d.projectId}/discussions/${d.id}`); return; }
+  const topFiles = data.attachments.filter(a => !a.replyId);
+  const filesByReply = new Map();
+  for (const a of data.attachments) if (a.replyId) filesByReply.set(a.replyId, [...(filesByReply.get(a.replyId) || []), a]);
+  const isSug = d.kind === 'suggestion';
+  const statuses = isSug ? SUG_STATUS : DISC_STATUS;
+  const closed = !isSug && d.status === 'closed';
+  const task = d.convertedTaskId ? S.tasks.find(t => t.id === d.convertedTaskId) : null;
+  const eventText = e => {
+    if (e.event === 'created') return AppI18n.translate(isSug ? 'Предложение создано' : 'Обсуждение создано');
+    if (e.event === 'converted') return AppI18n.translate('Преобразовано в задачу');
+    return `${AppI18n.translate(discStatusLabel(e.fromStatus))} → ${AppI18n.translate(discStatusLabel(e.toStatus))}`;
+  };
+  const authorLine = (uid, name, at) => `<span class="who" data-no-translate>${user(uid) ? avatarHtml(user(uid)) : ''}${esc(name || AppI18n.translate('Удалённый пользователь'))}</span><span class="sub">${esc(fmtDateTime(at))}</span>`;
+  $('#view').innerHTML = `${projectTabs(p, 'discussions')}
+    <div class="disc-detail" id="discDetail">
+      <button type="button" class="link disc-back" data-act="nav" data-view="project/${p.id}/discussions">← ${esc(AppI18n.translate('Все предложения и обсуждения'))}</button>
+      <article class="panel disc-main">
+        <div class="disc-item-head">${badge(DISC_KIND[d.kind], isSug ? 'b-kind-sug' : 'b-kind-disc')} ${badge(discStatusLabel(d.status), DSTAT_CLS[d.status])}</div>
+        <h2 class="disc-title" data-no-translate>${esc(d.title)}</h2>
+        <div class="disc-author">${authorLine(d.authorId, d.authorName, d.createdAt)}</div>
+        <div class="disc-body" data-no-translate>${discBodyHtml(d.body, d.mentionIds)}</div>
+        ${attachmentListHtml(topFiles)}
+        ${d.convertedTaskId ? `<div class="disc-task">${badge('Задача создана', 'b-ok')} ${task ? `<button type="button" class="link" data-act="edit-task" data-id="${task.id}" data-no-translate>${esc(task.title)}</button>` : `<span class="sub">#${d.convertedTaskId}</span>`}</div>` : ''}
+        ${data.canManage ? `<div class="disc-manage">
+          <label>${esc(AppI18n.translate('Статус'))}<select id="dStatus">${Object.entries(statuses).map(([k, v]) => `<option value="${k}" ${d.status === k ? 'selected' : ''}>${esc(AppI18n.translate(v))}</option>`).join('')}</select></label>
+          <label class="grow">${esc(AppI18n.translate('Комментарий к решению'))}<input id="dStatusNote" maxlength="1000" autocomplete="off"></label>
+          <button type="button" class="btn" id="dStatusSave">${esc(AppI18n.translate('Сохранить статус'))}</button>
+          ${isSug && data.canConvert && d.status === 'accepted' && !d.convertedTaskId ? `<button type="button" class="btn primary" id="dConvert">${esc(AppI18n.translate('Создать задачу'))}</button>` : ''}
+        </div>` : ''}
+        ${isSug && data.canManage && !d.convertedTaskId && d.status !== 'accepted' && data.canConvert ? `<div class="hint">${esc(AppI18n.translate('Чтобы создать задачу, сначала примите предложение.'))}</div>` : ''}
+      </article>
+      <section class="panel">
+        <h2>${esc(AppI18n.translate('Ответы'))} <span class="muted">${data.replies.length}</span></h2>
+        <div class="disc-replies">${data.replies.length ? data.replies.map(r => `<div class="comment disc-reply">
+            <div class="h">${authorLine(r.authorId, r.authorName, r.createdAt)}</div>
+            <div class="b" data-no-translate>${discBodyHtml(r.body, r.mentionIds)}</div>
+            ${attachmentListHtml(filesByReply.get(r.id) || [])}
+          </div>`).join('') : `<div class="sub">${esc(AppI18n.translate('Ответов пока нет'))}</div>`}</div>
+        ${closed ? `<div class="hint">${esc(AppI18n.translate('Обсуждение закрыто: новые ответы не принимаются.'))}</div>` : `<form id="replyForm" class="disc-reply-form" novalidate>
+          ${composerHtml('rp', { placeholder: 'Ваш ответ', rows: 3 })}
+          <div class="form-error" id="rpErr"></div>
+          <div class="actions"><button type="submit" class="btn primary" id="rpSend">${esc(AppI18n.translate('Ответить'))}</button></div>
+        </form>`}
+      </section>
+      <section class="panel">
+        <h2>${esc(AppI18n.translate('История'))}</h2>
+        <ol class="disc-history">${data.events.map(e => `<li><span class="disc-hist-dot"></span><div><b>${esc(eventText(e))}</b>
+          ${e.note ? `<div class="disc-hist-note" data-no-translate>${esc(e.note)}</div>` : ''}
+          <div class="sub"><span data-no-translate>${esc(e.actorName || '—')}</span> · ${esc(fmtDateTime(e.createdAt))}</div></div></li>`).join('')}</ol>
+      </section>
+    </div>`;
+  const rerender = () => renderDiscussionDetail(p, d.id);
+  $('#view').querySelectorAll('[data-disc-dl]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.discDl)));
+  if ($('#dStatusSave')) $('#dStatusSave').onclick = async () => {
+    const btn = $('#dStatusSave'); btn.disabled = true;
+    try {
+      await api('PUT', `/api/discussions/${d.id}/status`, { status: $('#dStatus').value, note: $('#dStatusNote').value.trim() });
+      toast('Статус обновлён');
+      await rerender();
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  };
+  if ($('#dConvert')) $('#dConvert').onclick = async () => {
+    const members = await projectMembers(p.id);
+    const people = [{id: S.me.id, name: S.me.name}, ...members.map(m => ({id: m.userId, name: m.name}))]
+      .filter((u, i, arr) => arr.findIndex(x => x.id === u.id) === i);
+    const assignees = [{value: '', label: '— Не назначен —'}, ...people.map(u => ({value: u.id, label: u.name}))];
+    openForm({
+      title: 'Создать задачу из предложения',
+      fields: [
+        {name: 'title', label: 'Название задачи', required: true, full: true},
+        {name: 'priority', label: 'Приоритет', type: 'select', options: opts(PRIO), default: 'medium'},
+        {name: 'assigneeId', label: 'Исполнитель', type: 'select', options: assignees},
+        {name: 'due', label: 'Срок', type: 'date'},
+      ],
+      values: {title: d.title},
+      onSave: async v => {
+        const res = await api('POST', `/api/discussions/${d.id}/convert`, {
+          title: v.title, priority: v.priority, assigneeId: v.assigneeId ? Number(v.assigneeId) : null, due: v.due || null,
+        });
+        if (res?.taskId) toast('Задача создана');
+      },
+    });
+  };
+  const form = $('#replyForm');
+  if (form) {
+    const composer = bindComposer(form, 'rp', p.id);
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const err = $('#rpErr');
+      if (!composer.body()) { err.textContent = AppI18n.translate('Введите текст ответа'); return; }
+      const btn = $('#rpSend'); btn.disabled = true;
+      try {
+        const fileIds = await composer.uploadFiles(msg => { err.textContent = msg; });
+        await api('POST', `/api/discussions/${d.id}/replies`, { body: composer.body(), mentionIds: composer.mentionIds(), fileIds });
+        composer.reset();
+        err.textContent = '';
+        await rerender();
+      } catch (ex) {
+        err.textContent = AppI18n.translate(ex.message);
+        btn.disabled = false;
+      }
+    };
   }
 }
 
@@ -2058,7 +2546,7 @@ const fileFilter = { folderId: '', status: 'active', q: '' };
 const storageFilter = { q: '' };
 const fmtMb = b => `${(Number(b || 0) / 1048576).toFixed(1)} ${AppI18n.translate('МБ')}`;
 
-function uploadFileStream(file, { folderId = null, taskId = null, onProgress } = {}) {
+function uploadFileStream(file, { folderId = null, taskId = null, projectId = null, onProgress } = {}) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/v1/files/upload');
@@ -2070,6 +2558,7 @@ function uploadFileStream(file, { folderId = null, taskId = null, onProgress } =
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
     if (folderId) xhr.setRequestHeader('X-Folder-Id', String(folderId));
     if (taskId) xhr.setRequestHeader('X-Task-Id', String(taskId));
+    if (projectId) xhr.setRequestHeader('X-Project-Id', String(projectId));
 
     xhr.upload.onprogress = e => {
       if (e.lengthComputable && onProgress) {

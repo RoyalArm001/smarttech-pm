@@ -197,7 +197,7 @@ test('Setup Mode: boots without .env, auto-creates active.json, rejects SQLite, 
   assert.equal(saveRes.json.dbType, 'mysql');
   assert.equal(saveRes.json.setupLocked, true);
   assert.equal(saveRes.json.setupCompleted, true);
-  assert.equal(saveRes.json.schemaVersion, '012');
+  assert.equal(saveRes.json.schemaVersion, '013');
   assert.equal(saveRes.json.restartScheduled, true);
   cookie = mergeCookies(cookie, saveRes.headers['set-cookie']);
   csrf = saveRes.json.csrfToken || csrf;

@@ -6,7 +6,7 @@ import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
 import { deriveSubkey, randomUuid, sha256Hex } from './crypto.mjs';
 import { applyRetentionPolicy, listBackupFiles } from './backup.mjs';
 import { utcNowSql, utcShiftSql, utcTodayStartSql } from './db.mjs';
-import { canAccessProject, canViewTask, isAdminOrAbove } from './rbac.mjs';
+import { canAccessProject, canViewTask, isAdminOrAbove, isMissingSchemaError } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 
 const STREAM_MAGIC = Buffer.from('STFS1', 'ascii'); // 5 bytes
@@ -778,6 +778,18 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
   if (file.taskId) {
     const task = db.get('SELECT id, project_id AS projectId, assignee_id AS assigneeId, created_by AS createdBy FROM tasks WHERE id = ?', file.taskId);
     if (task && canViewTask(db, user, task)) return true;
+  }
+  // v013: a file attached to a project suggestion/discussion is readable by everyone who can open that project.
+  try {
+    const att = db.get(
+      `SELECT d.project_id AS projectId FROM project_discussion_attachments a
+       JOIN project_discussions d ON d.id = a.discussion_id
+       WHERE a.file_id = ? LIMIT 1`,
+      file.id
+    );
+    if (att && canAccessProject(db, user, att.projectId)) return true;
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
   }
   return false;
 }

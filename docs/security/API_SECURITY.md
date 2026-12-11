@@ -61,6 +61,8 @@
   - `GET /api/employees/:id` (`canViewEmployeeProfile` enforced; others → `403` + audit log)
   - `POST /api/tasks`, `PUT /api/tasks/:id`, `DELETE /api/tasks/:id`, `GET/POST /api/tasks/:id/comments`, `DELETE /api/comments/:id`
   - `GET /api/documents`, `POST /api/documents`, `GET /api/documents/:id/download`, `DELETE /api/documents/:id`
+  - `GET/POST /api/projects/:id/discussions`, `GET /api/discussions/:id`, `POST /api/discussions/:id/replies` (`canAccessProject` on every call, denied reads → `403` + audit log; mentions limited to active employees with project access; attachments limited to the author's own active files)
+  - `PUT /api/discussions/:id/status` (admins, the project owner and `lead` members), `POST /api/discussions/:id/convert` (same, plus `tasks_manage`; accepted suggestions only, once)
 - **Privileged:**
   - `POST/PUT /api/projects`, `DELETE /api/projects/:id`, `PUT /api/projects/:id/members` (`super_admin`, `admin`, `manager` with ownership checks)
   - `POST/PUT /api/users`, `POST /api/users/:id/unlock`, `POST /api/users/:id/password-reset` (`super_admin`, `admin`, `hr` with hierarchy guard; reset sends an e-mail, never returns the token)

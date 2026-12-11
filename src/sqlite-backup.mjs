@@ -8,7 +8,7 @@ import { mysqlIdentifier } from './mysql-db.mjs';
 import { getMigrationFiles } from './migrate.mjs';
 
 /**
- * Canonical topological export/migration table specifications covering all 36 live tables.
+ * Canonical topological export/migration table specifications covering all 40 live tables.
  * Each spec defines explicit columns, PKs, autoincrement flag, uniqueness keys, and per-table datetime columns
  * so UNIX epoch BIGINT columns (like sessions.created_at) are never confused with DATETIME columns.
  */
@@ -515,6 +515,46 @@ export const TABLE_SPECS = [
       attached_by: null,
     },
   },
+  // v013: project suggestions & discussions.
+  {
+    table: 'project_discussions',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['last_activity_at', 'created_at', 'updated_at']),
+    cols: [
+      'id', 'project_id', 'kind', 'title', 'body', 'status', 'author_id', 'converted_task_id',
+      'mentions_json', 'reply_count', 'last_activity_at', 'created_at', 'updated_at',
+    ],
+    defaults: { kind: 'suggestion', body: '', status: 'pending', author_id: null, converted_task_id: null, mentions_json: '[]', reply_count: 0 },
+  },
+  {
+    table: 'project_discussion_replies',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'discussion_id', 'author_id', 'body', 'mentions_json', 'created_at'],
+    defaults: { author_id: null, mentions_json: '[]' },
+  },
+  {
+    table: 'project_discussion_attachments',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'discussion_id', 'reply_id', 'file_id', 'added_by', 'created_at'],
+    defaults: { reply_id: null, added_by: null },
+  },
+  {
+    table: 'project_discussion_events',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'discussion_id', 'actor_id', 'event', 'from_status', 'to_status', 'task_id', 'note', 'created_at'],
+    defaults: { actor_id: null, from_status: null, to_status: null, task_id: null, note: '' },
+  },
 ];
 
 export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {
@@ -614,7 +654,7 @@ function sqliteValueForCell(val) {
 }
 
 /**
- * Exports all 36 live tables from MySQL/MariaDB into a verified standalone SQLite (`smarttech.db`) recovery snapshot.
+ * Exports all 40 live tables from MySQL/MariaDB into a verified standalone SQLite (`smarttech.db`) recovery snapshot.
  * Runs under a consistent snapshot transaction so IDs and foreign keys are guaranteed internally consistent.
  */
 export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrationsDir = MIGRATIONS_DIR } = {}) {

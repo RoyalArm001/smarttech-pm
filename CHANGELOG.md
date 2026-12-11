@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0 — 2026-12-11
+
+- **Project Suggestions & Discussions (`src/discussion-routes.mjs`, `src/mysql-schema.mjs`, `migrations/013_project_discussions.sql`, `src/sqlite-backup.mjs`, `src/storage.mjs`, `public/app.js`):**
+  - New **Suggestions & Discussions** tab on every project page. Project participants create suggestions and discussion topics, reply, mention project colleagues and attach their own uploaded files (up to 10 per message).
+  - Suggestion statuses **Pending → Under review → Accepted / Rejected → Implemented**, managed by administrators, the project owner and `lead` members (with an optional decision note); discussions can be closed and reopened.
+  - Accepted suggestions convert into a project task in one step (requires `tasks_manage`); the suggestion links to the created task.
+  - Append-only history (`project_discussion_events`): authors, timestamps, replies and every status change are preserved; events go to the audit log and to notifications (`discussion_new`, `discussion_reply`, `discussion_mention`, `suggestion_status`).
+  - Strict server-side access: `canAccessProject` on every route; only active employees with project access can be mentioned; only the author's own active files can be attached; attached files become downloadable for project participants.
+  - Schema **v013** (additive): `project_discussions`, `project_discussion_replies`, `project_discussion_attachments`, `project_discussion_events` in MySQL/MariaDB, created automatically at start-up on existing installations; included in encrypted SQLite recovery snapshots. No existing table or row is changed.
+- **Help Center (`public/info.js`, `public/app.js`):** searchable, role-aware help for projects, tasks, approvals, discussions, time tracking, files, notifications, Nextcloud, Google Drive, account settings, security and administration; contextual **?** button in every page header; available in the sidebar, the mobile menu and before sign-in.
+- **Security Information** page describing the implemented account protection, 2FA policy, sessions and trusted devices, encryption and incident reporting (no configuration or secrets are exposed).
+- **Legal pages:** Privacy Policy, Terms of Use and Copyright Information; footer `© <current year> Smart Tech LLC. All rights reserved.` with the installed application version read from `/api/health`.
+- Full RU/EN/AM translations, light/dark themes, desktop, mobile and PWA layouts for all new screens.
 ## 1.6.2 — 2026-12-11
 
 - **Redesigned Enterprise Mobile Navigation Menu (`public/app.js`, `public/app.css`, `public/i18n.js`, `public/integrations.js`):**
