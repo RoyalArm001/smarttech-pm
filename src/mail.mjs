@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import os from 'node:os';
 import tls from 'node:tls';
+import { resolveLiveSmtpConfig } from './config.mjs';
 
 export class MailNotConfiguredError extends Error {
   constructor() {
@@ -14,12 +15,13 @@ export class MailNotConfiguredError extends Error {
 }
 
 export function isMailConfigured(cfg) {
-  return Boolean(cfg?.smtp?.host && cfg?.smtp?.configured !== false);
+  const eff = resolveLiveSmtpConfig(cfg);
+  return Boolean(eff?.smtp?.host && eff?.smtp?.configured !== false);
 }
 
 /** Returns safe, secret-free SMTP status summary for Super Admin diagnostics. */
 export function getSmtpStatusSummary(cfg) {
-  const s = cfg?.smtp;
+  const s = resolveLiveSmtpConfig(cfg)?.smtp;
   if (!s || !s.host) {
     return {
       configured: false,
@@ -63,8 +65,14 @@ function encodeHeaderWord(value) {
 function formatFrom(from) {
   const addr = extractAddress(from);
   const m = /^(.*)<[^>]+>\s*$/.exec(String(from));
-  const name = m ? m[1].trim().replace(/^"|"$/g, '') : '';
-  return name ? `${encodeHeaderWord(name)} <${addr}>` : `<${addr}>`;
+  const name = m ? m[1].trim().replace(/^"|"$/g, '').replace(/[\r\n]+/g, ' ') : '';
+  if (!name) return `<${addr}>`;
+  if (/[^\x20-\x7e]/.test(name)) return `${encodeHeaderWord(name)} <${addr}>`;
+  // RFC 5322: quote display-name when containing specials like | , . : ; ( )
+  const formattedName = /[^A-Za-z0-9 !#$%&'*+\-/=?^_`{}~]/.test(name)
+    ? `"${name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    : name;
+  return `${formattedName} <${addr}>`;
 }
 
 function encodeBase64Body(content) {
@@ -160,7 +168,7 @@ class SmtpConnection {
 
   flush() {
     if (!this.waiter) return;
-    const lines = this.buffer.split('\r\n');
+    const lines = this.buffer.split(/\r?\n/);
     for (let i = 0; i < lines.length - 1; i++) {
       if (/^\d{3} /.test(lines[i]) || /^\d{3}$/.test(lines[i])) {
         const replyLines = lines.slice(0, i + 1);
@@ -193,6 +201,7 @@ class SmtpConnection {
   }
 
   async cmd(line, codes, label = line.split(' ')[0]) {
+    if (this.failure) throw this.failure;
     this.socket.write(line + '\r\n');
     return this.expect(codes, label);
   }
@@ -244,14 +253,30 @@ async function openAuthenticatedSmtp(conn, smtp) {
   }
   if (smtp.user) {
     if (!smtp.password) throw new Error('SMTP_PASSWORD is not configured');
-    const authLine = (/^250[\s-]AUTH[ =](.*)$/im.exec(ehlo.text)?.[1] || '').toUpperCase();
-    if (/\bPLAIN\b/.test(authLine)) {
-      const token = Buffer.from(`\0${smtp.user}\0${smtp.password}`, 'utf8').toString('base64');
-      await conn.cmd(`AUTH PLAIN ${token}`, 235, 'AUTH');
-    } else if (/\bLOGIN\b/.test(authLine)) {
+    const authLines = [...ehlo.text.matchAll(/^250[\s-]AUTH[ =](.*)$/gim)].map(m => m[1] || '').join(' ').toUpperCase();
+    const supportsPlain = /\bPLAIN\b/.test(authLines);
+    const supportsLogin = /\bLOGIN\b/.test(authLines);
+    const runAuthLogin = async () => {
       await conn.cmd('AUTH LOGIN', 334, 'AUTH');
       await conn.cmd(Buffer.from(smtp.user, 'utf8').toString('base64'), 334, 'AUTH');
       await conn.cmd(Buffer.from(smtp.password, 'utf8').toString('base64'), 235, 'AUTH');
+    };
+    if (supportsPlain) {
+      const token = Buffer.from(`\0${smtp.user}\0${smtp.password}`, 'utf8').toString('base64');
+      try {
+        const authRes = await conn.cmd(`AUTH PLAIN ${token}`, [235, 334], 'AUTH');
+        if (authRes.code === 334) {
+          await conn.cmd(token, 235, 'AUTH');
+        }
+      } catch (plainErr) {
+        if (supportsLogin && plainErr?.smtpCode !== 535) {
+          await runAuthLogin();
+        } else {
+          throw plainErr;
+        }
+      }
+    } else if (supportsLogin) {
+      await runAuthLogin();
     } else {
       throw new Error('SMTP server offers no supported AUTH mechanism (PLAIN/LOGIN)');
     }
@@ -260,7 +285,7 @@ async function openAuthenticatedSmtp(conn, smtp) {
 
 /** Tests SMTP connectivity, TLS/STARTTLS handshake, and authentication without sending email. */
 export async function verifySmtpConnection(cfg) {
-  const smtp = cfg?.smtp;
+  const smtp = resolveLiveSmtpConfig(cfg)?.smtp;
   if (!smtp?.host || smtp.configured === false) {
     throw new MailNotConfiguredError();
   }
@@ -280,7 +305,7 @@ export async function verifySmtpConnection(cfg) {
  * Never logs or returns credentials or message bodies.
  */
 export async function sendMail(cfg, { to, subject, text, html = '' }) {
-  const smtp = cfg?.smtp;
+  const smtp = resolveLiveSmtpConfig(cfg)?.smtp;
   if (!smtp?.host || smtp.configured === false) throw new MailNotConfiguredError();
   const rcpt = String(to || '').trim();
   if (!ADDRESS_RE.test(rcpt)) throw new Error('Invalid recipient address');
@@ -292,8 +317,8 @@ export async function sendMail(cfg, { to, subject, text, html = '' }) {
     await conn.cmd(`MAIL FROM:<${sender}>`, 250, 'MAIL FROM');
     await conn.cmd(`RCPT TO:<${rcpt}>`, [250, 251], 'RCPT TO');
     await conn.cmd('DATA', 354, 'DATA');
-    const msg = buildMessage({ from: smtp.from, to: rcpt, subject, text, html });
-    // Base64 bodies never contain a line consisting of a single dot; headers are CRLF-sanitised.
+    const msg = buildMessage({ from: smtp.from, to: rcpt, subject, text, html })
+      .replace(/(^|\r\n)\./g, '$1..');
     await conn.cmd(`${msg}\r\n.`, 250, 'message');
     try { conn.socket.write('QUIT\r\n'); } catch { /* ignore */ }
     return { ok: true };

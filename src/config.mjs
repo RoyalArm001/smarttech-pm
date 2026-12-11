@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 
 export const DEFAULT_NEXTCLOUD_BASE_URL = 'https://smartcloud.royalarm.uk';
 
@@ -21,17 +22,27 @@ export function isLoopbackHost(hostname) {
   return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
-function loadSmtpConfig(env, { lenient = false } = {}) {
-  const host = String(env.SMTP_HOST || '').trim();
-  if (!host) return null;
-  const rawFromEmail = String(env.SMTP_FROM_EMAIL || '').trim();
+function stripWrappingQuotes(raw) {
+  const s = String(raw || '').trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+export function loadSmtpConfig(env, { lenient = false } = {}) {
+  const host = stripWrappingQuotes(env.SMTP_HOST);
+  if (!host || isPlaceholderValue(host)) return null;
+  const user = stripWrappingQuotes(env.SMTP_USER);
+  const rawFromEmail = stripWrappingQuotes(env.SMTP_FROM_EMAIL);
   const rawFromName = String(env.SMTP_FROM_NAME || '').trim().replace(/^"|"$/g, '').replace(/[\r\n]+/g, ' ');
   const legacyFrom = String(env.SMTP_FROM || '').trim();
+  const validEmailRe = /^[^\s<>@"]+@[^\s<>@"]+$/;
   let from = '';
   let fromEmail = '';
   let fromName = '';
   if (rawFromEmail) {
-    if (!/^[^\s<>@"]+@[^\s<>@"]+$/.test(rawFromEmail)) {
+    if (!validEmailRe.test(rawFromEmail)) {
       const msg = 'SMTP_FROM_EMAIL must be a valid sender email address when configured';
       if (!lenient) throw new Error(msg);
       return { configured: false, host, fromEmail: '', fromName: rawFromName, error: msg };
@@ -39,9 +50,9 @@ function loadSmtpConfig(env, { lenient = false } = {}) {
     fromEmail = rawFromEmail;
     fromName = rawFromName || 'Smart Tech | Administration';
     from = `"${fromName}" <${fromEmail}>`;
-  } else {
+  } else if (legacyFrom) {
     const legacyEmail = legacyFrom.replace(/^.*<([^>]+)>\s*$/, '$1').trim();
-    if (!/^[^\s<>@"]+@[^\s<>@"]+$/.test(legacyEmail)) {
+    if (!validEmailRe.test(legacyEmail)) {
       const msg = 'SMTP_FROM must be set to a valid sender address when SMTP_HOST is configured';
       if (!lenient) throw new Error(msg);
       return { configured: false, host, fromEmail: '', fromName: '', error: msg };
@@ -50,11 +61,19 @@ function loadSmtpConfig(env, { lenient = false } = {}) {
     const mName = /^(.*)<[^>]+>\s*$/.exec(legacyFrom);
     fromName = mName ? mName[1].trim().replace(/^"|"$/g, '') : '';
     from = legacyFrom;
+  } else if (validEmailRe.test(user)) {
+    fromEmail = user;
+    fromName = rawFromName || 'Smart Tech | Administration';
+    from = `"${fromName}" <${fromEmail}>`;
+  } else {
+    const msg = 'SMTP_FROM must be set to a valid sender address when SMTP_HOST is configured';
+    if (!lenient) throw new Error(msg);
+    return { configured: false, host, fromEmail: '', fromName: rawFromName, error: msg };
   }
 
-  const rawSecure = String(env.SMTP_SECURE ?? '').trim().toLowerCase();
+  const rawSecure = stripWrappingQuotes(env.SMTP_SECURE ?? '').toLowerCase();
   const defaultPort = ['1', 'true', 'tls', 'ssl'].includes(rawSecure) ? 465 : 587;
-  const port = env.SMTP_PORT ? Number(env.SMTP_PORT) : defaultPort;
+  const port = env.SMTP_PORT ? Number(stripWrappingQuotes(env.SMTP_PORT)) : defaultPort;
   if (!Number.isInteger(port) || port <= 0 || port > 65535) {
     const msg = `Invalid SMTP_PORT: ${env.SMTP_PORT}`;
     if (!lenient) throw new Error(msg);
@@ -75,8 +94,8 @@ function loadSmtpConfig(env, { lenient = false } = {}) {
     if (!lenient) throw new Error(msg);
     return { configured: false, host, port, security, from, fromEmail, fromName, error: msg };
   }
-  const user = String(env.SMTP_USER || '').trim();
-  const password = String(env.SMTP_PASSWORD || '');
+  const rawPassword = String(env.SMTP_PASSWORD ?? '');
+  const password = isPlaceholderValue(rawPassword) ? '' : rawPassword;
   const passwordMissing = Boolean(user) && !password;
   if (!user && password && !lenient) {
     throw new Error('SMTP_USER must be set when SMTP_PASSWORD is provided');
@@ -86,7 +105,7 @@ function loadSmtpConfig(env, { lenient = false } = {}) {
   const configured = !passwordMissing && !(!user && Boolean(password));
   const smtp = {
     configured,
-    ...(passwordMissing ? { error: 'SMTP_PASSWORD is not configured' } : {}),
+    ...(passwordMissing ? { error: isPlaceholderValue(rawPassword) ? 'SMTP_PASSWORD contains a placeholder' : 'SMTP_PASSWORD is not configured' } : {}),
     host,
     port,
     security,
@@ -100,6 +119,36 @@ function loadSmtpConfig(env, { lenient = false } = {}) {
   // Non-enumerable: never ends up in JSON.stringify / console.log / status endpoints
   Object.defineProperty(smtp, 'password', { value: password, enumerable: false });
   return smtp;
+}
+
+const LIVE_SMTP_ENV_KEYS = [
+  'SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASSWORD',
+  'SMTP_FROM_EMAIL', 'SMTP_FROM_NAME', 'SMTP_FROM', 'SMTP_CA_FILE', 'SMTP_TIMEOUT_MS',
+];
+
+/**
+ * Reads live SMTP_* settings from shared/.env (read-only) outside test mode so .env edits on cPanel/Passenger
+ * apply immediately to outgoing invitations without modifying .env or losing boot-time configuration.
+ */
+export function resolveLiveSmtpConfig(cfg) {
+  if (!cfg || cfg.isTest || !cfg.sharedDir) return cfg;
+  const envFile = path.join(cfg.sharedDir, '.env');
+  if (!fs.existsSync(envFile)) return cfg;
+  try {
+    const diskEnv = parseEnv(fs.readFileSync(envFile, 'utf8'));
+    const hasDiskSmtp = LIVE_SMTP_ENV_KEYS.some(k => Object.hasOwn(diskEnv, k));
+    if (!hasDiskSmtp) return cfg;
+    const mergedEnv = {};
+    for (const k of LIVE_SMTP_ENV_KEYS) {
+      if (Object.hasOwn(diskEnv, k)) mergedEnv[k] = diskEnv[k];
+      else if (Object.hasOwn(process.env, k)) mergedEnv[k] = process.env[k];
+    }
+    const freshSmtp = loadSmtpConfig(mergedEnv, { lenient: true });
+    if (!freshSmtp && cfg.smtp) return cfg;
+    return { ...cfg, smtp: freshSmtp };
+  } catch {
+    return cfg;
+  }
 }
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));

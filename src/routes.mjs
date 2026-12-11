@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
-import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath } from './config.mjs';
+import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath, resolveLiveSmtpConfig } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
@@ -18,11 +18,15 @@ import {
 import {
   attachDeviceCookie,
   attachWebAuthCookies,
+  buildActivationLink,
   clearLoginProtection,
   clearWebAuthCookies,
   confirmMfa,
+  consumeActivationToken,
   consumePasswordResetToken,
+  createActivationToken,
   disableMfa,
+  inspectActivationToken,
   issueDirectWebSession,
   issueFullSessionAfterEnrollment,
   loginWithPassword,
@@ -31,14 +35,15 @@ import {
   readDeviceToken,
   requestPasswordResetByEmail,
   resetUserMfa,
+  revokeActivationTokenHash,
   rotateRefreshToken,
   sendAdminPasswordReset,
   setupMfa,
   verifyMfaChallenge,
 } from './auth.mjs';
 import { isMailConfigured, getSmtpStatusSummary, sendMail, verifySmtpConnection } from './mail.mjs';
-import { normalizeGender, normalizeNationality, normalizePreferredLanguage, resolveWelcomeLanguage } from './countries.mjs';
-import { generateTemporaryPassword, renderTestSmtpEmail, sendWelcomeEmail } from './welcome-email.mjs';
+import { normalizeGender, normalizeNationality, normalizePreferredLanguage, resolveWelcomeLanguage, toDisplayEmailLanguageCode } from './countries.mjs';
+import { generateTemporaryPassword, normalizeInviteStatus, renderTestSmtpEmail, renderWelcomeEmail, sendWelcomeEmail } from './welcome-email.mjs';
 import {
   applyRetentionPolicy,
   createEncryptedBackup,
@@ -47,7 +52,7 @@ import {
   shouldCreateWeeklyBackup,
   verifyEncryptedBackup,
 } from './backup.mjs';
-import { createCsrfToken, decryptField, encryptField, hashPassword, verifyPassword } from './crypto.mjs';
+import { createCsrfToken, decryptField, encryptField, hashPassword, randomToken, verifyPassword } from './crypto.mjs';
 import { utcNowSql } from './db.mjs';
 import {
   applySetupConfiguration,
@@ -234,6 +239,8 @@ export function createRoutes(db, cfg, opts = {}) {
       out.inviteSentAt = userRow.invite_sent_at || null;
       out.inviteError = userRow.invite_error || '';
       out.mustChangePassword = Boolean(userRow.must_change_password);
+      out.accountStatus = userRow.account_status || 'active';
+      out.activatedAt = userRow.activated_at || null;
     }
     if (showPersonal) {
       out.phone = dec(profRow?.phone_enc);
@@ -606,13 +613,14 @@ export function createRoutes(db, cfg, opts = {}) {
 
   route('GET', '/api/admin/smtp/status', { roles: ['super_admin'] }, async ({ url }) => {
     const verify = url.searchParams.get('verify') === '1';
-    const summary = getSmtpStatusSummary(cfg);
+    const liveCfg = resolveLiveSmtpConfig(cfg);
+    const summary = getSmtpStatusSummary(liveCfg);
     if (!verify) return { smtp: summary };
     if (!summary.ready) {
       return { smtp: summary, verified: false, verifyError: summary.error || 'SMTP is not configured' };
     }
     try {
-      const probe = await verifySmtpConnection(cfg);
+      const probe = await verifySmtpConnection(liveCfg);
       return { smtp: summary, verified: true, probe };
     } catch (err) {
       return { smtp: summary, verified: false, verifyError: String(err?.message || 'SMTP verification failed').slice(0, 240) };
@@ -622,12 +630,13 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/admin/smtp/test', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
     const clean = pickAllowed(body || {}, ['to']);
     const targetEmail = clean.to ? emailStr(clean.to) : emailStr(user.email);
-    if (!isMailConfigured(cfg)) {
+    const liveCfg = resolveLiveSmtpConfig(cfg);
+    if (!isMailConfigured(liveCfg)) {
       throw new HttpError(503, 'SMTP не настроен (проверьте SMTP_HOST, SMTP_USER, SMTP_PASSWORD и SMTP_FROM_EMAIL в shared/.env).', 'SMTP_NOT_CONFIGURED');
     }
-    const mailMsg = renderTestSmtpEmail({ platformUrl: cfg.appOrigin || 'https://bebest.am' });
+    const mailMsg = renderTestSmtpEmail({ platformUrl: liveCfg.appOrigin || 'https://bebest.am' });
     try {
-      await sendMail(cfg, { to: targetEmail, subject: mailMsg.subject, text: mailMsg.text, html: mailMsg.html });
+      await sendMail(liveCfg, { to: targetEmail, subject: mailMsg.subject, text: mailMsg.text, html: mailMsg.html });
       db.appendAuditLog({
         actorUserId: user.id,
         actorRole: user.access,
@@ -636,9 +645,9 @@ export function createRoutes(db, cfg, opts = {}) {
         status: 'success',
         ipAddress: ip,
         userAgent,
-        details: { host: cfg.smtp.host, port: cfg.smtp.port, security: cfg.smtp.security },
+        details: { host: liveCfg.smtp.host, port: liveCfg.smtp.port, security: liveCfg.smtp.security },
       });
-      return { ok: true, to: targetEmail, host: cfg.smtp.host, port: cfg.smtp.port, security: cfg.smtp.security };
+      return { ok: true, to: targetEmail, host: liveCfg.smtp.host, port: liveCfg.smtp.port, security: liveCfg.smtp.security };
     } catch (err) {
       const safeErr = String(err?.message || 'SMTP test delivery failed').replace(/[\r\n]+/g, ' ').slice(0, 240);
       db.appendAuditLog({
@@ -649,7 +658,7 @@ export function createRoutes(db, cfg, opts = {}) {
         status: 'failure',
         ipAddress: ip,
         userAgent,
-        details: { host: cfg.smtp?.host || '', error: safeErr },
+        details: { host: liveCfg.smtp?.host || '', error: safeErr },
       });
       throw new HttpError(502, `Не удалось отправить тестовое письмо: ${safeErr}`, 'SMTP_DELIVERY_FAILED');
     }
@@ -1251,6 +1260,31 @@ export function createRoutes(db, cfg, opts = {}) {
     return { ok: true, deviceToken: result.deviceToken };
   });
 
+  route('POST', '/api/auth/activate/inspect', { public: true }, ({ body }) => {
+    const clean = pickAllowed(body || {}, ['token']);
+    const info = inspectActivationToken(db, cfg, clean.token);
+    return {
+      valid: info.valid,
+      name: info.name,
+      email: info.email,
+      expiresAt: info.expiresAt,
+      mfaRequired: info.mfaRequired,
+    };
+  });
+
+  route('POST', '/api/auth/activate', { public: true }, async ({ body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['token', 'password', 'confirmPassword']);
+    const clean = pickAllowed(body || {}, ['token', 'password', 'confirmPassword']);
+    const res = await consumeActivationToken(db, cfg, {
+      token: clean.token,
+      password: clean.password,
+      confirmPassword: clean.confirmPassword,
+      ip,
+      userAgent,
+    });
+    return res;
+  });
+
   route('PUT', '/api/me/password', { allowWhenMustChangePassword: true, allowRestricted: true }, async ({ auth, user, body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['current', 'next']);
     const row = db.get('SELECT password_hash, email FROM users WHERE id = ?', user.id);
@@ -1312,7 +1346,9 @@ export function createRoutes(db, cfg, opts = {}) {
                 COALESCE(u.invite_lang, '') AS inviteLang,
                 u.invite_sent_at AS inviteSentAt,
                 COALESCE(u.invite_error, '') AS inviteError,
-                COALESCE(u.must_change_password, 0) AS mustChangePassword{X}
+                COALESCE(u.must_change_password, 0) AS mustChangePassword,
+                COALESCE(u.account_status, 'active') AS accountStatus,
+                u.activated_at AS activatedAt{X}
          FROM users u{J} ORDER BY u.active DESC, u.name`
       : allowTeam
         ? `SELECT u.id, u.name, u.title,
@@ -1796,26 +1832,45 @@ export function createRoutes(db, cfg, opts = {}) {
     return '/#board';
   }
 
-  function extractMentionedUserIdsForTask(task, text, actorUserId) {
-    if (!text || !text.includes('@')) return [];
-    const candidates = workDb.all('SELECT id, name, email, access FROM users WHERE active = 1');
-    const lowerText = String(text).toLowerCase();
+  function extractMentionedUserIdsForTask(task, text, actorUserId, explicitIds = []) {
+    const explicitSet = new Set(
+      (Array.isArray(explicitIds) ? explicitIds : [])
+        .map(Number)
+        .filter(id => Number.isInteger(id) && id > 0 && id !== actorUserId)
+    );
+    if ((!text || !text.includes('@')) && !explicitSet.size) return [];
+    const candidates = workDb.all(
+      "SELECT id, name, email, access FROM users WHERE active = 1 AND COALESCE(account_status, 'active') = 'active'"
+    );
+    const lowerText = String(text || '').toLowerCase();
     const matched = [];
     for (const u of candidates) {
       if (u.id === actorUserId) continue;
-      const email = String(u.email || '').trim().toLowerCase();
-      const emailLocal = email.split('@')[0];
-      const fullName = String(u.name || '').trim().toLowerCase();
-      const firstName = fullName.split(/\s+/)[0] || '';
-      const hit = (email && lowerText.includes(`@${email}`))
-        || (emailLocal && emailLocal.length >= 3 && new RegExp(`@${emailLocal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}._-])`, 'iu').test(lowerText))
-        || (fullName && fullName.length >= 3 && lowerText.includes(`@${fullName}`))
-        || (firstName && firstName.length >= 3 && new RegExp(`@${firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu').test(lowerText));
+      let hit = explicitSet.has(u.id);
+      if (!hit && lowerText.includes('@')) {
+        const email = String(u.email || '').trim().toLowerCase();
+        const emailLocal = email.split('@')[0];
+        const fullName = String(u.name || '').trim().toLowerCase();
+        const firstName = fullName.split(/\s+/)[0] || '';
+        hit = (email && lowerText.includes(`@${email}`))
+          || (emailLocal && emailLocal.length >= 3 && new RegExp(`@${emailLocal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}._-])`, 'iu').test(lowerText))
+          || (fullName && fullName.length >= 3 && lowerText.includes(`@${fullName}`))
+          || (firstName && firstName.length >= 3 && new RegExp(`@${firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu').test(lowerText));
+      }
       if (hit && canViewTask(workDb, u, task)) {
         matched.push(u.id);
       }
     }
     return matched;
+  }
+
+  function parseMentionIdsField(raw, max = 20) {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw)) throw new HttpError(400, 'Поле «Упоминания» должно быть массивом');
+    const ids = [...new Set(raw.map(Number))];
+    if (ids.some(n => !Number.isInteger(n) || n <= 0)) throw new HttpError(400, 'Некорректный ID сотрудника в упоминаниях');
+    if (ids.length > max) throw new HttpError(400, `Не более ${max} упоминаний`);
+    return ids;
   }
 
   function sendTaskNotifications({ recipientIds = [], type = 'task_assigned', title, body = '', taskId = null, projectId = null, discussionId = null, url = '', actorUserId = null }) {
@@ -1828,7 +1883,7 @@ export function createRoutes(db, cfg, opts = {}) {
                 np.mobile_push_token AS mobilePushToken
          FROM users u
          LEFT JOIN notification_preferences np ON np.user_id = u.id
-         WHERE u.active = 1 AND u.id IN (${ph})`,
+         WHERE u.active = 1 AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
         ...ids
       );
       const nowSql = utcNowSql();
@@ -3245,6 +3300,50 @@ export function createRoutes(db, cfg, opts = {}) {
     return { ok: true };
   });
 
+  route('GET', '/api/mentions/candidates', {}, ({ user, url }) => {
+    const taskId = Number(url.searchParams.get('taskId') || 0);
+    const projectId = Number(url.searchParams.get('projectId') || 0);
+    let task = null;
+    if (taskId > 0) {
+      task = getTaskOrThrow(taskId);
+      if (!canViewTask(workDb, user, task)) {
+        throw new HttpError(403, 'Нет доступа к этой задаче');
+      }
+    } else if (projectId > 0) {
+      getProjectOrThrow(projectId);
+      if (!canAccessProject(workDb, user, projectId)) {
+        throw new HttpError(403, 'Нет доступа к этому проекту');
+      }
+    } else {
+      throw new HttpError(400, 'Укажите taskId или projectId');
+    }
+
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const allUsers = workDb.all(
+      `SELECT u.id, u.name, u.title, u.access,
+              COALESCE(u.gender, 'unspecified') AS gender,
+              COALESCE(u.nationality, '') AS nationality,
+              COALESCE(ua.version, 0) AS avatarVersion
+       FROM users u
+       LEFT JOIN user_avatars ua ON ua.user_id = u.id
+       WHERE u.active = 1 AND COALESCE(u.account_status, 'active') = 'active'
+       ORDER BY u.name`
+    );
+    return allUsers
+      .filter(u => u.id !== user.id)
+      .filter(u => (task ? canViewTask(workDb, u, task) : canAccessProject(workDb, u, projectId)))
+      .filter(u => !q || String(u.name || '').toLowerCase().includes(q) || String(u.title || '').toLowerCase().includes(q))
+      .map(u => ({
+        id: Number(u.id),
+        name: u.name,
+        title: u.title || '',
+        access: u.access,
+        gender: u.gender || 'unspecified',
+        nationality: u.nationality || '',
+        avatarVersion: Number(u.avatarVersion || 0),
+      }));
+  });
+
   route('GET', '/api/tasks/:id/comments', {}, ({ user, params, ip, userAgent }) => {
     const task = getTaskOrThrow(params.id);
     if (!canViewTask(workDb, user, task)) {
@@ -3265,7 +3364,7 @@ export function createRoutes(db, cfg, opts = {}) {
       comments = workDb.all(
         `SELECT c.id, c.user_id AS userId, COALESCE(u.name, 'Удалённый пользователь') AS userName,
                 COALESCE(u.gender, 'unspecified') AS userGender, COALESCE(u.nationality, '') AS userNationality,
-                COALESCE(ua.version, 0) AS avatarVersion, c.body, c.created_at AS createdAt
+                COALESCE(ua.version, 0) AS avatarVersion, c.body, c.mentions_json AS mentionsJson, c.created_at AS createdAt
          FROM comments c
          LEFT JOIN users u ON u.id = c.user_id
          LEFT JOIN user_avatars ua ON ua.user_id = c.user_id
@@ -3281,6 +3380,47 @@ export function createRoutes(db, cfg, opts = {}) {
       );
     }
     if (!comments.length) return comments;
+
+    const allMentionIds = new Set();
+    const parsedComments = comments.map(({ mentionsJson, ...c }) => {
+      let mentionIds = [];
+      if (mentionsJson) {
+        try {
+          const arr = JSON.parse(mentionsJson);
+          if (Array.isArray(arr)) mentionIds = arr.map(Number).filter(n => Number.isInteger(n) && n > 0);
+        } catch { /* ignore */ }
+      } else if (c.body && c.body.includes('@')) {
+        mentionIds = extractMentionedUserIdsForTask(task, c.body, null);
+      }
+      mentionIds.forEach(id => allMentionIds.add(id));
+      return { ...c, mentionIds };
+    });
+
+    const mentionUserMap = new Map();
+    if (allMentionIds.size) {
+      const mList = [...allMentionIds];
+      try {
+        const mRows = workDb.all(
+          `SELECT u.id, u.name, u.title, u.access, COALESCE(u.gender, 'unspecified') AS gender,
+                  COALESCE(u.nationality, '') AS nationality, COALESCE(ua.version, 0) AS avatarVersion
+           FROM users u LEFT JOIN user_avatars ua ON ua.user_id = u.id
+           WHERE u.id IN (${inPlaceholders(mList)})`,
+          ...mList
+        );
+        for (const r of mRows) {
+          mentionUserMap.set(Number(r.id), {
+            id: Number(r.id),
+            name: r.name,
+            title: r.title || '',
+            access: r.access,
+            gender: r.gender || 'unspecified',
+            nationality: r.nationality || '',
+            avatarVersion: Number(r.avatarVersion || 0),
+          });
+        }
+      } catch { /* fallback if pre-014 */ }
+    }
+
     let links = [];
     try {
       links = workDb.all(
@@ -3313,7 +3453,11 @@ export function createRoutes(db, cfg, opts = {}) {
         readOnly: true,
       });
     }
-    return comments.map(c => ({ ...c, attachments: byComment.get(Number(c.id)) || [] }));
+    return parsedComments.map(c => ({
+      ...c,
+      mentionedUsers: c.mentionIds.map(id => mentionUserMap.get(id)).filter(Boolean),
+      attachments: byComment.get(Number(c.id)) || [],
+    }));
   });
 
   route('POST', '/api/tasks/:id/comments', {}, ({ user, params, body }) => {
@@ -3321,10 +3465,35 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!canViewTask(workDb, user, task)) {
       throw new HttpError(403, 'Нет доступа к комментированию этой задачи');
     }
-    const clean = pickAllowed(body, ['body']);
+    rejectUnknownFields(body || {}, ['body', 'mentionIds']);
+    const clean = pickAllowed(body || {}, ['body', 'mentionIds']);
     const text = str(clean.body, 'Комментарий', { required: true, max: 5000 });
-    const r = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
-    const mentionedIds = extractMentionedUserIdsForTask(task, text, user.id);
+    const rawMentionIds = parseMentionIdsField(clean.mentionIds, 20);
+    if (rawMentionIds.length) {
+      const candidateRows = workDb.all(
+        `SELECT id, access, active, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id IN (${inPlaceholders(rawMentionIds)})`,
+        ...rawMentionIds
+      );
+      const validExplicit = candidateRows.filter(u =>
+        Number(u.active) === 1
+        && u.accountStatus === 'active'
+        && canViewTask(workDb, { id: u.id, access: u.access }, task)
+      );
+      if (validExplicit.length !== rawMentionIds.length) {
+        throw new HttpError(400, 'Упомянуть можно только активных сотрудников с доступом к этой задаче');
+      }
+    }
+    const mentionedIds = extractMentionedUserIdsForTask(task, text, user.id, rawMentionIds);
+    let r;
+    try {
+      r = workDb.run(
+        'INSERT INTO comments (task_id, user_id, body, mentions_json) VALUES (?, ?, ?, ?)',
+        params.id, user.id, text, JSON.stringify(mentionedIds)
+      );
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      r = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
+    }
     if (mentionedIds.length) {
       sendTaskNotifications({
         recipientIds: mentionedIds,
@@ -3348,7 +3517,7 @@ export function createRoutes(db, cfg, opts = {}) {
       projectId: task.projectId,
       actorUserId: user.id,
     });
-    return { id: Number(r.lastInsertRowid), ok: true };
+    return { id: Number(r.lastInsertRowid), ok: true, mentionIds: mentionedIds };
   });
 
   route('GET', '/api/notifications', { allowDuringSetup: true }, ({ user, url }) => {
@@ -3706,7 +3875,119 @@ export function createRoutes(db, cfg, opts = {}) {
       inviteSentAt: row.inviteSentAt || null,
       inviteError: row.inviteError || '',
       mustChangePassword: Boolean(row.mustChangePassword),
+      accountStatus: row.accountStatus || 'active',
+      activatedAt: row.activatedAt || null,
       ...extra,
+    };
+  }
+
+  async function dispatchActivationInvitation({ actorUser, target, emailLang, auditAction, ip, userAgent }) {
+    const liveCfg = resolveLiveSmtpConfig(cfg);
+    if (!isMailConfigured(liveCfg)) {
+      const smtpErr = liveCfg?.smtp?.error || 'SMTP_HOST not configured';
+      const fallbackRender = renderWelcomeEmail({
+        language: emailLang,
+        nationality: target.nationality || '',
+        employeeEmail: target.email,
+        mode: 'activation_sent',
+        platformUrl: liveCfg?.appOrigin || 'https://bebest.am',
+      });
+      if (target.invite_status !== 'sent') {
+        db.run(
+          'UPDATE users SET invite_status = ?, invite_lang = ?, invite_error = ? WHERE id = ?',
+          'not_configured',
+          emailLang,
+          smtpErr.slice(0, 240),
+          target.id
+        );
+      }
+      db.appendAuditLog({
+        actorUserId: actorUser.id,
+        actorRole: actorUser.access,
+        action: auditAction,
+        targetType: 'user',
+        targetId: target.id,
+        status: 'failure',
+        ipAddress: ip,
+        userAgent,
+        details: {
+          lang: emailLang,
+          deliveryStatus: 'not_configured',
+          subject: fallbackRender.subject,
+          recipient: target.email,
+          mode: 'activation_link',
+          resetPassword: false,
+          error: smtpErr.slice(0, 240),
+        },
+      });
+      return {
+        attempted: false,
+        delivered: false,
+        status: 'not_configured',
+        canonicalStatus: 'not_sent',
+        language: emailLang,
+        displayLanguage: toDisplayEmailLanguageCode(emailLang),
+        subject: fallbackRender.subject,
+        sentAt: null,
+        error: smtpErr,
+        activationExpiresAt: null,
+      };
+    }
+
+    const tokenObj = createActivationToken(db, target, { actorUser });
+    const activationUrl = buildActivationLink(liveCfg, tokenObj.rawToken);
+    const welcomeEmail = await sendWelcomeEmail(liveCfg, {
+      to: target.email,
+      activationUrl,
+      language: emailLang,
+      nationality: target.nationality || '',
+      mode: 'activation_link',
+    });
+
+    if (welcomeEmail.delivered) {
+      db.run(
+        'UPDATE users SET invite_status = ?, invite_lang = ?, invite_sent_at = ?, invite_error = ? WHERE id = ?',
+        'sent',
+        welcomeEmail.language || emailLang,
+        welcomeEmail.sentAt || utcNowSql(),
+        '',
+        target.id
+      );
+    } else {
+      revokeActivationTokenHash(db, tokenObj.tokenHash);
+      db.run(
+        'UPDATE users SET invite_status = ?, invite_lang = ?, invite_error = ? WHERE id = ?',
+        welcomeEmail.status,
+        welcomeEmail.language || emailLang,
+        welcomeEmail.error || '',
+        target.id
+      );
+    }
+
+    db.appendAuditLog({
+      actorUserId: actorUser.id,
+      actorRole: actorUser.access,
+      action: auditAction,
+      targetType: 'user',
+      targetId: target.id,
+      status: welcomeEmail.delivered ? 'success' : 'failure',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        lang: welcomeEmail.language || emailLang,
+        deliveryStatus: welcomeEmail.status,
+        subject: welcomeEmail.subject || '',
+        recipient: target.email,
+        mode: 'activation_link',
+        resetPassword: false,
+        expiresInHours: 24,
+        ...(welcomeEmail.error ? { error: welcomeEmail.error } : {}),
+      },
+    });
+
+    return {
+      ...welcomeEmail,
+      activationExpiresAt: welcomeEmail.delivered ? new Date(tokenObj.expiresAt).toISOString() : null,
     };
   }
 
@@ -3717,6 +3998,10 @@ export function createRoutes(db, cfg, opts = {}) {
     ];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
+
+    if (clean.password !== undefined && String(clean.password).trim() !== '') {
+      throw new HttpError(400, 'При регистрации пароль вручную не задаётся — сотрудник создаёт пароль по ссылке активации из письма.', 'MANUAL_PASSWORD_DISABLED');
+    }
 
     const desiredRole = oneOf(clean.access, ROLES, 'employee', 'Права');
     if (!canActorManageUser(user, null, desiredRole)) {
@@ -3730,7 +4015,6 @@ export function createRoutes(db, cfg, opts = {}) {
     }
 
     const email = emailStr(clean.email);
-    const pw = validatePassword(clean.password, 'Пароль', { emailHint: email });
     const gender = normalizeGender(clean.gender, 'unspecified');
     const nationality = normalizeNationality(clean.nationality, '');
     const preferredLanguage = normalizePreferredLanguage(clean.preferredLanguage, '');
@@ -3751,7 +4035,7 @@ export function createRoutes(db, cfg, opts = {}) {
     if (db.get('SELECT id FROM users WHERE email = ?', u.email)) {
       throw new HttpError(409, 'Сотрудник с таким email уже есть');
     }
-    const pwHash = await hashPassword(pw);
+    const pendingSentinel = `!pending:${randomToken(24)}`;
 
     const nowSql = utcNowSql();
     const newId = db.tx(() => {
@@ -3759,9 +4043,9 @@ export function createRoutes(db, cfg, opts = {}) {
         `INSERT INTO users (
            name, title, email, password_hash, access, permissions_json, must_change_password,
            gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, 'pending', ?, '', ?, ?)`,
-        u.name, u.title, u.email, pwHash, u.access, u.permissionsJson,
+           account_status, activated_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
+        u.name, u.title, u.email, pendingSentinel, u.access, u.permissionsJson,
         u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
       );
       const insertedId = Number(r.lastInsertRowid);
@@ -3782,44 +4066,31 @@ export function createRoutes(db, cfg, opts = {}) {
       status: 'success',
       ipAddress: ip,
       userAgent,
-      details: { role: u.access, hasCustomPermissions: Boolean(u.permissionsJson), gender: u.gender, nationality: u.nationality, inviteLang: emailLang },
+      details: {
+        role: u.access,
+        hasCustomPermissions: Boolean(u.permissionsJson),
+        gender: u.gender,
+        nationality: u.nationality,
+        inviteLang: emailLang,
+        accountStatus: 'pending_activation',
+      },
     });
 
-    const welcomeEmail = await sendWelcomeEmail(cfg, {
-      to: u.email,
-      temporaryPassword: pw,
-      language: emailLang,
-      nationality: u.nationality,
-    });
-    db.run(
-      'UPDATE users SET invite_status = ?, invite_lang = ?, invite_sent_at = ?, invite_error = ? WHERE id = ?',
-      welcomeEmail.status,
-      welcomeEmail.language || emailLang,
-      welcomeEmail.sentAt || null,
-      welcomeEmail.error || '',
-      newId
-    );
-    db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
-      action: 'user.welcome_email',
-      targetType: 'user',
-      targetId: newId,
-      status: welcomeEmail.delivered ? 'success' : 'failure',
-      ipAddress: ip,
+    const welcomeEmail = await dispatchActivationInvitation({
+      actorUser: user,
+      target: { id: newId, email: u.email, nationality: u.nationality, invite_status: 'pending' },
+      emailLang,
+      auditAction: 'user.welcome_email',
+      ip,
       userAgent,
-      details: {
-        lang: welcomeEmail.language || emailLang,
-        deliveryStatus: welcomeEmail.status,
-        ...(welcomeEmail.error ? { error: welcomeEmail.error } : {}),
-      },
     });
 
     const createdRow = db.get(
       `SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson,
               gender, nationality, preferred_language AS preferredLanguage,
               invite_status AS inviteStatus, invite_lang AS inviteLang, invite_sent_at AS inviteSentAt,
-              invite_error AS inviteError, must_change_password AS mustChangePassword
+              invite_error AS inviteError, must_change_password AS mustChangePassword,
+              COALESCE(account_status, 'active') AS accountStatus, activated_at AS activatedAt
        FROM users WHERE id = ?`,
       newId
     );
@@ -3829,69 +4100,37 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users/:id/resend-invite', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, body, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    rejectUnknownFields(body || {}, ['language']);
     const clean = pickAllowed(body || {}, ['language']);
     const target = db.get(
-      'SELECT id, name, email, access, active, must_change_password, nationality, preferred_language FROM users WHERE id = ?',
+      `SELECT id, name, email, access, active, must_change_password, nationality, preferred_language,
+              invite_status, invite_lang, COALESCE(account_status, 'active') AS account_status
+       FROM users WHERE id = ?`,
       uid
     );
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
     if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
-    if (Number(target.must_change_password) !== 1) {
-      throw new HttpError(400, 'Сотрудник уже активировал учётную запись и сменил временный пароль. Используйте письмо для сброса пароля.');
+    if (target.account_status !== 'pending_activation') {
+      throw new HttpError(400, 'Сотрудник уже активировал учётную запись. Повторная отправка приглашения недоступна для активных аккаунтов.', 'ACCOUNT_ALREADY_ACTIVATED');
     }
     const langOverride = clean.language !== undefined ? normalizePreferredLanguage(clean.language, '') : '';
     const emailLang = resolveWelcomeLanguage({
-      preferredLanguage: langOverride || target.preferred_language || '',
+      preferredLanguage: langOverride || target.invite_lang || target.preferred_language || '',
       nationality: target.nationality || '',
     });
-    if (!isMailConfigured(cfg)) {
+
+    const welcomeEmail = await dispatchActivationInvitation({
+      actorUser: user,
+      target,
+      emailLang,
+      auditAction: 'user.invite_resent',
+      ip,
+      userAgent,
+    });
+    if (welcomeEmail.status === 'not_configured') {
       throw new HttpError(503, 'Отправка писем не настроена (SMTP). Настройте SMTP_* в shared/.env.', 'SMTP_NOT_CONFIGURED');
     }
-
-    const tempPw = generateTemporaryPassword();
-    const pwHash = await hashPassword(tempPw);
-    const nowSql = utcNowSql();
-    db.tx(() => {
-      db.run(
-        `UPDATE users
-         SET password_hash = ?, must_change_password = 1, password_changed_at = ?,
-             invite_status = 'pending', invite_lang = ?, invite_error = '', updated_at = ?
-         WHERE id = ?`,
-        pwHash, nowSql, emailLang, nowSql, uid
-      );
-      db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'invite_resent' WHERE user_id = ? AND revoked_at IS NULL", Date.now(), uid);
-    });
-
-    const welcomeEmail = await sendWelcomeEmail(cfg, {
-      to: target.email,
-      temporaryPassword: tempPw,
-      language: emailLang,
-      nationality: target.nationality || '',
-    });
-    db.run(
-      'UPDATE users SET invite_status = ?, invite_lang = ?, invite_sent_at = ?, invite_error = ? WHERE id = ?',
-      welcomeEmail.status,
-      welcomeEmail.language || emailLang,
-      welcomeEmail.sentAt || null,
-      welcomeEmail.error || '',
-      uid
-    );
-    db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
-      action: 'user.invite_resent',
-      targetType: 'user',
-      targetId: uid,
-      status: welcomeEmail.delivered ? 'success' : 'failure',
-      ipAddress: ip,
-      userAgent,
-      details: {
-        lang: welcomeEmail.language || emailLang,
-        deliveryStatus: welcomeEmail.status,
-        ...(welcomeEmail.error ? { error: welcomeEmail.error } : {}),
-      },
-    });
     if (!welcomeEmail.delivered) {
       throw new HttpError(502, `Не удалось отправить приглашение: ${welcomeEmail.error || 'SMTP error'}`, 'SMTP_DELIVERY_FAILED');
     }
@@ -3900,7 +4139,231 @@ export function createRoutes(db, cfg, opts = {}) {
       delivered: true,
       status: welcomeEmail.status,
       lang: welcomeEmail.language,
+      displayLanguage: welcomeEmail.displayLanguage,
       sentAt: welcomeEmail.sentAt,
+      subject: welcomeEmail.subject,
+      accountStatus: 'pending_activation',
+      activationExpiresAt: welcomeEmail.activationExpiresAt,
+    };
+  });
+
+  function formatWelcomeHistoryEntry(row, target) {
+    let details = {};
+    try { details = row.detailsJson ? JSON.parse(row.detailsJson) : {}; } catch { details = {}; }
+    const lang = resolveWelcomeLanguage({
+      preferredLanguage: details.lang || target.invite_lang || target.preferred_language || '',
+      nationality: target.nationality || '',
+    });
+    const mode = details.mode === 'activation_link'
+      ? 'activation_link'
+      : (details.mode === 'access_info' ? 'access_info' : 'temp_password');
+    const canonicalStatus = normalizeInviteStatus(details.deliveryStatus || (row.status === 'success' ? 'sent' : 'failed'));
+    const recipient = String(details.recipient || target.email || '');
+    const email = renderWelcomeEmail({
+      language: lang,
+      nationality: target.nationality || '',
+      employeeEmail: recipient,
+      mode: mode === 'activation_link'
+        ? 'activation_sent'
+        : (mode === 'access_info' ? 'access_info' : 'masked'),
+      hasActivePassword: String(target.account_status || 'active') === 'active',
+    });
+    return {
+      id: row.id,
+      action: row.action,
+      ts: row.ts,
+      status: canonicalStatus,
+      rawStatus: String(details.deliveryStatus || row.status || ''),
+      language: email.language,
+      displayLanguage: email.displayLanguage,
+      recipient,
+      subject: String(details.subject || email.subject),
+      mode,
+      resetPassword: false,
+      error: String(details.error || ''),
+      actorName: String(row.actorName || ''),
+      email,
+    };
+  }
+
+  route('GET', '/api/users/:id/welcome-email', { roles: ['super_admin', 'admin', 'hr'] }, ({ user, params, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    const target = db.get(
+      `SELECT id, name, email, access, active, must_change_password, nationality, preferred_language,
+              invite_status, invite_lang, invite_sent_at, invite_error,
+              COALESCE(account_status, 'active') AS account_status, activated_at AS activatedAt, created_at
+       FROM users WHERE id = ?`,
+      uid
+    );
+    if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.welcome_email_denied', target, ip, userAgent);
+
+    const logRows = db.all(
+      `SELECT a.id, a.ts, a.action, a.status, a.details_json AS detailsJson, u.name AS actorName
+       FROM audit_logs a
+       LEFT JOIN users u ON u.id = a.actor_user_id
+       WHERE a.target_type = 'user'
+         AND a.target_id = ?
+         AND a.action IN ('user.welcome_email', 'user.invite_resent', 'user.invite_email_sent')
+       ORDER BY a.id DESC
+       LIMIT 50`,
+      String(uid)
+    );
+
+    const history = logRows.map(r => formatWelcomeHistoryEntry(r, target));
+    let lastEmail = history[0] || null;
+    if (!lastEmail && (target.invite_sent_at || ['sent', 'failed', 'pending'].includes(String(target.invite_status || '')))) {
+      const lang = resolveWelcomeLanguage({
+        preferredLanguage: target.invite_lang || target.preferred_language || '',
+        nationality: target.nationality || '',
+      });
+      const isPending = target.account_status === 'pending_activation';
+      const reconstructed = renderWelcomeEmail({
+        language: lang,
+        nationality: target.nationality || '',
+        employeeEmail: target.email,
+        mode: isPending ? 'activation_sent' : 'masked',
+        hasActivePassword: !isPending,
+      });
+      lastEmail = {
+        id: 0,
+        action: 'user.welcome_email',
+        ts: target.invite_sent_at || target.created_at || '',
+        status: normalizeInviteStatus(target.invite_status),
+        rawStatus: target.invite_status || '',
+        language: reconstructed.language,
+        displayLanguage: reconstructed.displayLanguage,
+        recipient: target.email,
+        subject: reconstructed.subject,
+        mode: isPending ? 'activation_link' : 'temp_password',
+        resetPassword: false,
+        error: target.invite_error || '',
+        actorName: '',
+        email: reconstructed,
+      };
+    }
+
+    const defaultLang = resolveWelcomeLanguage({
+      preferredLanguage: target.preferred_language || '',
+      nationality: target.nationality || '',
+    });
+
+    return {
+      user: {
+        id: target.id,
+        name: target.name,
+        email: target.email,
+        access: target.access,
+        active: Boolean(target.active),
+        accountStatus: target.account_status || 'active',
+        activatedAt: target.activatedAt || null,
+        canResendInvitation: Boolean(target.active) && target.account_status === 'pending_activation',
+        nationality: target.nationality || '',
+        preferredLanguage: target.preferred_language || '',
+        mustChangePassword: Boolean(target.must_change_password),
+        inviteStatus: normalizeInviteStatus(target.invite_status),
+        rawInviteStatus: target.invite_status || '',
+        inviteLang: target.invite_lang || '',
+        inviteDisplayLang: toDisplayEmailLanguageCode(target.invite_lang || defaultLang),
+        inviteSentAt: target.invite_sent_at || null,
+        inviteError: target.invite_error || '',
+      },
+      defaultLanguage: defaultLang,
+      defaultDisplayLanguage: toDisplayEmailLanguageCode(defaultLang),
+      smtpConfigured: isMailConfigured(cfg),
+      history,
+      lastEmail,
+    };
+  });
+
+  route('POST', '/api/users/:id/welcome-email/preview', { roles: ['super_admin', 'admin', 'hr'] }, ({ user, params, body, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    rejectUnknownFields(body || {}, ['language', 'resetPassword']);
+    const clean = pickAllowed(body || {}, ['language', 'resetPassword']);
+    const target = db.get(
+      "SELECT id, name, email, access, active, must_change_password, nationality, preferred_language, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
+      uid
+    );
+    if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.welcome_email_denied', target, ip, userAgent);
+
+    const langOverride = clean.language !== undefined ? normalizePreferredLanguage(clean.language, '') : '';
+    const lang = resolveWelcomeLanguage({
+      preferredLanguage: langOverride || target.preferred_language || '',
+      nationality: target.nationality || '',
+    });
+    const isPending = target.account_status === 'pending_activation';
+    const email = renderWelcomeEmail({
+      language: lang,
+      nationality: target.nationality || '',
+      employeeEmail: target.email,
+      mode: isPending ? 'activation_preview' : 'access_info',
+      hasActivePassword: !isPending,
+      platformUrl: cfg?.appOrigin || 'https://bebest.am',
+    });
+    return {
+      recipient: target.email,
+      language: email.language,
+      displayLanguage: email.displayLanguage,
+      resetPassword: false,
+      accountStatus: target.account_status || 'active',
+      canSend: Boolean(target.active) && isPending,
+      mustChangePassword: Boolean(target.must_change_password),
+      email,
+    };
+  });
+
+  route('POST', '/api/users/:id/welcome-email/send', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, body, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
+    rejectUnknownFields(body || {}, ['language', 'resetPassword']);
+    const clean = pickAllowed(body || {}, ['language', 'resetPassword']);
+    const target = db.get(
+      `SELECT id, name, email, access, active, must_change_password, nationality, preferred_language,
+              invite_status, invite_lang, COALESCE(account_status, 'active') AS account_status
+       FROM users WHERE id = ?`,
+      uid
+    );
+    if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
+    if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
+    if (target.account_status !== 'pending_activation') {
+      throw new HttpError(400, 'Сотрудник уже активировал учётную запись. Повторная отправка приглашения недоступна для активных аккаунтов.', 'ACCOUNT_ALREADY_ACTIVATED');
+    }
+
+    const langOverride = clean.language !== undefined ? normalizePreferredLanguage(clean.language, '') : '';
+    const emailLang = resolveWelcomeLanguage({
+      preferredLanguage: langOverride || target.invite_lang || target.preferred_language || '',
+      nationality: target.nationality || '',
+    });
+
+    const welcomeEmail = await dispatchActivationInvitation({
+      actorUser: user,
+      target,
+      emailLang,
+      auditAction: 'user.invite_email_sent',
+      ip,
+      userAgent,
+    });
+    if (welcomeEmail.status === 'not_configured') {
+      throw new HttpError(503, 'Отправка писем не настроена (SMTP). Настройте SMTP_* в shared/.env.', 'SMTP_NOT_CONFIGURED');
+    }
+    if (!welcomeEmail.delivered) {
+      throw new HttpError(502, `Не удалось отправить приглашение: ${welcomeEmail.error || 'SMTP error'}`, 'SMTP_DELIVERY_FAILED');
+    }
+    return {
+      ok: true,
+      delivered: true,
+      status: 'sent',
+      lang: welcomeEmail.language,
+      displayLanguage: welcomeEmail.displayLanguage,
+      sentAt: welcomeEmail.sentAt,
+      subject: welcomeEmail.subject,
+      resetPassword: false,
+      accountStatus: 'pending_activation',
+      activationExpiresAt: welcomeEmail.activationExpiresAt,
     };
   });
 
@@ -4044,7 +4507,8 @@ export function createRoutes(db, cfg, opts = {}) {
       `SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson,
               gender, nationality, preferred_language AS preferredLanguage,
               invite_status AS inviteStatus, invite_lang AS inviteLang, invite_sent_at AS inviteSentAt,
-              invite_error AS inviteError, must_change_password AS mustChangePassword
+              invite_error AS inviteError, must_change_password AS mustChangePassword,
+              COALESCE(account_status, 'active') AS accountStatus, activated_at AS activatedAt
        FROM users WHERE id = ?`,
       uid
     );
@@ -4099,7 +4563,7 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users/:id/password-reset', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const target = db.get('SELECT id, name, email, access, active FROM users WHERE id = ?', uid);
+    const target = db.get("SELECT id, name, email, access, active, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.password_reset_denied', target, ip, userAgent);
     const res = await sendAdminPasswordReset(db, cfg, { target, actorUser: user, ip, userAgent });

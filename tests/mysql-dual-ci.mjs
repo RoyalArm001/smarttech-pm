@@ -12,7 +12,7 @@ import { openDatabase } from '../src/db.mjs';
 import { runMigrations } from '../src/migrate.mjs';
 import { connectMysqlWire } from '../src/mysql-wire.mjs';
 import { upgradeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema.mjs';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 
 function reqJson(baseUrl, pathname, { method = 'GET', headers = {}, body, cookie } = {}) {
   return new Promise((resolve, reject) => {
@@ -155,7 +155,7 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   });
   assert.equal(saveRes.status, 200, saveRes.text);
   assert.equal(saveRes.json.setupLocked, true);
-  assert.equal(saveRes.json.schemaVersion, '013');
+  assert.equal(saveRes.json.schemaVersion, '014');
   cookie = mergeCookies(cookie, saveRes.headers['set-cookie']);
   csrf = saveRes.json.csrfToken || csrf;
 
@@ -207,9 +207,10 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   // Verify ALL workspace operations now read/write against REAL MySQL!
   const empRes = await reqJson(url, '/api/v1/users', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
-    body: { name: 'Արամ Կարապետյան', title: 'Developer', email: 'aram@bebest.am', access: 'employee', password: 'StDevStrong#992026!', department: 'R&D' },
+    body: { name: 'Արամ Կարապետյան', title: 'Developer', email: 'aram@bebest.am', access: 'employee', department: 'R&D' },
   });
   assert.equal(empRes.status, 200, empRes.text);
+  setTestUserPassword({ host, port, database, user, password }, empRes.json.id, 'StDevStrong#992026!');
 
   const hrUpd = await reqJson(url, `/api/v1/employees/${empRes.json.id}`, {
     method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,

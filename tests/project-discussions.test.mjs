@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 
 const SA_EMAIL = 'sa@st.am';
@@ -58,9 +58,9 @@ test('project suggestions & discussions: access, statuses, history, conversion, 
     const sa = await login(base, SA_EMAIL, SA_PW);
     const users = {};
     for (const [key, access] of [['lead', 'manager'], ['member', 'employee'], ['peer', 'employee'], ['outsider', 'employee']]) {
-      const r = await req(base, 'POST', '/api/users', { s: sa, body: { name: `User ${key}`, email: `${key}@st.am`, access, password: PW } });
+      const r = await req(base, 'POST', '/api/users', { s: sa, body: { name: `User ${key}`, email: `${key}@st.am`, access } });
       assert.equal(r.status, 200, `create ${key}: ${JSON.stringify(r.data)}`);
-      app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.data.id);
+      setTestUserPassword(app.db, r.data.id, PW);
       users[key] = r.data;
     }
     const proj = await req(base, 'POST', '/api/projects', {

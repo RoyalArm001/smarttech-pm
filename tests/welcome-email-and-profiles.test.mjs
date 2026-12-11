@@ -79,27 +79,32 @@ function extractCookieHeader(prev, setCookie) {
 }
 
 test('Predefined welcome email templates render HY, RU, and EN accurately and safely', () => {
-  const pw = 'TempPass#<2026>&!';
-  const hy = renderWelcomeEmail({ nationality: 'AM', employeeEmail: 'ani@bebest.am', temporaryPassword: pw });
+  const actUrl = 'https://bebest.am/#activate=SampleToken123456';
+  const hy = renderWelcomeEmail({ nationality: 'AM', employeeEmail: 'ani@bebest.am', activationUrl: actUrl });
   assert.equal(hy.language, 'hy');
   assert.equal(hy.subject, 'Smart Tech — Մուտք BeBest.am աշխատանքային հարթակ');
   assert.match(hy.text, /Հարգելի՛ գործընկեր/);
   assert.match(hy.text, /ani@bebest\.am/);
-  assert.match(hy.html, /TempPass#&lt;2026&gt;&amp;!/);
+  assert.match(hy.text, /SampleToken123456/);
+  assert.doesNotMatch(hy.html, /TempPass/);
 
-  const ru = renderWelcomeEmail({ nationality: 'RU', employeeEmail: 'ivan@bebest.am', temporaryPassword: pw });
+  const ru = renderWelcomeEmail({ nationality: 'BY', employeeEmail: 'ivan@bebest.am', activationUrl: actUrl });
   assert.equal(ru.language, 'ru');
   assert.equal(ru.subject, 'Smart Tech — Доступ к рабочей платформе BeBest.am');
   assert.match(ru.text, /Уважаемый коллега!/);
   assert.match(ru.text, /Smart Tech \| Administration/);
 
-  const enFallback = renderWelcomeEmail({ nationality: 'FR', employeeEmail: 'jean@bebest.am', temporaryPassword: pw });
+  const enFallback = renderWelcomeEmail({ nationality: 'EU', employeeEmail: 'jean@bebest.am', activationUrl: actUrl });
   assert.equal(enFallback.language, 'en');
   assert.equal(enFallback.subject, 'Smart Tech — Access to the BeBest.am Workplace Platform');
   assert.match(enFallback.text, /Dear Colleague,/);
 
-  const override = renderWelcomeEmail({ nationality: 'AM', language: 'ru', employeeEmail: 'ov@bebest.am', temporaryPassword: pw });
+  const override = renderWelcomeEmail({ nationality: 'AM', language: 'ru', employeeEmail: 'ov@bebest.am', activationUrl: actUrl });
   assert.equal(override.language, 'ru');
+
+  const pw = 'TempPass#<2026>&!';
+  const tempMode = renderWelcomeEmail({ nationality: 'AM', employeeEmail: 'ani@bebest.am', temporaryPassword: pw, mode: 'temporary_password' });
+  assert.match(tempMode.html, /TempPass#&lt;2026&gt;&amp;!/);
 });
 
 test('Pending SMTP_PASSWORD never crashes boot or activates Setup Mode; secrets remain hidden', async () => {
@@ -201,8 +206,21 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
     assert.equal(smtpStatus.json.smtp.fromEmail, 'support@smarttechllc.am');
     assert.equal(smtpStatus.text.includes(smtpPass), false);
 
-    // 2. Register Armenian employee -> automatic HY email + AM nationality + female gender
-    const emp1Pass = 'InitArmenia#Pass99!';
+    // 2. Reject manual password on employee registration; register Armenian employee passwordlessly -> HY activation email
+    const manualPwRejected = await reqJson(base, '/api/v1/users', {
+      method: 'POST',
+      cookie,
+      headers: { 'X-CSRF-Token': csrf },
+      body: {
+        name: 'Blocked Manual',
+        email: 'manual@bebest.am',
+        access: 'employee',
+        password: 'ManualPassword#2026!',
+      },
+    });
+    assert.equal(manualPwRejected.status, 400);
+    assert.equal(manualPwRejected.json.code, 'MANUAL_PASSWORD_DISABLED');
+
     const reg1 = await reqJson(base, '/api/v1/users', {
       method: 'POST',
       cookie,
@@ -214,12 +232,12 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
         access: 'employee',
         gender: 'female',
         nationality: 'AM',
-        password: emp1Pass,
       },
     });
     assert.equal(reg1.status, 200, reg1.text);
     assert.equal(reg1.json.gender, 'female');
     assert.equal(reg1.json.nationality, 'AM');
+    assert.equal(reg1.json.accountStatus, 'pending_activation');
     assert.equal(reg1.json.inviteStatus, 'sent');
     assert.equal(reg1.json.inviteLang, 'hy');
     assert.equal(reg1.json.welcomeEmail.delivered, true);
@@ -229,17 +247,26 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
     const mail1 = decodeMimeBodies(smtp.messages[0].data);
     assert.match(mail1.text, /Հարգելի՛ գործընկեր/);
     assert.match(mail1.text, /ani@bebest\.am/);
-    assert.match(mail1.text, new RegExp(emp1Pass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.match(mail1.html, /Smart Tech \| Administration/);
+    const tok1Match = /#activate=([A-Za-z0-9_-]+)/.exec(mail1.text);
+    assert.ok(tok1Match, 'Expected single-use activation token in welcome email');
+    const aniActToken = tok1Match[1];
 
-    // Verify zero plaintext temporary password stored anywhere in users or audit_logs
-    const dbUser1 = app.db.get('SELECT password_hash, must_change_password, gender, nationality, invite_status FROM users WHERE id = ?', reg1.json.id);
-    assert.equal(dbUser1.must_change_password, 1);
-    assert.notEqual(dbUser1.password_hash, emp1Pass);
-    assert.equal(app.db.all('SELECT details_json FROM audit_logs WHERE details_json LIKE ?', `%${emp1Pass}%`).length, 0);
+    // Pending account cannot sign in before activation; DB stores only hashed activation token
+    const pendingLogin = await reqJson(base, '/api/v1/login', {
+      method: 'POST',
+      body: { email: 'ani@bebest.am', password: 'AnyPassword#2026!' },
+    });
+    assert.equal(pendingLogin.status, 403);
+    assert.equal(pendingLogin.json.code, 'ACCOUNT_PENDING_ACTIVATION');
 
-    // 3. Register Russian-speaking override for Germany nationality -> RU email
-    const emp2Pass = 'InitBerlin#RuPass88!';
+    const dbUser1 = app.db.get('SELECT password_hash, account_status, gender, nationality, invite_status FROM users WHERE id = ?', reg1.json.id);
+    assert.equal(dbUser1.account_status, 'pending_activation');
+    assert.ok(String(dbUser1.password_hash).startsWith('!pending:'));
+    assert.equal(app.db.all('SELECT details_json FROM audit_logs WHERE details_json LIKE ?', `%${aniActToken}%`).length, 0);
+    assert.equal(app.db.get('SELECT COUNT(*) AS n FROM account_activations WHERE user_id = ? AND token_hash = ?', reg1.json.id, aniActToken).n, 0);
+
+    // 3. Register Russian-speaking override for Belarusian nationality -> RU activation email
     const reg2 = await reqJson(base, '/api/v1/users', {
       method: 'POST',
       cookie,
@@ -249,9 +276,8 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
         email: 'dmitry@bebest.am',
         access: 'employee',
         gender: 'male',
-        nationality: 'DE',
+        nationality: 'BY',
         preferredLanguage: 'ru',
-        password: emp2Pass,
       },
     });
     assert.equal(reg2.status, 200, reg2.text);
@@ -259,10 +285,11 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
     assert.equal(reg2.json.preferredLanguage, 'ru');
     const mail2 = decodeMimeBodies(smtp.messages[1].data);
     assert.match(mail2.text, /Уважаемый коллега!/);
-    assert.match(mail2.text, new RegExp(emp2Pass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const oldDmitryToken = (/#activate=([A-Za-z0-9_-]+)/.exec(mail2.text) || [])[1];
+    assert.ok(oldDmitryToken);
 
-    // 4. Resend invitation generates a NEW temporary password, sends email, invalidates old password
-    const resend = await reqJson(base, `/api/v1/users/${reg2.json.id}/resend-invite`, {
+    // 4. Resend invitation in EN generates a new single-use link, invalidates prior link, and logs history
+    const resend = await reqJson(base, `/api/v1/users/${reg2.json.id}/welcome-email/send`, {
       method: 'POST',
       cookie,
       headers: { 'X-CSRF-Token': csrf },
@@ -273,30 +300,52 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
     assert.equal(smtp.messages.length, 3);
     const mail3 = decodeMimeBodies(smtp.messages[2].data);
     assert.match(mail3.text, /Dear Colleague,/);
-    assert.equal(mail3.text.includes(emp2Pass), false);
+    const newDmitryToken = (/#activate=([A-Za-z0-9_-]+)/.exec(mail3.text) || [])[1];
+    assert.ok(newDmitryToken && newDmitryToken !== oldDmitryToken);
 
-    // Old temporary password no longer works
-    const oldLogin = await reqJson(base, '/api/v1/login', {
+    const revokedCheck = await reqJson(base, '/api/v1/auth/activate/inspect', {
       method: 'POST',
-      body: { email: 'dmitry@bebest.am', password: emp2Pass },
+      body: { token: oldDmitryToken },
     });
-    assert.equal(oldLogin.status, 401);
+    assert.equal(revokedCheck.status, 400);
+    assert.equal(revokedCheck.json.code, 'ACTIVATION_TOKEN_REVOKED');
 
-    // 5. Upload personal photo for ani@bebest.am, change gender -> uploaded photo is preserved; delete restores default
+    const emailHist = await reqJson(base, `/api/v1/users/${reg2.json.id}/welcome-email`, { cookie });
+    assert.equal(emailHist.status, 200, emailHist.text);
+    assert.equal(emailHist.json.history.length, 2);
+    assert.equal(emailHist.text.includes(newDmitryToken), false);
+
+    // 5. Complete email link activation for ani@bebest.am, upload photo & update profile
+    const inspectAni = await reqJson(base, '/api/v1/auth/activate/inspect', {
+      method: 'POST',
+      body: { token: aniActToken },
+    });
+    assert.equal(inspectAni.status, 200, inspectAni.text);
+    assert.equal(inspectAni.json.email, 'ani@bebest.am');
+
+    const emp1NewPw = 'ChangedAni#Pass2026!';
+    const activateAni = await reqJson(base, '/api/v1/auth/activate', {
+      method: 'POST',
+      body: { token: aniActToken, password: emp1NewPw, confirmPassword: emp1NewPw },
+    });
+    assert.equal(activateAni.status, 200, activateAni.text);
+    assert.equal(activateAni.json.activated, true);
+
+    // Activation link is permanently single-use
+    const replayAct = await reqJson(base, '/api/v1/auth/activate/inspect', {
+      method: 'POST',
+      body: { token: aniActToken },
+    });
+    assert.equal(replayAct.status, 400);
+    assert.equal(replayAct.json.code, 'ACTIVATION_TOKEN_USED');
+
     const emp1Login = await reqJson(base, '/api/v1/login', {
       method: 'POST',
-      body: { email: 'ani@bebest.am', password: emp1Pass },
+      body: { email: 'ani@bebest.am', password: emp1NewPw },
     });
-    assert.equal(emp1Login.status, 200);
+    assert.equal(emp1Login.status, 200, emp1Login.text);
     const e1Cookie = extractCookieHeader('', emp1Login.headers['set-cookie']);
     const e1Csrf = emp1Login.json.csrfToken;
-    const emp1NewPw = 'ChangedAni#Pass2026!';
-    assert.equal((await reqJson(base, '/api/v1/me/password', {
-      method: 'PUT',
-      cookie: e1Cookie,
-      headers: { 'X-CSRF-Token': e1Csrf },
-      body: { current: emp1Pass, next: emp1NewPw },
-    })).status, 200);
 
     // Minimal valid 1x1 PNG
     const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -314,14 +363,14 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
       method: 'PUT',
       cookie: e1Cookie,
       headers: { 'X-CSRF-Token': e1Csrf },
-      body: { gender: 'unspecified', nationality: 'US', preferredLanguage: 'en' },
+      body: { gender: 'unspecified', nationality: 'EU', preferredLanguage: 'en' },
     });
     assert.equal(selfUpd.status, 200, selfUpd.text);
     assert.equal(selfUpd.json.gender, 'unspecified');
-    assert.equal(selfUpd.json.nationality, 'US');
+    assert.equal(selfUpd.json.nationality, 'EU');
     assert.equal(app.db.get('SELECT version FROM user_avatars WHERE user_id = ?', reg1.json.id).version, 1);
 
-    // Resend-invite MUST be rejected once employee already changed temporary password
+    // Resend-invite MUST be rejected once employee account is active
     const blockedResend = await reqJson(base, `/api/v1/users/${reg1.json.id}/resend-invite`, {
       method: 'POST',
       cookie,
@@ -329,10 +378,10 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
       body: {},
     });
     assert.equal(blockedResend.status, 400);
+    assert.equal(blockedResend.json.code, 'ACCOUNT_ALREADY_ACTIVATED');
 
     // 6. Stop SMTP server -> employee registration preserves account with inviteStatus='failed'
     await smtp.close();
-    const failEmpPass = 'PreservedAcct#2026!';
     const regFail = await reqJson(base, '/api/v1/users', {
       method: 'POST',
       cookie,
@@ -342,7 +391,6 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
         email: 'offline@bebest.am',
         access: 'employee',
         nationality: 'AM',
-        password: failEmpPass,
       },
     });
     assert.equal(regFail.status, 200, regFail.text);

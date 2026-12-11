@@ -197,7 +197,7 @@ test('Setup Mode: boots without .env, auto-creates active.json, rejects SQLite, 
   assert.equal(saveRes.json.dbType, 'mysql');
   assert.equal(saveRes.json.setupLocked, true);
   assert.equal(saveRes.json.setupCompleted, true);
-  assert.equal(saveRes.json.schemaVersion, '013');
+  assert.equal(saveRes.json.schemaVersion, '014');
   assert.equal(saveRes.json.restartScheduled, true);
   cookie = mergeCookies(cookie, saveRes.headers['set-cookie']);
   csrf = saveRes.json.csrfToken || csrf;
@@ -663,7 +663,7 @@ test('Upgrade from v1.7.0 strict-mode schema (mysql_password_enc TEXT NOT NULL) 
   assert.equal(row1.mysql_password_enc, legacyEncPassword);
   assert.equal(row1.google_client_secret_enc, legacyEncGoogleSecret);
   assert.equal(row1.google_client_id, 'legacy-google-client');
-  assert.equal(row1.mysql_schema_version, '013');
+  assert.equal(row1.mysql_schema_version, '014');
   assert.equal(Number(row1.setup_locked), 1);
   assert.ok(String(row1.vapid_public_key || '').length > 20);
   assert.match(String(row1.vapid_private_key_enc || ''), /^enc:v1:/);

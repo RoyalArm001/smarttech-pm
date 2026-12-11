@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { generateTotpCode } from '../src/crypto.mjs';
@@ -119,10 +119,10 @@ async function createUsers(ctx, sa, list) {
   for (const [key, access] of list) {
     const r = await req(ctx.base, 'POST', '/api/users', {
       cookies: sa.cookies, csrf: sa.csrf,
-      body: { name: key, email: `${key}@st.am`, access, password: PW },
+      body: { name: key, email: `${key}@st.am`, access },
     });
     assert.equal(r.status, 200, `create ${key}: ${JSON.stringify(r.data)}`);
-    ctx.app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.data.id);
+    setTestUserPassword(ctx.app.db, r.data.id, PW);
     out[key] = r.data;
   }
   return out;
@@ -239,8 +239,8 @@ test('RBAC: strict hierarchy for security operations, no self-escalation, last S
     assert.equal((await call('e1', 'PUT', `/api/users/${u.e1.id}`, { access: 'super_admin' })).status, 403);
 
     // Admin: cannot create or manage admins, cannot escalate itself
-    assert.equal((await call('a1', 'POST', '/api/users', { name: 'X', email: 'x@st.am', access: 'admin', password: PW })).status, 403);
-    assert.equal((await call('a1', 'POST', '/api/users', { name: 'Y', email: 'y@st.am', access: 'hr', password: PW })).status, 200);
+    assert.equal((await call('a1', 'POST', '/api/users', { name: 'X', email: 'x@st.am', access: 'admin' })).status, 403);
+    assert.equal((await call('a1', 'POST', '/api/users', { name: 'Y', email: 'y@st.am', access: 'hr' })).status, 200);
     for (const [m, url, body] of [
       ['PUT', `/api/users/${u.a2.id}`, { name: 'Hijack' }],
       ['PUT', `/api/users/${u.a2.id}`, { access: 'employee' }],
@@ -264,7 +264,7 @@ test('RBAC: strict hierarchy for security operations, no self-escalation, last S
       ['POST', `/api/users/${u.h2.id}/password-reset`],
       ['PUT', `/api/users/${u.a1.id}`, { email: 'evil@evil.test' }],
       ['PUT', `/api/users/${u.e1.id}`, { access: 'hr' }],
-      ['POST', '/api/users', { name: 'Z', email: 'z@st.am', access: 'hr', password: PW }],
+      ['POST', '/api/users', { name: 'Z', email: 'z@st.am', access: 'hr' }],
     ]) {
       const r = await call('h1', m, url, body);
       assert.equal(r.status, 403, `hr ${m} ${url} -> ${r.status}`);
@@ -778,11 +778,11 @@ test('Migration 005 upgrades a v1.3.1 (schema 4) database without data loss and 
     db = openDatabase(sqlitePath);
     try {
       const r5 = runMigrations(db, cfg);
-      assert.equal(r5.currentVersion, '013');
+      assert.equal(r5.currentVersion, '014');
       const row = db.get("SELECT mfa_enabled, mfa_secret_enc, mfa_pending_secret_enc, mfa_last_used_step FROM users WHERE email = 'old@st.am'");
       assert.deepEqual({ ...row }, { mfa_enabled: 1, mfa_secret_enc: 'enc:v1:dummy', mfa_pending_secret_enc: null, mfa_last_used_step: null });
       assert.equal(db.get("SELECT COUNT(*) AS n FROM projects WHERE name = 'Legacy'").n, 1);
-      assert.equal(db.get('PRAGMA user_version').user_version, 13);
+      assert.equal(db.get('PRAGMA user_version').user_version, 14);
       assert.equal(db.get('PRAGMA integrity_check').integrity_check, 'ok');
       assert.ok(fs.readdirSync(cfg.backupsDir).length >= 1, 'pre-migration encrypted backup created');
     } finally {

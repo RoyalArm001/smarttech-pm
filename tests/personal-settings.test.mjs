@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { generateTotpCode } from '../src/crypto.mjs';
 
@@ -56,9 +56,9 @@ const mobileLogin = (base, email, password) => req(base, 'POST', '/api/login', {
 async function createUsers(ctx, sa, list) {
   const out = {};
   for (const [key, access] of list) {
-    const r = await req(ctx.base, 'POST', '/api/users', { cookies: sa.cookies, csrf: sa.csrf, body: { name: `User ${key}`, email: `${key}@st.am`, access, password: PW } });
+    const r = await req(ctx.base, 'POST', '/api/users', { cookies: sa.cookies, csrf: sa.csrf, body: { name: `User ${key}`, email: `${key}@st.am`, access } });
     assert.equal(r.status, 200, `create ${key}: ${JSON.stringify(r.data)}`);
-    ctx.app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.data.id);
+    setTestUserPassword(ctx.app.db, r.data.id, PW);
     out[key] = r.data;
   }
   return out;

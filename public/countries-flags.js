@@ -1,15 +1,29 @@
 (function (global) {
   'use strict';
 
-  const NON_COUNTRIES = new Set(['EU', 'EZ', 'QO', 'QU', 'UN', 'XA', 'XB', 'ZZ']);
+  const FIXED_NATIONALITIES = [
+    { code: 'AM', defaultLang: 'hy', en: 'Armenian', ru: 'Армянская', hy: 'Հայկական' },
+    { code: 'RU', defaultLang: 'ru', en: 'Russian', ru: 'Российская', hy: 'Ռուսական' },
+    { code: 'BY', defaultLang: 'ru', en: 'Belarusian', ru: 'Белорусская', hy: 'Բելառուսական' },
+    { code: 'UZ', defaultLang: 'ru', en: 'Uzbek', ru: 'Узбекская', hy: 'Ուզբեկական' },
+    { code: 'KZ', defaultLang: 'ru', en: 'Kazakh', ru: 'Казахстанская', hy: 'Ղազախական' },
+    { code: 'CN', defaultLang: 'en', en: 'Chinese', ru: 'Китайская', hy: 'Չինական' },
+    { code: 'IN', defaultLang: 'en', en: 'Indian', ru: 'Индийская', hy: 'Հնդկական' },
+    { code: 'EU', defaultLang: 'en', en: 'European / English-speaking', ru: 'Европейская / англоязычная', hy: 'Եվրոպական / անգլալեզու' },
+  ];
+  const FIXED_MAP = new Map(FIXED_NATIONALITIES.map(c => [c.code, c]));
+  const RU_LANG_NATIONALITIES = new Set(['RU', 'BY', 'UZ', 'KZ']);
 
-  // Fallback localized Armenian names if a platform lacks full ICU 'hy' region data
+  const NON_COUNTRIES = new Set(['EZ', 'QO', 'QU', 'UN', 'XA', 'XB', 'ZZ']);
+
+  // Fallback localized Armenian names for pre-existing employee nationality records
   const HY_NAMES = {
-    AM: 'Հայաստան', RU: 'Ռուսաստան', US: 'ԱՄՆ', GB: 'Մեծ Բրիտանիա', DE: 'Գերմանիա',
-    FR: 'Ֆրանսիա', GE: 'Վրաստան', UA: 'Ուկրաինա', BY: 'Բելառուս', KZ: 'Ղազախստան',
+    AM: 'Հայկական', RU: 'Ռուսական', BY: 'Բելառուսական', UZ: 'Ուզբեկական', KZ: 'Ղազախական',
+    CN: 'Չինական', IN: 'Հնդկական', EU: 'Եվրոպական / անգլալեզու',
+    US: 'ԱՄՆ', GB: 'Մեծ Բրիտանիա', DE: 'Գերմանիա', FR: 'Ֆրանսիա', GE: 'Վրաստան', UA: 'Ուկրաինա',
     IT: 'Իտալիա', ES: 'Իսպանիա', PL: 'Լեհաստան', NL: 'Նիդեռլանդներ', CH: 'Շվեյցարիա',
     GR: 'Հունաստան', CY: 'Կիպրոս', CA: 'Կանադա', AE: 'ԱՄԷ', IR: 'Իրան',
-    CN: 'Չինաստան', JP: 'Ճապոնիա', KR: 'Հարավային Կորեա', IN: 'Հնդկաստան', IL: 'Իսրայել',
+    JP: 'Ճապոնիա', KR: 'Հարավային Կորեա', IL: 'Իսրայել',
   };
 
   function escHtml(s) {
@@ -23,41 +37,31 @@
     return raw === 'am' ? 'hy' : raw;
   }
 
-  function buildCountries() {
+  function buildAllKnownCountries() {
+    const list = [...FIXED_NATIONALITIES];
     const enDisp = typeof Intl?.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'region', fallback: 'none' }) : null;
     const ruDisp = typeof Intl?.DisplayNames === 'function' ? new Intl.DisplayNames(['ru'], { type: 'region', fallback: 'code' }) : null;
     const hyDisp = typeof Intl?.DisplayNames === 'function' ? new Intl.DisplayNames(['hy'], { type: 'region', fallback: 'code' }) : null;
-    const list = [];
     if (enDisp) {
       for (let i = 65; i <= 90; i++) {
         for (let j = 65; j <= 90; j++) {
           const code = String.fromCharCode(i, j);
-          if (NON_COUNTRIES.has(code)) continue;
+          if (NON_COUNTRIES.has(code) || FIXED_MAP.has(code)) continue;
           const en = enDisp.of(code);
           if (!en || en === code || /^Unknown/i.test(en)) continue;
           const ru = ruDisp?.of(code) || en;
           const hyRaw = hyDisp?.of(code);
           const hy = (hyRaw && hyRaw !== code) ? hyRaw : (HY_NAMES[code] || en);
-          list.push({ code, en, ru: ru === code ? en : ru, hy });
+          list.push({ code, defaultLang: suggestLanguageForNationality(code), en, ru: ru === code ? en : ru, hy });
         }
       }
-    } else {
-      for (const [code, en, ru, hy] of [
-        ['AM', 'Armenia', 'Армения', 'Հայաստան'],
-        ['RU', 'Russia', 'Россия', 'Ռուսաստան'],
-        ['US', 'United States', 'США', 'ԱՄՆ'],
-        ['GB', 'United Kingdom', 'Великобритания', 'Մեծ Բրիտանիա'],
-        ['DE', 'Germany', 'Германия', 'Գերմանիա'],
-        ['FR', 'France', 'Франция', 'Ֆրանսիա'],
-        ['GE', 'Georgia', 'Грузия', 'Վրաստան'],
-        ['UA', 'Ukraine', 'Украина', 'Ուկրաինա'],
-      ]) list.push({ code, en, ru, hy });
     }
     return list;
   }
 
-  const COUNTRIES = buildCountries();
-  const COUNTRY_MAP = new Map(COUNTRIES.map(c => [c.code, c]));
+  const COUNTRIES = FIXED_NATIONALITIES;
+  const LEGACY_MAP = new Map(buildAllKnownCountries().map(c => [c.code, c]));
+  const COUNTRY_MAP = LEGACY_MAP;
 
   // Compact local SVG flag geometry definitions (zero external network fetches)
   const H_STRIPS = {
@@ -149,15 +153,18 @@
     GR: '<rect width="24" height="18" fill="#0d5eaf"/><path d="M0 3h24M0 7h24M0 11h24M0 15h24" stroke="#fff" stroke-width="2"/><rect width="10" height="10" fill="#0d5eaf"/><path d="M5 0v10M0 5h10" stroke="#fff" stroke-width="2"/>',
     JP: '<rect width="24" height="18" fill="#ffffff"/><circle cx="12" cy="9" r="4.8" fill="#bc002d"/>',
     KR: '<rect width="24" height="18" fill="#ffffff"/><path d="M12 5a4 4 0 0 1 0 8 2 2 0 0 1 0-4 2 2 0 0 0 0-4Z" fill="#cd2e3a"/><path d="M12 13a4 4 0 0 1 0-8 2 2 0 0 1 0 4 2 2 0 0 0 0 4Z" fill="#0047a0"/>',
-    CN: '<rect width="24" height="18" fill="#de2910"/><polygon points="5,3 5.7,5 7.8,5 6.1,6.2 6.7,8.2 5,7 3.3,8.2 3.9,6.2 2.2,5 4.3,5" fill="#ffde00"/>',
+    CN: '<rect width="24" height="18" fill="#de2910"/><polygon points="5,2.6 5.7,4.8 8,4.8 6.1,6.1 6.8,8.3 5,7 3.2,8.3 3.9,6.1 2,4.8 4.3,4.8" fill="#ffde00"/><circle cx="9.6" cy="2.5" r=".75" fill="#ffde00"/><circle cx="11" cy="4.4" r=".75" fill="#ffde00"/><circle cx="11" cy="6.8" r=".75" fill="#ffde00"/><circle cx="9.5" cy="8.5" r=".75" fill="#ffde00"/>',
+    IN: '<rect width="24" height="6" y="0" fill="#ff9933"/><rect width="24" height="6" y="6" fill="#ffffff"/><rect width="24" height="6" y="12" fill="#138808"/><circle cx="12" cy="9" r="2.2" fill="none" stroke="#000080" stroke-width="0.8"/><circle cx="12" cy="9" r="0.55" fill="#000080"/>',
+    UZ: '<rect width="24" height="5.6" y="0" fill="#0099b5"/><rect width="24" height="0.8" y="5.6" fill="#ce1126"/><rect width="24" height="5.2" y="6.4" fill="#ffffff"/><rect width="24" height="0.8" y="11.6" fill="#ce1126"/><rect width="24" height="5.6" y="12.4" fill="#1eb53a"/><circle cx="4.2" cy="2.8" r="1.4" fill="#ffffff"/><circle cx="4.8" cy="2.8" r="1.15" fill="#0099b5"/><circle cx="7.4" cy="2" r="0.45" fill="#ffffff"/><circle cx="9" cy="2" r="0.45" fill="#ffffff"/><circle cx="7.4" cy="3.6" r="0.45" fill="#ffffff"/><circle cx="9" cy="3.6" r="0.45" fill="#ffffff"/><circle cx="10.6" cy="3.6" r="0.45" fill="#ffffff"/>',
+    EU: '<rect width="24" height="18" fill="#003399"/><circle cx="12" cy="3.5" r="0.7" fill="#ffcc00"/><circle cx="14.7" cy="4.2" r="0.7" fill="#ffcc00"/><circle cx="16.8" cy="6.2" r="0.7" fill="#ffcc00"/><circle cx="17.5" cy="9" r="0.7" fill="#ffcc00"/><circle cx="16.8" cy="11.8" r="0.7" fill="#ffcc00"/><circle cx="14.7" cy="13.8" r="0.7" fill="#ffcc00"/><circle cx="12" cy="14.5" r="0.7" fill="#ffcc00"/><circle cx="9.3" cy="13.8" r="0.7" fill="#ffcc00"/><circle cx="7.2" cy="11.8" r="0.7" fill="#ffcc00"/><circle cx="6.5" cy="9" r="0.7" fill="#ffcc00"/><circle cx="7.2" cy="6.2" r="0.7" fill="#ffcc00"/><circle cx="9.3" cy="4.2" r="0.7" fill="#ffcc00"/>',
     IL: '<rect width="24" height="18" fill="#ffffff"/><rect y="2" width="24" height="2.4" fill="#0038b8"/><rect y="13.6" width="24" height="2.4" fill="#0038b8"/><polygon points="12,5.3 14.8,10.5 9.2,10.5" fill="none" stroke="#0038b8" stroke-width="1.1"/><polygon points="12,12.7 14.8,7.5 9.2,7.5" fill="none" stroke="#0038b8" stroke-width="1.1"/>',
     TR: '<rect width="24" height="18" fill="#e30a17"/><circle cx="10.2" cy="9" r="4.2" fill="#fff"/><circle cx="11.4" cy="9" r="3.4" fill="#e30a17"/><polygon points="15.2,7 15.8,8.7 17.5,8.7 16.1,9.7 16.6,11.4 15.2,10.4 13.8,11.4 14.3,9.7 12.9,8.7 14.6,8.7" fill="#fff"/>',
     AE: '<rect width="24" height="6" y="0" fill="#00732f"/><rect width="24" height="6" y="6" fill="#ffffff"/><rect width="24" height="6" y="12" fill="#111827"/><rect width="6.5" height="18" fill="#ff0000"/>',
     SA: '<rect width="24" height="18" fill="#006c35"/><path d="M6 12h12" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><rect x="7.5" y="6.5" width="9" height="2.5" rx="1" fill="#fff" opacity=".9"/>',
     BR: '<rect width="24" height="18" fill="#009c3b"/><polygon points="12,2.5 21.5,9 12,15.5 2.5,9" fill="#ffdf00"/><circle cx="12" cy="9" r="3.2" fill="#002776"/>',
     CZ: '<rect width="24" height="9" y="0" fill="#ffffff"/><rect width="24" height="9" y="9" fill="#d7141a"/><polygon points="0,0 11,9 0,18" fill="#11457e"/>',
-    BY: '<rect width="24" height="12" y="0" fill="#d22730"/><rect width="24" height="6" y="12" fill="#009739"/><rect width="3.5" height="18" fill="#f8fafc"/>',
-    KZ: '<rect width="24" height="18" fill="#00afca"/><circle cx="12.5" cy="8.5" r="3" fill="#fec50c"/><rect x="1.5" y="2" width="2" height="14" rx=".8" fill="#fec50c"/>',
+    BY: '<rect width="24" height="12" y="0" fill="#d22730"/><rect width="24" height="6" y="12" fill="#009739"/><rect width="3.8" height="18" fill="#ffffff"/><path d="M1.9 1.6l1.1 1.9-1.1 1.9-1.1-1.9zM1.9 7.1l1.1 1.9-1.1 1.9-1.1-1.9zM1.9 12.6l1.1 1.9-1.1 1.9-1.1-1.9z" fill="#d22730"/>',
+    KZ: '<rect width="24" height="18" fill="#00afca"/><circle cx="13" cy="8.5" r="2.9" fill="#fec50c"/><circle cx="13" cy="8.5" r="4.1" fill="none" stroke="#fec50c" stroke-width="0.65" stroke-dasharray="1.1 1.1"/><rect x="1.6" y="2" width="2" height="14" rx=".8" fill="#fec50c"/>',
     CY: '<rect width="24" height="18" fill="#ffffff"/><ellipse cx="12" cy="8.2" rx="4.6" ry="2.6" fill="#d57800"/><path d="M8.5 13c2.2 1.2 4.8 1.2 7 0" stroke="#4e5b31" stroke-width="1.3" fill="none"/>',
     AU: '<rect width="24" height="18" fill="#00008b"/><rect width="11" height="9" fill="#012169"/><path d="M0 0L11 9M11 0L0 9" stroke="#fff" stroke-width="1.8"/><path d="M5.5 0V9M0 4.5H11" stroke="#fff" stroke-width="2.6"/><path d="M5.5 0V9M0 4.5H11" stroke="#C8102E" stroke-width="1.4"/><circle cx="17.5" cy="5.5" r="1.1" fill="#fff"/><circle cx="19.5" cy="9.5" r="1.1" fill="#fff"/><circle cx="16.5" cy="13.5" r="1.1" fill="#fff"/><circle cx="5.5" cy="13.5" r="1.5" fill="#fff"/>',
     NZ: '<rect width="24" height="18" fill="#00247d"/><rect width="11" height="9" fill="#012169"/><path d="M0 0L11 9M11 0L0 9" stroke="#fff" stroke-width="1.8"/><path d="M5.5 0V9M0 4.5H11" stroke="#fff" stroke-width="2.6"/><path d="M5.5 0V9M0 4.5H11" stroke="#C8102E" stroke-width="1.4"/><circle cx="17.5" cy="4.5" r="1" fill="#cc142b"/><circle cx="19.5" cy="8.5" r="1" fill="#cc142b"/><circle cx="17.5" cy="13.5" r="1" fill="#cc142b"/>',
@@ -217,30 +224,26 @@
   function suggestLanguageForNationality(code) {
     const clean = String(code || '').trim().toUpperCase();
     if (clean === 'AM') return 'hy';
-    if (clean === 'RU') return 'ru';
+    if (RU_LANG_NATIONALITIES.has(clean)) return 'ru';
     return 'en';
   }
 
-  function sortedCountries(lang) {
-    const priority = new Map([['AM', 0], ['RU', 1], ['US', 2], ['GB', 3], ['GE', 4], ['DE', 5], ['FR', 6], ['UA', 7]]);
-    return [...COUNTRIES].sort((a, b) => {
-      const pa = priority.has(a.code) ? priority.get(a.code) : 99;
-      const pb = priority.has(b.code) ? priority.get(b.code) : 99;
-      if (pa !== pb) return pa - pb;
-      return getCountryName(a.code, lang).localeCompare(getCountryName(b.code, lang));
-    });
+  function displayLanguageBadgeCode(lang) {
+    const raw = String(lang || '').trim().toLowerCase();
+    if (raw === 'hy' || raw === 'am') return 'AM';
+    if (raw === 'ru') return 'RU';
+    return 'EN';
   }
 
   /**
-   * Mounts a searchable ISO 3166 nationality selector backed by a hidden `<input name="...">`
-   * so native FormData submissions stay untouched.
+   * Mounts a compact fixed-option nationality selector backed by a hidden `<input name="...">`
+   * displaying local SVG flags and preserving any pre-existing legacy ISO code without loss.
    */
   function mountNationalityPicker(container, {
     name = 'nationality',
     value = '',
     disabled = false,
     placeholder = 'Не указана',
-    searchPlaceholder = 'Поиск страны или ISO (AM, RU, US)…',
     onChange = null,
   } = {}) {
     if (!container) return null;
@@ -257,9 +260,6 @@
         <span class="nat-caret" aria-hidden="true">▾</span>
       </button>
       <div class="nat-menu" hidden>
-        <div class="nat-search-wrap">
-          <input type="search" class="nat-search" placeholder="${escHtml(tFn(searchPlaceholder))}" autocomplete="off">
-        </div>
         <div class="nat-list" role="listbox"></div>
       </div>`;
 
@@ -267,39 +267,31 @@
     const trigger = container.querySelector('.nat-trigger');
     const valSpan = container.querySelector('.nat-trigger-val');
     const menu = container.querySelector('.nat-menu');
-    const searchInp = container.querySelector('.nat-search');
     const listEl = container.querySelector('.nat-list');
-    const allSorted = sortedCountries(lang);
 
     const paintTrigger = () => {
       if (cur && COUNTRY_MAP.has(cur)) {
-        valSpan.innerHTML = `${flagSvg(cur, { size: 15 })}<span>${escHtml(getCountryName(cur, lang))}</span><small class="nat-iso">${escHtml(cur)}</small>`;
+        valSpan.innerHTML = `${flagSvg(cur, { size: 15 })}<span>${escHtml(getCountryName(cur, lang))}</span><small class="nat-iso">${escHtml(displayLanguageBadgeCode(suggestLanguageForNationality(cur)))}</small>`;
       } else {
         valSpan.innerHTML = `<span class="sub">${escHtml(tFn(placeholder))}</span>`;
       }
     };
 
     const paintList = () => {
-      const q = String(searchInp.value || '').trim().toLowerCase();
-      const matched = q
-        ? allSorted.filter(c => c.code.toLowerCase().includes(q)
-          || c.en.toLowerCase().includes(q)
-          || c.ru.toLowerCase().includes(q)
-          || c.hy.toLowerCase().includes(q))
-        : allSorted;
+      const optionsList = [...FIXED_NATIONALITIES];
+      if (cur && !FIXED_MAP.has(cur) && COUNTRY_MAP.has(cur)) {
+        optionsList.unshift(COUNTRY_MAP.get(cur));
+      }
       const rows = [
         `<button type="button" class="nat-opt ${cur === '' ? 'selected' : ''}" role="option" aria-selected="${cur === '' ? 'true' : 'false'}" data-nat-code="">
           <span class="sub">— ${escHtml(tFn(placeholder))} —</span>
         </button>`,
-        ...matched.slice(0, 80).map(c => `<button type="button" class="nat-opt ${cur === c.code ? 'selected' : ''}" role="option" aria-selected="${cur === c.code ? 'true' : 'false'}" data-nat-code="${escHtml(c.code)}">
+        ...optionsList.map(c => `<button type="button" class="nat-opt ${cur === c.code ? 'selected' : ''}" role="option" aria-selected="${cur === c.code ? 'true' : 'false'}" data-nat-code="${escHtml(c.code)}">
           ${flagSvg(c.code, { size: 15 })}
           <span class="nat-opt-name">${escHtml(getCountryName(c.code, lang))}</span>
-          <small class="nat-iso">${escHtml(c.code)}</small>
+          <small class="nat-iso">${escHtml(displayLanguageBadgeCode(suggestLanguageForNationality(c.code)))}</small>
         </button>`),
       ];
-      if (!matched.length) {
-        rows.push(`<div class="empty">${escHtml(tFn('Ничего не найдено'))}</div>`);
-      }
       listEl.innerHTML = rows.join('');
     };
 
@@ -333,20 +325,12 @@
       } else {
         menu.hidden = false;
         trigger.setAttribute('aria-expanded', 'true');
-        searchInp.value = '';
         paintList();
-        setTimeout(() => searchInp.focus(), 10);
       }
     };
 
-    searchInp.oninput = paintList;
-    searchInp.onkeydown = e => {
+    trigger.onkeydown = e => {
       if (e.key === 'Escape') { e.stopPropagation(); close(); trigger.focus(); }
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        const firstReal = listEl.querySelector('.nat-opt[data-nat-code]:not([data-nat-code=""])') || listEl.querySelector('.nat-opt');
-        if (firstReal) selectCode(firstReal.dataset.natCode || '');
-      }
     };
     listEl.onclick = e => {
       const opt = e.target.closest('[data-nat-code]');
@@ -367,10 +351,12 @@
 
   global.SmartTechCountries = {
     COUNTRIES,
+    FIXED_NATIONALITIES,
     flagSvg,
     getCountryName,
     defaultAvatarUrl,
     suggestLanguageForNationality,
+    displayLanguageBadgeCode,
     mountNationalityPicker,
   };
 }(window));

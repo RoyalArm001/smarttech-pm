@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { generateTotpCode } from '../src/crypto.mjs';
 
@@ -69,9 +69,10 @@ test('Per-user customizable permissions: strict regular-user restrictions, expli
   const hrPw = 'PeopleLeadKey#2026!';
   const hrCreate = await reqJson(baseUrl, '/api/v1/users', {
     method: 'POST', cookie: saCookie, csrf: saCsrf,
-    body: { name: 'HR Lead', email: 'hr@bebest.am', access: 'hr', password: hrPw },
+    body: { name: 'HR Lead', email: 'hr@bebest.am', access: 'hr' },
   });
   assert.equal(hrCreate.status, 200);
+  setTestUserPassword(app.db, hrCreate.data.id, hrPw, { mustChangePassword: true });
 
   const proj = await reqJson(baseUrl, '/api/v1/projects', {
     method: 'POST', cookie: saCookie, csrf: saCsrf,
@@ -87,7 +88,6 @@ test('Per-user customizable permissions: strict regular-user restrictions, expli
       name: 'Ordinary User',
       email: 'regular@bebest.am',
       access: 'employee',
-      password: empPw,
       permissions: {
         dashboard: true,
         board: true,
@@ -105,6 +105,7 @@ test('Per-user customizable permissions: strict regular-user restrictions, expli
   assert.equal(empCreate.status, 200, JSON.stringify(empCreate.data));
   assert.equal(empCreate.data.hasCustomPermissions, true);
   assert.equal(empCreate.data.permissions.team, false);
+  setTestUserPassword(app.db, empCreate.data.id, empPw, { mustChangePassword: true });
 
   // Rotate temporary password and sign in as restricted user
   const mobEmp = await reqJson(baseUrl, '/api/v1/login', {
@@ -180,7 +181,7 @@ test('Per-user customizable permissions: strict regular-user restrictions, expli
   // Still cannot run admin-only mutations or create users
   assert.equal((await reqJson(baseUrl, '/api/v1/users', {
     method: 'POST', cookie: empCookie, csrf: empCsrf,
-    body: { name: 'Escalation', email: 'esc@bebest.am', access: 'employee', password: empNextPw },
+    body: { name: 'Escalation', email: 'esc@bebest.am', access: 'employee' },
   })).status, 403);
 
   // 3. HR cannot grant security_view, storage_view, or projects_manage

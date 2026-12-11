@@ -131,6 +131,238 @@ const archiveFilter = {q:'', employeeId:'', projectId:'', department:'', dateFro
 AppI18n.localize(document.body);
 AppI18n.updateControls();
 const TOPBAR_STORAGE_KEY = 'smarttech-topbar-hidden';
+const shownPopupNotifIds = new Set();
+let topBarScrollCollapsed = false;
+let topProfilePopoverOpen = false;
+let notifRingTimer = null;
+let lastUnreadCount = null;
+let topBarScrollRaf = 0;
+
+function bellSvgMarkup() {
+  return '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>';
+}
+
+function themeIconSvgMarkup(dark) {
+  return dark
+    ? '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>'
+    : '<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.8 6.8 0 0 0 11 11z"/></svg>';
+}
+
+function langFlagButtonsMarkup(extraCls = '') {
+  const cur = AppI18n.language;
+  const defs = [
+    {
+      lang: 'en',
+      title: 'English',
+      svg: '<svg class="flag-ico" viewBox="0 0 24 18" aria-hidden="true"><rect width="24" height="18" fill="#012169"/><path d="M0 0L24 18M24 0L0 18" stroke="#fff" stroke-width="3.4"/><path d="M0 0L24 18M24 0L0 18" stroke="#C8102E" stroke-width="1.8"/><path d="M12 0V18M0 9H24" stroke="#fff" stroke-width="5.6"/><path d="M12 0V18M0 9H24" stroke="#C8102E" stroke-width="3.2"/></svg>',
+    },
+    {
+      lang: 'am',
+      title: 'Հայերեն',
+      svg: '<svg class="flag-ico" viewBox="0 0 24 18" aria-hidden="true"><rect width="24" height="6" y="0" fill="#D90012"/><rect width="24" height="6" y="6" fill="#0033A0"/><rect width="24" height="6" y="12" fill="#F2A800"/></svg>',
+    },
+    {
+      lang: 'ru',
+      title: 'Русский',
+      svg: '<svg class="flag-ico" viewBox="0 0 24 18" aria-hidden="true"><rect width="24" height="6" y="0" fill="#FFFFFF"/><rect width="24" height="6" y="6" fill="#0039A6"/><rect width="24" height="6" y="12" fill="#D52B1E"/></svg>',
+    },
+  ];
+  return `<div class="lang-flags ${extraCls}" role="group" aria-label="${esc(AppI18n.translate('Language'))}">${defs.map(d => {
+    const active = cur === d.lang;
+    return `<button type="button" class="flag-btn ${active ? 'active' : ''}" data-act="set-lang" data-lang="${d.lang}" aria-pressed="${active}" title="${esc(d.title)}" aria-label="${esc(d.title)}">${d.svg}</button>`;
+  }).join('')}</div>`;
+}
+
+function isMobileSheetOpen() {
+  const sheet = $('#mobileSheet');
+  return Boolean(sheet && !sheet.hidden && !sheet.classList.contains('is-closing'));
+}
+
+function canCollapseTopBarOnScroll() {
+  return Boolean(S.me && !S.setupMode && document.documentElement.dataset.topbar !== 'hidden');
+}
+
+function formatNotifCountLabel(n) {
+  const cnt = Number(n || 0);
+  if (cnt <= 0) return '';
+  return cnt > 99 ? '99+' : String(cnt);
+}
+
+function syncTopProfileButtonUi() {
+  const btn = $('#topProfileBtn');
+  const dot = $('#topProfileNotifDot');
+  if (!btn || !S.me) return;
+  const unreadCount = Number(notifState.unreadCount || 0);
+  const unreadText = formatNotifCountLabel(unreadCount);
+  const collapsedUnread = topBarScrollCollapsed && unreadCount > 0;
+  btn.classList.toggle('has-unread', collapsedUnread);
+  if (dot) {
+    dot.hidden = !collapsedUnread;
+    dot.textContent = unreadText || '0';
+  }
+  const baseLabel = `${S.me.name} · ${AppI18n.translate('Мой профиль')}`;
+  const fullLabel = topBarScrollCollapsed
+    ? (unreadCount > 0
+      ? `${baseLabel} · ${AppI18n.translate('Уведомления о задачах')}: ${unreadText}`
+      : `${baseLabel} · ${AppI18n.translate('Быстрые настройки')}`)
+    : baseLabel;
+  btn.title = fullLabel;
+  btn.setAttribute('aria-label', fullLabel);
+  btn.setAttribute('aria-haspopup', topBarScrollCollapsed ? 'true' : 'false');
+  btn.setAttribute('aria-expanded', String(Boolean(topBarScrollCollapsed && topProfilePopoverOpen)));
+}
+
+function closeTopProfilePopover({ restoreFocus = false } = {}) {
+  const pop = $('#topProfilePopover');
+  if (!topProfilePopoverOpen && (!pop || pop.hidden)) return;
+  topProfilePopoverOpen = false;
+  if (pop) pop.hidden = true;
+  syncTopProfileButtonUi();
+  if (restoreFocus) $('#topProfileBtn')?.focus();
+}
+
+function renderTopProfilePopover() {
+  const pop = $('#topProfilePopover');
+  if (!pop || !S.me) return;
+  const unreadCount = Number(notifState.unreadCount || 0);
+  const unreadText = formatNotifCountLabel(unreadCount);
+  const dark = AppI18n.currentTheme() === 'dark';
+  const themeLbl = AppI18n.translate(dark ? 'Switch to day mode' : 'Switch to night mode');
+  const notifTitle = AppI18n.translate('Уведомления о задачах');
+  const roleLabel = AppI18n.translate(ACCESS[S.me.access] || S.me.access);
+  pop.setAttribute('aria-label', AppI18n.translate('Быстрые настройки'));
+  pop.innerHTML = `
+    <button type="button" class="top-pop-profile" data-act="profile">
+      ${avatarHtml(S.me)}
+      <span class="top-pop-meta">
+        <span class="top-pop-name"><span>${esc(S.me.name)}</span>${flagHtml(S.me, { size: 12 })}</span>
+        <span class="top-pop-sub">${esc(roleLabel)} · ${esc(AppI18n.translate('Мой профиль'))}</span>
+      </span>
+      <svg class="ui-ico top-pop-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+    </button>
+    <button type="button" class="top-pop-notif-btn ${unreadCount > 0 ? 'has-unread' : ''}" data-act="notifications" title="${esc(notifTitle)}" aria-label="${esc(unreadCount > 0 ? `${notifTitle} (${unreadText})` : notifTitle)}">
+      ${bellSvgMarkup()}
+      <span class="top-pop-notif-lbl">${esc(notifTitle)}</span>
+      ${unreadCount > 0 ? `<span class="top-pop-notif-badge">${esc(unreadText)}</span>` : ''}
+    </button>
+    <div class="top-pop-row">
+      ${langFlagButtonsMarkup('top-pop-langs')}
+      <button type="button" class="top-pop-theme" data-act="toggle-theme" title="${esc(themeLbl)}" aria-label="${esc(themeLbl)}">
+        ${themeIconSvgMarkup(dark)}
+      </button>
+    </div>`;
+}
+
+function toggleTopProfilePopover(force) {
+  const pop = $('#topProfilePopover');
+  if (!pop || !S.me || !topBarScrollCollapsed) {
+    closeTopProfilePopover();
+    return;
+  }
+  const next = typeof force === 'boolean' ? force : !topProfilePopoverOpen;
+  if (!next) {
+    closeTopProfilePopover();
+    return;
+  }
+  renderTopProfilePopover();
+  pop.hidden = false;
+  topProfilePopoverOpen = true;
+  syncTopProfileButtonUi();
+}
+
+function setTopBarScrollCollapsed(collapsed) {
+  const next = Boolean(collapsed && canCollapseTopBarOnScroll());
+  if (!next && topProfilePopoverOpen) closeTopProfilePopover();
+  if (topBarScrollCollapsed === next) return;
+  topBarScrollCollapsed = next;
+  $('#preferences')?.classList.toggle('is-scroll-collapsed', next);
+  syncTopProfileButtonUi();
+}
+
+function syncTopBarScrollState() {
+  if (!canCollapseTopBarOnScroll()) {
+    setTopBarScrollCollapsed(false);
+    return;
+  }
+  const y = window.scrollY ?? document.documentElement.scrollTop ?? document.body.scrollTop ?? 0;
+  if (!topBarScrollCollapsed && y > 42) setTopBarScrollCollapsed(true);
+  else if (topBarScrollCollapsed && y <= 14) setTopBarScrollCollapsed(false);
+}
+
+function scheduleTopBarScrollSync() {
+  if (topBarScrollRaf) return;
+  topBarScrollRaf = requestAnimationFrame(() => {
+    topBarScrollRaf = 0;
+    syncTopBarScrollState();
+  });
+}
+
+function triggerNotifBellRing() {
+  const targets = ['#notifBellBtn', '#mobileSheetNotifBtn', topBarScrollCollapsed ? '#topProfileBtn' : null].filter(Boolean);
+  for (const sel of targets) {
+    const node = $(sel);
+    if (!node) continue;
+    node.classList.remove('is-ringing');
+    void node.offsetWidth;
+    node.classList.add('is-ringing');
+  }
+  clearTimeout(notifRingTimer);
+  notifRingTimer = setTimeout(() => {
+    for (const sel of ['#notifBellBtn', '#mobileSheetNotifBtn', '#topProfileBtn']) {
+      $(sel)?.classList.remove('is-ringing');
+    }
+  }, 2200);
+}
+
+function syncNotificationControlsUi({ ring = false } = {}) {
+  const unreadCount = Number(notifState.unreadCount || 0);
+  const unreadText = formatNotifCountLabel(unreadCount);
+  const notifLabel = AppI18n.translate('Уведомления о задачах');
+  const fullAria = unreadCount > 0 ? `${notifLabel} (${unreadText})` : notifLabel;
+
+  const bad = $('#notifBadge');
+  if (bad) {
+    bad.hidden = unreadCount <= 0;
+    bad.textContent = unreadText || '0';
+  }
+  const bell = $('#notifBellBtn');
+  if (bell) {
+    bell.classList.toggle('has-unread', unreadCount > 0);
+    bell.title = fullAria;
+    bell.setAttribute('aria-label', fullAria);
+  }
+
+  syncTopProfileButtonUi();
+  if (topProfilePopoverOpen) renderTopProfilePopover();
+
+  const sheetBell = $('#mobileSheetNotifBtn');
+  if (sheetBell) {
+    sheetBell.classList.toggle('has-unread', unreadCount > 0);
+    sheetBell.title = fullAria;
+    sheetBell.setAttribute('aria-label', fullAria);
+  }
+  const sheetBadge = $('#mobileSheetNotifBadge');
+  if (sheetBadge) {
+    sheetBadge.hidden = unreadCount <= 0;
+    sheetBadge.textContent = unreadText || '0';
+  }
+  if (ring) triggerNotifBellRing();
+}
+
+function syncMobileSheetControlsUi() {
+  const sheet = $('#mobileSheet');
+  if (!isMobileSheetOpen() || !sheet) return;
+  const dark = AppI18n.currentTheme() === 'dark';
+  const themeLbl = AppI18n.translate(dark ? 'Switch to day mode' : 'Switch to night mode');
+  const themeBtn = $('#mobileSheetThemeBtn');
+  if (themeBtn) {
+    themeBtn.innerHTML = themeIconSvgMarkup(dark);
+    themeBtn.title = themeLbl;
+    themeBtn.setAttribute('aria-label', themeLbl);
+  }
+  syncNotificationControlsUi();
+}
+
 function applyTopBarState(hidden, { persist = false } = {}) {
   if (hidden) document.documentElement.dataset.topbar = 'hidden';
   else delete document.documentElement.dataset.topbar;
@@ -139,8 +371,22 @@ function applyTopBarState(hidden, { persist = false } = {}) {
   if (persist) {
     try { localStorage.setItem(TOPBAR_STORAGE_KEY, hidden ? '1' : '0'); } catch { /* ignore */ }
   }
+  syncTopBarScrollState();
 }
 try { applyTopBarState(localStorage.getItem(TOPBAR_STORAGE_KEY) === '1'); } catch { /* ignore */ }
+window.addEventListener('scroll', scheduleTopBarScrollSync, { passive: true });
+document.addEventListener('pointerdown', e => {
+  if (!topProfilePopoverOpen) return;
+  const pop = $('#topProfilePopover');
+  const btn = $('#topProfileBtn');
+  if (!pop?.contains(e.target) && !btn?.contains(e.target)) closeTopProfilePopover();
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && topProfilePopoverOpen) {
+    e.stopPropagation();
+    closeTopProfilePopover({ restoreFocus: true });
+  }
+});
 
 const LANG_CYCLE = ['en', 'am', 'ru'];
 function selectLanguage(lang) {
@@ -150,18 +396,26 @@ function selectLanguage(lang) {
   labelMobileTables();
   if (S.me && !S.setupMode) savePrefs({language: lang}).catch(err => toast(err.message, true));
   renderFooters();
-  if (S.me) { renderMe(); render(); }
+  if (S.me) {
+    renderMe();
+    render();
+    if (isMobileSheetOpen()) openMobileSheet({ preserveScroll: true });
+  }
+  syncNotificationControlsUi();
 }
 function cycleLanguage() {
   const idx = LANG_CYCLE.indexOf(AppI18n.language);
   selectLanguage(LANG_CYCLE[(idx + 1) % LANG_CYCLE.length]);
 }
-$('#themeToggle').addEventListener('click', () => {
+function toggleAppTheme() {
   const next = AppI18n.currentTheme() === 'dark' ? 'light' : 'dark';
   AppI18n.setTheme(next);
   if (S.me && !S.setupMode) savePrefs({theme: next}).catch(err => toast(err.message, true));
   if (S.me && view.startsWith('settings')) render();
-});
+  if (topProfilePopoverOpen) renderTopProfilePopover();
+  syncMobileSheetControlsUi();
+}
+$('#themeToggle').addEventListener('click', toggleAppTheme);
 
 const isSuperAdmin = () => S.me?.access === 'super_admin';
 const isAdmin = () => S.me?.access === 'super_admin' || S.me?.access === 'admin';
@@ -224,11 +478,49 @@ const GENDER_OPTS = [
   { value: 'female', label: 'Женский' },
 ];
 const WELCOME_LANG_OPTS = [
-  { value: '', label: 'Автоматически (по гражданству / EN)' },
-  { value: 'hy', label: 'Армянский (HY)' },
-  { value: 'ru', label: 'Русский (RU)' },
-  { value: 'en', label: 'Английский (EN)' },
+  { value: '', label: 'Автоматически (AM / RU / EN)' },
+  { value: 'hy', label: 'AM — Армянский' },
+  { value: 'ru', label: 'RU — Русский' },
+  { value: 'en', label: 'EN — Английский' },
 ];
+const EMAIL_LANG_ITEMS = [
+  { value: 'hy', code: 'AM', flagCode: 'AM', label: 'AM — Армянский' },
+  { value: 'ru', code: 'RU', flagCode: 'RU', label: 'RU — Русский' },
+  { value: 'en', code: 'EN', flagCode: 'GB', label: 'EN — Английский' },
+];
+const emailDisplayLangCode = lang => {
+  const clean = String(lang || '').trim().toLowerCase();
+  if (clean === 'hy' || clean === 'am') return 'AM';
+  if (clean === 'ru') return 'RU';
+  return 'EN';
+};
+const emailLangFlagCode = lang => {
+  const clean = String(lang || '').trim().toLowerCase();
+  if (clean === 'hy' || clean === 'am') return 'AM';
+  if (clean === 'ru') return 'RU';
+  return 'GB';
+};
+const emailLangBadgeHtml = lang => {
+  if (!lang) return '';
+  const code = emailDisplayLangCode(lang);
+  const svg = window.SmartTechCountries?.flagSvg ? window.SmartTechCountries.flagSvg(emailLangFlagCode(lang), { size: 11 }) : '';
+  return `<span class="invite-lang-badge">${svg}<span>${esc(code)}</span></span>`;
+};
+const normalizeInviteBadgeKey = status => {
+  const s = String(status || '').trim().toLowerCase();
+  if (s === 'sent') return 'sent';
+  if (s === 'failed') return 'failed';
+  if (s === 'pending') return 'pending';
+  return 'not_sent';
+};
+const inviteStatusBadgeHtml = (status, errorText = '') => {
+  const key = normalizeInviteBadgeKey(status);
+  if (key === 'sent') return badge(AppI18n.translate('Отправлено'), 'b-ok');
+  if (key === 'failed') return `<span class="badge b-bad"${errorText ? ` title="${esc(errorText)}"` : ''}>${esc(AppI18n.translate('Ошибка отправки'))}</span>`;
+  if (key === 'pending') return badge(AppI18n.translate('Ожидает'), 'b-warn');
+  const tip = String(status || '') === 'not_configured' ? ` title="SMTP ${esc(AppI18n.translate('не настроен'))}"` : '';
+  return `<span class="badge b-mute"${tip}>${esc(AppI18n.translate('Не отправлено'))}</span>`;
+};
 const countryLabel = code => (code && window.SmartTechCountries?.getCountryName ? window.SmartTechCountries.getCountryName(code) : code || '');
 const flagHtml = (u, { size = 14 } = {}) => {
   const code = u?.nationality ? String(u.nationality).trim().toUpperCase() : '';
@@ -237,37 +529,27 @@ const flagHtml = (u, { size = 14 } = {}) => {
   return svg ? `<span class="emp-flag" title="${esc(countryLabel(code))}">${svg}</span>` : '';
 };
 const inviteBadgeHtml = u => {
-  if (!u || !u.inviteStatus) return '';
-  if (u.inviteStatus === 'sent') return badge(`✉ ${AppI18n.translate('Приглашение отправлено')}`, 'b-ok');
-  if (u.inviteStatus === 'failed') return badge(`⚠ ${AppI18n.translate('Ошибка отправки')}`, 'b-bad');
-  if (u.inviteStatus === 'not_configured') return badge(`SMTP ${AppI18n.translate('не настроен')}`, 'b-warn');
-  return badge(AppI18n.translate('Ожидает входа'), 'b-mute');
+  if (!u) return '';
+  return inviteStatusBadgeHtml(u.inviteStatus, u.inviteError);
 };
-function generateClientTempPassword(len = 14) {
-  const groups = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnpqrstuvwxyz', '23456789', '!@#$%&*?+-'];
-  const all = groups.join('');
-  const rand = max => {
-    const arr = new Uint32Array(1);
-    crypto.getRandomValues(arr);
-    return arr[0] % max;
-  };
-  const out = groups.map(g => g[rand(g.length)]);
-  while (out.length < len) out.push(all[rand(all.length)]);
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = rand(i + 1);
-    [out[i], out[j]] = [out[j], out[i]];
+const canResendUserInvite = u => Boolean(u && u.active && String(u.accountStatus || 'active') === 'pending_activation');
+const accountStatusBadgeHtml = u => {
+  if (!u) return '';
+  if (!u.active) return badge(AppI18n.translate('Отключён'), 'b-mute');
+  if (String(u.accountStatus || 'active') === 'pending_activation') {
+    return badge(AppI18n.translate('Ожидает активации'), 'b-warn');
   }
-  return out.join('');
-}
+  return badge(AppI18n.translate('Активен'), 'b-ok');
+};
 
 const who = id => {
   const u = user(id);
-  return u ? `<span class="who">${avatarHtml(u)}<span class="who-name">${esc(u.name)}</span>${flagHtml(u)}</span>` : '<span class="muted">—</span>';
+  return u ? `<span class="who" title="${esc(u.name)}">${avatarHtml(u)}<span class="who-name" title="${esc(u.name)}">${esc(u.name)}</span>${flagHtml(u)}</span>` : '<span class="muted">—</span>';
 };
 const whoOrPerson = (id, fallbackName = '') => {
   const u = user(id);
   if (u) return who(id);
-  return fallbackName ? `<span class="who">${avatarHtml(null)}<span class="who-name">${esc(fallbackName)}</span></span>` : '<span class="muted">—</span>';
+  return fallbackName ? `<span class="who" title="${esc(fallbackName)}">${avatarHtml(null)}<span class="who-name" title="${esc(fallbackName)}">${esc(fallbackName)}</span></span>` : '<span class="muted">—</span>';
 };
 const avatars = (ids = [], max = 4) => {
   if (!ids.length) return '<span class="muted">—</span>';
@@ -395,6 +677,9 @@ async function handleNotificationNavigation(data) {
     }
     if (S.tasks.some(x => x.id === taskId)) {
       editTask(taskId);
+      if (data.type === 'task_mention' || data.type === 'task_comment') {
+        requestAnimationFrame(() => $('#cList')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }));
+      }
       return;
     }
     if (projectId > 0) { go(`project/${projectId}`); return; }
@@ -430,11 +715,12 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     }
     if (msg.type === 'smarttech:push-received') {
       const nid = Number(msg.notificationId || 0);
+      if (nid > 0) shownPopupNotifIds.add(nid);
       if (nid > lastSeenNotifId) {
         lastSeenNotifId = nid;
         if (S.me?.id) localStorage.setItem(lastNotifKey(), String(nid));
       }
-      if (S.me && !S.setupMode) syncNotifications({ notify: false }).catch(() => {});
+      if (S.me && !S.setupMode) syncNotifications({ notify: false, ringOnNew: true }).catch(() => {});
       return;
     }
     if (msg.type === 'smarttech:push-resubscribed') {
@@ -508,9 +794,11 @@ function updateQuickActionIcons() {
   if ($('#quickNotifBtn')) $('#quickNotifBtn').hidden = !activeSession || nfDone;
   if ($('#notifBellBtn')) $('#notifBellBtn').hidden = !activeSession;
   if ($('#topBarBrand')) $('#topBarBrand').hidden = !S.me;
-  if ($('#topProfileBtn')) $('#topProfileBtn').hidden = !S.me || Boolean(S.setupMode);
+  if ($('#topProfileBtn')) $('#topProfileBtn').hidden = !activeSession;
   if ($('#mobileDock')) $('#mobileDock').hidden = !S.me;
   if (!S.me) closeMobileSheet();
+  if (!activeSession) closeTopProfilePopover();
+  syncTopBarScrollState();
 }
 
 function syncOnlineStatus() {
@@ -527,6 +815,7 @@ syncOnlineStatus();
 
 /* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
+  closeEmpActionMenu();
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
   renderRevision++;
   renderedBase = '';
@@ -538,6 +827,10 @@ function showLogin() {
   webPushState.subscribed = false;
   webPushState.count = 0;
   lastSeenNotifId = 0;
+  lastUnreadCount = null;
+  shownPopupNotifIds.clear();
+  closeTopProfilePopover();
+  setTopBarScrollCollapsed(false);
   csrfToken = '';
   pendingChallengeId = null;
   $('#mfaStep').hidden = true;
@@ -549,6 +842,7 @@ function showLogin() {
   const bootstrapNeeded = Boolean(setupStatus?.setupMode && !setupStatus?.hasUsers);
   const recoverAvailable = Boolean(setupStatus?.setupMode && setupStatus?.hasUsers);
   $('#loginForm').hidden = bootstrapNeeded;
+  if ($('#activateAccountForm')) $('#activateAccountForm').hidden = true;
   if ($('#setupBootstrapForm')) $('#setupBootstrapForm').hidden = !bootstrapNeeded;
   if ($('#setupRecoverForm')) $('#setupRecoverForm').hidden = true;
   if ($('#openSetupRecoverBtn')) $('#openSetupRecoverBtn').hidden = !recoverAvailable;
@@ -777,6 +1071,138 @@ function takeResetTokenFromUrl() {
 const resetTokenFromUrl = takeResetTokenFromUrl();
 if (resetTokenFromUrl) view = 'dashboard';
 
+// Ссылка активации аккаунта: /#activate=… — токен сразу убирается из адресной строки и истории.
+function takeActivationTokenFromUrl() {
+  const hashMatch = /^#activate(?:-token)?=([^&]+)/.exec(location.hash);
+  if (hashMatch) {
+    history.replaceState(null, '', location.pathname + location.search);
+    try { return decodeURIComponent(hashMatch[1]); } catch { return ''; }
+  }
+  const qs = new URLSearchParams(location.search);
+  const queryTok = qs.get('activate') || qs.get('token');
+  if (queryTok && (location.pathname === '/activate' || qs.has('activate'))) {
+    qs.delete('activate');
+    const cleanSearch = qs.toString() ? `?${qs.toString()}` : '';
+    history.replaceState(null, '', '/' + cleanSearch);
+    return queryTok;
+  }
+  return '';
+}
+const activationTokenFromUrl = takeActivationTokenFromUrl();
+if (activationTokenFromUrl) view = 'dashboard';
+
+let activeActivationToken = '';
+
+function wireActivatePasswordToggles() {
+  [
+    ['#toggleActivatePwBtn', '#activatePasswordInp'],
+    ['#toggleActivateConfirmBtn', '#activateConfirmInp'],
+  ].forEach(([btnSel, inpSel]) => {
+    const btn = $(btnSel);
+    if (!btn || btn.dataset.wired) return;
+    btn.dataset.wired = '1';
+    btn.addEventListener('click', () => {
+      const inp = $(inpSel);
+      if (!inp) return;
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btn.setAttribute('aria-pressed', String(show));
+    });
+  });
+}
+
+async function openActivationScreen(rawToken) {
+  const form = $('#activateAccountForm');
+  if (!form) return;
+  wireActivatePasswordToggles();
+  activeActivationToken = String(rawToken || '').trim();
+  if ($('#dlg')?.open) $('#dlg').close();
+  $('#app').hidden = true;
+  $('#login').hidden = false;
+  $('#loginForm').hidden = true;
+  if ($('#setupBootstrapForm')) $('#setupBootstrapForm').hidden = true;
+  if ($('#setupRecoverForm')) $('#setupRecoverForm').hidden = true;
+  form.hidden = false;
+
+  const infoBox = $('#activateAccountInfo');
+  const errBox = $('#activateAccountError');
+  const submitBtn = $('#activateSubmitBtn');
+  const pwInp = $('#activatePasswordInp');
+  const confInp = $('#activateConfirmInp');
+  const tr = s => AppI18n.translate(s);
+
+  if (errBox) errBox.textContent = '';
+  if (pwInp) { pwInp.value = ''; pwInp.type = 'password'; pwInp.disabled = true; }
+  if (confInp) { confInp.value = ''; confInp.type = 'password'; confInp.disabled = true; }
+  if (submitBtn) submitBtn.disabled = true;
+  if (infoBox) {
+    infoBox.className = 'alert-banner alert-ok';
+    infoBox.textContent = tr('Проверка ссылки активации…');
+  }
+
+  try {
+    const res = await api('POST', '/api/auth/activate/inspect', { token: activeActivationToken });
+    if (infoBox) {
+      infoBox.className = 'alert-banner alert-ok';
+      infoBox.innerHTML = `${esc(tr('Активация учётной записи для'))} <b>${esc(res.name || '')}</b> (${esc(res.email || '')})`;
+    }
+    if (pwInp) pwInp.disabled = false;
+    if (confInp) confInp.disabled = false;
+    if (submitBtn) submitBtn.disabled = false;
+    pwInp?.focus();
+  } catch (err) {
+    if (infoBox) {
+      infoBox.className = 'alert-banner alert-bad';
+      infoBox.textContent = AppI18n.translate(err.message || 'Ссылка активации недействительна или истекла');
+    }
+  }
+}
+
+$('#backToLoginFromActivateBtn')?.addEventListener('click', () => {
+  activeActivationToken = '';
+  if ($('#activateAccountForm')) $('#activateAccountForm').hidden = true;
+  showLogin();
+});
+
+$('#activateAccountForm')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const tr = s => AppI18n.translate(s);
+  const errBox = $('#activateAccountError');
+  const submitBtn = $('#activateSubmitBtn');
+  const pw = $('#activatePasswordInp')?.value || '';
+  const confirmPw = $('#activateConfirmInp')?.value || '';
+  if (errBox) errBox.textContent = '';
+  if (!activeActivationToken) {
+    if (errBox) errBox.textContent = tr('Ссылка активации недействительна или истекла');
+    return;
+  }
+  if (pw !== confirmPw) {
+    if (errBox) errBox.textContent = tr('Пароли не совпадают');
+    return;
+  }
+  if (submitBtn) submitBtn.disabled = true;
+  try {
+    const res = await api('POST', '/api/auth/activate', {
+      token: activeActivationToken,
+      password: pw,
+      confirmPassword: confirmPw,
+    });
+    activeActivationToken = '';
+    if ($('#activatePasswordInp')) $('#activatePasswordInp').value = '';
+    if ($('#activateConfirmInp')) $('#activateConfirmInp').value = '';
+    if ($('#activateAccountForm')) $('#activateAccountForm').hidden = true;
+    showLogin();
+    const loginEmail = $('#loginForm [name=email]');
+    if (loginEmail && res?.email) loginEmail.value = res.email;
+    $('#loginPassword')?.focus();
+    toast('Учётная запись активирована! Теперь войдите с новым паролем.');
+  } catch (err) {
+    if (errBox) errBox.textContent = tr(err.message);
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
+  }
+});
+
 async function refresh() {
   const prevPrefs = S.me?.preferences, seqAtStart = prefsWriteSeq;
   S = await api('GET', '/api/state');
@@ -914,6 +1340,7 @@ async function showBrowserNotification(title, body, opts = {}) {
   const tag = opts.tag || undefined;
   const notifData = {
     url: opts.url || '/#board',
+    type: opts.type || '',
     taskId: opts.taskId ?? null,
     projectId: opts.projectId ?? null,
     discussionId: opts.discussionId ?? null,
@@ -970,7 +1397,7 @@ $('#quickNotifBtn')?.addEventListener('click', async () => {
   catch (err) { toast(err.message, true); }
 });
 
-async function syncNotifications({ notify = false } = {}) {
+async function syncNotifications({ notify = false, ringOnNew = false } = {}) {
   if (!S.me || S.setupMode) return;
   const epoch = sessionEpoch;
   try {
@@ -980,19 +1407,29 @@ async function syncNotifications({ notify = false } = {}) {
     if (typeof res.pushSubscriptionsCount === 'number') {
       webPushState.count = res.pushSubscriptionsCount;
     }
-    const bad = $('#notifBadge');
-    if (bad) {
-      bad.hidden = !res.unreadCount;
-      bad.textContent = String(res.unreadCount || 0);
-    }
-    updateQuickActionIcons();
-    renderMobileNavigation();
+    const storedLastId = S.me?.id ? Number(localStorage.getItem(lastNotifKey()) || 0) : 0;
+    const prevLastSeen = Math.max(lastSeenNotifId, storedLastId);
+    const unreadCount = Number(res.unreadCount || 0);
+    const unreadIncreased = lastUnreadCount !== null && unreadCount > lastUnreadCount;
+    lastUnreadCount = unreadCount;
+
     const list = res.notifications || [];
     const maxId = list.reduce((mx, n) => Math.max(mx, Number(n.id || 0)), 0);
-    if (notify && res.preferences?.enabled && lastSeenNotifId > 0) {
-      const fresh = list.find(n => !n.readAt && Number(n.id) > lastSeenNotifId);
+    if (maxId > prevLastSeen) {
+      lastSeenNotifId = maxId;
+      localStorage.setItem(lastNotifKey(), String(maxId));
+    }
+
+    let freshArrival = false;
+    if (notify && res.preferences?.enabled && prevLastSeen > 0) {
+      const fresh = list.find(n => !n.readAt && Number(n.id) > prevLastSeen && !shownPopupNotifIds.has(Number(n.id)));
       if (fresh) {
+        freshArrival = true;
+        shownPopupNotifIds.add(Number(fresh.id));
         toast(fresh.title);
+        if (!webPushState.subscribed && webPushState.supported && Notification.permission === 'granted') {
+          await syncWebPushSubscription({ prompt: false });
+        }
         if (!webPushState.subscribed) {
           const targetUrl = fresh.targetUrl
             || (fresh.taskId ? `/#task/${fresh.taskId}`
@@ -1000,6 +1437,7 @@ async function syncNotifications({ notify = false } = {}) {
                 : (fresh.projectId ? `/#project/${fresh.projectId}` : '/#board')));
           showBrowserNotification(AppI18n.translate(fresh.title), fresh.body, {
             tag: `smarttech-notif-${fresh.id}`,
+            type: fresh.type || '',
             url: targetUrl,
             taskId: fresh.taskId ?? null,
             projectId: fresh.projectId ?? null,
@@ -1009,10 +1447,9 @@ async function syncNotifications({ notify = false } = {}) {
         }
       }
     }
-    if (maxId > lastSeenNotifId) {
-      lastSeenNotifId = maxId;
-      localStorage.setItem(lastNotifKey(), String(maxId));
-    }
+    syncNotificationControlsUi({ ring: Boolean(ringOnNew || unreadIncreased || freshArrival) });
+    updateQuickActionIcons();
+    renderMobileNavigation();
   } catch { /* ignore when workspace temporarily unavailable */ }
 }
 
@@ -1081,6 +1518,7 @@ async function checkUpdateOffer({ force = false } = {}) {
 }
 
 function openNotificationsModal() {
+  closeTopProfilePopover();
   const f = $('#dlgForm');
   const draw = () => {
     const enabled = Boolean(notifState.preferences?.enabled);
@@ -1116,9 +1554,7 @@ function openNotificationsModal() {
             </div>
             ${n.body ? `<div class="sub">${esc(n.body)}</div>` : ''}
             <div class="hdr-actions mt-4">
-              ${n.taskId ? `<button type="button" class="btn sm" data-open-ntask="${n.taskId}" data-nid="${n.id}">Открыть задачу</button>` : ''}
-              ${!n.taskId && n.projectId && (n.discussionId || /^(discussion|suggestion)_/.test(n.type || '')) ? `<button type="button" class="btn sm" data-open-ndisc="${n.projectId}" data-disc-id="${n.discussionId || ''}" data-nid="${n.id}">Открыть обсуждения</button>` : ''}
-              ${!n.taskId && n.projectId && !n.discussionId && !/^(discussion|suggestion)_/.test(n.type || '') ? `<button type="button" class="btn sm" data-open-nproj="${n.projectId}" data-nid="${n.id}">Открыть проект</button>` : ''}
+              <button type="button" class="btn sm" data-open-notification="${n.id}" data-type="${esc(n.type || '')}" data-task-id="${n.taskId || ''}" data-project-id="${n.projectId || ''}" data-discussion-id="${n.discussionId || ''}" data-target-url="${esc(n.targetUrl || '')}">${esc(AppI18n.translate('Открыть'))}</button>
               ${n.readAt ? '' : `<button type="button" class="btn sm" data-read-nid="${n.id}">Прочитано</button>`}
             </div>
           </div>
@@ -1164,28 +1600,15 @@ function openNotificationsModal() {
         draw();
       } catch (err) { toast(err.message, true); }
     });
-    f.querySelectorAll('[data-open-ntask]').forEach(btn => btn.onclick = async () => {
-      const nid = Number(btn.dataset.nid);
-      const tid = Number(btn.dataset.openNtask);
-      await api('POST', '/api/notifications/read', { id: nid }).catch(() => {});
-      await syncNotifications().catch(() => {});
-      $('#dlg').close();
-      editTask(tid);
-    });
-    f.querySelectorAll('[data-open-ndisc]').forEach(btn => btn.onclick = async () => {
-      const pid = Number(btn.dataset.openNdisc);
-      const did = Number(btn.dataset.discId || 0);
-      await api('POST', '/api/notifications/read', { id: Number(btn.dataset.nid) }).catch(() => {});
-      await syncNotifications().catch(() => {});
-      $('#dlg').close();
-      go(did ? `project/${pid}/discussions/${did}` : `project/${pid}/discussions`);
-    });
-    f.querySelectorAll('[data-open-nproj]').forEach(btn => btn.onclick = async () => {
-      const pid = Number(btn.dataset.openNproj);
-      await api('POST', '/api/notifications/read', { id: Number(btn.dataset.nid) }).catch(() => {});
-      await syncNotifications().catch(() => {});
-      $('#dlg').close();
-      go(`project/${pid}`);
+    f.querySelectorAll('[data-open-notification]').forEach(btn => btn.onclick = async () => {
+      await handleNotificationNavigation({
+        notificationId: Number(btn.dataset.openNotification || 0),
+        type: btn.dataset.type || '',
+        taskId: Number(btn.dataset.taskId || 0),
+        projectId: Number(btn.dataset.projectId || 0),
+        discussionId: Number(btn.dataset.discussionId || 0),
+        url: btn.dataset.targetUrl || '',
+      }).catch(err => toast(err.message, true));
     });
   };
   draw();
@@ -1324,7 +1747,6 @@ function renderMobileNavigation() {
   const current = visibleBtns.find(b => b.dataset.view === curBase);
   if (current && !picked.includes(current)) picked[picked.length - 1] = current;
   const unreadTalk = Number(window.SmartTechIntegrations?.getUnreadTalkCount?.() || 0);
-  const hasChatInDock = picked.some(b => b.dataset.view === 'chat');
   const shortLabel = b => {
     const txt = (b.querySelector('.nav-lbl')?.textContent || b.textContent || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
     return AppI18n.translate(txt);
@@ -1338,16 +1760,15 @@ function renderMobileNavigation() {
       : '';
     return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}"><span class="dock-ico">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}${itemBadge}</span><span>${esc(lbl)}</span></button>`;
   });
-  const menuBadgeCount = Number(notifState.unreadCount || 0) + (hasChatInDock ? 0 : unreadTalk);
-  const badgeHtml = menuBadgeCount > 0 ? `<span class="dock-badge" aria-hidden="true">${menuBadgeCount > 99 ? '99+' : menuBadgeCount}</span>` : '';
-  const isSheetOpen = $('#mobileSheet')?.hidden === false && !$('#mobileSheet')?.classList.contains('is-closing');
-  const menuHtml = `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${isSheetOpen}"><span class="dock-ico">${dockSvg(DOCK_ICONS.menu)}${badgeHtml}</span><span>${esc(AppI18n.translate('Меню'))}</span></button>`;
+  const isSheetOpen = isMobileSheetOpen();
+  const menuHtml = `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${isSheetOpen}"><span class="dock-ico">${dockSvg(DOCK_ICONS.menu)}</span><span>${esc(AppI18n.translate('Меню'))}</span></button>`;
   itemHtml.splice(Math.ceil(itemHtml.length / 2), 0, menuHtml);
   dock.innerHTML = itemHtml.join('');
   dock.hidden = false;
 }
 
-function openMobileSheet() {
+function openMobileSheet({ preserveScroll = false } = {}) {
+  closeTopProfilePopover();
   const sheet = $('#mobileSheet');
   const backdrop = $('#mobileSheetBackdrop');
   if (!sheet || !backdrop || !S.me) return;
@@ -1355,6 +1776,7 @@ function openMobileSheet() {
     clearTimeout(mobileSheetCloseTimer);
     mobileSheetCloseTimer = null;
   }
+  const prevScrollTop = preserveScroll ? (sheet.querySelector('.mnav-body')?.scrollTop || 0) : 0;
   const [base] = view.split('/');
   const curBase = base === 'project' ? 'projects' : base;
   const inAdminArea = adminViews.has(base);
@@ -1421,14 +1843,6 @@ function openMobileSheet() {
           count: archivedTasksCount,
           countTone: 'mute',
         },
-        !S.setupMode && {
-          key: 'notifications',
-          label: 'Уведомления о задачах',
-          icon: 'notifications',
-          act: 'notifications',
-          count: unreadNotifs,
-          countTone: 'warn',
-        },
       ].filter(Boolean),
     },
     {
@@ -1488,6 +1902,23 @@ function openMobileSheet() {
 
   const roleLabel = AppI18n.translate(ACCESS[S.me.access] || S.me.access);
   const subInfo = S.me.title || S.me.email || '';
+  const dark = AppI18n.currentTheme() === 'dark';
+  const themeLbl = AppI18n.translate(dark ? 'Switch to day mode' : 'Switch to night mode');
+  const notifLbl = AppI18n.translate('Уведомления о задачах');
+  const unreadNotifBadgeText = formatNotifCountLabel(unreadNotifs);
+  const controlsBarHtml = `
+    <div class="mnav-controls-row">
+      ${langFlagButtonsMarkup('mnav-lang-flags')}
+      <div class="mnav-controls-actions">
+        ${!S.setupMode ? `<button type="button" class="mnav-notif-btn ${unreadNotifs > 0 ? 'has-unread' : ''}" id="mobileSheetNotifBtn" data-act="notifications" title="${esc(unreadNotifs > 0 ? `${notifLbl} (${unreadNotifBadgeText})` : notifLbl)}" aria-label="${esc(unreadNotifs > 0 ? `${notifLbl} (${unreadNotifBadgeText})` : notifLbl)}">
+          ${bellSvgMarkup()}
+          <span id="mobileSheetNotifBadge" class="mnav-notif-badge" ${unreadNotifs > 0 ? '' : 'hidden'}>${esc(unreadNotifBadgeText || '0')}</span>
+        </button>` : ''}
+        <button type="button" class="mnav-theme-btn" id="mobileSheetThemeBtn" data-act="toggle-theme" title="${esc(themeLbl)}" aria-label="${esc(themeLbl)}">
+          ${themeIconSvgMarkup(dark)}
+        </button>
+      </div>
+    </div>`;
 
   sheet.innerHTML = `
     <div class="mnav-header">
@@ -1496,7 +1927,7 @@ function openMobileSheet() {
         <button type="button" class="mnav-profile-card" data-act="profile">
           <span class="mnav-avatar">${avatarHtml(S.me)}</span>
           <span class="mnav-user-meta">
-            <span class="mnav-user-name">${esc(S.me.name)} ${flagHtml(S.me, { size: 13 })}</span>
+            <span class="mnav-user-name-row"><span class="mnav-user-name" title="${esc(S.me.name)}">${esc(S.me.name)}</span>${flagHtml(S.me, { size: 13 })}</span>
             <span class="mnav-user-sub">
               <span class="mnav-role-pill">${esc(roleLabel)}</span>
               ${subInfo ? `<span class="mnav-user-detail">${esc(subInfo)}</span>` : ''}
@@ -1505,6 +1936,7 @@ function openMobileSheet() {
         </button>
         <button type="button" class="mnav-close-btn" id="mobileSheetClose" aria-label="${esc(AppI18n.translate('Закрыть'))}">${dockSvg(DOCK_ICONS.close)}</button>
       </div>
+      ${controlsBarHtml}
       ${areaSwitchHtml}
     </div>
     <div class="mnav-body">
@@ -1531,14 +1963,21 @@ function openMobileSheet() {
   backdrop.hidden = false;
   sheet.hidden = false;
   document.body.classList.add('sheet-open');
-  requestAnimationFrame(() => {
+  if (preserveScroll) {
     backdrop.classList.add('is-open');
     sheet.classList.add('is-open');
-  });
+    const bodyEl = sheet.querySelector('.mnav-body');
+    if (bodyEl) bodyEl.scrollTop = prevScrollTop;
+  } else {
+    requestAnimationFrame(() => {
+      backdrop.classList.add('is-open');
+      sheet.classList.add('is-open');
+    });
+  }
   $('#mobileMenuBtn')?.setAttribute('aria-expanded', 'true');
   backdrop.onclick = () => closeMobileSheet({ restoreFocus: true, animate: true });
   $('#mobileSheetClose').onclick = () => closeMobileSheet({ restoreFocus: true, animate: true });
-  $('#mobileSheetClose').focus();
+  if (!preserveScroll) $('#mobileSheetClose').focus();
 }
 
 /* ---------- Навигация ---------- */
@@ -1637,7 +2076,7 @@ function syncNavigation() {
   }
   syncSidebarTooltips();
 }
-function go(v) { closeMobileSheet(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); }
+function go(v) { closeMobileSheet(); closeTopProfilePopover(); closeEmpActionMenu(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); syncTopBarScrollState(); }
 function onLocationRouteChange() {
   const next = location.hash.slice(1) || navigationFallback();
   if (next !== view) {
@@ -1661,9 +2100,14 @@ function labelMobileTables(root = $('#view')) {
       headerRow.classList.add('m-thead');
       const labels = ths.map(th => AppI18n.translate(th.textContent.trim()));
       table.classList.add('m-cards');
+      const empCols = new Set(ths.map((th, i) => th.classList.contains('col-emp') ? i : -1).filter(i => i >= 0));
       table.querySelectorAll('tr').forEach(tr => {
         if (tr === headerRow) return;
         [...tr.querySelectorAll(':scope > td')].forEach((td, i) => {
+          if (td.classList.contains('col-emp') || td.querySelector(':scope > .who, :scope > .emp-cell')) {
+            empCols.add(i);
+            td.classList.add('col-emp');
+          }
           const lbl = labels[i] || '';
           const isLead = i === 0 && Boolean(lbl) && Boolean(td.querySelector('.who, button.link, a.link, b'));
           td.classList.toggle('m-lead', isLead);
@@ -1671,6 +2115,14 @@ function labelMobileTables(root = $('#view')) {
           if (lbl && !isLead) td.dataset.label = lbl;
           else td.removeAttribute('data-label');
           td.classList.toggle('m-empty', !lbl && !td.textContent.trim() && !td.querySelector('button,a,select,input'));
+        });
+      });
+      empCols.forEach(i => {
+        if (ths[i]) ths[i].classList.add('col-emp');
+        table.querySelectorAll('tr').forEach(tr => {
+          if (tr === headerRow) return;
+          const cell = tr.querySelectorAll(':scope > td')[i];
+          if (cell) cell.classList.add('col-emp');
         });
       });
     });
@@ -1843,8 +2295,8 @@ async function renderSystem() {
           <div class="hdr-actions mt-8"><button type="submit" class="btn primary">Сохранить расписание</button></div>
         </form>
       </section>
-      <section class="panel"><h2>История операций</h2><table><tr><th>Дата и время</th><th>Операция</th><th>Инициатор</th><th>Результат</th></tr>
-      ${info.history.map(j => `<tr><td class="sub" title="${esc(j.created || '')}">${when(j.created)}</td><td>${esc(j.action)}</td><td>${esc(j.actor)}</td><td>${esc(j.state)} · ${esc(j.step)}</td></tr>`).join('')}</table></section>
+      <section class="panel"><h2>История операций</h2><table><tr><th>Дата и время</th><th>Операция</th><th class="col-emp">Инициатор</th><th>Результат</th></tr>
+      ${info.history.map(j => `<tr><td class="sub" title="${esc(j.created || '')}">${when(j.created)}</td><td>${esc(j.action)}</td><td class="col-emp">${j.actor ? `<span class="who-text" title="${esc(j.actor)}">${esc(j.actor)}</span>` : '<span class="muted">—</span>'}</td><td>${esc(j.state)} · ${esc(j.step)}</td></tr>`).join('')}</table></section>
       <details class="panel" id="systemLogs" ${logsOpen ? 'open' : ''}><summary>Журнал обновлений (локальное время)</summary><pre class="code-box">${info.logs.map(e => `${when(e.at)} #${e.job} ${esc(e.message)}`).join('\n')}</pre></details>`;
     const auForm = document.getElementById('autoUpdateForm');
     if (auForm) {
@@ -2247,14 +2699,14 @@ async function renderWorkLogs() {
     </div>
     <section class="panel">
       <h2>Журнал рабочего времени (${logs.length})</h2>
-      ${logs.length ? `<table><tr><th>Дата</th><th>Сотрудник</th><th>Проект / Задача</th><th>Часы</th><th>Описание</th><th></th></tr>
+      ${logs.length ? `<table><tr><th>Дата</th><th class="col-emp">Сотрудник</th><th>Проект / Задача</th><th>Часы</th><th>Описание</th><th></th></tr>
       ${logs.map(w => {
         const p = project(w.projectId);
         const t = S.tasks.find(x => x.id === w.taskId);
         const canDel = w.userId === S.me.id || isAdmin();
         return `<tr>
           <td>${esc(fmtDate(w.workDate))}</td>
-          <td>${esc(w.userName || whoText(w.userId))}</td>
+          <td class="col-emp">${whoOrPerson(w.userId, w.userName || whoText(w.userId))}</td>
           <td><b>${esc(p?.name || '#' + w.projectId)}</b>${t ? `<div class="sub">${esc(t.title)}</div>` : ''}</td>
           <td><b>${Number(w.hours).toFixed(2)} ч</b> ${Number(w.billable) ? badge('Billable', 'b-ok') : ''}</td>
           <td class="sub">${esc(w.description || '—')}</td>
@@ -2329,24 +2781,24 @@ function renderDashboard() {
       <div class="stat"><div class="v">${rate}%</div><div class="l">Задач выполнено</div></div>
     </div>` : ''}
     ${showProj ? `<div class="panel"><h2>Проекты</h2>
-      ${S.projects.length ? `<table><tr><th>Проект</th><th>Статус</th><th>Руководитель</th><th>Дедлайн</th><th class="w-180">Прогресс</th></tr>
+      ${S.projects.length ? `<table><tr><th>Проект</th><th>Статус</th><th class="col-emp">Руководитель</th><th>Дедлайн</th><th class="w-180">Прогресс</th></tr>
       ${S.projects.map(p => `<tr>
         <td><button class="link" data-act="open-project" data-id="${p.id}">${esc(p.name)}</button><div class="sub">${esc(p.client)}</div></td>
         <td>${badge(STATUS_P[p.status], PSTAT_CLS[p.status])}</td>
-        <td>${who(p.ownerId)}</td><td>${deadlineCell(p)}</td><td>${progBar(progress(p.id))}</td></tr>`).join('')}</table>`
+        <td class="col-emp">${who(p.ownerId)}</td><td>${deadlineCell(p)}</td><td>${progBar(progress(p.id))}</td></tr>`).join('')}</table>`
       : '<div class="empty">Проектов пока нет</div>'}
     </div>` : ''}
     <div class="${showTeam && showDeadlines ? 'two' : ''}">
       ${showDeadlines ? `<div class="panel"><h2>Ближайшие сроки</h2>
-        ${upcoming.length ? `<table><tr><th>Задача</th><th>Исполнитель</th><th>Срок</th></tr>${upcoming.map(t => `<tr>
+        ${upcoming.length ? `<table><tr><th>Задача</th><th class="col-emp">Исполнитель</th><th>Срок</th></tr>${upcoming.map(t => `<tr>
           <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}</div></td>
-          <td>${who(t.assigneeId)}</td><td>${dueCell(t)}</td></tr>`).join('')}</table>`
+          <td class="col-emp">${who(t.assigneeId)}</td><td>${dueCell(t)}</td></tr>`).join('')}</table>`
         : '<div class="empty">Нет открытых задач со сроками</div>'}
       </div>` : ''}
       ${showTeam ? `<div class="panel"><h2>Загрузка команды</h2>
-        ${activeUsers.length ? `<table><tr><th>Сотрудник</th><th>Открыто</th><th>Просрочено</th><th>Часы (оценка)</th></tr>
+        ${activeUsers.length ? `<table><tr><th class="col-emp">Сотрудник</th><th>Открыто</th><th>Просрочено</th><th>Часы (оценка)</th></tr>
         ${activeUsers.map(u => { const ts = S.tasks.filter(t => t.status !== 'done' && t.assigneeId === u.id);
-          return `<tr><td>${who(u.id)}</td><td>${ts.length}</td><td>${ts.filter(isOverdue).length || '—'}</td><td>${ts.reduce((s, t) => s + (+t.estimate || 0), 0)} ч</td></tr>`; }).join('')}</table>`
+          return `<tr><td class="col-emp">${who(u.id)}</td><td>${ts.length}</td><td>${ts.filter(isOverdue).length || '—'}</td><td>${ts.reduce((s, t) => s + (+t.estimate || 0), 0)} ч</td></tr>`; }).join('')}</table>`
         : '<div class="empty">Нет сотрудников</div>'}
       </div>` : ''}
     </div>`;
@@ -2363,7 +2815,7 @@ function renderProjects() {
       <select id="ps"><option value="">Все статусы</option>${Object.entries(STATUS_P).map(([k, v]) => `<option value="${k}" ${projFilter.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
     </div>
     <div class="panel">${list.length ? `<table>
-      <tr><th>Проект</th><th>Статус</th><th>Приоритет</th><th>Руководитель</th><th>Сроки</th><th>Бюджет</th><th>Задачи</th><th class="w-150">Прогресс</th><th></th></tr>
+      <tr><th>Проект</th><th>Статус</th><th>Приоритет</th><th class="col-emp">Руководитель</th><th>Сроки</th><th>Бюджет</th><th>Задачи</th><th class="w-150">Прогресс</th><th></th></tr>
       ${list.map(p => {
         const ts = S.tasks.filter(t => t.projectId === p.id);
         const canEditP = isAdmin() || (S.me?.access === 'manager' && p.ownerId === S.me.id);
@@ -2373,7 +2825,7 @@ function renderProjects() {
         <td><button class="link" data-act="open-project" data-id="${p.id}">${esc(p.name)}</button><div class="sub">${esc(p.client)}</div>${tasksBtn ? `<div class="only-phone mt-4">${tasksBtn}</div>` : ''}</td>
         <td>${badge(STATUS_P[p.status], PSTAT_CLS[p.status])}</td>
         <td>${badge(PRIO[p.priority], PRIO_CLS[p.priority])}</td>
-        <td>${who(p.ownerId)}</td>
+        <td class="col-emp">${who(p.ownerId)}</td>
         <td class="sub">${esc(fmtDate(p.start))} → ${deadlineCell(p)}</td>
         <td>${p.budget != null ? esc(Number(p.budget).toLocaleString(AppI18n.locale)) + ' $' : '—'}</td>
         <td>${canOpenView('board') ? `<button class="link" data-act="open-board" data-id="${p.id}" title="${esc(AppI18n.translate('Открыть задачи проекта'))}">${ts.filter(t => t.status === 'done').length}/${ts.length}</button>` : `${ts.filter(t => t.status === 'done').length}/${ts.length}`}</td>
@@ -2401,7 +2853,7 @@ function renderProject(id, rest = []) {
   const sortT = (a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9');
   const row = t => `<tr>
     <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button></td>
-    <td>${who(t.assigneeId)}</td><td>${avatars(t.coassignees)}</td><td>${avatars(t.watchers)}</td>
+    <td class="col-emp">${who(t.assigneeId)}</td><td>${avatars(t.coassignees)}</td><td>${avatars(t.watchers)}</td>
     <td>${badge(PRIO[t.priority], PRIO_CLS[t.priority])}</td><td>${dueCell(t)}</td>
     <td>${t.estimate ? esc(t.estimate) + ' ч' : '—'}</td></tr>`;
   $('#view').innerHTML = `${projectTabs(p, 'overview')}
@@ -2433,7 +2885,7 @@ function renderProject(id, rest = []) {
     ${activeTs.length ? Object.entries(STATUS_T).filter(([st]) => st !== 'done').map(([st, label]) => {
       const list = activeTs.filter(t => t.status === st).sort(sortT);
       return list.length ? `<div class="panel"><h2>${label} <span class="muted">${list.length}</span></h2><table>
-        <tr><th>Задача</th><th>Исполнитель</th><th>Соисполнители</th><th>Наблюдатели</th><th>Приоритет</th><th>Срок</th><th>Оценка</th></tr>
+        <tr><th>Задача</th><th class="col-emp">Исполнитель</th><th>Соисполнители</th><th>Наблюдатели</th><th>Приоритет</th><th>Срок</th><th>Оценка</th></tr>
         ${list.map(row).join('')}</table></div>` : '';
     }).join('') : `<div class="panel empty">${archivedTs.length ? esc(AppI18n.translate('Все задачи проекта завершены и перенесены в архив.')) : esc(AppI18n.translate('В проекте пока нет задач.'))}</div>`}
     ${archivedTs.length ? `<div class="panel archive-link-panel">
@@ -2616,7 +3068,26 @@ const discStatusLabel = s => SUG_STATUS[s] || DISC_STATUS[s] || s;
 const discFilter = { kind: '', status: '', q: '' };
 const projectMembersCache = new Map();
 const memberNames = new Map();
-const personName = id => user(id)?.name || memberNames.get(id) || '';
+const mentionUsersCache = new Map();
+function cacheMentionUser(u) {
+  if (!u) return;
+  const id = Number(u.id || u.userId);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const prev = mentionUsersCache.get(id) || {};
+  mentionUsersCache.set(id, {
+    ...prev,
+    id,
+    name: u.name || prev.name || '',
+    title: u.title !== undefined ? u.title : (prev.title || ''),
+    access: u.access || prev.access || '',
+    email: u.email !== undefined ? u.email : (prev.email || ''),
+    gender: u.gender || prev.gender || 'unspecified',
+    nationality: u.nationality !== undefined ? u.nationality : (prev.nationality || ''),
+    avatarVersion: Number(u.avatarVersion ?? prev.avatarVersion ?? 0),
+  });
+  if (u.name) memberNames.set(id, u.name);
+}
+const personName = id => user(id)?.name || mentionUsersCache.get(id)?.name || memberNames.get(id) || '';
 const discIco = inner => `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 const ICO_REPLY = '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>';
 const ICO_CLIP = '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>';
@@ -2630,21 +3101,321 @@ async function projectMembers(projectId) {
   if (projectMembersCache.has(projectId)) return projectMembersCache.get(projectId);
   const list = await api('GET', `/api/projects/${projectId}/members`).catch(() => []);
   const all = Array.isArray(list) ? list : [];
-  for (const m of all) memberNames.set(m.userId, m.name);
+  for (const m of all) cacheMentionUser(m);
   const members = all.filter(m => m.userId !== S.me?.id);
   projectMembersCache.set(projectId, members);
   return members;
 }
 
-/** Plain text → safe HTML with line breaks and highlighted @mentions of the given employees. */
-function discBodyHtml(text, mentionIds = []) {
-  let html = esc(text).replace(/\n/g, '<br>');
-  const names = mentionIds.map(personName).filter(Boolean).sort((a, b) => b.length - a.length);
-  for (const name of names) {
-    const needle = '@' + esc(name);
-    html = html.split(needle).join(`<span class="mention">${needle}</span>`);
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Plain text -> safe HTML with line breaks and clickable @mentions of resolved employees (single-pass regex avoids nesting). */
+function renderMentionBodyHtml(text, mentionIds = [], extraUsers = []) {
+  for (const u of extraUsers) cacheMentionUser(u);
+  const raw = String(text || '');
+  const targets = new Map();
+  for (const u of extraUsers) {
+    const id = Number(u?.id || u?.userId);
+    const name = u?.name || '';
+    if (id && name) targets.set(name.toLowerCase(), { id, name });
   }
-  return html;
+  for (const rawId of mentionIds) {
+    const id = Number(rawId);
+    const name = personName(id);
+    if (id && name && !targets.has(name.toLowerCase())) targets.set(name.toLowerCase(), { id, name });
+  }
+  if (!targets.size) return esc(raw).replace(/\n/g, '<br>');
+
+  const sorted = [...targets.values()].sort((a, b) => b.name.length - a.name.length);
+  const pattern = sorted.map(x => '@' + escapeRegExp(x.name)).join('|');
+  const re = new RegExp(`(${pattern})(?![\\p{L}\\p{N}_])`, 'giu');
+  let out = '';
+  let last = 0;
+  for (const match of raw.matchAll(re)) {
+    const idx = match.index ?? 0;
+    const hit = match[0];
+    const entry = targets.get(hit.slice(1).toLowerCase());
+    out += esc(raw.slice(last, idx)).replace(/\n/g, '<br>');
+    if (entry) {
+      out += `<button type="button" class="mention-tag" data-mention-uid="${entry.id}" data-no-translate>@${esc(entry.name)}</button>`;
+    } else {
+      out += esc(hit);
+    }
+    last = idx + hit.length;
+  }
+  out += esc(raw.slice(last)).replace(/\n/g, '<br>');
+  return out;
+}
+
+/** Plain text -> safe HTML with line breaks and clickable @mentions of the given employees. */
+function discBodyHtml(text, mentionIds = [], extraUsers = []) {
+  return renderMentionBodyHtml(text, mentionIds, extraUsers);
+}
+
+function openMentionProfileCard(userId) {
+  const uid = Number(userId);
+  if (!uid) return;
+  const u = user(uid) || mentionUsersCache.get(uid);
+  if (!u) return;
+
+  let dlgEl = $('#mentionCardDlg');
+  if (!dlgEl) {
+    dlgEl = document.createElement('dialog');
+    dlgEl.id = 'mentionCardDlg';
+    dlgEl.className = 'mention-card-dlg';
+    document.body.appendChild(dlgEl);
+  }
+  dlgEl.onclick = ev => { if (ev.target === dlgEl) dlgEl.close(); };
+
+  const tr = s => AppI18n.translate(s);
+  const canBoard = canOpenView('board');
+  const roleLabel = u.access ? (ACCESS[u.access] || u.access) : '';
+  dlgEl.innerHTML = `
+    <div class="mc-wrap">
+      <div class="mc-head">
+        ${avatarHtml(u)}
+        <div class="mc-meta">
+          <h3 data-no-translate><span>${esc(u.name)}</span>${flagHtml(u, { size: 14 })}</h3>
+          ${u.title ? `<div class="sub" data-no-translate>${esc(u.title)}</div>` : ''}
+        </div>
+      </div>
+      <div class="mc-rows">
+        ${roleLabel ? `<div class="mc-row"><span>${esc(tr('Роль'))}</span><b>${esc(tr(roleLabel))}</b></div>` : ''}
+        ${u.email ? `<div class="mc-row"><span>Email</span><b><a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a></b></div>` : ''}
+        ${u.nationality ? `<div class="mc-row"><span>${esc(tr('Гражданство / регион'))}</span><span>${flagHtml(u, { size: 13 })} ${esc(countryLabel(u.nationality))}</span></div>` : ''}
+      </div>
+      <div class="actions">
+        ${canBoard ? `<button type="button" class="btn sm primary" id="mcViewTasksBtn">${esc(tr('Задачи сотрудника'))}</button>` : ''}
+        <button type="button" class="btn sm" id="mcCloseBtn">${esc(tr('Закрыть'))}</button>
+      </div>
+    </div>`;
+
+  dlgEl.querySelector('#mcCloseBtn')?.addEventListener('click', () => dlgEl.close());
+  dlgEl.querySelector('#mcViewTasksBtn')?.addEventListener('click', () => {
+    dlgEl.close();
+    if ($('#dlg')?.open) $('#dlg').close();
+    boardFilter.assignee = String(uid);
+    boardFilter.project = '';
+    go('board');
+  });
+  if (!dlgEl.open) dlgEl.showModal();
+}
+
+/**
+ * Searchable @mention dropdown helper attached cleanly to any comment/discussion textarea.
+ * Supports multiple mentions per comment, keyboard navigation, touch selection, and zero inline HTML styles.
+ */
+function attachMentionAutocomplete({ textarea, chipsEl = null, getCandidates, onMentionsChange = null, maxMentions = 20 }) {
+  if (!textarea) return { getMentionIds: () => [], reset: () => {}, addMention: () => {} };
+  const parent = textarea.parentElement;
+  let host = parent;
+  if (!parent.classList.contains('mention-field')) {
+    host = document.createElement('div');
+    host.className = 'mention-field';
+    parent.insertBefore(host, textarea);
+    host.appendChild(textarea);
+  }
+  const menu = document.createElement('div');
+  menu.className = 'mention-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.hidden = true;
+  host.appendChild(menu);
+
+  const selected = new Map();
+  let cachedList = null;
+  let loadPromise = null;
+  let filtered = [];
+  let activeIdx = 0;
+  let activeMatch = null;
+  const tr = s => AppI18n.translate(s);
+
+  const loadCandidates = async () => {
+    if (cachedList) return cachedList;
+    if (!loadPromise) {
+      loadPromise = Promise.resolve()
+        .then(() => getCandidates())
+        .then(list => {
+          const clean = (Array.isArray(list) ? list : []).filter(u => u && u.id && u.name);
+          clean.forEach(cacheMentionUser);
+          cachedList = clean;
+          return clean;
+        })
+        .catch(() => []);
+    }
+    return loadPromise;
+  };
+
+  const syncFromText = () => {
+    const val = textarea.value || '';
+    let changed = false;
+    for (const [id, name] of [...selected.entries()]) {
+      if (!val.includes(`@${name}`)) {
+        selected.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) drawChips();
+  };
+
+  const drawChips = () => {
+    if (chipsEl) {
+      chipsEl.innerHTML = [...selected.entries()].map(([id, name]) =>
+        `<span class="chip">@<span data-no-translate>${esc(name)}</span><button type="button" class="chip-x" data-rm-mention="${id}" aria-label="${esc(tr('Убрать'))}">×</button></span>`
+      ).join('');
+      chipsEl.querySelectorAll('[data-rm-mention]').forEach(b => {
+        b.onclick = () => {
+          selected.delete(Number(b.dataset.rmMention));
+          drawChips();
+          onMentionsChange?.([...selected.keys()]);
+        };
+      });
+    }
+    onMentionsChange?.([...selected.keys()]);
+  };
+
+  const closeMenu = () => {
+    menu.hidden = true;
+    menu.innerHTML = '';
+    filtered = [];
+    activeMatch = null;
+  };
+
+  const chooseCandidate = item => {
+    if (!item || !item.id || !item.name) return;
+    if (!selected.has(item.id) && selected.size >= maxMentions) {
+      toast(`Не более ${maxMentions} упоминаний`, true);
+      closeMenu();
+      return;
+    }
+    selected.set(item.id, item.name);
+    cacheMentionUser(item);
+    const val = textarea.value;
+    if (activeMatch) {
+      const before = val.slice(0, activeMatch.start);
+      const after = val.slice(activeMatch.end);
+      const inserted = `@${item.name} `;
+      textarea.value = before + inserted + after;
+      const nextPos = before.length + inserted.length;
+      textarea.focus();
+      textarea.setSelectionRange(nextPos, nextPos);
+    } else {
+      const pos = textarea.selectionStart ?? val.length;
+      const ins = (pos > 0 && !/\s$/.test(val.slice(0, pos)) ? ' ' : '') + `@${item.name} `;
+      textarea.value = val.slice(0, pos) + ins + val.slice(pos);
+      const nextPos = pos + ins.length;
+      textarea.focus();
+      textarea.setSelectionRange(nextPos, nextPos);
+    }
+    closeMenu();
+    drawChips();
+  };
+
+  const renderMenu = () => {
+    if (!activeMatch) { closeMenu(); return; }
+    if (!filtered.length) {
+      menu.innerHTML = `<div class="mention-empty">${esc(tr('Подходящие сотрудники не найдены'))}</div>`;
+      menu.hidden = false;
+      return;
+    }
+    if (activeIdx >= filtered.length) activeIdx = 0;
+    menu.innerHTML = filtered.map((u, idx) => `
+      <button type="button" class="mention-opt ${idx === activeIdx ? 'is-active' : ''}" role="option" aria-selected="${idx === activeIdx}" data-m-idx="${idx}">
+        ${avatarHtml(u, 'xs')}
+        <span class="mention-opt-main">
+          <b data-no-translate>${esc(u.name)}</b>
+          ${u.title ? `<small data-no-translate>${esc(u.title)}</small>` : ''}
+        </span>
+        ${flagHtml(u, { size: 12 })}
+      </button>`).join('');
+    menu.hidden = false;
+    menu.querySelectorAll('[data-m-idx]').forEach(btn => {
+      btn.addEventListener('pointerdown', ev => ev.preventDefault());
+      btn.addEventListener('click', ev => {
+        ev.preventDefault();
+        chooseCandidate(filtered[Number(btn.dataset.mIdx)]);
+      });
+    });
+  };
+
+  const updateTrigger = async () => {
+    if (!textarea.isConnected) return;
+    syncFromText();
+    const pos = textarea.selectionStart ?? 0;
+    const beforeCursor = textarea.value.slice(0, pos);
+    const m = /(?:^|[\s([{"'«])@([^\n@]{0,40})$/.exec(beforeCursor);
+    if (!m) { closeMenu(); return; }
+    const query = m[1];
+    const start = pos - query.length - 1;
+    activeMatch = { start, end: pos, query };
+    const list = await loadCandidates();
+    if (!textarea.isConnected || !activeMatch) return;
+    const ql = query.trim().toLowerCase();
+    filtered = list
+      .filter(u => !ql || String(u.name).toLowerCase().includes(ql) || String(u.title || '').toLowerCase().includes(ql))
+      .slice(0, 12);
+    activeIdx = 0;
+    renderMenu();
+  };
+
+  textarea.addEventListener('input', updateTrigger);
+  textarea.addEventListener('click', updateTrigger);
+  textarea.addEventListener('keydown', ev => {
+    if (menu.hidden) return;
+    if (ev.key === 'ArrowDown' && filtered.length) {
+      ev.preventDefault();
+      activeIdx = (activeIdx + 1) % filtered.length;
+      renderMenu();
+    } else if (ev.key === 'ArrowUp' && filtered.length) {
+      ev.preventDefault();
+      activeIdx = (activeIdx - 1 + filtered.length) % filtered.length;
+      renderMenu();
+    } else if ((ev.key === 'Enter' || ev.key === 'Tab') && filtered.length) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      chooseCandidate(filtered[activeIdx] || filtered[0]);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeMenu();
+    }
+  });
+
+  const onDocPointer = ev => {
+    if (!menu.isConnected) return;
+    if (!host.contains(ev.target)) closeMenu();
+  };
+  document.addEventListener('pointerdown', onDocPointer, true);
+
+  return {
+    getMentionIds: () => [...selected.keys()],
+    addMention(item) {
+      if (!item || !item.id || !item.name) return;
+      if (!selected.has(item.id) && selected.size >= maxMentions) {
+        toast(`Не более ${maxMentions} упоминаний`, true);
+        return;
+      }
+      selected.set(item.id, item.name);
+      cacheMentionUser(item);
+      if (!textarea.value.includes(`@${item.name}`)) {
+        const pos = textarea.selectionStart ?? textarea.value.length;
+        const ins = (pos > 0 && !/\s$/.test(textarea.value.slice(0, pos)) ? ' ' : '') + `@${item.name} `;
+        textarea.value = textarea.value.slice(0, pos) + ins + textarea.value.slice(pos);
+      }
+      drawChips();
+      textarea.focus();
+    },
+    reset() {
+      selected.clear();
+      closeMenu();
+      drawChips();
+    },
+    destroy() {
+      document.removeEventListener('pointerdown', onDocPointer, true);
+      closeMenu();
+    },
+  };
 }
 
 function attachmentListHtml(list) {
@@ -2794,10 +3565,10 @@ async function renderProjectDiscussions(p, discussionId) {
   const item = d => `<button type="button" class="disc-item" data-act="nav" data-view="project/${p.id}/discussions/${d.id}">
       <span class="disc-item-head">${badge(DISC_KIND[d.kind], d.kind === 'suggestion' ? 'b-kind-sug' : 'b-kind-disc')} ${badge(discStatusLabel(d.status), DSTAT_CLS[d.status])}${d.convertedTaskId ? ' ' + badge('Задача создана', 'b-ok') : ''}</span>
       <b class="disc-item-title" data-no-translate>${esc(d.title)}</b>
-      <span class="disc-item-meta"><span class="who" data-no-translate>${(() => {
+      <span class="disc-item-meta">${(() => {
         const au = user(d.authorId) || (d.authorName ? { id: d.authorId, name: d.authorName, gender: d.authorGender, nationality: d.authorNationality, avatarVersion: d.authorAvatarVersion } : null);
-        return au ? `${avatarHtml(au)}<span class="who-name">${esc(au.name)}</span>${flagHtml(au)}` : esc(d.authorName || '—');
-      })()}</span>
+        return au ? `<span class="who" data-no-translate title="${esc(au.name)}">${avatarHtml(au)}<span class="who-name" title="${esc(au.name)}">${esc(au.name)}</span>${flagHtml(au)}</span>` : `<span class="who" data-no-translate>${esc(d.authorName || '—')}</span>`;
+      })()}
         <span>${esc(fmtDateTime(d.lastActivityAt || d.createdAt))}</span>
         <span class="disc-count" title="${esc(AppI18n.translate('Ответы'))}">${discIco(ICO_REPLY)}${d.replyCount}</span>
         ${d.attachmentCount ? `<span class="disc-count" title="${esc(AppI18n.translate('Файлы'))}">${discIco(ICO_CLIP)}${d.attachmentCount}</span>` : ''}</span>
@@ -2867,7 +3638,7 @@ async function renderDiscussionDetail(p, discussionId) {
   };
   const authorLine = (uid, name, at, extraUser = null) => {
     const au = user(uid) || extraUser || (name ? { id: uid, name } : null);
-    return `<span class="who" data-no-translate>${au ? `${avatarHtml(au)}<span class="who-name">${esc(au.name || name)}</span>${flagHtml(au)}` : esc(name || AppI18n.translate('Удалённый пользователь'))}</span><span class="sub">${esc(fmtDateTime(at))}</span>`;
+    return `<span class="who" data-no-translate title="${esc(au?.name || name || '')}">${au ? `${avatarHtml(au)}<span class="who-name" title="${esc(au.name || name)}">${esc(au.name || name)}</span>${flagHtml(au)}` : esc(name || AppI18n.translate('Удалённый пользователь'))}</span><span class="sub">${esc(fmtDateTime(at))}</span>`;
   };
   $('#view').innerHTML = `${projectTabs(p, 'discussions')}
     <div class="disc-detail" id="discDetail">
@@ -2876,7 +3647,7 @@ async function renderDiscussionDetail(p, discussionId) {
         <div class="disc-item-head">${badge(DISC_KIND[d.kind], isSug ? 'b-kind-sug' : 'b-kind-disc')} ${badge(discStatusLabel(d.status), DSTAT_CLS[d.status])}</div>
         <h2 class="disc-title" data-no-translate>${esc(d.title)}</h2>
         <div class="disc-author">${authorLine(d.authorId, d.authorName, d.createdAt, { id: d.authorId, name: d.authorName, gender: d.authorGender, nationality: d.authorNationality, avatarVersion: d.authorAvatarVersion })}</div>
-        <div class="disc-body" data-no-translate>${discBodyHtml(d.body, d.mentionIds)}</div>
+        <div class="disc-body" data-no-translate>${discBodyHtml(d.body, d.mentionIds, data.mentionUsers || [])}</div>
         ${attachmentListHtml(topFiles)}
         ${d.convertedTaskId ? `<div class="disc-task">${badge('Задача создана', 'b-ok')} ${task ? `<button type="button" class="link" data-act="edit-task" data-id="${task.id}" data-no-translate>${esc(task.title)}</button>` : `<span class="sub">#${d.convertedTaskId}</span>`}</div>` : ''}
         ${data.canManage ? `<div class="disc-manage">
@@ -2891,7 +3662,7 @@ async function renderDiscussionDetail(p, discussionId) {
         <h2>${esc(AppI18n.translate('Ответы'))} <span class="muted">${data.replies.length}</span></h2>
         <div class="disc-replies">${data.replies.length ? data.replies.map(r => `<div class="comment disc-reply">
             <div class="h">${authorLine(r.authorId, r.authorName, r.createdAt)}</div>
-            <div class="b" data-no-translate>${discBodyHtml(r.body, r.mentionIds)}</div>
+            <div class="b" data-no-translate>${discBodyHtml(r.body, r.mentionIds, data.mentionUsers || [])}</div>
             ${attachmentListHtml(filesByReply.get(r.id) || [])}
           </div>`).join('') : `<div class="sub">${esc(AppI18n.translate('Ответов пока нет'))}</div>`}</div>
         ${closed ? `<div class="hint">${esc(AppI18n.translate('Обсуждение закрыто: новые ответы не принимаются.'))}</div>` : `<form id="replyForm" class="disc-reply-form" novalidate>
@@ -3088,12 +3859,12 @@ function renderMine() {
       <button class="btn" data-act="open-my-archive">${esc(AppI18n.translate('Архив завершённых'))} · ${myArchivedCount} →</button>
     </div>
     <div class="panel">${mine.length ? `<table>
-    <tr><th>Задача</th><th>Моя роль</th><th>Статус</th><th>Исполнитель</th><th>Приоритет</th><th>Срок</th></tr>
+    <tr><th>Задача</th><th>Моя роль</th><th>Статус</th><th class="col-emp">Исполнитель</th><th>Приоритет</th><th>Срок</th></tr>
     ${mine.map(({t, roles}) => `<tr>
       <td><button class="link" data-act="edit-task" data-id="${t.id}">${t.workflowType === 'ticket' ? `<span class="ticket-code">#TK-${t.id}</span> ` : ''}${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}${t.approvalStage && t.approvalStage !== 'none' ? ` · ${approvalBadge(t)}` : ''}${t.checklistTotal ? ` · ☑ ${Number(t.checklistDone || 0)}/${Number(t.checklistTotal)}` : ''}</div></td>
       <td>${roles.map(r => badge(MY_ROLES[r], r === 'watcher' || r === 'creator' ? 'b-mute' : '')).join(' ')}</td>
       <td><select class="w-auto" data-status-of="${t.id}" ${canEditTask(t) ? '' : `disabled title="${esc(AppI18n.translate('Наблюдатель не может менять статус'))}"`}>${Object.entries(STATUS_T).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
-      <td>${who(t.assigneeId)}</td>
+      <td class="col-emp">${who(t.assigneeId)}</td>
       <td>${badge(PRIO[t.priority], PRIO_CLS[t.priority])}</td><td>${dueCell(t)}</td></tr>`).join('')}
   </table>` : `<div class="empty">${myArchivedCount ? esc(AppI18n.translate('Активных задач нет — все завершённые задачи находятся в архиве')) : esc(AppI18n.translate('Задач нет'))}</div>`}</div>`;
   document.querySelectorAll('[data-status-of]').forEach(sel => sel.onchange = async () => {
@@ -3165,7 +3936,7 @@ async function renderArchive() {
           <tr>
             <th>${esc(AppI18n.translate('Задача'))}</th>
             <th>${esc(AppI18n.translate('Проект'))}</th>
-            <th>${esc(AppI18n.translate('Исполнитель'))}</th>
+            <th class="col-emp">${esc(AppI18n.translate('Исполнитель'))}</th>
             <th>${esc(AppI18n.translate('Статус'))}</th>
             <th>${esc(AppI18n.translate('Дата завершения'))}</th>
             <th></th>
@@ -3176,9 +3947,10 @@ async function renderArchive() {
               ? badge('Утверждена', 'b-ok')
               : badge('Завершена', 'b-ok');
             const assigneeUser = user(t.assigneeId);
-            const assigneeCell = assigneeUser
-              ? `${who(t.assigneeId)}${t.assigneeDepartment ? `<div class="sub">${esc(t.assigneeDepartment)}</div>` : ''}`
-              : (t.assigneeName ? `<b>${esc(t.assigneeName)}</b>${t.assigneeDepartment ? `<div class="sub">${esc(t.assigneeDepartment)}</div>` : ''}` : '<span class="muted">—</span>');
+            const assigneeName = assigneeUser?.name || t.assigneeName || '';
+            const assigneeCell = assigneeUser || assigneeName
+              ? `<div class="emp-cell">${whoOrPerson(t.assigneeId, assigneeName)}${t.assigneeDepartment ? `<div class="sub emp-sub" title="${esc(t.assigneeDepartment)}">${esc(t.assigneeDepartment)}</div>` : ''}</div>`
+              : '<span class="muted">—</span>';
             const metaBits = [
               t.attachmentCount ? `📎 ${t.attachmentCount}` : '',
               t.commentCount ? `💬 ${t.commentCount}` : '',
@@ -3190,8 +3962,8 @@ async function renderArchive() {
                 <div class="sub">${badge(PRIO[t.priority], PRIO_CLS[t.priority])}${metaBits ? ` · ${esc(metaBits)}` : ''}</div>
               </td>
               <td>${t.projectId ? `<button type="button" class="link" data-act="open-project" data-id="${t.projectId}">${esc(t.projectName || '—')}</button>` : '—'}</td>
-              <td>${assigneeCell}</td>
-              <td>${statusHtml}${t.directorApprovedByName ? `<div class="sub">${esc(t.directorApprovedByName)}</div>` : ''}</td>
+              <td class="col-emp">${assigneeCell}</td>
+              <td>${statusHtml}${t.directorApprovedByName ? `<div class="sub who-text" title="${esc(t.directorApprovedByName)}">${esc(t.directorApprovedByName)}</div>` : ''}</td>
               <td class="sub">${t.completedAt ? esc(fmtDateTime(t.completedAt)) : '—'}</td>
               <td class="row-actions">
                 <button type="button" class="btn sm" data-arch-open="${idx}">${esc(AppI18n.translate('Открыть'))}</button>
@@ -3272,53 +4044,414 @@ async function renderArchive() {
   }
 }
 
+function closeEmpActionMenu() {
+  const menu = $('#empActionMenu');
+  if (menu) menu.remove();
+  document.querySelectorAll('[data-act="emp-menu"][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+}
+
+function openEmpActionMenu(triggerBtn, targetUser) {
+  if (!triggerBtn || !targetUser) return;
+  const wasOpen = triggerBtn.getAttribute('aria-expanded') === 'true';
+  closeEmpActionMenu();
+  if (wasOpen) return;
+
+  triggerBtn.setAttribute('aria-expanded', 'true');
+  const menu = document.createElement('div');
+  menu.id = 'empActionMenu';
+  menu.className = 'emp-action-menu';
+  menu.setAttribute('role', 'menu');
+  const tr = s => AppI18n.translate(s);
+  const allowHr = isHr() && (isSuperAdmin() || targetUser.access !== 'super_admin');
+  const canResend = canResendUserInvite(targetUser);
+  menu.innerHTML = `
+    ${canResend ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="resend">✉ <span>${esc(tr('Отправить приглашение повторно'))}</span></button>` : ''}
+    <button type="button" class="emp-action-item" role="menuitem" data-em-act="manage">${canResend ? `⚙ <span>${esc(tr('Предпросмотр и отправка'))}</span>` : `✉ <span>${esc(tr('Управление письмами'))}</span>`}</button>
+    <button type="button" class="emp-action-item" role="menuitem" data-em-act="view">👁 <span>${esc(tr('Посмотреть письмо'))}</span></button>
+    <button type="button" class="emp-action-item" role="menuitem" data-em-act="history">🕘 <span>${esc(tr('История отправок'))}</span></button>
+    <div class="emp-action-divider" aria-hidden="true"></div>
+    <button type="button" class="emp-action-item" role="menuitem" data-em-act="edit">✏ <span>${esc(tr('Изменить'))}</span></button>
+    ${allowHr ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="hr">🪪 <span>${esc(tr('HR-профиль'))}</span></button>` : ''}
+  `;
+  document.body.appendChild(menu);
+
+  const rect = triggerBtn.getBoundingClientRect();
+  const mw = menu.offsetWidth || 220;
+  const mh = menu.offsetHeight || 190;
+  const left = Math.max(8, Math.min(window.innerWidth - mw - 8, rect.right - mw));
+  const top = (rect.bottom + 6 + mh <= window.innerHeight - 8)
+    ? rect.bottom + 6
+    : Math.max(8, rect.top - mh - 6);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  const onOutside = ev => {
+    if (!menu.isConnected) return cleanup();
+    if (!menu.contains(ev.target) && !triggerBtn.contains(ev.target)) closeEmpActionMenu();
+  };
+  const onKey = ev => {
+    if (ev.key === 'Escape') {
+      closeEmpActionMenu();
+      triggerBtn.focus();
+    }
+  };
+  const onScrollOrResize = () => closeEmpActionMenu();
+  const cleanup = () => {
+    document.removeEventListener('click', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('resize', onScrollOrResize);
+    window.removeEventListener('scroll', onScrollOrResize, true);
+  };
+  document.addEventListener('click', onOutside, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('resize', onScrollOrResize);
+  window.addEventListener('scroll', onScrollOrResize, true);
+
+  menu.querySelectorAll('[data-em-act]').forEach(item => {
+    item.onclick = () => {
+      const actName = item.dataset.emAct;
+      closeEmpActionMenu();
+      cleanup();
+      if (actName === 'resend') openInviteEmailModal(targetUser, { initialTab: 'preview' });
+      else if (actName === 'manage') openInviteEmailModal(targetUser, { initialTab: canResend ? 'preview' : 'view' });
+      else if (actName === 'view') openInviteEmailModal(targetUser, { initialTab: 'view' });
+      else if (actName === 'history') openInviteEmailModal(targetUser, { initialTab: 'history' });
+      else if (actName === 'edit') editUser(targetUser.id);
+      else if (actName === 'hr') openHrProfile(targetUser.id);
+    };
+  });
+}
+
+function inviteModeLabel(entry) {
+  if (!entry) return 'Активация аккаунта (ссылка 24 ч)';
+  if (entry.mode === 'activation_link') return 'Активация аккаунта (ссылка 24 ч)';
+  if (entry.action === 'user.welcome_email') return 'Начальное приветственное письмо';
+  if (entry.mode === 'access_info' || !entry.resetPassword) return 'Повторная отправка доступа';
+  return 'Письмо с временным паролем';
+}
+
+function emailPreviewCardHtml(emailObj, { showPlainText = false } = {}) {
+  const p = emailObj?.preview;
+  if (!p) return `<pre class="code-box">${esc(emailObj?.text || '')}</pre>`;
+  if (showPlainText) {
+    return `<pre class="code-box mb-0">${esc(emailObj.text || '')}</pre>`;
+  }
+  const sep = p.language === 'hy' ? '՝' : ':';
+  return `
+    <div class="iem-email-card" data-no-translate>
+      <div class="iem-email-banner">
+        <strong>Smart Tech</strong>
+        <span>BeBest.am · Workplace Platform</span>
+      </div>
+      <div class="iem-email-body">
+        <p class="iem-email-greeting">${esc(p.greeting)}</p>
+        <div>${esc(p.introText)}</div>
+        <div class="iem-email-creds">
+          <div class="iem-email-creds-title">${esc(p.credsHeading)}</div>
+          <div class="iem-creds-row"><span class="iem-creds-lbl">${esc(p.platformLabel)}${sep}</span><span class="iem-creds-val">${esc(p.platformUrl)}</span></div>
+          <div class="iem-creds-row"><span class="iem-creds-lbl">${esc(p.loginLabel)}${sep}</span><span class="iem-creds-val">${esc(p.employeeEmail)}</span></div>
+          ${p.passwordLabel && p.passwordDisplay ? `<div class="iem-creds-row"><span class="iem-creds-lbl">${esc(p.passwordLabel)}${sep}</span><span class="iem-creds-val">${esc(p.passwordDisplay)}</span></div>` : ''}
+        </div>
+        ${p.ctaLabel ? `<div class="iem-email-cta-wrap"><span class="iem-email-cta">${esc(p.ctaLabel)}</span></div>` : ''}
+        <div class="iem-email-notice">${esc(p.securityNotice)}</div>
+        <div>${esc(p.closingWish)}</div>
+        <div><span>${esc(p.signOffPrefix)}</span><br><strong>${esc(p.signOffOrg)}</strong></div>
+      </div>
+      <div class="iem-email-foot">${esc(p.signOffOrg)} · ${esc(p.platformUrl)}</div>
+    </div>`;
+}
+
+async function openInviteEmailModal(targetUserOrId, { initialTab = 'view', onUpdated = null } = {}) {
+  const uid = typeof targetUserOrId === 'object' ? Number(targetUserOrId.id) : Number(targetUserOrId);
+  const initialUser = (typeof targetUserOrId === 'object' ? targetUserOrId : user(uid)) || { id: uid, name: '', email: '' };
+  if (!uid) return;
+
+  let dlgEl = $('#inviteEmailDlg');
+  if (!dlgEl) {
+    dlgEl = document.createElement('dialog');
+    dlgEl.id = 'inviteEmailDlg';
+    dlgEl.className = 'invite-email-dlg';
+    document.body.appendChild(dlgEl);
+  }
+  dlgEl.onclick = ev => {
+    if (ev.target === dlgEl) dlgEl.close();
+  };
+
+  const state = {
+    tab: ['view', 'preview', 'history'].includes(initialTab) ? initialTab : 'view',
+    data: null,
+    selectedLang: '',
+    previewRes: null,
+    selectedHistoryEntry: null,
+    plainText: false,
+    loadingPreview: false,
+    sending: false,
+    notice: null,
+  };
+
+  const tr = s => AppI18n.translate(s);
+  const renderShellLoading = () => {
+    dlgEl.innerHTML = `<div class="iem-wrap"><div class="empty" aria-busy="true">${esc(tr('Загрузка…'))}</div><div class="actions"><button type="button" class="btn" id="iemCloseBtn">${esc(tr('Закрыть'))}</button></div></div>`;
+    dlgEl.querySelector('#iemCloseBtn')?.addEventListener('click', () => dlgEl.close());
+  };
+
+  renderShellLoading();
+  if (!dlgEl.open) dlgEl.showModal();
+
+  const loadHistoryData = async () => {
+    const res = await api('GET', `/api/users/${uid}/welcome-email`);
+    state.data = res;
+    if (!state.selectedLang) {
+      state.selectedLang = res.user?.inviteLang || res.defaultLanguage || 'en';
+    }
+    if (!state.selectedHistoryEntry) {
+      state.selectedHistoryEntry = res.lastEmail || null;
+    } else if (state.selectedHistoryEntry.id) {
+      state.selectedHistoryEntry = res.history.find(h => h.id === state.selectedHistoryEntry.id) || res.lastEmail || null;
+    }
+    return res;
+  };
+
+  const loadLivePreview = async (lang = state.selectedLang) => {
+    state.loadingPreview = true;
+    paint();
+    try {
+      state.previewRes = await api('POST', `/api/users/${uid}/welcome-email/preview`, {
+        language: lang,
+      });
+    } finally {
+      state.loadingPreview = false;
+      paint();
+    }
+  };
+
+  function paint() {
+    const d = state.data;
+    const u = d?.user || initialUser;
+    const canSendInvite = Boolean(u?.active && String(u?.accountStatus || 'active') === 'pending_activation');
+    const activeTab = state.tab;
+    const hist = d?.history || [];
+    const viewEntry = state.selectedHistoryEntry || d?.lastEmail || null;
+    const sugLang = d?.defaultLanguage || 'en';
+
+    let bodyHtml = '';
+    if (!d) {
+      bodyHtml = `<div class="empty" aria-busy="true">${esc(tr('Загрузка…'))}</div>`;
+    } else if (activeTab === 'view') {
+      if (!viewEntry) {
+        bodyHtml = `
+          <div class="empty">
+            <div>${esc(tr('Письма этому сотруднику ещё не отправлялись'))}</div>
+            ${canSendInvite ? `<div class="mt-8"><button type="button" class="btn sm primary" id="iemGoPreviewBtn">${esc(tr('Предпросмотр и отправка'))}</button></div>` : ''}
+          </div>`;
+      } else {
+        bodyHtml = `
+          <div class="iem-meta-grid">
+            <div class="iem-meta-item"><span>${esc(tr('Тема письма'))}</span><b>${esc(viewEntry.subject)}</b></div>
+            <div class="iem-meta-item"><span>${esc(tr('Получатель'))}</span><b>${esc(viewEntry.recipient)}</b></div>
+            <div class="iem-meta-item"><span>${esc(tr('Язык писем'))}</span><div>${emailLangBadgeHtml(viewEntry.language)}</div></div>
+            <div class="iem-meta-item"><span>${esc(tr('Дата отправки'))}</span><b>${esc(viewEntry.ts ? fmtDateTime(viewEntry.ts) : '—')}</b></div>
+            <div class="iem-meta-item"><span>${esc(tr('Статус'))}</span><div>${inviteStatusBadgeHtml(viewEntry.status, viewEntry.error)}</div></div>
+            <div class="iem-meta-item"><span>${esc(tr('Инициатор'))}</span><b>${esc(viewEntry.actorName || '—')}</b></div>
+          </div>
+          ${viewEntry.error ? `<div class="alert-banner alert-bad">${esc(viewEntry.error)}</div>` : ''}
+          <div class="iem-preview-head">
+            <span class="sub">${esc(tr(inviteModeLabel(viewEntry)))}</span>
+            <button type="button" class="btn sm" id="iemToggleText">${esc(tr(state.plainText ? 'Форматированный вид' : 'Текстовая версия'))}</button>
+          </div>
+          ${emailPreviewCardHtml(viewEntry.email, { showPlainText: state.plainText })}`;
+      }
+    } else if (activeTab === 'preview') {
+      const pv = state.previewRes;
+      bodyHtml = !canSendInvite
+        ? `<div class="alert-banner alert-ok">${esc(tr('Учётная запись уже активирована. Повторная отправка приглашения доступна только до активации аккаунта.'))}${u.activatedAt ? ` (${esc(tr('Дата активации'))}: ${esc(fmtDateTime(u.activatedAt))})` : ''}</div>`
+        : `
+        <div class="iem-lang-bar">
+          <div class="field-label">${esc(tr('Выберите язык письма'))}</div>
+          <div class="iem-lang-row">
+            ${EMAIL_LANG_ITEMS.map(it => {
+              const svg = window.SmartTechCountries?.flagSvg ? window.SmartTechCountries.flagSvg(it.flagCode, { size: 15 }) : '';
+              const active = state.selectedLang === it.value;
+              const isSug = sugLang === it.value;
+              return `<button type="button" class="iem-lang-btn ${active ? 'active' : ''}" data-iem-lang="${esc(it.value)}">
+                ${svg}<span>${esc(tr(it.label))}</span>
+                ${isSug ? `<span class="nat-iso" title="${esc(tr('Рекомендуется по гражданству'))}">★</span>` : ''}
+              </button>`;
+            }).join('')}
+          </div>
+        </div>
+        <div class="iem-preview-head">
+          <div>
+            <b>${esc(tr('Предпросмотр письма'))}</b>
+            ${pv?.email?.subject ? `<div class="sub">${esc(tr('Тема письма'))}: <b>${esc(pv.email.subject)}</b> · ${esc(u.email)}</div>` : ''}
+          </div>
+          <button type="button" class="btn sm" id="iemToggleText">${esc(tr(state.plainText ? 'Форматированный вид' : 'Текстовая версия'))}</button>
+        </div>
+        ${state.loadingPreview || !pv
+          ? `<div class="empty" aria-busy="true">${esc(tr('Загрузка…'))}</div>`
+          : emailPreviewCardHtml(pv.email, { showPlainText: state.plainText })}
+        <div class="alert-banner alert-warn mb-0">${esc(tr('Для сотрудника будет создана новая одноразовая ссылка активации (24 часа). Предыдущие ссылки станут недействительными.'))}</div>
+        <div class="iem-send-bar">
+          <div class="sub">${esc(tr('Язык писем'))}: <b>${esc(emailDisplayLangCode(state.selectedLang))}</b></div>
+          <button type="button" class="btn primary" id="iemSendAccessBtn" ${state.sending || !canSendInvite ? 'disabled' : ''}>✉ ${esc(tr(state.sending ? 'Отправка…' : 'Отправить приглашение повторно'))}</button>
+        </div>`;
+    } else {
+      bodyHtml = hist.length
+        ? `<div class="iem-hist-list">${hist.map((entry, idx) => `
+            <div class="iem-hist-item">
+              <div class="iem-hist-main">
+                <div class="iem-hist-top">
+                  ${inviteStatusBadgeHtml(entry.status, entry.error)}
+                  ${emailLangBadgeHtml(entry.language)}
+                  <b>${esc(tr(inviteModeLabel(entry)))}</b>
+                </div>
+                <div class="sub">${esc(entry.ts ? fmtDateTime(entry.ts) : '—')} · ${esc(entry.recipient)}${entry.actorName ? ` · ${esc(entry.actorName)}` : ''}</div>
+                <div class="sub">${esc(entry.subject)}</div>
+                ${entry.error ? `<div class="sub bad">${esc(entry.error)}</div>` : ''}
+              </div>
+              <button type="button" class="btn sm" data-iem-open-hist="${idx}">${esc(tr('Посмотреть письмо'))}</button>
+            </div>`).join('')}</div>`
+        : `<div class="empty">${esc(tr('История отправок пуста'))}</div>`;
+    }
+
+    dlgEl.innerHTML = `
+      <div class="iem-wrap">
+        <div class="iem-head">
+          <div class="iem-user">
+            ${avatarHtml(user(uid) || u)}
+            <div class="iem-user-meta">
+              <h2><span class="who-name" title="${esc(u.name)}">${esc(u.name)}</span>${flagHtml(user(uid) || u, { size: 14 })}</h2>
+              <div class="sub">${esc(u.email || '')}</div>
+            </div>
+          </div>
+          <div class="iem-head-right">
+            ${accountStatusBadgeHtml(u)}
+            ${u.accountStatus === 'pending_activation' ? inviteStatusBadgeHtml(u.inviteStatus, u.inviteError) : ''}
+            ${u.inviteLang ? emailLangBadgeHtml(u.inviteLang) : ''}
+            <button type="button" class="btn sm" id="iemCloseBtn" aria-label="${esc(tr('Закрыть'))}">✕</button>
+          </div>
+        </div>
+        <div class="filters tabs iem-tabs" role="tablist">
+          <button type="button" class="btn sm ${activeTab === 'view' ? 'primary' : ''}" data-iem-tab="view">${esc(tr('Просмотр письма'))}</button>
+          ${canSendInvite ? `<button type="button" class="btn sm ${activeTab === 'preview' ? 'primary' : ''}" data-iem-tab="preview">${esc(tr('Предпросмотр и отправка'))}</button>` : ''}
+          <button type="button" class="btn sm ${activeTab === 'history' ? 'primary' : ''}" data-iem-tab="history">${esc(tr('История отправок'))}${hist.length ? ` · ${hist.length}` : ''}</button>
+        </div>
+        <div id="iemStatusOut">${state.notice ? `<div class="alert-banner ${state.notice.ok ? 'alert-ok' : 'alert-bad'}">${esc(state.notice.text)}</div>` : ''}</div>
+        ${bodyHtml}
+      </div>`;
+
+    dlgEl.querySelector('#iemCloseBtn')?.addEventListener('click', () => dlgEl.close());
+    dlgEl.querySelectorAll('[data-iem-tab]').forEach(b => {
+      b.onclick = () => {
+        state.tab = b.dataset.iemTab;
+        state.notice = null;
+        if (state.tab === 'preview' && !state.previewRes && !state.loadingPreview) {
+          loadLivePreview(state.selectedLang, false).catch(err => {
+            state.notice = { ok: false, text: err.message };
+            paint();
+            toast(err.message, true);
+          });
+        } else {
+          paint();
+        }
+      };
+    });
+    dlgEl.querySelector('#iemGoPreviewBtn')?.addEventListener('click', () => {
+      state.tab = 'preview';
+      loadLivePreview(state.selectedLang, false).catch(err => toast(err.message, true));
+    });
+    dlgEl.querySelector('#iemToggleText')?.addEventListener('click', () => {
+      state.plainText = !state.plainText;
+      paint();
+    });
+    dlgEl.querySelectorAll('[data-iem-lang]').forEach(b => {
+      b.onclick = () => {
+        const nextLang = b.dataset.iemLang;
+        if (!nextLang || nextLang === state.selectedLang) return;
+        state.selectedLang = nextLang;
+        loadLivePreview(nextLang, false).catch(err => toast(err.message, true));
+      };
+    });
+    dlgEl.querySelectorAll('[data-iem-open-hist]').forEach(b => {
+      b.onclick = () => {
+        state.selectedHistoryEntry = hist[Number(b.dataset.iemOpenHist)] || null;
+        state.tab = 'view';
+        paint();
+      };
+    });
+
+    const handleSend = async () => {
+      if (!canSendInvite || state.sending) return;
+      state.sending = true;
+      state.notice = { ok: true, text: tr('Отправка…') };
+      paint();
+      try {
+        const res = await api('POST', `/api/users/${uid}/welcome-email/send`, {
+          language: state.selectedLang,
+        });
+        await loadHistoryData();
+        state.selectedHistoryEntry = state.data?.lastEmail || null;
+        await refresh().catch(() => {});
+        if (typeof onUpdated === 'function') onUpdated(state.data?.user, res);
+        state.notice = { ok: true, text: tr('Ссылка активации отправлена') };
+        toast('Ссылка активации отправлена');
+        state.tab = 'view';
+      } catch (err) {
+        await loadHistoryData().catch(() => {});
+        await refresh().catch(() => {});
+        if (typeof onUpdated === 'function' && state.data?.user) onUpdated(state.data.user, null);
+        state.notice = { ok: false, text: err.message };
+        toast(err.message, true);
+      } finally {
+        state.sending = false;
+        paint();
+      }
+    };
+    dlgEl.querySelector('#iemSendAccessBtn')?.addEventListener('click', handleSend);
+  }
+
+  try {
+    await loadHistoryData();
+    const canSendOnOpen = Boolean(state.data?.user?.active && String(state.data?.user?.accountStatus || 'active') === 'pending_activation');
+    if (state.tab === 'preview' && !canSendOnOpen) state.tab = 'view';
+    if (state.tab === 'preview') {
+      await loadLivePreview(state.selectedLang);
+    } else {
+      paint();
+    }
+  } catch (err) {
+    toast(err.message, true);
+    dlgEl.close();
+  }
+}
+
 /* ---------- Команда ---------- */
 function renderTeam() {
+  closeEmpActionMenu();
   const managing = view === 'users' && canManageUsers();
   setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing ? `<button class="btn primary" data-act="new-user">+ Сотрудник</button>` : '');
   const showEmails = canManageUsers();
   $('#view').innerHTML = `<div class="panel"><table>
-    <tr><th>Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Роль</th>${managing ? '<th>Приглашение</th>' : ''}<th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
+    <tr><th class="col-emp">Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Роль</th>${managing ? '<th>Статус / Приглашение</th>' : ''}<th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
     ${S.users.map(u => {
       const ts = S.tasks.filter(t => t.assigneeId === u.id);
       const canManageThis = managing && (isSuperAdmin() || (u.access !== 'super_admin' && !(S.me.access === 'hr' && u.access === 'admin')));
-      const canResendRow = canManageThis && u.active && Boolean(u.mustChangePassword);
+      const canResend = canManageThis && canResendUserInvite(u);
+      const isPendingAct = String(u.accountStatus || 'active') === 'pending_activation';
       return `<tr class="${u.active ? '' : 'inactive'}">
-      <td>${who(u.id)}${u.active ? '' : ' <span class="sub">(отключён)</span>'}</td><td>${esc(u.title)}</td>
+      <td class="col-emp"><div class="emp-cell">${who(u.id)}${u.active ? '' : `<div class="sub emp-sub">(${esc(AppI18n.translate('отключён'))})</div>`}</div></td><td>${esc(u.title)}</td>
       ${showEmails ? `<td>${u.email ? `<a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : '—'}</td>` : ''}
       <td>${badge(ACCESS[u.access] || u.access, u.access === 'super_admin' || u.access === 'admin' ? 'b-warn' : u.access === 'hr' ? '' : 'b-mute')}${u.hasCustomPermissions ? ' ' + badge('Настроенный доступ', 'b-ok') : ''}</td>
-      ${managing ? `<td>${inviteBadgeHtml(u) || (u.mustChangePassword ? badge('Ожидает смены пароля', 'b-mute') : badge('Активен', 'b-ok'))}${u.inviteStatus === 'failed' && u.inviteError ? `<div class="sub">${esc(u.inviteError)}</div>` : ''}</td>` : ''}
+      ${managing ? `<td><div class="invite-status-stack">${accountStatusBadgeHtml(u)}${isPendingAct ? `${inviteBadgeHtml(u)}${u.inviteLang ? emailLangBadgeHtml(u.inviteLang) : ''}` : ''}</div>${isPendingAct && u.inviteStatus === 'failed' && u.inviteError ? `<div class="sub">${esc(u.inviteError)}</div>` : ''}</td>` : ''}
       <td>${S.projects.filter(p => p.ownerId === u.id).length}</td>
       <td><button class="link" data-act="user-tasks" data-id="${u.id}">${ts.filter(t => t.status !== 'done').length}</button></td>
       <td>${ts.filter(t => t.status === 'done').length}</td>
       <td class="row-actions">
-        ${canResendRow ? `<button type="button" class="btn sm" data-act="resend-invite" data-id="${u.id}">${esc(AppI18n.translate('Повторить приглашение'))}</button>` : ''}
-        ${managing && isHr() && (isSuperAdmin() || u.access !== 'super_admin') ? `<button class="btn sm" data-act="hr-profile" data-id="${u.id}">HR-профиль</button>` : ''}
-        ${canManageThis ? `<button class="btn sm" data-act="edit-user" data-id="${u.id}">Изменить</button>` : ''}
+        ${canResend ? `<button type="button" class="btn sm" data-act="quick-resend-invite" data-id="${u.id}">✉ ${esc(AppI18n.translate('Повторить приглашение'))}</button>` : ''}
+        ${canManageThis ? `<button class="btn sm" data-act="edit-user" data-id="${u.id}">Изменить</button><button type="button" class="btn sm emp-menu-btn" data-act="emp-menu" data-id="${u.id}" aria-haspopup="menu" aria-expanded="false" title="${esc(AppI18n.translate('Действия и письма'))}">⋯</button>` : ''}
       </td></tr>`;
     }).join('')}
   </table></div>`;
-  if (managing) {
-    $('#view').querySelectorAll('[data-act="resend-invite"]').forEach(btn => {
-      btn.onclick = async () => {
-        const uid = Number(btn.dataset.id);
-        const target = user(uid);
-        if (!target) return;
-        if (!confirm(AppI18n.translate(`Создать новый временный пароль и повторно отправить приветственное письмо для ${target.name}?`))) return;
-        btn.disabled = true;
-        try {
-          await api('POST', `/api/users/${uid}/resend-invite`, {});
-          toast('Приглашение отправлено');
-          await refresh();
-        } catch (err) {
-          toast(err.message, true);
-          await refresh().catch(() => {});
-        } finally {
-          btn.disabled = false;
-        }
-      };
-    });
-  }
 }
 
 /* ---------- Безопасность, Аудит и Резервные копии (Admin / Super Admin) ---------- */
@@ -3404,11 +4537,11 @@ async function renderDetailedAuditLogs() {
           <span class="sub">${tr('Всего записей')}: ${total}</span>
         </div>
         ${items.length ? `<table>
-          <tr><th>${tr('Дата и время')}</th><th>${tr('Событие')}</th><th>${tr('Пользователь')}</th><th>${tr('Уровень')}</th><th>${tr('Статус')}</th><th>IP</th></tr>
+          <tr><th>${tr('Дата и время')}</th><th>${tr('Событие')}</th><th class="col-emp">${tr('Пользователь')}</th><th>${tr('Уровень')}</th><th>${tr('Статус')}</th><th>IP</th></tr>
           ${items.map(l => `<tr>
             <td class="sub">${esc(fmtDateTime(l.ts))}</td>
             <td>${l.incidentType ? `<b>${tr(l.incidentType)}</b><div class="sub"><code>${esc(l.action)}</code></div>` : `<code>${esc(l.action)}</code>`}</td>
-            <td>${esc(l.actorName || '—')}${l.actorRole ? ` <span class="sub">${esc(AppI18n.translate(ACCESS[l.actorRole] || l.actorRole))}</span>` : ''}</td>
+            <td class="col-emp"><div class="emp-cell">${l.actorName || l.actorUserId ? whoOrPerson(l.actorUserId, l.actorName) : '<span class="muted">—</span>'}${l.actorRole ? `<div class="sub emp-sub">${esc(AppI18n.translate(ACCESS[l.actorRole] || l.actorRole))}</div>` : ''}</div></td>
             <td>${badge(AppI18n.translate(SEVERITY_LABELS[l.severity] || l.severity), SEVERITY_CLS[l.severity] || 'b-mute')}</td>
             <td>${badge(AppI18n.translate(l.status === 'success' ? 'Успешно' : l.status === 'denied' ? 'Отказано' : 'Ошибка'), l.status === 'success' ? 'b-ok' : l.status === 'denied' ? 'b-warn' : 'b-bad')}</td>
             <td class="sub">${esc(l.ipAddress || '—')}</td>
@@ -3539,11 +4672,11 @@ async function renderSecurity(sub) {
           <button type="button" class="btn sm" id="btnDetailedAudit">${tr('Подробный журнал аудита')}</button>
         </div>
         ${incidents.length ? `<table>
-          <tr><th>${tr('Дата и время')}</th><th>${tr('Тип инцидента')}</th><th>${tr('Пользователь')}</th><th>${tr('Уровень')}</th><th>IP</th></tr>
+          <tr><th>${tr('Дата и время')}</th><th>${tr('Тип инцидента')}</th><th class="col-emp">${tr('Пользователь')}</th><th>${tr('Уровень')}</th><th>IP</th></tr>
           ${incidents.map(l => `<tr>
             <td class="sub">${esc(fmtDateTime(l.ts))}</td>
             <td><b>${tr(l.incidentType || l.action)}</b><div class="sub"><code>${esc(l.action)}</code></div></td>
-            <td>${esc(l.actorName || '—')}${l.actorRole ? ` <span class="sub">${esc(AppI18n.translate(ACCESS[l.actorRole] || l.actorRole))}</span>` : ''}</td>
+            <td class="col-emp"><div class="emp-cell">${l.actorName || l.actorUserId ? whoOrPerson(l.actorUserId, l.actorName) : '<span class="muted">—</span>'}${l.actorRole ? `<div class="sub emp-sub">${esc(AppI18n.translate(ACCESS[l.actorRole] || l.actorRole))}</div>` : ''}</div></td>
             <td>${badge(AppI18n.translate(SEVERITY_LABELS[l.severity] || l.severity), SEVERITY_CLS[l.severity] || 'b-mute')}</td>
             <td class="sub">${esc(l.ipAddress || '—')}</td>
           </tr>`).join('')}
@@ -3825,11 +4958,11 @@ async function renderFiles() {
 
       ${fileFilter.status === 'active' ? `<div class="panel">
         <h2>Переданные мне файлы (${sharedList.length})</h2>
-        ${sharedList.length ? `<table><tr><th>Файл</th><th>Размер</th><th>Отправитель</th><th>Права</th><th>Комментарий</th><th></th></tr>
+        ${sharedList.length ? `<table><tr><th>Файл</th><th>Размер</th><th class="col-emp">Отправитель</th><th>Права</th><th>Комментарий</th><th></th></tr>
         ${sharedList.map(f => `<tr>
           <td><b>${esc(f.originalName)}</b></td>
           <td>${esc(fmtBytes(f.sizeBytes))}<div class="mb-sub">${esc(fmtMb(f.sizeBytes))}</div></td>
-          <td>${esc(f.ownerName)}</td>
+          <td class="col-emp">${whoOrPerson(f.ownerId, f.ownerName)}</td>
           <td>${badge(f.sharePermission === 'download' ? 'Скачивание' : 'Просмотр')}</td>
           <td class="sub">${esc(f.shareNote || '—')}</td>
           <td class="row-actions">${f.sharePermission === 'download' ? `<button class="btn sm" data-dl-f="${f.id}">Скачать</button>` : ''}</td>
@@ -4043,9 +5176,9 @@ async function renderStorage() {
           <h2>Использование пространства по сотрудникам</h2>
           <input id="storageUserSearch" class="w-auto" placeholder="Поиск сотрудника" value="${esc(storageFilter.q)}">
         </div>
-        <table><tr><th>Сотрудник</th><th>Использовано</th><th>Лимит</th><th>Занято %</th><th>За сутки (⬆/⬇)</th><th>Права</th><th></th></tr>
+        <table><tr><th class="col-emp">Сотрудник</th><th>Использовано</th><th>Лимит</th><th>Занято %</th><th>За сутки (⬆/⬇)</th><th>Права</th><th></th></tr>
         ${dash.perUser.filter(u => !storageFilter.q.trim() || `${u.name} ${u.email}`.toLowerCase().includes(storageFilter.q.trim().toLowerCase())).map(u => `<tr>
-          <td><b>${esc(u.name)}</b><div class="sub">${esc(u.email)}</div></td>
+          <td class="col-emp"><div class="emp-cell">${whoOrPerson(u.userId, u.name)}${u.email ? `<div class="sub emp-sub" title="${esc(u.email)}">${esc(u.email)}</div>` : ''}</div></td>
           <td>${esc(fmtBytes(u.usedBytes))}<div class="mb-sub">${esc(fmtMb(u.usedBytes))}</div></td>
           <td>${esc(fmtBytes(u.maxStorageBytes))}<div class="mb-sub">${esc(fmtMb(u.maxStorageBytes))}</div></td>
           <td>${progBar(Math.min(100, Math.round(u.usedPct)))}</td>
@@ -4200,7 +5333,7 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     if (fl.type === 'multi') {
       const sel = (Array.isArray(v) ? v : []).map(String);
       return `<div class="field ${fl.full ? 'full' : ''}"><div class="field-label">${esc(fl.label)} <span class="cnt" data-cnt="${fl.name}">${sel.length || ''}</span></div>
-        <div class="multi">${fl.options.map(o => `<label class="chk ${o.avatarUser ? 'chk-user' : ''}"><input type="checkbox" name="${fl.name}" value="${esc(o.value)}" ${sel.includes(String(o.value)) ? 'checked' : ''} ${dis}>${o.avatarUser ? avatarHtml(o.avatarUser, 'xs') : ''}<span>${esc(o.label)}</span>${o.avatarUser ? flagHtml(o.avatarUser, { size: 12 }) : ''}</label>`).join('') || '<span class="muted">Нет сотрудников</span>'}</div></div>`;
+        <div class="multi">${fl.options.map(o => `<label class="chk ${o.avatarUser ? 'chk-user' : ''}"><input type="checkbox" name="${fl.name}" value="${esc(o.value)}" ${sel.includes(String(o.value)) ? 'checked' : ''} ${dis}>${o.avatarUser ? avatarHtml(o.avatarUser, 'xs') : ''}<span class="who-name" title="${esc(o.label)}">${esc(o.label)}</span>${o.avatarUser ? flagHtml(o.avatarUser, { size: 12 }) : ''}</label>`).join('') || '<span class="muted">Нет сотрудников</span>'}</div></div>`;
     }
     if (fl.type === 'nationality') {
       return `<div class="field ${fl.full ? 'full' : ''}"><div class="field-label">${esc(fl.label)}</div><div class="nat-picker-host" data-nat-field="${esc(fl.name)}" data-nat-val="${esc(v)}"></div></div>`;
@@ -4234,7 +5367,7 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     const pv = f.querySelector(`[data-sel-preview="${sel.name}"]`);
     if (!pv) return;
     const u = user(Number(sel.value));
-    pv.innerHTML = u ? `${avatarHtml(u, 'xs')}<span>${esc(u.name)}</span>${flagHtml(u, { size: 13 })}` : '';
+    pv.innerHTML = u ? `${avatarHtml(u, 'xs')}<span class="who-name" title="${esc(u.name)}">${esc(u.name)}</span>${flagHtml(u, { size: 13 })}` : '';
   };
   f.querySelectorAll('select[data-user-sel="1"]').forEach(sel => {
     paintUserSelPreview(sel);
@@ -4655,7 +5788,7 @@ function editTask(id, preset = {}) {
         </div>
         ${canReopenNow ? `<button type="button" class="btn sm primary" id="btnReopenArchivedTask">↩ ${esc(AppI18n.translate('Переоткрыть задачу'))}</button>` : ''}
       </div>` : ''}
-      <div class="sub mb-8 who">${esc(AppI18n.translate('Создал(а)'))}: ${whoOrPerson(t.createdBy, t.creatorName)} · ${esc(fmtDateTime(t.createdAt))}</div>
+      <div class="sub mb-8 task-creator-meta"><span>${esc(AppI18n.translate('Создал(а)'))}:</span> ${whoOrPerson(t.createdBy, t.creatorName)} <span>· ${esc(fmtDateTime(t.createdAt))}</span></div>
       <div id="approvalWorkflowPanel" class="approval-box"></div>
       <div id="taskChecklistPanel" class="cl-box"></div>
       <div class="att-box mt-12">
@@ -4681,6 +5814,8 @@ function editTask(id, preset = {}) {
       <div class="c-new">
         <div class="c-compose">
           <textarea id="cText" placeholder="${esc(AppI18n.translate('Написать комментарий…'))}" maxlength="5000"></textarea>
+          <div id="cMentionChips" class="composer-chips"></div>
+          <div class="sub">${esc(AppI18n.translate('Подсказка: введите @ для упоминания сотрудника'))}</div>
           <div id="cPendingDrive"></div>
           <div class="hdr-actions mt-4">
             <button type="button" class="btn sm gdrive-btn" id="cGoogleDriveBtn">${esc(AppI18n.translate('Прикрепить из Google Drive'))}</button>
@@ -5091,13 +6226,22 @@ function editTask(id, preset = {}) {
           },
         });
       }
+      const commentMentionCtrl = attachMentionAutocomplete({
+        textarea: $('#cText'),
+        chipsEl: $('#cMentionChips'),
+        getCandidates: () => api('GET', `/api/mentions/candidates?taskId=${t.id}`).catch(() => []),
+      });
       $('#cSend').onclick = async () => {
         const rawText = $('#cText').value.trim();
         if (!rawText && !pendingCommentDrive.length) return;
         const bodyText = rawText || `Google Drive: ${pendingCommentDrive.map(f => f.name).join(', ').slice(0, 400)}`;
         $('#cSend').disabled = true;
         try {
-          const created = await api('POST', `/api/tasks/${t.id}/comments`, { body: bodyText });
+          const mentionIds = commentMentionCtrl.getMentionIds();
+          const created = await api('POST', `/api/tasks/${t.id}/comments`, {
+            body: bodyText,
+            ...(mentionIds.length ? { mentionIds } : {}),
+          });
           if (created?.id && pendingCommentDrive.length) {
             for (const f of pendingCommentDrive) {
               await api('POST', '/api/integrations/google/attachments', {
@@ -5108,6 +6252,7 @@ function editTask(id, preset = {}) {
             }
           }
           $('#cText').value = '';
+          commentMentionCtrl.reset();
           pendingCommentDrive = [];
           renderPendingCommentDrive();
           loadComments(t.id);
@@ -5294,9 +6439,9 @@ async function loadComments(taskId) {
     box.innerHTML = list.length ? list.map((c, idx) => {
       const cu = user(c.userId) || { id: c.userId, name: c.userName, gender: c.userGender, nationality: c.userNationality, avatarVersion: c.avatarVersion };
       return `<div class="comment" data-comment-idx="${idx}">
-      <div class="h"><span class="who">${avatarHtml(cu)}<b>${esc(c.userName)}</b>${flagHtml(cu)}</span><span>${esc(fmtDateTime(c.createdAt))}</span>
+      <div class="h"><span class="who" title="${esc(c.userName)}">${avatarHtml(cu)}<b class="who-name" title="${esc(c.userName)}">${esc(c.userName)}</b>${flagHtml(cu)}</span><span>${esc(fmtDateTime(c.createdAt))}</span>
       ${c.userId === S.me.id || isAdmin() ? `<button type="button" class="link" data-act="del-comment" data-id="${c.id}" data-task="${taskId}">удалить</button>` : ''}</div>
-      <div class="b">${esc(c.body)}</div>
+      <div class="b" data-no-translate>${renderMentionBodyHtml(c.body, c.mentionIds || [], c.mentionedUsers || [])}</div>
       ${(c.attachments?.length && window.SmartTechIntegrations)
         ? window.SmartTechIntegrations.renderGoogleAttachmentChips(c.attachments, {
             canDeleteFn: att => att.attachedBy === S.me.id || c.userId === S.me.id || isAdmin(),
@@ -5367,20 +6512,30 @@ function editUser(id) {
   const previewBannerHtml = `<div class="user-preview-head" id="userModalPreview">
     ${avatarHtml({ id: u?.id || 0, name: u?.name || 'Новый сотрудник', avatarVersion: u?.avatarVersion || 0, gender: draftGender }, '')}
     <div class="user-preview-meta">
-      <b id="userModalPreviewName">${esc(u?.name || AppI18n.translate('Новый сотрудник'))} ${flagHtml({ nationality: draftNat }, { size: 14 })}</b>
-      <span class="sub" id="userModalPreviewSub">${esc(u?.email || AppI18n.translate('Временные учётные данные отправятся на email после регистрации'))}</span>
+      <b id="userModalPreviewName"><span class="who-name" title="${esc(u?.name || AppI18n.translate('Новый сотрудник'))}">${esc(u?.name || AppI18n.translate('Новый сотрудник'))}</span>${flagHtml({ nationality: draftNat }, { size: 14 })}</b>
+      <span class="sub" id="userModalPreviewSub">${esc(u?.email || AppI18n.translate('На указанный email будет отправлена одноразовая ссылка для активации и создания пароля (24 часа).'))}</span>
     </div>
   </div>`;
 
-  const inviteSectionHtml = u ? `<div class="sec-block">
-    <div class="invite-box">
+  const renderInviteBoxHtml = target => {
+    const isPending = String(target?.accountStatus || 'active') === 'pending_activation';
+    const canResend = canResendUserInvite(target);
+    const hasEmailRecord = Boolean(target?.inviteSentAt) || ['sent', 'failed', 'pending'].includes(String(target?.inviteStatus || ''));
+    return `<div class="invite-box" id="userModalInviteBox">
       <div class="invite-meta">
-        <div>${inviteBadgeHtml(u) || (u.mustChangePassword ? badge(AppI18n.translate('Ожидает первого входа'), 'b-mute') : badge(AppI18n.translate('Активен'), 'b-ok'))}</div>
-        <div class="sub">${u.inviteSentAt ? `${esc(AppI18n.translate('Отправлено'))}: ${esc(fmtDateTime(u.inviteSentAt))}${u.inviteLang ? ` (${esc(u.inviteLang.toUpperCase())})` : ''}` : ''}${u.inviteError ? esc(u.inviteError) : ''}</div>
+        <div class="invite-status-stack">${accountStatusBadgeHtml(target)}${isPending ? `${inviteBadgeHtml(target)}${target?.inviteLang ? emailLangBadgeHtml(target.inviteLang) : ''}` : ''}</div>
+        <div class="sub">${isPending
+          ? `${target?.inviteSentAt ? `${esc(AppI18n.translate('Дата отправки'))}: ${esc(fmtDateTime(target.inviteSentAt))}` : esc(AppI18n.translate('Последнее письмо'))}${target?.inviteError ? ` · ${esc(target.inviteError)}` : ''}`
+          : (target?.activatedAt ? `${esc(AppI18n.translate('Дата активации'))}: ${esc(fmtDateTime(target.activatedAt))}` : esc(AppI18n.translate('Сотрудник уже активен')))}</div>
       </div>
-      ${u.active && u.mustChangePassword ? `<button type="button" class="btn sm" id="btnResendInvite">${esc(AppI18n.translate('Повторить приглашение'))}</button>` : ''}
-    </div>
-  </div>` : '';
+      <div class="invite-actions">
+        ${canResend ? `<button type="button" class="btn sm primary" id="btnQuickResendInvite">✉ ${esc(AppI18n.translate('Отправить приглашение повторно'))}</button>` : ''}
+        ${hasEmailRecord ? `<button type="button" class="btn sm" id="btnQuickViewInvite">👁 ${esc(AppI18n.translate('Посмотреть письмо'))}</button>` : ''}
+        <button type="button" class="btn sm ${canResend ? '' : 'primary'}" id="btnManageInviteEmails">✉ ${esc(AppI18n.translate('Управление письмами'))}</button>
+      </div>
+    </div><div id="userModalInviteOut" class="mt-8"></div>`;
+  };
+  const inviteSectionHtml = u ? `<div class="sec-block">${renderInviteBoxHtml(u)}</div>` : `<div class="alert-banner alert-ok mt-8 mb-8">${esc(AppI18n.translate('На указанный email будет отправлена одноразовая ссылка для активации и создания пароля (24 часа).'))}</div>`;
 
   openForm({
     title: u ? 'Редактировать сотрудника' : 'Новый сотрудник',
@@ -5391,7 +6546,7 @@ function editUser(id) {
     successToast: saved => {
       if (!u && saved?.welcomeEmail) {
         if (saved.welcomeEmail.delivered) {
-          return `${AppI18n.translate('Сотрудник создан')} · ${AppI18n.translate('Приветственное письмо отправлено')} (${String(saved.welcomeEmail.lang || '').toUpperCase()})`;
+          return `${AppI18n.translate('Сотрудник создан')} · ${AppI18n.translate('Ссылка активации отправлена')} (${emailDisplayLangCode(saved.welcomeEmail.lang)})`;
         }
         return `${AppI18n.translate('Сотрудник создан, но приветственное письмо не отправлено')}: ${saved.welcomeEmail.error || ''}`;
       }
@@ -5404,22 +6559,19 @@ function editUser(id) {
       {name:'access', label:'Права', type:'select', options:roleOpts},
       ...(u ? [{name:'active', label:'Доступ', type:'select', options:[{value:'1', label:'Активен'}, {value:'0', label:'Отключён'}]}] : []),
       {name:'gender', label:'Пол', type:'select', options:GENDER_OPTS.map(o => ({ value: o.value, label: AppI18n.translate(o.label) }))},
-      {name:'nationality', label:'Гражданство / страна (ISO 3166)', type:'nationality', onNationalityChange: code => {
+      {name:'nationality', label:'Гражданство / регион', type:'nationality', onNationalityChange: code => {
         draftNat = code;
         const previewNameEl = $('#userModalPreviewName');
         const typedName = $('#dlgForm [name=name]')?.value?.trim() || u?.name || AppI18n.translate('Новый сотрудник');
-        if (previewNameEl) previewNameEl.innerHTML = `${esc(typedName)} ${flagHtml({ nationality: draftNat }, { size: 14 })}`;
-        if (!u && !langManuallyChanged) {
+        if (previewNameEl) previewNameEl.innerHTML = `<span class="who-name" title="${esc(typedName)}">${esc(typedName)}</span>${flagHtml({ nationality: draftNat }, { size: 14 })}`;
+        if (!langManuallyChanged && (!u || !u.preferredLanguage)) {
           const sug = window.SmartTechCountries?.suggestLanguageForNationality(code) || 'en';
           const langSel = $('#dlgForm [name=preferredLanguage]');
           if (langSel) langSel.value = sug;
         }
       }},
       {name:'preferredLanguage', label:'Язык писем', type:'select', full:true, options:WELCOME_LANG_OPTS.map(o => ({ value: o.value, label: AppI18n.translate(o.label) })),
-        hint: 'Определяет язык приветственного письма (HY, RU или EN). При смене гражданства подбирается автоматически.'},
-      {name:'password', label: u ? 'Новый пароль' : 'Временный пароль', type:'password', required:!u, full:true, autocomplete:'new-password',
-        actionBtn: !u ? { id: 'btnGenTempPw', label: 'Сгенерировать' } : null,
-        hint: u ? 'Оставьте пустым, чтобы не менять. Минимум 10 символов и 3 категории.' : 'Минимум 10 символов и 3 категории. При первом входе потребуется смена временного пароля.'},
+        hint: 'Определяет язык приветственного письма (AM, RU или EN). При смене гражданства подбирается автоматически.'},
       ...(canEditQuota ? [{
         name:'maxStorageMb',
         label:'Квота хранилища (МБ)',
@@ -5471,7 +6623,7 @@ function editUser(id) {
     extra: `${inviteSectionHtml}${quotaBlockHtml}${permHtml}${u ? `<div class="sec-block">
       <div class="hdr-actions">
         <button type="button" class="btn sm" id="btnUnlockUser">Разблокировать вход</button>
-        <button type="button" class="btn sm" id="btnResetToken">Отправить письмо для сброса пароля</button>
+        ${String(u.accountStatus || 'active') === 'active' ? '<button type="button" class="btn sm" id="btnResetToken">Отправить письмо для сброса пароля</button>' : ''}
         ${isAdmin() ? `<button type="button" class="btn sm danger" id="btnRevokeUserSessions">Завершить все сессии</button>` : ''}
         ${isAdmin() ? `<button type="button" class="btn sm danger" id="btnResetUserMfa">Сбросить 2FA</button>` : ''}
       </div>
@@ -5489,20 +6641,11 @@ function editUser(id) {
         const prevAv = wrap.querySelector('.avatar');
         if (prevAv) prevAv.outerHTML = avatarHtml({ id: u?.id || 0, name: nVal, avatarVersion: u?.avatarVersion || 0, gender: gVal });
         const prevName = $('#userModalPreviewName');
-        if (prevName) prevName.innerHTML = `${esc(nVal)} ${flagHtml({ nationality: draftNat }, { size: 14 })}`;
+        if (prevName) prevName.innerHTML = `<span class="who-name" title="${esc(nVal)}">${esc(nVal)}</span>${flagHtml({ nationality: draftNat }, { size: 14 })}`;
       };
       genderSel?.addEventListener('change', () => { draftGender = genderSel.value; paintModalPreview(); });
       nameInp?.addEventListener('input', paintModalPreview);
       langSel?.addEventListener('change', () => { langManuallyChanged = true; });
-      if ($('#btnGenTempPw')) {
-        $('#btnGenTempPw').onclick = () => {
-          const pwInp = $('#dlgForm [name=password]');
-          if (!pwInp) return;
-          pwInp.type = 'text';
-          pwInp.value = generateClientTempPassword(14);
-          pwInp.focus();
-        };
-      }
       if (canEditQuota) {
         const qInput = $('#dlgForm [name=maxStorageMb]');
         const qStatus = $('#userQuotaStatus');
@@ -5586,35 +6729,67 @@ function editUser(id) {
         }, false);
       };
       if (!u) return;
-      if ($('#btnResendInvite')) {
-        $('#btnResendInvite').onclick = async () => {
-          if (!confirm(AppI18n.translate(`Создать новый временный пароль и повторно отправить приветственное письмо для ${u.name}?`))) return;
-          const btn = $('#btnResendInvite');
-          btn.disabled = true;
-          try {
-            const chosenLang = $('#dlgForm [name=preferredLanguage]')?.value || '';
-            const res = await api('POST', `/api/users/${u.id}/resend-invite`, chosenLang ? { language: chosenLang } : {});
-            $('#userAdminOut').innerHTML = `<div class="alert-banner alert-ok">${esc(AppI18n.translate('Приглашение повторно отправлено на'))} ${esc(u.email)} (${esc(String(res.lang || '').toUpperCase())}).</div>`;
-            await refresh();
-          } catch (err) {
-            toast(err.message, true);
-          } finally {
-            btn.disabled = false;
+      const wireInviteBoxButtons = boxTarget => {
+        const updateBox = updatedUser => {
+          const sec = $('#userModalInviteBox')?.parentElement;
+          if (sec && updatedUser) {
+            sec.innerHTML = renderInviteBoxHtml(updatedUser);
+            wireInviteBoxButtons(updatedUser);
           }
         };
-      }
+        $('#btnQuickResendInvite')?.addEventListener('click', async () => {
+          const btn = $('#btnQuickResendInvite');
+          const out = $('#userModalInviteOut');
+          if (!btn || !canResendUserInvite(boxTarget)) return;
+          const chosenLang = $('#dlgForm [name=preferredLanguage]')?.value || boxTarget.inviteLang || '';
+          btn.disabled = true;
+          btn.textContent = `✉ ${AppI18n.translate('Отправка…')}`;
+          if (out) out.innerHTML = `<div class="alert-banner alert-warn">${esc(AppI18n.translate('Отправка…'))}</div>`;
+          try {
+            const res = await api('POST', `/api/users/${boxTarget.id}/resend-invite`, chosenLang ? { language: chosenLang } : {});
+            await refresh().catch(() => {});
+            const freshUser = user(boxTarget.id) || { ...boxTarget, inviteStatus: 'sent', inviteLang: res.lang, inviteSentAt: res.sentAt, inviteError: '' };
+            updateBox(freshUser);
+            const newOut = $('#userModalInviteOut');
+            if (newOut) {
+              newOut.innerHTML = `<div class="alert-banner alert-ok">${esc(AppI18n.translate('Ссылка активации отправлена'))} (${esc(emailDisplayLangCode(res.lang))})</div>`;
+            }
+          } catch (err) {
+            await refresh().catch(() => {});
+            const freshUser = user(boxTarget.id) || boxTarget;
+            updateBox(freshUser);
+            const newOut = $('#userModalInviteOut');
+            if (newOut) newOut.innerHTML = `<div class="alert-banner alert-bad">${esc(err.message)}</div>`;
+          }
+        });
+        $('#btnManageInviteEmails')?.addEventListener('click', () => {
+          openInviteEmailModal(boxTarget, {
+            initialTab: canResendUserInvite(boxTarget) ? 'preview' : 'view',
+            onUpdated: updatedUser => updateBox(updatedUser),
+          });
+        });
+        $('#btnQuickViewInvite')?.addEventListener('click', () => {
+          openInviteEmailModal(boxTarget, {
+            initialTab: 'view',
+            onUpdated: updatedUser => updateBox(updatedUser),
+          });
+        });
+      };
+      wireInviteBoxButtons(u);
       $('#btnUnlockUser').onclick = async () => {
         try { await api('POST', `/api/users/${u.id}/unlock`); toast('Блокировка снята'); }
         catch (err) { toast(err.message, true); }
       };
-      $('#btnResetToken').onclick = async () => {
-        try {
-          const r = await api('POST', `/api/users/${u.id}/password-reset`);
-          // Сам токен никогда не возвращается сервером — он уходит только на email сотрудника.
-          $('#userAdminOut').innerHTML = `<div class="code-box">Письмо со ссылкой для сброса отправлено на ${esc(u.email)}.
-            Ссылка действительна до ${esc(fmtDateTime(r.expiresAt))}.</div>`;
-        } catch (err) { toast(err.message, true); }
-      };
+      if ($('#btnResetToken')) {
+        $('#btnResetToken').onclick = async () => {
+          try {
+            const r = await api('POST', `/api/users/${u.id}/password-reset`);
+            // Сам токен никогда не возвращается сервером — он уходит только на email сотрудника.
+            $('#userAdminOut').innerHTML = `<div class="code-box">Письмо со ссылкой для сброса отправлено на ${esc(u.email)}.
+              Ссылка действительна до ${esc(fmtDateTime(r.expiresAt))}.</div>`;
+          } catch (err) { toast(err.message, true); }
+        };
+      }
       if ($('#btnResetUserMfa')) {
         $('#btnResetUserMfa').onclick = async () => {
           if (!confirm(AppI18n.translate(`Сбросить 2FA для ${u.name}? Все сессии сотрудника будут завершены, при следующем входе 2FA придётся настроить заново.`))) return;
@@ -5857,14 +7032,13 @@ function setMyAvatarVersion(v) {
 }
 function renderMe() {
   if (!S.me) return;
-  $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span><span class="who">${esc(S.me.name)}${flagHtml(S.me, { size: 12 })}</span><small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
-  const topProf = $('#topProfileBtn');
-  if (topProf) {
-    topProf.innerHTML = avatarHtml(S.me);
-    const profTip = `${S.me.name} · ${AppI18n.translate('Мой профиль')}`;
-    topProf.title = profTip;
-    topProf.setAttribute('aria-label', profTip);
+  $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span><span class="who" title="${esc(S.me.name)}"><span class="who-name" title="${esc(S.me.name)}">${esc(S.me.name)}</span>${flagHtml(S.me, { size: 12 })}</span><small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
+  const topWrap = $('#topProfileAvatarWrap');
+  if (topWrap) {
+    topWrap.innerHTML = avatarHtml(S.me);
   }
+  syncTopProfileButtonUi();
+  if (topProfilePopoverOpen) renderTopProfilePopover();
   syncSidebarTooltips();
 }
 
@@ -5946,7 +7120,7 @@ async function renderSettings(section) {
         <section class="panel"><h2>${tr('Профиль')}</h2>
           <div class="profile-head">
             ${avatarHtml(S.me, 'xl')}
-            <div class="who-main"><b class="who">${esc(S.me.name)}${flagHtml(S.me, { size: 15 })}</b><span class="sub">${esc(ACCESS[S.me.access] || S.me.access)}${prof.title ? ' · ' + esc(prof.title) : ''}</span></div>
+            <div class="who-main"><b class="who" title="${esc(S.me.name)}"><span class="who-name" title="${esc(S.me.name)}">${esc(S.me.name)}</span>${flagHtml(S.me, { size: 15 })}</b><span class="sub">${esc(ACCESS[S.me.access] || S.me.access)}${prof.title ? ' · ' + esc(prof.title) : ''}</span></div>
             <div class="hdr-actions">
               <label class="btn sm primary" for="avatarFile">${tr(hasPhoto ? 'Заменить фото' : 'Загрузить фото')}</label>
               <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp" hidden>
@@ -5971,7 +7145,7 @@ async function renderSettings(section) {
               </select>
             </label>
             <div class="field">
-              <div class="field-label">${tr('Гражданство / страна')}</div>
+              <div class="field-label">${tr('Гражданство / регион')}</div>
               <div id="profNatPickerHost"></div>
             </div>
             <label>${tr('Язык писем')}
@@ -5994,19 +7168,27 @@ async function renderSettings(section) {
         }
         const headName = document.querySelector('.profile-head .who-main b');
         if (headName) {
-          headName.innerHTML = `${esc(S.me.name)}${flagHtml({ nationality: liveNat }, { size: 15 })}`;
+          headName.innerHTML = `<span class="who-name" title="${esc(S.me.name)}">${esc(S.me.name)}</span>${flagHtml({ nationality: liveNat }, { size: 15 })}`;
+          headName.setAttribute('title', S.me.name);
         }
       };
       $('#profGenderSel')?.addEventListener('change', e => {
         liveGender = e.target.value;
         paintProfileHead();
       });
+      let profLangManual = Boolean(prof.preferredLanguage);
+      $('#profLangSel')?.addEventListener('change', () => { profLangManual = true; });
       window.SmartTechCountries?.mountNationalityPicker($('#profNatPickerHost'), {
         name: 'nationality',
         value: prof.nationality || '',
         onChange: code => {
           liveNat = code;
           paintProfileHead();
+          if (!profLangManual) {
+            const sug = window.SmartTechCountries?.suggestLanguageForNationality(code) || 'en';
+            const sel = $('#profLangSel');
+            if (sel && !prof.preferredLanguage) sel.value = sug;
+          }
         },
       });
       $('#avatarFile').onchange = async e => {
@@ -6278,16 +7460,43 @@ function bindSettingsControls(sec) {
 
 /* ---------- Обработка кликов ---------- */
 document.addEventListener('click', async e => {
+  const mentionTag = e.target.closest('.mention-tag[data-mention-uid]');
+  if (mentionTag) {
+    e.preventDefault();
+    openMentionProfileCard(Number(mentionTag.dataset.mentionUid));
+    return;
+  }
   const el = e.target.closest('[data-act]');
   if (!el) return;
-  if (el.dataset.act === 'mobile-menu') {
+  const act = el.dataset.act;
+  if (act === 'mobile-menu') {
+    closeTopProfilePopover();
     if ($('#mobileSheet')?.hidden || $('#mobileSheet')?.classList.contains('is-closing')) openMobileSheet();
     else closeMobileSheet({ animate: true });
     return;
   }
+  if (act === 'top-profile') {
+    closeMobileSheet();
+    if ($('#preferences')?.classList.contains('is-scroll-collapsed')) {
+      toggleTopProfilePopover();
+      return;
+    }
+    closeTopProfilePopover();
+    go('settings/profile');
+    return;
+  }
+  if (act === 'toggle-theme') {
+    toggleAppTheme();
+    return;
+  }
+  if (act === 'set-lang') {
+    selectLanguage(el.dataset.lang);
+    return;
+  }
   closeMobileSheet();
+  closeTopProfilePopover();
   const id = el.dataset.id ? Number(el.dataset.id) : undefined;
-  switch (el.dataset.act) {
+  switch (act) {
     case 'system-action': {
       const action = el.dataset.action;
       if (action === 'logs') { document.getElementById('systemLogs').open = true; document.getElementById('systemLogs').scrollIntoView(); break; }
@@ -6302,9 +7511,6 @@ document.addEventListener('click', async e => {
       break;
     case 'cycle-lang':
       cycleLanguage();
-      break;
-    case 'set-lang':
-      selectLanguage(el.dataset.lang);
       break;
     case 'toggle-sidebar':
       applySidebarState($('#app')?.dataset.sidebar !== 'collapsed', { persist: true });
@@ -6363,6 +7569,25 @@ document.addEventListener('click', async e => {
     case 'user-tasks': boardFilter.assignee = String(id); boardFilter.project = ''; go('board'); break;
     case 'new-user': editUser(); break;
     case 'edit-user': editUser(id); break;
+    case 'emp-menu': openEmpActionMenu(el, user(id)); break;
+    case 'quick-resend-invite': {
+      const targetU = user(id);
+      if (!canResendUserInvite(targetU)) break;
+      const prevHtml = el.innerHTML;
+      el.disabled = true;
+      el.textContent = `✉ ${AppI18n.translate('Отправка…')}`;
+      try {
+        await api('POST', `/api/users/${id}/resend-invite`, targetU.inviteLang ? { language: targetU.inviteLang } : {});
+        toast('Ссылка активации отправлена');
+        await refresh().catch(() => {});
+      } catch (err) {
+        toast(err.message, true);
+        el.disabled = false;
+        el.innerHTML = prevHtml;
+        await refresh().catch(() => {});
+      }
+      break;
+    }
     case 'hr-profile': openHrProfile(id); break;
     case 'profile': go('settings/profile'); break;
     case 'notifications': openNotificationsModal(); break;
@@ -6381,7 +7606,7 @@ document.addEventListener('click', async e => {
 
 setInterval(() => {
   const curBase = view.split('/')[0];
-  const busy = $('#dlg').open || Boolean($('#extDlg')?.open) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || curBase === 'chat' || view === 'settings/integrations';
+  const busy = $('#dlg').open || Boolean($('#extDlg')?.open) || Boolean($('#inviteEmailDlg')?.open) || Boolean($('#mentionCardDlg')?.open) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || curBase === 'chat' || view === 'settings/integrations';
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
 }, 30000);
 
@@ -6489,11 +7714,23 @@ window.SmartTechIntegrations?.init({
 });
 if (location.hash.slice(1)) view = location.hash.slice(1);
 
+window.addEventListener('hashchange', () => {
+  const hashTok = takeActivationTokenFromUrl();
+  if (hashTok && !setupStatus?.setupMode) {
+    openActivationScreen(hashTok);
+  }
+});
+
 (async () => {
   try {
     const r = await fetch('/api/v1/setup/status', { credentials: 'same-origin' });
     if (r.ok) setupStatus = await r.json();
   } catch { /* ignore */ }
+  if (activationTokenFromUrl && !setupStatus?.setupMode) {
+    showLogin();
+    openActivationScreen(activationTokenFromUrl);
+    return;
+  }
   if (resetTokenFromUrl && !setupStatus?.setupMode) {
     showLogin();
     openResetForm(resetTokenFromUrl);

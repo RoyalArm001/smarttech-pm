@@ -1,4 +1,4 @@
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -112,19 +112,21 @@ test('Auto-update offer defaults, mobile info, task assignment notifications & A
     method: 'POST',
     cookie: saCookie,
     headers: { 'X-CSRF-Token': saCsrf },
-    body: { name: 'Employee One', email: 'emp1@bebest.am', access: 'employee', password: empPw },
+    body: { name: 'Employee One', email: 'emp1@bebest.am', access: 'employee' },
   });
   assert.equal(emp1Res.status, 200);
   const emp1Id = emp1Res.json.id;
+  setTestUserPassword(srv.db, emp1Id, empPw, { mustChangePassword: true });
 
   const emp2Res = await reqJson(baseUrl, '/api/v1/users', {
     method: 'POST',
     cookie: saCookie,
     headers: { 'X-CSRF-Token': saCsrf },
-    body: { name: 'Employee Two', email: 'emp2@bebest.am', access: 'employee', password: empPw },
+    body: { name: 'Employee Two', email: 'emp2@bebest.am', access: 'employee' },
   });
   assert.equal(emp2Res.status, 200);
   const emp2Id = emp2Res.json.id;
+  setTestUserPassword(srv.db, emp2Id, empPw, { mustChangePassword: true });
 
   // Mobile logins + password clear + fresh token
   let m1 = await reqJson(baseUrl, '/api/v1/login', {

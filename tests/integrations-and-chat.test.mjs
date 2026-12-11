@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createNextcloudScopedShare, normalizeNextcloudPath, parseDavMultistatus } from '../src/integrations-nextcloud.mjs';
@@ -662,9 +662,9 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal((await admin.req('POST', `/api/v1/tasks/${tRes.json.id}/comments`, { body: 'Legacy task note' })).status, 200);
 
     const mkUser = async (name, email) => {
-      const r = await admin.req('POST', '/api/v1/users', { name, email, title: 'Engineer', access: 'employee', password: 'EmpPassword!2026' });
+      const r = await admin.req('POST', '/api/v1/users', { name, email, title: 'Engineer', access: 'employee' });
       assert.equal(r.status, 200, r.text);
-      app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.json.id);
+      setTestUserPassword(app.db, r.json.id, 'EmpPassword!2026');
       const c = new SessionClient(base);
       assert.equal((await c.req('POST', '/api/v1/login', { email, password: 'EmpPassword!2026' })).status, 200);
       return { id: r.json.id, client: c };

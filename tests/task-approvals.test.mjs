@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 
 async function reqJson(baseUrl, method, urlPath, { body, bearer } = {}) {
@@ -53,10 +53,10 @@ test('Bitrix-style ticketing: checklist builder, Manager item check -> Director 
     const mkUser = async (name, email, access) => {
       const r = await reqJson(base, 'POST', '/api/v1/users', {
         bearer: dirToken,
-        body: { name, title: access, email, access, password: 'UserStrongPass!2026' },
+        body: { name, title: access, email, access },
       });
       assert.equal(r.status, 200, r.text);
-      app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.json.id);
+      setTestUserPassword(app.db, r.json.id, 'UserStrongPass!2026');
       const lg = await reqJson(base, 'POST', '/api/v1/login', {
         body: { email, password: 'UserStrongPass!2026', clientType: 'mobile' },
       });

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { start, root, createTestMysqlDb } from './helpers.mjs';
+import { start, root, createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { call, organization } from '../mobile/api.mjs';
 
 test('web, mobile API v1, 5-role RBAC, encrypted backups and SPA', async t => {
@@ -86,9 +86,12 @@ test('web, mobile API v1, 5-role RBAC, encrypted backups and SPA', async t => {
 
   // Verify RBAC isolation across admin, hr, manager, employee
   for (const [idx, access] of ['admin', 'hr', 'manager', 'employee'].entries()) {
-    const user = { name: access, access, email: `${access}@example.invalid`, password: userPw };
+    const user = { name: access, access, email: `${access}@example.invalid` };
     const created = await request('/api/users', 'POST', user, cookie, csrf);
     assert.equal(created.status, 200);
+    const createdJson = await created.json();
+    assert.equal(createdJson.accountStatus, 'pending_activation');
+    setTestUserPassword(mysql, createdJson.id, userPw, { mustChangePassword: true });
     const mMob = await call(server.url, 'login', { method: 'POST', body: { email: user.email, password: userPw, clientType: 'mobile' } });
     // Clear forced temporary password change cleanly via /api/me/password
     const rotatedPw = `RotatedStrong#2026!${idx}`;

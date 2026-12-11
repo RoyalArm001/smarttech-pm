@@ -237,7 +237,7 @@ export function serveStaticFile(cfg, req, res, url) {
   if (p.includes('\0') || p.includes('\\')) {
     throw new HttpError(400, 'Недопустимый путь');
   }
-  if (p === '/' || p === '/setup' || p === '/setup/') p = '/index.html';
+  if (p === '/' || p === '/setup' || p === '/setup/' || p === '/activate' || p === '/activate/') p = '/index.html';
 
   // Explicitly deny dotfiles (.env, .git, etc.) and internal paths
   const segments = p.split('/').filter(Boolean);

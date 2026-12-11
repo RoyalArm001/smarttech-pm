@@ -78,6 +78,18 @@ try {
     await page.goto(origin);
     await login(page, 'employee');
     assert.equal(await page.locator('#notifBellBtn').isVisible(), true, 'QA-17: bell visible without unread notifications');
+    await page.waitForFunction(() => document.querySelector('#notifBellBtn')?.classList.contains('has-unread'));
+    assert.equal(await page.locator('#notifBadge').innerText(), '1');
+    // Scroll down -> header controls collapse into profile avatar with unread indicator & popover; scroll top -> restore.
+    await page.evaluate(() => { window.scrollTo(0, 260); window.dispatchEvent(new Event('scroll')); });
+    await page.waitForFunction(() => document.querySelector('#preferences')?.classList.contains('is-scroll-collapsed'));
+    assert.equal(await page.locator('#topProfileBtn').evaluate(el => el.classList.contains('has-unread')), true);
+    assert.equal(await page.locator('#topProfileNotifDot').innerText(), '1');
+    await page.locator('#topProfileBtn').click();
+    await page.locator('#topProfilePopover').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#topProfilePopover .top-pop-notif-btn').isVisible(), true);
+    await page.evaluate(() => { window.scrollTo(0, 0); window.dispatchEvent(new Event('scroll')); });
+    await page.waitForFunction(() => !document.querySelector('#preferences')?.classList.contains('is-scroll-collapsed'));
     await page.locator('#quickNotifBtn').click();
     await page.waitForFunction(() => /запретил|blocked|արգել/i.test(document.querySelector('#toast').textContent));
     assert.equal(await page.locator('#toast').evaluate(el => el.classList.contains('err')), true, 'QA-06: shown as a warning');
@@ -97,8 +109,11 @@ try {
     await page.waitForFunction(() => document.querySelector('#mobileDock [data-view=board]'));
     assert.equal(await page.locator('#mobileDock [data-view=board]').getAttribute('class'), 'active', 'QA-15: open section active in dock');
     const menu = page.locator('#mobileMenuBtn');
+    assert.equal(await page.locator('#mobileMenuBtn .dock-badge').count(), 0, 'mobile menu button must not show red badge');
     assert.equal(await menu.getAttribute('aria-expanded'), 'false');
     await menu.click();
+    assert.equal(await page.locator('#mobileSheet #mobileSheetNotifBtn').isVisible(), true, 'notification bell lives inside mobile sheet');
+    assert.equal(await page.locator('#mobileSheet .mnav-lang-flags').isVisible(), true, 'language flags aligned beside bell in mobile sheet');
     assert.equal(await page.locator('#mobileMenuBtn').getAttribute('aria-expanded'), 'true');
     assert.equal(await page.evaluate(() => document.querySelector('#mobileSheet').contains(document.activeElement)), true, 'QA-08: focus moves into the sheet');
     assert.equal(await page.locator('#mobileSheet [data-act=download-backup]').count(), 0, 'QA-15: backup only in Admin area');

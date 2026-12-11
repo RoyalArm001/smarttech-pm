@@ -1,4 +1,4 @@
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { HEALTHY_TEST_DISK } from './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -91,10 +91,10 @@ test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR
     const mkEmp = async (name, email, access = 'employee') => {
       const r = await reqJson(baseUrl, 'POST', '/api/users', {
         bearer: tokSa,
-        body: { name, email, access, password: userPw },
+        body: { name, email, access },
       });
       assert.equal(r.status, 200);
-      app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.data.id);
+      setTestUserPassword(app.db, r.data.id, userPw);
       return r.data;
     };
 

@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { createApp } from '../src/app.mjs';
 import { generateTotpCode, verifyPassword } from '../src/crypto.mjs';
 import { assertSafeOutboundUrl } from '../src/validation.mjs';
@@ -85,15 +85,23 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     assert.equal(loginSa.headers.get('x-content-type-options'), 'nosniff');
     assert.ok(loginSa.headers.get('content-security-policy').includes("script-src 'self'"));
 
-    // 4. Create users across all 5 roles: Admin, HR, Manager, Employee A, Employee B
-    const mkUser = async (name, email, access, pw) => {
+    // 4. Create users across all 5 roles: Admin, HR, Manager, Employee A, Employee B (passwordless -> pending_activation)
+    const mkUser = async (name, email, access, pw, { mustChangePassword = false } = {}) => {
       const r = await reqJson(baseUrl, 'POST', '/api/users', {
         cookies: saCookies,
         csrf: saCsrf,
-        body: { name, email, access, password: pw, department: 'Ops' },
+        body: { name, email, access, department: 'Ops' },
       });
       assert.equal(r.status, 200, `Create ${access} failed: ${JSON.stringify(r.data)}`);
-      // Clear forced password change via user's own /api/me/password endpoint to test mustChangePassword flow too
+      assert.equal(r.data.accountStatus, 'pending_activation');
+      if (email === 'emp1@st.am') {
+        const pendingAttempt = await reqJson(baseUrl, 'POST', '/api/login', {
+          body: { email, password: pw, clientType: 'mobile' },
+        });
+        assert.equal(pendingAttempt.status, 403);
+        assert.equal(pendingAttempt.data.code, 'ACCOUNT_PENDING_ACTIVATION');
+      }
+      setTestUserPassword(app.db, r.data.id, pw, { mustChangePassword });
       return r.data;
     };
 
@@ -102,7 +110,7 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     const uHr = await mkUser('HR User', 'hr@st.am', 'hr', userPw);
     const uMgr1 = await mkUser('Manager One', 'mgr1@st.am', 'manager', userPw);
     const uMgr2 = await mkUser('Manager Two', 'mgr2@st.am', 'manager', userPw);
-    const uEmp1 = await mkUser('Emp One', 'emp1@st.am', 'employee', userPw);
+    const uEmp1 = await mkUser('Emp One', 'emp1@st.am', 'employee', userPw, { mustChangePassword: true });
     const uEmp2 = await mkUser('Emp Two', 'emp2@st.am', 'employee', userPw);
 
     // Verify must_change_password blocks mutations until changed
@@ -205,7 +213,7 @@ test('End-to-End Security Audit: Argon2id, 2FA, JWT Rotation, 5-Role RBAC, Anti-
     // HR CANNOT grant admin role
     const hrCreateAdmin = await reqJson(baseUrl, 'POST', '/api/users', {
       bearer: tokHr.accessToken,
-      body: { name: 'Rogue', email: 'rogue@st.am', access: 'admin', password: userPw },
+      body: { name: 'Rogue', email: 'rogue@st.am', access: 'admin' },
     });
     assert.equal(hrCreateAdmin.status, 403);
 

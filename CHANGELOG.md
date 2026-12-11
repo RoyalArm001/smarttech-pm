@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.7 — 2026-12-11
+
+- **Header Notifications, Scroll-Collapsing Controls & Mobile Menu Indicator (`public/index.html`, `public/app.js`, `public/app.css`, `public/i18n.js`):**
+  - Positioned `#notifBellBtn` directly beside `#languageSwitcher` in `.top-bar-controls` with uniform alignment, subtle unread pulse/glow animation (`has-unread`, `is-ringing`), `99+`-capped unread badge, notification type forwarding (`task`, `comment`, `mention`, `discussion`), and cross-tab/Service Worker push deduplication.
+  - Added smooth scroll-triggered auto-collapse (`syncTopBarScrollState`) folding header controls into `#topProfileBtn` when scrolled down, with a compact floating quick-controls panel (`#topProfilePopover`: profile card, notifications button, EN/AM/RU flags, theme toggle) and illuminated `#topProfileNotifDot` indicator while collapsed.
+  - Removed the red notification badge from `#mobileMenuBtn` inside `#mobileDock` and moved the live-synchronized notification bell (`#mobileSheetNotifBtn` + `#mobileSheetNotifBadge`) directly inside `#mobileSheet` beside the language flags and theme switcher.
+- **Secure Email Activation Links & Invitation Email Management (`src/auth.mjs`, `src/routes.mjs`, `src/welcome-email.mjs`, `src/mail.mjs`, `src/config.mjs`, `migrations/014_activation_and_mentions.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`):**
+  - Removed manual password entry on employee creation (`MANUAL_PASSWORD_DISABLED`); employee registration issues a hashed 24-hour single-use activation link (`account_activations`, `POST /api/auth/activate`) blocking premature login (`ACCOUNT_PENDING_ACTIVATION`) and invalidating older activation links on resend.
+  - Added Super Admin/HR/Admin structured invitation email management modal (`View Email`, `Preview Email`, `Send Again` in `AM`/`RU`/`EN`, delivery attempt history) restricted to `pending_activation` accounts without altering active employee passwords, plus live `.env` SMTP delivery fixes.
+- **Employee Mentions (`@Mention`) & Fixed Nationality Directory (`src/routes.mjs`, `src/discussion-routes.mjs`, `src/countries.mjs`, `public/countries-flags.js`, `public/app.js`, `public/app.css`):**
+  - Added `@` autocomplete employee mentions across task comments and project discussions with highlighted clickable mentions and task/PWA push notifications.
+  - Replaced the open country list with the 8 fixed regional/nationality options (`AM`, `RU`, `BY`, `UZ`, `KZ`, `CN`, `IN`, `EU`) mapped to local SVG flags and `AM`/`RU`/`EN` email language suggestions, and fixed employee name column widths (`col-emp`), alignment, and non-shrinking avatars across desktop tables and mobile cards.
+
 ## 1.7.6 — 2026-12-11
 
 - **Browser UI & Timezone Fixes (`public/integrations.js`, `tests/browser-settings.mjs`):**

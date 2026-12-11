@@ -3,8 +3,21 @@ import { HttpError } from './validation.mjs';
 export const GENDERS = ['male', 'female', 'unspecified'];
 export const WELCOME_LANGUAGES = ['hy', 'ru', 'en'];
 
+export const FIXED_NATIONALITIES = Object.freeze([
+  { code: 'AM', defaultLang: 'hy', names: { en: 'Armenian', ru: 'Армянская', hy: 'Հայկական' } },
+  { code: 'RU', defaultLang: 'ru', names: { en: 'Russian', ru: 'Российская', hy: 'Ռուսական' } },
+  { code: 'BY', defaultLang: 'ru', names: { en: 'Belarusian', ru: 'Белорусская', hy: 'Բելառուսական' } },
+  { code: 'UZ', defaultLang: 'ru', names: { en: 'Uzbek', ru: 'Узбекская', hy: 'Ուզբեկական' } },
+  { code: 'KZ', defaultLang: 'ru', names: { en: 'Kazakh', ru: 'Казахстанская', hy: 'Ղազախական' } },
+  { code: 'CN', defaultLang: 'en', names: { en: 'Chinese', ru: 'Китайская', hy: 'Չինական' } },
+  { code: 'IN', defaultLang: 'en', names: { en: 'Indian', ru: 'Индийская', hy: 'Հնդկական' } },
+  { code: 'EU', defaultLang: 'en', names: { en: 'European / English-speaking', ru: 'Европейская / англоязычная', hy: 'Եվրոպական / անգլալեզու' } },
+]);
+
+const RU_DEFAULT_NATIONALITIES = new Set(['RU', 'BY', 'UZ', 'KZ']);
+
 const NON_COUNTRY_ISO_CODES = new Set([
-  'EU', 'EZ', 'QO', 'QU', 'UN', 'XA', 'XB', 'ZZ',
+  'EZ', 'QO', 'QU', 'UN', 'XA', 'XB', 'ZZ',
 ]);
 
 function buildIsoCountryCodeSet() {
@@ -22,7 +35,8 @@ function buildIsoCountryCodeSet() {
       }
     }
   }
-  for (const core of ['AM', 'RU', 'US', 'GB', 'DE', 'FR', 'GE', 'UA', 'BY', 'KZ']) codes.add(core);
+  for (const item of FIXED_NATIONALITIES) codes.add(item.code);
+  for (const core of ['US', 'GB', 'DE', 'FR', 'GE', 'UA']) codes.add(core);
   return codes;
 }
 
@@ -60,11 +74,19 @@ export function normalizePreferredLanguage(value, fallback = '') {
   throw new HttpError(400, 'Недопустимый язык приветственного письма');
 }
 
-/** Maps an ISO 3166 nationality code to the default welcome email language ('hy', 'ru', or 'en'). */
+/** Maps internal template code ('hy' | 'ru' | 'en') to short UI label code ('AM' | 'RU' | 'EN'). */
+export function toDisplayEmailLanguageCode(lang) {
+  const clean = String(lang || '').trim().toLowerCase();
+  if (clean === 'hy' || clean === 'am') return 'AM';
+  if (clean === 'ru') return 'RU';
+  return 'EN';
+}
+
+/** Maps a nationality/region code to the default welcome email language ('hy', 'ru', or 'en'). */
 export function suggestEmailLanguageForNationality(nationality) {
   const code = String(nationality || '').trim().toUpperCase();
   if (code === 'AM') return 'hy';
-  if (code === 'RU') return 'ru';
+  if (RU_DEFAULT_NATIONALITIES.has(code)) return 'ru';
   return 'en';
 }
 

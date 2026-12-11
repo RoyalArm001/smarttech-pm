@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTestMysqlDb } from './helpers.mjs';
+import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 import { syncGitCheckout } from '../lib/git.mjs';
 import { createApp } from '../src/app.mjs';
 import { savedMysqlPasswordFor } from '../src/mysql-db.mjs';
@@ -58,9 +58,9 @@ async function startApp(t) {
   const sa = await login('sa@audit.test', pw);
   const createUser = async (name, email, access) => {
     const password = `Audit-${access}-Pass#2026`;
-    const r = await call(sa, 'POST', '/api/users', { name, email, access, password });
+    const r = await call(sa, 'POST', '/api/users', { name, email, access });
     assert.equal(r.status, 200, JSON.stringify(r.data));
-    app.db.run('UPDATE users SET must_change_password = 0 WHERE id = ?', r.data.id);
+    setTestUserPassword(app.db, r.data.id, password);
     return { id: r.data.id, password };
   };
   return { app, call, login, sa, createUser };

@@ -67,6 +67,8 @@ test('Matrix animation, PWA manifest/SW, update offer, notifications and easy fi
   assert.match(html, /rel="manifest" href="\/manifest\.webmanifest"/);
   assert.match(html, /id="updateOfferBanner"/);
   assert.match(html, /id="notifBellBtn"/);
+  assert.match(html, /id="topProfilePopover"/);
+  assert.match(html, /id="topProfileNotifDot"/);
   assert.doesNotMatch(html, /id="quickDownloadBtn"/);
   assert.match(html, /id="quickNotifBtn"/);
   assert.doesNotMatch(html, /id="mobileAppBtn"/);
@@ -83,6 +85,8 @@ test('Matrix animation, PWA manifest/SW, update offer, notifications and easy fi
   assert.match(appJs, /data-preset-field/);
   assert.doesNotMatch(appJs, /openMobileAppModal|data-act="mobile-app"/);
   assert.match(appJs, /openNotificationsModal/);
+  assert.match(appJs, /syncTopBarScrollState/);
+  assert.match(appJs, /#mobileSheetNotifBtn/);
   assert.match(appJs, /updateQuickActionIcons/);
   assert.match(appJs, /renderMobileNavigation/);
   assert.match(appJs, /openMobileSheet/);
@@ -92,6 +96,8 @@ test('Matrix animation, PWA manifest/SW, update offer, notifications and easy fi
   assert.match(css, /\.share-chip/);
   assert.match(css, /\.update-offer-banner/);
   assert.match(css, /\.icon-btn/);
+  assert.match(css, /\.top-profile-popover/);
+  assert.match(css, /\.mnav-notif-btn/);
   assert.match(css, /\.mobile-dock/);
   assert.match(css, /\.mobile-sheet/);
 });

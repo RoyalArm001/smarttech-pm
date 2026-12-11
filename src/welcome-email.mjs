@@ -1,8 +1,53 @@
 import crypto from 'node:crypto';
-import { resolveWelcomeLanguage } from './countries.mjs';
+import { resolveLiveSmtpConfig } from './config.mjs';
+import { resolveWelcomeLanguage, toDisplayEmailLanguageCode } from './countries.mjs';
 import { isMailConfigured, sendMail } from './mail.mjs';
 
 const PLATFORM_URL = 'https://bebest.am';
+
+const ACCESS_NOTICES = Object.freeze({
+  hy: {
+    maskedPassword: '[Գաղտնիության համար թաքցված է]',
+    maskedActivationLink: '[Մեկանգամյա ակտիվացման հղումը թաքցված է և ուղարկվել է աշխատակցին]',
+    previewActivationLink: '[Մեկանգամյա ակտիվացման հղումը (գործում է 24 ժամ) կստեղծվի ուղարկման պահին]',
+    unchangedPassword: 'Ձեր գործող գաղտնաբառը չի փոխվել',
+    activeAccountNotice: 'Ձեր հաշիվը արդեն ակտիվացված է։ Մուտք գործելու համար օգտագործեք Ձեր գաղտնաբառը կամ անհրաժեշտության դեպքում օգտվեք գաղտնաբառի վերականգնման գործառույթից։',
+    accessPasswordLabel: '🔑 Գաղտնաբառ (Password)',
+    activationLinkLabel: '🔗 Ակտիվացման հղում',
+    activationCtaLabel: 'Ակտիվացնել հաշիվը',
+    activationSecurityNotice: 'Անվտանգության նկատառումներով գաղտնաբառերը էլ. փոստով չեն ուղարկվում։ Սեղմեք «Ակտիվացնել հաշիվը» կոճակը՝ Ձեր անձնական գաղտնաբառը սահմանելու համար։ Հղումը մեկանգամյա է և գործում է 24 ժամ։',
+  },
+  ru: {
+    maskedPassword: '[Скрыт в целях безопасности]',
+    maskedActivationLink: '[Одноразовая ссылка активации скрыта и отправлена сотруднику]',
+    previewActivationLink: '[Одноразовая ссылка активации (действует 24 часа) будет создана при отправке]',
+    unchangedPassword: 'Ваш текущий пароль не изменён',
+    activeAccountNotice: 'Ваша учётная запись уже активирована. Используйте свой пароль для входа или при необходимости воспользуйтесь восстановлением пароля.',
+    accessPasswordLabel: '🔑 Пароль (Password)',
+    activationLinkLabel: '🔗 Ссылка активации',
+    activationCtaLabel: 'Активировать аккаунт',
+    activationSecurityNotice: 'В целях безопасности пароли не отправляются по электронной почте. Нажмите кнопку «Активировать аккаунт», чтобы задать свой личный пароль. Ссылка одноразовая и действительна 24 часа.',
+  },
+  en: {
+    maskedPassword: '[Hidden for security reasons]',
+    maskedActivationLink: '[Single-use activation link hidden; sent to recipient]',
+    previewActivationLink: '[A single-use activation link (valid 24 hours) will be generated when sent]',
+    unchangedPassword: 'Your current password remains unchanged',
+    activeAccountNotice: 'Your account is already active. Sign in using your current password or use password recovery if needed.',
+    accessPasswordLabel: '🔑 Password',
+    activationLinkLabel: '🔗 Activation link',
+    activationCtaLabel: 'Activate Account',
+    activationSecurityNotice: 'For security reasons, passwords are never sent by email. Click Activate Account to create your personal password. This link is single-use and expires in 24 hours.',
+  },
+});
+
+export function normalizeInviteStatus(rawStatus) {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  if (s === 'sent') return 'sent';
+  if (s === 'failed') return 'failed';
+  if (s === 'pending') return 'pending';
+  return 'not_sent';
+}
 
 function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, ch => ({
@@ -82,11 +127,27 @@ const TEMPLATES = Object.freeze({
   },
 });
 
-function buildHtmlTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl }) {
+function buildHtmlTemplate(tpl, {
+  employeeEmail,
+  credentialLabel = '',
+  credentialDisplay = '',
+  isLiteralCredential = false,
+  isActivationEmail = false,
+  ctaLabel,
+  ctaUrl,
+  showFallbackActivationUrl = false,
+  activationUrlDisplay = '',
+  securityNotice,
+  platformUrl,
+}) {
   const safeUrl = escapeHtml(platformUrl);
+  const safeCtaUrl = escapeHtml(ctaUrl || platformUrl);
   const safeEmail = escapeHtml(employeeEmail);
-  const safePass = escapeHtml(temporaryPassword);
+  const safeCred = escapeHtml(credentialDisplay);
   const sep = tpl.htmlLang === 'hy' ? '՝' : ':';
+  const credHtml = isLiteralCredential
+    ? `<code style="display:inline-block;padding:4px 10px;background-color:#ffffff;border:1px solid #cbd5e1;border-radius:6px;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:14px;font-weight:700;color:#0f172a;letter-spacing:0.03em;">${safeCred}</code>`
+    : `<span style="font-weight:600;color:#334155;">${safeCred}</span>`;
   return `<!DOCTYPE html>
 <html lang="${tpl.htmlLang}">
 <head>
@@ -126,17 +187,22 @@ function buildHtmlTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl 
                     <td style="padding:6px 0;color:#475569;vertical-align:top;">${escapeHtml(tpl.loginLabel)}${sep}</td>
                     <td style="padding:6px 0;font-weight:600;color:#0f172a;word-break:break-all;">${safeEmail}</td>
                   </tr>
-                  <tr>
-                    <td style="padding:6px 0;color:#475569;vertical-align:top;">${escapeHtml(tpl.passwordLabel)}${sep}</td>
-                    <td style="padding:6px 0;"><code style="display:inline-block;padding:4px 10px;background-color:#ffffff;border:1px solid #cbd5e1;border-radius:6px;font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;font-size:14px;font-weight:700;color:#0f172a;letter-spacing:0.03em;">${safePass}</code></td>
-                  </tr>
+                  ${!isActivationEmail && credentialLabel ? `<tr>
+                    <td style="padding:6px 0;color:#475569;vertical-align:top;">${escapeHtml(credentialLabel)}${sep}</td>
+                    <td style="padding:6px 0;">${credHtml}</td>
+                  </tr>` : ''}
+                  ${isActivationEmail && credentialLabel && !showFallbackActivationUrl ? `<tr>
+                    <td style="padding:6px 0;color:#475569;vertical-align:top;">${escapeHtml(credentialLabel)}${sep}</td>
+                    <td style="padding:6px 0;">${credHtml}</td>
+                  </tr>` : ''}
                 </table>
               </div>
-              <p style="margin:0 0 22px;text-align:center;">
-                <a href="${safeUrl}" style="display:inline-block;padding:12px 26px;background-color:#2563eb;color:#ffffff;font-weight:600;font-size:14px;text-decoration:none;border-radius:10px;">${escapeHtml(tpl.ctaLabel)}</a>
+              <p style="margin:0 0 20px;text-align:center;">
+                <a href="${safeCtaUrl}" style="display:inline-block;padding:13px 28px;background-color:#2563eb;color:#ffffff;font-weight:600;font-size:14px;text-decoration:none;border-radius:10px;">${escapeHtml(ctaLabel)}</a>
               </p>
+              ${showFallbackActivationUrl && activationUrlDisplay ? `<p style="margin:0 0 20px;font-size:12px;color:#475569;word-break:break-all;background:#f8fafc;padding:10px 12px;border-radius:8px;border:1px solid #e2e8f0;">${escapeHtml(credentialLabel)}${sep} <a href="${escapeHtml(activationUrlDisplay)}" style="color:#2563eb;">${escapeHtml(activationUrlDisplay)}</a></p>` : ''}
               <div style="background-color:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:12px 16px;margin:0 0 20px;font-size:13px;line-height:1.5;color:#92400e;">
-                ${escapeHtml(tpl.securityNotice)}
+                ${escapeHtml(securityNotice)}
               </div>
               <p style="margin:0 0 18px;">${escapeHtml(tpl.closingWish)}</p>
               <p style="margin:0;color:#334155;">${escapeHtml(tpl.signOffPrefix)}<br><strong>Smart Tech | Administration</strong></p>
@@ -155,7 +221,7 @@ function buildHtmlTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl 
 </html>`;
 }
 
-function buildTextTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl }) {
+function buildTextTemplate(tpl, { employeeEmail, credentialLabel, credentialDisplay, ctaLabel, ctaUrl, isActivationEmail, securityNotice, platformUrl }) {
   const sep = tpl.htmlLang === 'hy' ? '՝' : ':';
   return [
     tpl.greeting,
@@ -166,9 +232,10 @@ function buildTextTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl 
     '',
     `${tpl.platformLabel}${sep} ${platformUrl}`,
     `${tpl.loginLabel}${sep} ${employeeEmail}`,
-    `${tpl.passwordLabel}${sep} ${temporaryPassword}`,
+    ...(credentialLabel && credentialDisplay ? [`${credentialLabel}${sep} ${credentialDisplay}`] : []),
+    ...(isActivationEmail && ctaUrl ? [`${ctaLabel}${sep} ${ctaUrl}`] : []),
     '',
-    tpl.securityNotice,
+    securityNotice,
     '',
     tpl.closingWish,
     '',
@@ -179,59 +246,184 @@ function buildTextTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl 
 
 /**
  * Renders one of the predefined HY / RU / EN welcome email templates without external translation APIs.
+ * Activation-link emails never include passwords.
  */
-export function renderWelcomeEmail({ language = '', nationality = '', employeeEmail, temporaryPassword, platformUrl = PLATFORM_URL }) {
+export function renderWelcomeEmail({
+  language = '',
+  nationality = '',
+  employeeEmail,
+  temporaryPassword = '',
+  activationUrl = '',
+  mode = 'activation_link',
+  hasActivePassword = false,
+  platformUrl = PLATFORM_URL,
+}) {
   const lang = resolveWelcomeLanguage({ preferredLanguage: language, nationality });
   const tpl = TEMPLATES[lang] || TEMPLATES.en;
+  const notices = ACCESS_NOTICES[lang] || ACCESS_NOTICES.en;
   const cleanUrl = /^https?:\/\//i.test(String(platformUrl || '')) ? String(platformUrl).replace(/\/+$/, '') : PLATFORM_URL;
+  const cleanActUrl = /^https?:\/\//i.test(String(activationUrl || '')) ? String(activationUrl).trim() : '';
+
+  let isActivationEmail = false;
+  let credentialLabel = tpl.passwordLabel;
+  let credentialDisplay = temporaryPassword;
+  let isLiteralCredential = Boolean(temporaryPassword);
+  let securityNotice = tpl.securityNotice;
+  let ctaLabel = tpl.ctaLabel;
+  let ctaUrl = cleanUrl;
+  let showFallbackActivationUrl = false;
+
+  if (mode === 'activation_link') {
+    isActivationEmail = true;
+    credentialLabel = notices.activationLinkLabel;
+    credentialDisplay = cleanActUrl || notices.maskedActivationLink;
+    isLiteralCredential = false;
+    ctaLabel = notices.activationCtaLabel;
+    ctaUrl = cleanActUrl || cleanUrl;
+    showFallbackActivationUrl = Boolean(cleanActUrl);
+    securityNotice = notices.activationSecurityNotice;
+  } else if (mode === 'activation_preview') {
+    isActivationEmail = true;
+    credentialLabel = notices.activationLinkLabel;
+    credentialDisplay = notices.previewActivationLink;
+    isLiteralCredential = false;
+    ctaLabel = notices.activationCtaLabel;
+    ctaUrl = cleanUrl;
+    securityNotice = notices.activationSecurityNotice;
+  } else if (mode === 'activation_sent') {
+    isActivationEmail = true;
+    credentialLabel = notices.activationLinkLabel;
+    credentialDisplay = notices.maskedActivationLink;
+    isLiteralCredential = false;
+    ctaLabel = notices.activationCtaLabel;
+    ctaUrl = cleanUrl;
+    securityNotice = notices.activationSecurityNotice;
+  } else if (mode === 'masked') {
+    credentialDisplay = notices.maskedPassword;
+    isLiteralCredential = false;
+  } else if (mode === 'preview_new_password') {
+    isActivationEmail = true;
+    credentialLabel = notices.activationLinkLabel;
+    credentialDisplay = notices.previewActivationLink;
+    isLiteralCredential = false;
+    ctaLabel = notices.activationCtaLabel;
+    securityNotice = notices.activationSecurityNotice;
+  } else if (mode === 'access_info') {
+    credentialLabel = notices.accessPasswordLabel;
+    credentialDisplay = notices.unchangedPassword;
+    isLiteralCredential = false;
+    if (hasActivePassword) securityNotice = notices.activeAccountNotice;
+  }
+
+  const fields = {
+    employeeEmail: String(employeeEmail || ''),
+    credentialLabel,
+    credentialDisplay: String(credentialDisplay ?? ''),
+    isLiteralCredential,
+    isActivationEmail,
+    ctaLabel,
+    ctaUrl,
+    showFallbackActivationUrl,
+    activationUrlDisplay: cleanActUrl,
+    securityNotice,
+    platformUrl: cleanUrl,
+  };
   return {
     language: lang,
+    displayLanguage: toDisplayEmailLanguageCode(lang),
     subject: tpl.subject,
-    text: buildTextTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl: cleanUrl }),
-    html: buildHtmlTemplate(tpl, { employeeEmail, temporaryPassword, platformUrl: cleanUrl }),
+    text: buildTextTemplate(tpl, fields),
+    html: buildHtmlTemplate(tpl, fields),
+    preview: {
+      subject: tpl.subject,
+      language: lang,
+      displayLanguage: toDisplayEmailLanguageCode(lang),
+      greeting: tpl.greeting,
+      introText: tpl.introText,
+      credsHeading: tpl.credsHeading,
+      platformLabel: tpl.platformLabel,
+      platformUrl: cleanUrl,
+      loginLabel: tpl.loginLabel,
+      employeeEmail: fields.employeeEmail,
+      passwordLabel: credentialLabel,
+      passwordDisplay: fields.credentialDisplay,
+      ctaLabel,
+      isActivationEmail,
+      securityNotice,
+      closingWish: tpl.closingWish,
+      signOffPrefix: tpl.signOffPrefix,
+      signOffOrg: 'Smart Tech | Administration',
+    },
   };
 }
 
 /**
- * Delivers an employee welcome email and catches SMTP failures without exposing plaintext secrets.
+ * Delivers an employee welcome or activation email and catches SMTP failures without exposing plaintext secrets or tokens.
  */
-export async function sendWelcomeEmail(cfg, { to, temporaryPassword, language = '', nationality = '' }) {
+export async function sendWelcomeEmail(cfg, {
+  to,
+  temporaryPassword = '',
+  activationUrl = '',
+  language = '',
+  nationality = '',
+  mode = 'activation_link',
+  hasActivePassword = false,
+  platformUrl = '',
+}) {
+  const effectivePlatform = /^https?:\/\//i.test(String(platformUrl || cfg?.appOrigin || ''))
+    ? String(platformUrl || cfg.appOrigin).replace(/\/+$/, '')
+    : PLATFORM_URL;
   const lang = resolveWelcomeLanguage({ preferredLanguage: language, nationality });
-  if (!isMailConfigured(cfg)) {
-    return {
-      attempted: false,
-      delivered: false,
-      status: 'not_configured',
-      language: lang,
-      error: cfg?.smtp?.error || 'SMTP_HOST not configured',
-    };
-  }
   const msg = renderWelcomeEmail({
     language: lang,
     nationality,
     employeeEmail: to,
     temporaryPassword,
-    platformUrl: PLATFORM_URL,
+    activationUrl,
+    mode,
+    hasActivePassword,
+    platformUrl: effectivePlatform,
   });
+  if (!isMailConfigured(cfg)) {
+    const effCfg = resolveLiveSmtpConfig(cfg);
+    return {
+      attempted: false,
+      delivered: false,
+      status: 'not_configured',
+      canonicalStatus: 'not_sent',
+      language: lang,
+      displayLanguage: msg.displayLanguage,
+      subject: msg.subject,
+      sentAt: null,
+      error: effCfg?.smtp?.error || 'SMTP_HOST not configured',
+    };
+  }
   try {
     await sendMail(cfg, { to, subject: msg.subject, text: msg.text, html: msg.html });
     return {
       attempted: true,
       delivered: true,
       status: 'sent',
+      canonicalStatus: 'sent',
       language: msg.language,
+      displayLanguage: msg.displayLanguage,
+      subject: msg.subject,
       sentAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
       error: '',
     };
   } catch (err) {
     const rawMsg = String(err?.message || 'SMTP delivery failed').replace(/[\r\n]+/g, ' ');
-    // Scrub any accidental password occurrence before persisting or returning error text
-    const safeError = (temporaryPassword ? rawMsg.split(temporaryPassword).join('[REDACTED]') : rawMsg).slice(0, 240);
+    let safeError = temporaryPassword ? rawMsg.split(temporaryPassword).join('[REDACTED]') : rawMsg;
+    if (activationUrl) safeError = safeError.split(activationUrl).join('[REDACTED]');
+    safeError = safeError.slice(0, 240);
     return {
       attempted: true,
       delivered: false,
       status: 'failed',
+      canonicalStatus: 'failed',
       language: msg.language,
+      displayLanguage: msg.displayLanguage,
+      subject: msg.subject,
       sentAt: null,
       error: safeError,
     };

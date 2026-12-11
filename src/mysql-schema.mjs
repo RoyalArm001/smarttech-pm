@@ -1,6 +1,6 @@
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '013';
+export const MYSQL_SCHEMA_VERSION = '014';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -87,6 +87,8 @@ export const UNIFIED_TABLES_DDL = [
     invite_lang VARCHAR(8) NOT NULL DEFAULT '',
     invite_sent_at DATETIME NULL DEFAULT NULL,
     invite_error VARCHAR(255) NOT NULL DEFAULT '',
+    account_status VARCHAR(24) NOT NULL DEFAULT 'active',
+    activated_at DATETIME NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -152,6 +154,21 @@ export const UNIFIED_TABLES_DDL = [
     KEY idx_pwreset_exp (expires_at),
     CONSTRAINT fk_pwreset_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_pwreset_actor FOREIGN KEY (requested_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS account_activations (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    token_hash CHAR(64) NOT NULL UNIQUE,
+    created_by BIGINT NULL DEFAULT NULL,
+    expires_at BIGINT NOT NULL,
+    used_at BIGINT NULL DEFAULT NULL,
+    revoked_at BIGINT NULL DEFAULT NULL,
+    created_at BIGINT NOT NULL,
+    KEY idx_act_user (user_id),
+    KEY idx_act_exp (expires_at),
+    CONSTRAINT fk_act_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_act_actor FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
   `CREATE TABLE IF NOT EXISTS login_rate_limits (
@@ -407,6 +424,7 @@ export const UNIFIED_TABLES_DDL = [
     task_id BIGINT NOT NULL,
     user_id BIGINT NULL DEFAULT NULL,
     body MEDIUMTEXT NOT NULL,
+    mentions_json MEDIUMTEXT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_comments_task (task_id),
     CONSTRAINT fk_cmt_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
@@ -766,6 +784,7 @@ const SCHEMA_LEDGER = [
   ['011', '011_user_integrations.sql'],
   ['012', '012_unified_mysql_exclusive.sql'],
   ['013', '013_project_discussions.sql'],
+  ['014', '014_activation_and_mentions.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -901,6 +920,11 @@ function execUnifiedDdl(db, ddl) {
       db.raw.query(noFkDdl);
       return;
     }
+    if (isFkErrno && /CREATE TABLE IF NOT EXISTS account_activations/i.test(ddl)) {
+      const noFkDdl = ddl.replace(/,\s*CONSTRAINT\s+fk_act_[a-z_]+\s+FOREIGN KEY\s*\([^)]*\)\s*REFERENCES\s+[a-z_]+\s*\([^)]*\)(?:\s+ON DELETE\s+(?:CASCADE|SET NULL))?/gi, '');
+      db.raw.query(noFkDdl);
+      return;
+    }
     throw err;
   }
 }
@@ -947,10 +971,13 @@ export function upgradeMysqlSchema(db) {
     ['invite_lang', "VARCHAR(8) NOT NULL DEFAULT ''"],
     ['invite_sent_at', 'DATETIME NULL DEFAULT NULL'],
     ['invite_error', "VARCHAR(255) NOT NULL DEFAULT ''"],
+    ['account_status', "VARCHAR(24) NOT NULL DEFAULT 'active'"],
+    ['activated_at', 'DATETIME NULL DEFAULT NULL'],
   ];
   for (const [col, def] of userAdditions) {
     if (ensureColumn(db, 'users', col, def)) changed = true;
   }
+  if (ensureColumn(db, 'comments', 'mentions_json', 'MEDIUMTEXT NULL')) changed = true;
 
   const taskAdditions = [
     ['workflow_type', "VARCHAR(16) NOT NULL DEFAULT 'task'"],

@@ -104,13 +104,38 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     return d;
   }
 
-  /** Mentioned employees must be active and able to open the project; others are rejected, not silently dropped. */
+  /** Mentioned employees must be active, activated, and able to open the project; others are rejected, not silently dropped. */
   function validateMentions(projectId, ids) {
     if (!ids.length) return [];
-    const rows = workDb.all(`SELECT id, access, active FROM users WHERE id IN (${ph(ids)})`, ...ids);
-    const ok = rows.filter(u => Number(u.active) === 1 && canAccessProject(workDb, { id: u.id, access: u.access }, projectId));
-    if (ok.length !== ids.length) throw new HttpError(400, 'Упомянуть можно только сотрудников с доступом к проекту');
+    const rows = workDb.all(
+      `SELECT id, access, active, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id IN (${ph(ids)})`,
+      ...ids
+    );
+    const ok = rows.filter(u =>
+      Number(u.active) === 1
+      && u.accountStatus === 'active'
+      && canAccessProject(workDb, { id: u.id, access: u.access }, projectId)
+    );
+    if (ok.length !== ids.length) throw new HttpError(400, 'Упомянуть можно только активных сотрудников с доступом к проекту');
     return ids;
+  }
+
+  /** Extracts additional @Name mentions typed directly in discussion/reply text for accessible users. */
+  function extractTextMentionsForProject(projectId, text, actorUserId, existingIds = []) {
+    const out = new Set(existingIds.map(Number));
+    const lowerText = String(text || '').toLowerCase();
+    if (!lowerText.includes('@')) return [...out];
+    const rows = workDb.all(
+      "SELECT id, name, access FROM users WHERE active = 1 AND COALESCE(account_status, 'active') = 'active'"
+    );
+    for (const u of rows) {
+      if (u.id === actorUserId || out.has(u.id)) continue;
+      const fullName = String(u.name || '').trim().toLowerCase();
+      if (fullName.length >= 3 && lowerText.includes(`@${fullName}`) && canAccessProject(workDb, { id: u.id, access: u.access }, projectId)) {
+        out.add(Number(u.id));
+      }
+    }
+    return [...out].slice(0, MAX_MENTIONS);
   }
 
   /** Only the author's own active uploads can be attached (attaching grants project members read access). */
@@ -228,7 +253,8 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     const kind = oneOf(clean.kind, KINDS, 'suggestion', 'Тип');
     const title = str(clean.title, 'Заголовок', { required: true, min: 3, max: 200 });
     const text = str(clean.body, 'Описание', { required: true, max: 10000 });
-    const mentionIds = validateMentions(project.id, parseIdArray(clean.mentionIds, 'Упоминания', MAX_MENTIONS));
+    const explicitMentions = validateMentions(project.id, parseIdArray(clean.mentionIds, 'Упоминания', MAX_MENTIONS));
+    const mentionIds = extractTextMentionsForProject(project.id, text, user.id, explicitMentions);
     const fileIds = validateFiles(user, parseIdArray(clean.fileIds, 'Файлы', MAX_FILES));
     const status = kind === 'suggestion' ? 'pending' : 'open';
     const nowSql = utcNowSql();
@@ -300,10 +326,22 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       d.id
     );
     const { mentionsJson, ...rest } = d;
+    const topicMentions = parseMentions(mentionsJson);
+    const allMentionIds = [...new Set([...topicMentions, ...replies.flatMap(r => r.mentionIds || [])])];
+    const mentionUsers = allMentionIds.length
+      ? workDb.all(
+          `SELECT u.id, u.name, u.title, u.access, COALESCE(u.gender, 'unspecified') AS gender,
+                  COALESCE(u.nationality, '') AS nationality, COALESCE(ua.version, 0) AS avatarVersion
+           FROM users u LEFT JOIN user_avatars ua ON ua.user_id = u.id
+           WHERE u.id IN (${ph(allMentionIds)})`,
+          ...allMentionIds
+        ).map(u => ({ ...u, id: Number(u.id), avatarVersion: Number(u.avatarVersion || 0) }))
+      : [];
     const manage = canManage(user, project);
     return {
-      discussion: { ...rest, replyCount: Number(rest.replyCount || 0), mentionIds: parseMentions(mentionsJson) },
+      discussion: { ...rest, replyCount: Number(rest.replyCount || 0), mentionIds: topicMentions },
       replies,
+      mentionUsers,
       attachments: attachmentsFor(d.id),
       events,
       canManage: manage,
@@ -320,7 +358,8 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
     const text = str(clean.body, 'Ответ', { required: true, max: 5000 });
-    const mentionIds = validateMentions(project.id, parseIdArray(clean.mentionIds, 'Упоминания', MAX_MENTIONS));
+    const explicitMentions = validateMentions(project.id, parseIdArray(clean.mentionIds, 'Упоминания', MAX_MENTIONS));
+    const mentionIds = extractTextMentionsForProject(project.id, text, user.id, explicitMentions);
     const fileIds = validateFiles(user, parseIdArray(clean.fileIds, 'Файлы', MAX_FILES));
     const nowSql = utcNowSql();
     const replyId = workDb.tx(() => {

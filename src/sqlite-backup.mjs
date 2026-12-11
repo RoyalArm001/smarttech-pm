@@ -18,7 +18,7 @@ export const TABLE_SPECS = [
     pk: ['id'],
     autoInc: true,
     uniqueKeys: [['email']],
-    datetimeCols: new Set(['password_changed_at', 'invite_sent_at', 'created_at', 'updated_at']),
+    datetimeCols: new Set(['password_changed_at', 'invite_sent_at', 'activated_at', 'created_at', 'updated_at']),
     cols: [
       'id', 'name', 'title', 'email', 'password_hash', 'access', 'active',
       'failed_login_attempts', 'locked_until', 'must_change_password', 'password_changed_at',
@@ -26,6 +26,7 @@ export const TABLE_SPECS = [
       'mfa_last_used_step', 'permissions_json',
       'gender', 'nationality', 'preferred_language',
       'invite_status', 'invite_lang', 'invite_sent_at', 'invite_error',
+      'account_status', 'activated_at',
       'created_at', 'updated_at',
     ],
     defaults: {
@@ -49,6 +50,8 @@ export const TABLE_SPECS = [
       invite_lang: '',
       invite_sent_at: null,
       invite_error: '',
+      account_status: 'active',
+      activated_at: null,
     },
   },
   {
@@ -101,6 +104,15 @@ export const TABLE_SPECS = [
     datetimeCols: new Set(),
     cols: ['id', 'user_id', 'token_hash', 'requested_by_ip', 'requested_by_user_id', 'expires_at', 'used_at', 'created_at'],
     defaults: { requested_by_ip: '', requested_by_user_id: null, used_at: null },
+  },
+  {
+    table: 'account_activations',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['token_hash']],
+    datetimeCols: new Set(),
+    cols: ['id', 'user_id', 'token_hash', 'created_by', 'expires_at', 'used_at', 'revoked_at', 'created_at'],
+    defaults: { created_by: null, used_at: null, revoked_at: null },
   },
   {
     table: 'login_rate_limits',
@@ -329,8 +341,8 @@ export const TABLE_SPECS = [
     autoInc: true,
     uniqueKeys: [],
     datetimeCols: new Set(['created_at']),
-    cols: ['id', 'task_id', 'user_id', 'body', 'created_at'],
-    defaults: { user_id: null },
+    cols: ['id', 'task_id', 'user_id', 'body', 'mentions_json', 'created_at'],
+    defaults: { user_id: null, mentions_json: null },
   },
   {
     table: 'work_logs',
@@ -712,9 +724,13 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
     ['invite_lang', "TEXT NOT NULL DEFAULT ''"],
     ['invite_sent_at', 'TEXT DEFAULT NULL'],
     ['invite_error', "TEXT NOT NULL DEFAULT ''"],
+    ['account_status', "TEXT NOT NULL DEFAULT 'active'"],
+    ['activated_at', 'TEXT DEFAULT NULL'],
   ]) {
     if (!userCols.has(col)) sqliteDb.exec(`ALTER TABLE users ADD COLUMN ${col} ${def}`);
   }
+  const commentCols = new Set(sqliteDb.prepare('PRAGMA table_info(comments)').all().map(c => c.name));
+  if (!commentCols.has('mentions_json')) sqliteDb.exec('ALTER TABLE comments ADD COLUMN mentions_json TEXT DEFAULT NULL');
 }
 
 function sqliteValueForCell(val) {
