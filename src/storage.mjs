@@ -471,6 +471,11 @@ export function purgeFileRecord(db, cfg, fileId, { report = null } = {}) {
   db.tx(() => {
     const file = db.get('SELECT id, blob_sha256 FROM files WHERE id = ?', fileId);
     if (!file) return;
+    try {
+      db.run("DELETE FROM external_file_links WHERE provider = 'platform' AND remote_file_id = ?", String(fileId));
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
     db.run('DELETE FROM files WHERE id = ?', fileId);
     db.run('UPDATE file_blobs SET ref_count = CASE WHEN ref_count > 1 THEN ref_count - 1 ELSE 0 END WHERE sha256 = ?', file.blob_sha256);
     const blob = db.get('SELECT sha256, stored_name, ref_count FROM file_blobs WHERE sha256 = ?', file.blob_sha256);
@@ -776,8 +781,27 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
     return true;
   }
   if (file.taskId) {
-    const task = db.get('SELECT id, project_id AS projectId, assignee_id AS assigneeId, created_by AS createdBy FROM tasks WHERE id = ?', file.taskId);
+    const task = db.get(
+      'SELECT id, project_id AS projectId, assignee_id AS assigneeId, created_by AS createdBy, manager_id AS managerId, director_id AS directorId FROM tasks WHERE id = ?',
+      file.taskId
+    );
     if (task && canViewTask(db, user, task)) return true;
+  }
+  // Platform files attached as task references via external_file_links (zero blob duplication)
+  try {
+    const linkedTasks = db.all(
+      `SELECT t.id, t.project_id AS projectId, t.assignee_id AS assigneeId, t.created_by AS createdBy,
+              t.manager_id AS managerId, t.director_id AS directorId
+       FROM external_file_links l
+       JOIN tasks t ON t.id = l.task_id
+       WHERE l.provider = 'platform' AND l.target_type = 'task' AND l.remote_file_id = ?`,
+      String(file.id)
+    );
+    for (const task of linkedTasks) {
+      if (canViewTask(db, user, task)) return true;
+    }
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
   }
   // v013: a file attached to a project suggestion/discussion is readable by everyone who can open that project.
   try {
@@ -804,7 +828,18 @@ function readExactSync(fd, buf) {
   return offset;
 }
 
-export async function streamDecryptedFileDownload(db, cfg, user, fileId, res, { ip = '', userAgent = '' } = {}) {
+const SAFE_INLINE_PREVIEW_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+  'application/json',
+]);
+
+export async function streamDecryptedFileDownload(db, cfg, user, fileId, res, { ip = '', userAgent = '', inline = false } = {}) {
   const file = db.get(
     `SELECT f.id, f.uuid, f.owner_id AS ownerId, f.task_id AS taskId, f.project_id AS projectId,
             f.blob_sha256 AS sha256, f.original_name AS originalName, f.mime_type AS mimeType,
@@ -814,7 +849,8 @@ export async function streamDecryptedFileDownload(db, cfg, user, fileId, res, { 
     fileId
   );
   if (!file) throw new HttpError(404, 'Файл не найден');
-  if (!canUserAccessFile(db, user, file, { requireDownload: true })) {
+  const allowInline = Boolean(inline) && SAFE_INLINE_PREVIEW_MIMES.has(String(file.mimeType || '').toLowerCase());
+  if (!canUserAccessFile(db, user, file, { requireDownload: !allowInline })) {
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -858,10 +894,11 @@ export async function streamDecryptedFileDownload(db, cfg, user, fileId, res, { 
 
     const asciiFallback = file.originalName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
     const utf8Name = encodeURIComponent(file.originalName);
+    const dispType = allowInline ? 'inline' : 'attachment';
     res.writeHead(200, {
       'Content-Type': file.mimeType,
       'Content-Length': file.sizeBytes,
-      'Content-Disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${utf8Name}`,
+      'Content-Disposition': `${dispType}; filename="${asciiFallback}"; filename*=UTF-8''${utf8Name}`,
       'Content-Security-Policy': "default-src 'none'; sandbox",
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',

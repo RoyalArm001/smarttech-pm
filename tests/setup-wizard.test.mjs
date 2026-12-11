@@ -532,3 +532,165 @@ test('Setup save rejects invalid existing env (e.g. broken SMTP) with 400 instea
   assert.equal(saveOk.json.ok, true);
   assert.equal(saveOk.json.setupLocked, true);
 });
+
+test('Upgrade from v1.7.0 strict-mode schema (mysql_password_enc TEXT NOT NULL) boots cleanly and preserves credentials', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-upgrade-v170-'));
+  const shared = path.join(dir, 'shared');
+  const sharedData = path.join(shared, 'data');
+  fs.mkdirSync(sharedData, { recursive: true });
+  for (const d of ['backups', 'uploads', 'documents', 'logs']) fs.mkdirSync(path.join(shared, d), { recursive: true });
+  fs.writeFileSync(path.join(shared, '.env'), 'SETUP_LOCKED=1\n', { mode: 0o600 });
+
+  const mysql = createTestMysqlDb('up170');
+  const mdb = wrapMysqlHelpers(new MysqlDatabase({
+    host: mysql.host,
+    port: mysql.port,
+    database: mysql.database,
+    user: mysql.user,
+    password: mysql.password,
+  }));
+
+  let app1, app2;
+  t.after(async () => {
+    await app1?.stop().catch(() => {});
+    await app2?.stop().catch(() => {});
+    try { mdb.close(); } catch { /* ignore */ }
+    mysql.drop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Seed legacy v1.7.0 tables where system_settings TEXT columns lack DEFAULTs and are NOT NULL
+  mdb.raw.query(`CREATE TABLE users (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(191) NOT NULL,
+    title VARCHAR(191) NOT NULL DEFAULT '',
+    email VARCHAR(191) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    access VARCHAR(32) NOT NULL DEFAULT 'employee',
+    active TINYINT NOT NULL DEFAULT 1,
+    must_change_password TINYINT NOT NULL DEFAULT 0,
+    failed_attempts INT NOT NULL DEFAULT 0,
+    locked_until VARCHAR(64) NULL DEFAULT NULL,
+    mfa_enabled TINYINT NOT NULL DEFAULT 0,
+    mfa_secret_enc TEXT NULL,
+    mfa_backup_codes_enc TEXT NULL,
+    permissions_json TEXT NULL,
+    session_version INT NOT NULL DEFAULT 1,
+    password_changed_at DATETIME NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  mdb.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, active) VALUES (1, 'Super Admin', 'CEO', 'admin@bebest.am', ?, 'super_admin', 1)",
+    hashPasswordSync('StrongLegacy#Pass2026!')
+  );
+
+  mdb.raw.query(`CREATE TABLE system_settings (
+    id INT NOT NULL PRIMARY KEY,
+    db_mode VARCHAR(32) NOT NULL DEFAULT 'mysql_only',
+    mysql_host VARCHAR(191) NOT NULL DEFAULT 'localhost',
+    mysql_port INT NOT NULL DEFAULT 3306,
+    mysql_database VARCHAR(128) NOT NULL DEFAULT '',
+    mysql_user VARCHAR(128) NOT NULL DEFAULT '',
+    mysql_password_enc TEXT NOT NULL,
+    mysql_ssl_ca TEXT NOT NULL,
+    mysql_server_version VARCHAR(128) NOT NULL DEFAULT '',
+    mysql_initialized_at DATETIME NULL DEFAULT NULL,
+    mysql_schema_version VARCHAR(32) NOT NULL DEFAULT '',
+    last_migrated_at DATETIME NULL DEFAULT NULL,
+    last_migration_summary MEDIUMTEXT NOT NULL,
+    setup_completed_at DATETIME NULL DEFAULT NULL,
+    setup_locked TINYINT NOT NULL DEFAULT 0,
+    google_client_id VARCHAR(255) NOT NULL DEFAULT '',
+    google_client_secret_enc TEXT NOT NULL,
+    google_api_key VARCHAR(255) NOT NULL DEFAULT '',
+    google_app_id VARCHAR(128) NOT NULL DEFAULT '',
+    google_redirect_uri VARCHAR(512) NOT NULL DEFAULT '',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+
+  const legacyEncPassword = 'enc:v1:legacy:mysql-cred-kept';
+  const legacyEncGoogleSecret = 'enc:v1:legacy:google-secret-kept';
+  mdb.run(
+    `INSERT INTO system_settings (
+       id, db_mode, mysql_host, mysql_port, mysql_database, mysql_user,
+       mysql_password_enc, mysql_ssl_ca, mysql_schema_version, last_migration_summary,
+       setup_locked, google_client_id, google_client_secret_enc
+     ) VALUES (1, 'mysql_only', ?, ?, ?, ?, ?, '', '012', '{"migrated":true}', 1, 'legacy-google-client', ?)`,
+    mysql.host,
+    mysql.port,
+    mysql.database,
+    mysql.user,
+    legacyEncPassword,
+    legacyEncGoogleSecret
+  );
+  mdb.close();
+
+  const env = {
+    NODE_ENV: 'production',
+    HOST: '127.0.0.1',
+    PORT: '0',
+    APP_URL: 'https://bebest.am',
+    TRUST_PROXY: '1',
+    TRUSTED_PROXIES: '127.0.0.1,::1',
+    AUTH_TOKEN_SECRET: 'a'.repeat(64),
+    DATA_ENCRYPTION_KEY: 'b'.repeat(64),
+    BACKUP_ENCRYPTION_KEY: 'c'.repeat(64),
+    ADMIN_EMAIL: 'admin@bebest.am',
+    ADMIN_PASSWORD: 'EXISTING_PLACEHOLDER',
+    ...mysql.env,
+    SETUP_LOCKED: '1',
+    SMARTTECH_ROOT: dir,
+    SHARED_DIR: shared,
+    SMARTTECH_DATA_DIR: sharedData,
+    DB_PATH: path.join(sharedData, 'smarttech.db'),
+    STORAGE_DIR: path.join(sharedData, 'storage'),
+    BACKUP_DIR: path.join(shared, 'backups'),
+  };
+
+  app1 = createApp(env, { allowSetupMode: true });
+  const addr1 = await app1.start(0, '127.0.0.1');
+  const health1 = await reqJson(`http://127.0.0.1:${addr1.port}`, '/api/v1/health', {
+    headers: { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' },
+  });
+  assert.equal(health1.status, 200, health1.text);
+  assert.equal(health1.json.ok, true);
+  assert.equal(health1.json.setupMode, false);
+  assert.equal(health1.json.status, 'healthy');
+  assert.equal(app1.cfg.setupMode, false);
+
+  const row1 = app1.db.get('SELECT * FROM system_settings WHERE id = 1');
+  assert.equal(row1.mysql_password_enc, legacyEncPassword);
+  assert.equal(row1.google_client_secret_enc, legacyEncGoogleSecret);
+  assert.equal(row1.google_client_id, 'legacy-google-client');
+  assert.equal(row1.mysql_schema_version, '013');
+  assert.equal(Number(row1.setup_locked), 1);
+  assert.ok(String(row1.vapid_public_key || '').length > 20);
+  assert.match(String(row1.vapid_private_key_enc || ''), /^enc:v1:/);
+
+  const colMeta = app1.db.get(
+    "SELECT IS_NULLABLE AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'system_settings' AND column_name = 'mysql_password_enc'"
+  );
+  assert.equal(colMeta.n, 'YES');
+
+  const { saveCentralGoogleConfig } = await import('../src/integrations-google.mjs');
+  saveCentralGoogleConfig(app1.db, app1.cfg, { clientId: 'updated-google-client', clientSecret: 'GOCSPX-updated-test-secret' });
+  const rowAfterGoogle = app1.db.get('SELECT mysql_password_enc, google_client_id FROM system_settings WHERE id = 1');
+  assert.equal(rowAfterGoogle.mysql_password_enc, legacyEncPassword);
+  assert.equal(rowAfterGoogle.google_client_id, 'updated-google-client');
+
+  const { createEncryptedBackup, verifyEncryptedBackup } = await import('../src/backup.mjs');
+  const bak = createEncryptedBackup(app1.db, app1.cfg, { kind: 'pre_update', notes: 'post-upgrade-verify' });
+  assert.equal(verifyEncryptedBackup(bak.filePath, app1.cfg).ok, true);
+
+  const updatedAtAfterBoot1 = app1.db.get('SELECT updated_at FROM system_settings WHERE id = 1').updated_at;
+  await app1.stop();
+  app1 = null;
+
+  await new Promise(r => setTimeout(r, 1100));
+  app2 = createApp(env, { allowSetupMode: true });
+  const row2 = app2.db.get('SELECT * FROM system_settings WHERE id = 1');
+  assert.equal(row2.mysql_password_enc, legacyEncPassword);
+  assert.equal(row2.vapid_public_key, row1.vapid_public_key);
+  assert.equal(String(row2.updated_at), String(updatedAtAfterBoot1));
+});

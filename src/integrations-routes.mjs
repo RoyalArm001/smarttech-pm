@@ -1013,6 +1013,242 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return { ok: true };
   });
 
+  /* ---- Nextcloud Files Reference-Only Attachments (Tasks, Projects, Comments, Documents) ---- */
+
+  route('GET', '/api/integrations/nextcloud/attachments', {}, ({ user, url }) => {
+    const targetType = str(url.searchParams.get('targetType') || '', 'targetType', { max: 32 });
+    const docScope = str(url.searchParams.get('docScope') || '', 'docScope', { max: 32 });
+    const taskId = parseOptionalPositiveId(url.searchParams.get('taskId'), 'taskId');
+    const projectId = parseOptionalPositiveId(url.searchParams.get('projectId'), 'projectId');
+    const commentId = parseOptionalPositiveId(url.searchParams.get('commentId'), 'commentId');
+    const ownerUserId = parseOptionalPositiveId(url.searchParams.get('ownerUserId'), 'ownerUserId');
+
+    if (targetType && !VALID_ATTACHMENT_TARGETS.has(targetType)) {
+      throw new HttpError(400, 'Некорректный тип привязки вложения');
+    }
+    if (docScope && !VALID_DOC_SCOPES.has(docScope)) {
+      throw new HttpError(400, 'Некорректная область документа');
+    }
+
+    const where = ["l.provider = 'nextcloud'"];
+    const args = [];
+    if (targetType) { where.push('l.target_type = ?'); args.push(targetType); }
+    if (docScope) { where.push('l.doc_scope = ?'); args.push(docScope); }
+    if (taskId) { where.push('l.task_id = ?'); args.push(taskId); }
+    if (projectId) { where.push('l.project_id = ?'); args.push(projectId); }
+    if (commentId) { where.push('l.comment_id = ?'); args.push(commentId); }
+    if (ownerUserId) { where.push('l.owner_user_id = ?'); args.push(ownerUserId); }
+
+    const rows = workDb.all(
+      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+              COALESCE(u.name, '') AS attached_by_name
+       FROM external_file_links l
+       LEFT JOIN users u ON u.id = l.attached_by
+       WHERE ${where.join(' AND ')}
+       ORDER BY l.id DESC
+       LIMIT 200`,
+      ...args
+    );
+    return {
+      attachments: rows.filter(r => canReadExternalLink(user, r)).map(r => ({
+        ...formatExternalFileLink(r),
+        path: r.preview_url || '',
+      })),
+    };
+  });
+
+  route('POST', '/api/integrations/nextcloud/attachments', { maxBodyBytes: 16 * 1024 }, async ({ user, body, ip, userAgent }) => {
+    filesLimiter.check(`nc-attach:${user.id}`);
+    rejectUnknownFields(body || {}, ['path', 'targetType', 'projectId', 'taskId', 'commentId', 'ownerUserId', 'docScope']);
+    const normPath = normalizeNextcloudPath(body?.path || '');
+    if (normPath === '/') throw new HttpError(400, 'Укажите файл Nextcloud для прикрепления');
+    const targetType = str(body?.targetType, 'targetType', { required: true, max: 32 });
+    if (!VALID_ATTACHMENT_TARGETS.has(targetType)) {
+      throw new HttpError(400, 'Неподдерживаемый тип объекта для прикрепления');
+    }
+
+    let projectId = parseOptionalPositiveId(body?.projectId, 'projectId');
+    let taskId = parseOptionalPositiveId(body?.taskId, 'taskId');
+    let commentId = parseOptionalPositiveId(body?.commentId, 'commentId');
+    let ownerUserId = parseOptionalPositiveId(body?.ownerUserId, 'ownerUserId');
+    let docScope = str(body?.docScope || '', 'docScope', { max: 32 });
+
+    if (targetType === 'task') {
+      if (!taskId) throw new HttpError(400, 'Укажите ID задачи');
+      const task = loadTaskForAttachmentRbac(taskId);
+      if (!task) throw new HttpError(404, 'Задача не найдена');
+      if (!canViewTask(workDb, user, task) || user.access === 'hr') {
+        throw new HttpError(403, 'Нет прав прикреплять файлы к этой задаче');
+      }
+      projectId = Number(task.projectId);
+      commentId = null;
+      ownerUserId = null;
+      docScope = '';
+    } else if (targetType === 'project') {
+      if (!projectId) throw new HttpError(400, 'Укажите ID проекта');
+      const proj = workDb.get('SELECT id FROM projects WHERE id = ?', projectId);
+      if (!proj) throw new HttpError(404, 'Проект не найден');
+      if (!canAccessProject(workDb, user, projectId) || user.access === 'hr') {
+        throw new HttpError(403, 'Нет прав прикреплять файлы к этому проекту');
+      }
+      taskId = null;
+      commentId = null;
+      ownerUserId = null;
+      docScope = '';
+    } else if (targetType === 'comment') {
+      if (!commentId) throw new HttpError(400, 'Укажите ID комментария');
+      const cm = workDb.get('SELECT id, task_id AS taskId, user_id AS userId FROM comments WHERE id = ?', commentId);
+      if (!cm) throw new HttpError(404, 'Комментарий не найден');
+      const task = loadTaskForAttachmentRbac(Number(cm.taskId));
+      if (!task || !canViewTask(workDb, user, task)) {
+        throw new HttpError(403, 'Нет доступа к комментарию задачи');
+      }
+      if (Number(cm.userId) !== user.id && !isAdminOrAbove(user)) {
+        throw new HttpError(403, 'Можно прикреплять файлы только к собственному комментарию');
+      }
+      taskId = Number(task.id);
+      projectId = Number(task.projectId);
+      ownerUserId = null;
+      docScope = '';
+    } else if (targetType === 'document') {
+      if (!docScope) {
+        if (ownerUserId) docScope = 'employee_self';
+        else if (taskId) docScope = 'task';
+        else if (projectId) docScope = 'project';
+        else docScope = 'company';
+      }
+      if (!VALID_DOC_SCOPES.has(docScope)) {
+        throw new HttpError(400, 'Недопустимая область документа');
+      }
+      if (docScope === 'company') {
+        if (!hasPermission(user, 'files')) {
+          throw new HttpError(403, 'Нет прав доступа к разделу файлов и документов');
+        }
+        projectId = null;
+        taskId = null;
+        commentId = null;
+        ownerUserId = null;
+      } else {
+        if (!canUploadDocument(workDb, user, { scope: docScope, ownerUserId, projectId, taskId })) {
+          throw new HttpError(403, 'Нет прав прикреплять документ в указанном разделе');
+        }
+        commentId = null;
+      }
+    }
+
+    // Authoritative read-only WebDAV stat against the employee's connected Nextcloud account.
+    // Never downloads/copies bytes and never creates public share links.
+    const conn = requireNextcloudConn(user.id);
+    const meta = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath));
+    if (meta.isDir) {
+      throw new HttpError(400, 'Нельзя прикрепить папку — выберите конкретный файл');
+    }
+    const remoteFileId = String(meta.fileId || meta.path || normPath).slice(0, 255);
+    const safeWebUrl = String(meta.webUrl || '').slice(0, 1000);
+    const storedPath = String(meta.path || normPath).slice(0, 1000);
+
+    const existing = workDb.get(
+      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+              COALESCE(u.name, '') AS attached_by_name
+       FROM external_file_links l
+       LEFT JOIN users u ON u.id = l.attached_by
+       WHERE l.provider = 'nextcloud'
+         AND l.remote_file_id = ?
+         AND l.target_type = ?
+         AND l.project_id <=> ?
+         AND l.task_id <=> ?
+         AND l.comment_id <=> ?
+         AND l.owner_user_id <=> ?
+         AND l.doc_scope = ?
+       LIMIT 1`,
+      remoteFileId,
+      targetType,
+      projectId,
+      taskId,
+      commentId,
+      ownerUserId,
+      docScope
+    );
+    if (existing) {
+      return { attachment: { ...formatExternalFileLink(existing), path: existing.preview_url || storedPath }, alreadyAttached: true };
+    }
+
+    const r = workDb.run(
+      `INSERT INTO external_file_links (
+         provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+         target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+       ) VALUES ('nextcloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      remoteFileId,
+      String(meta.name || storedPath.split('/').pop() || 'file').slice(0, 255),
+      String(meta.mimeType || 'application/octet-stream').slice(0, 120),
+      Number(meta.sizeBytes || 0),
+      safeWebUrl,
+      storedPath,
+      targetType,
+      projectId,
+      taskId,
+      commentId,
+      ownerUserId,
+      docScope,
+      user.id
+    );
+    const createdId = Number(r.lastInsertRowid);
+    const createdRow = workDb.get(
+      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+              COALESCE(u.name, '') AS attached_by_name
+       FROM external_file_links l
+       LEFT JOIN users u ON u.id = l.attached_by
+       WHERE l.id = ?`,
+      createdId
+    );
+    audit(user, 'integration.nextcloud_attach', targetType, String(commentId || taskId || projectId || ownerUserId || createdId), 'success', ip, userAgent, {
+      fileId: remoteFileId,
+      fileName: createdRow.file_name,
+      path: storedPath,
+      docScope,
+    });
+    return { attachment: { ...formatExternalFileLink(createdRow), path: createdRow.preview_url || storedPath }, alreadyAttached: false };
+  });
+
+  route('DELETE', '/api/integrations/nextcloud/attachments/:id', {}, ({ user, params, ip, userAgent }) => {
+    const id = parseOptionalPositiveId(params.id, 'id');
+    const row = workDb.get("SELECT * FROM external_file_links WHERE id = ? AND provider = 'nextcloud'", id);
+    if (!row) throw new HttpError(404, 'Ссылка на файл Nextcloud не найдена');
+
+    let allowed = Number(row.attached_by) === user.id || isAdminOrAbove(user);
+    if (!allowed && row.target_type === 'task' && row.task_id) {
+      const t = loadTaskForAttachmentRbac(Number(row.task_id));
+      allowed = Boolean(t && canEditTask(workDb, user, t));
+    } else if (!allowed && row.target_type === 'project' && row.project_id) {
+      const p = workDb.get('SELECT id, owner_id AS ownerId FROM projects WHERE id = ?', row.project_id);
+      allowed = Boolean(p && canEditProject(user, p));
+    } else if (!allowed && row.target_type === 'document' && row.doc_scope && row.doc_scope !== 'company') {
+      allowed = canDeleteDocument(workDb, user, {
+        scope: row.doc_scope,
+        ownerUserId: row.owner_user_id ? Number(row.owner_user_id) : null,
+        projectId: row.project_id ? Number(row.project_id) : null,
+        taskId: row.task_id ? Number(row.task_id) : null,
+        uploadedBy: row.attached_by ? Number(row.attached_by) : null,
+      });
+    }
+    if (!allowed) {
+      throw new HttpError(403, 'Нет прав удалить ссылку на файл Nextcloud');
+    }
+
+    workDb.run('DELETE FROM external_file_links WHERE id = ?', id);
+    audit(user, 'integration.nextcloud_detach', row.target_type, String(row.id), 'success', ip, userAgent, {
+      fileId: row.remote_file_id,
+      fileName: row.file_name,
+    });
+    return { ok: true };
+  });
+
   /* ==================== 3. Exclusive Nextcloud Talk Chat ==================== */
 
   route('GET', '/api/chat/talk/rooms', {}, async ({ user, url }) => {

@@ -772,6 +772,88 @@
     return true;
   }
 
+  async function getIntegrationAvailability(force = false) {
+    if (!ctx) return { nextcloudConnected: false, googleConfigured: false, googleConnected: false, googlePickerEnabled: false };
+    try {
+      const status = await fetchStatus(force);
+      return {
+        nextcloudConnected: status?.nextcloud?.status === 'connected',
+        googleConfigured: Boolean(status?.config?.googleConfigured),
+        googleConnected: status?.googleDrive?.status === 'connected',
+        googlePickerEnabled: Boolean(status?.config?.googlePickerEnabled),
+      };
+    } catch {
+      return { nextcloudConnected: false, googleConfigured: false, googleConnected: false, googlePickerEnabled: false };
+    }
+  }
+
+  async function pickNextcloudFile({ returnView = '', onPicked = null } = {}) {
+    if (!ctx) return null;
+    let status;
+    try {
+      status = await fetchStatus();
+    } catch (err) {
+      ctx.toast(err.message, true);
+      return null;
+    }
+    const nc = status?.nextcloud || {};
+    if (nc.status !== 'connected') {
+      ctx.toast('Подключите Nextcloud в Настройках → Интеграции, чтобы выбирать файлы Nextcloud', true);
+      return null;
+    }
+    return new Promise(resolve => {
+      openAttachPickerModal('nextcloud', async file => {
+        if (onPicked) await onPicked(file);
+        resolve(file);
+      }, {
+        mode: 'attach',
+        returnView: returnView || String(ctx.getView() || ''),
+        onCancel: () => resolve(null),
+      });
+    });
+  }
+
+  async function attachFromNextcloud({
+    targetType,
+    projectId = null,
+    taskId = null,
+    commentId = null,
+    ownerUserId = null,
+    docScope = '',
+    returnView = '',
+    onAttached = null,
+  }) {
+    return pickNextcloudFile({
+      returnView: returnView || String(ctx.getView() || ''),
+      onPicked: async file => {
+        if (!file?.path) return;
+        const payload = {
+          path: file.path,
+          targetType,
+        };
+        if (projectId) payload.projectId = Number(projectId);
+        if (taskId) payload.taskId = Number(taskId);
+        if (commentId) payload.commentId = Number(commentId);
+        if (ownerUserId) payload.ownerUserId = Number(ownerUserId);
+        if (docScope) payload.docScope = docScope;
+        try {
+          const res = await ctx.api('POST', '/api/integrations/nextcloud/attachments', payload);
+          ctx.toast(res.alreadyAttached ? 'Файл Nextcloud уже прикреплён' : 'Файл Nextcloud прикреплён');
+          if (onAttached) await onAttached(res.attachment);
+        } catch (err) {
+          ctx.toast(err.message, true);
+        }
+      },
+    });
+  }
+
+  async function detachNextcloudAttachment(attachmentId) {
+    if (!confirm(AppI18n.translate('Убрать ссылку на файл? Файл в Nextcloud не будет удалён.'))) return false;
+    await ctx.api('DELETE', `/api/integrations/nextcloud/attachments/${Number(attachmentId)}`);
+    ctx.toast('Ссылка Nextcloud удалена');
+    return true;
+  }
+
   function renderGoogleAttachmentRows(attachments, { canDeleteFn = null } = {}) {
     const { esc, tr, fmtBytes } = ctx;
     if (!Array.isArray(attachments) || !attachments.length) return '';
@@ -1622,7 +1704,9 @@
           items = (await ctx.api('GET', `/api/integrations/google/files?${q.toString()}`)).items || [];
         }
         const footNote = provider === 'nextcloud'
-          ? 'Файл отправляется через Nextcloud Talk без дублирования на сервере Smart Tech.'
+          ? (opts.mode === 'attach'
+              ? 'Прикрепляется ссылка на файл Nextcloud без дублирования на сервере Smart Tech.'
+              : 'Файл отправляется через Nextcloud Talk без дублирования на сервере Smart Tech.')
           : 'Прикрепляется прямая ссылка Google Drive без копирования и изменения прав доступа.';
         const modeBar = provider === 'google_drive' ? `
           <div class="filters tabs mb-8">
@@ -1898,6 +1982,19 @@
       .filter(r => !q || `${r.title} ${r.lastMessage?.body || ''}`.toLowerCase().includes(q));
   }
 
+  function matchChatUser(actorId, displayName) {
+    const users = typeof ctx?.getUsers === 'function' ? (ctx.getUsers() || []) : [];
+    const aid = String(actorId || '').trim().toLowerCase();
+    const dname = String(displayName || '').trim().toLowerCase();
+    return users.find(u => {
+      const email = String(u.email || '').trim().toLowerCase();
+      const local = email.split('@')[0];
+      const uname = String(u.name || '').trim().toLowerCase();
+      return (aid && ((email && aid === email) || (local && aid === local)))
+        || (dname && uname && dname === uname);
+    }) || null;
+  }
+
   function paintRoomList() {
     const el = document.getElementById('chatList');
     if (!el || !chat.state) return;
@@ -1912,9 +2009,12 @@
       const snippet = r.lastMessage ? `${r.lastMessage.senderName}: ${r.lastMessage.body}` : AppI18n.translate('Нет сообщений');
       const time = r.lastActivityAt ? fmtDateTime(r.lastActivityAt) : '';
       const kindLabel = r.kind === 'direct' ? tr('Личный') : r.kind === 'public' ? tr('Публичный') : tr('Группа');
+      const peerUser = r.kind === 'direct' ? matchChatUser('', r.title) : null;
+      const peerFlag = peerUser && ctx?.flagHtml ? ctx.flagHtml(peerUser, { size: 12 }) : '';
+      const peerAvatar = peerUser && ctx?.avatarHtml ? ctx.avatarHtml(peerUser, 'xs') : '';
       return `<button type="button" class="chat-item ${selected ? 'active' : ''}" data-talk-open="${esc(r.token)}">
         <div class="chat-item-top">
-          <b class="chat-item-title">${esc(r.title)}</b>
+          <b class="chat-item-title chat-room-who">${peerAvatar}<span>${esc(r.title)}</span>${peerFlag}</b>
           ${time ? `<span class="chat-item-time">${esc(time)}</span>` : ''}
         </div>
         <div class="chat-item-mid">
@@ -2000,9 +2100,12 @@
           ? `<div class="chat-quote"><b>${esc(m.replyTo.senderName)}</b><span>${esc(m.replyTo.body)}</span></div>`
           : '';
         const attsHtml = (m.attachments || []).map(talkAttachmentHtml).join('');
+        const matched = matchChatUser(m.senderActorId, m.senderName);
+        const senderAvatar = matched && ctx?.avatarHtml ? ctx.avatarHtml(matched, 'xs') : '';
+        const senderFlag = matched && ctx?.flagHtml ? ctx.flagHtml(matched, { size: 12 }) : '';
         return `<article class="chat-msg ${m.isSelf ? 'self' : ''}">
           <div class="chat-msg-head">
-            <b>${esc(m.senderName)}</b>
+            <span class="chat-msg-sender">${senderAvatar}<b>${esc(m.senderName)}</b>${senderFlag}</span>
             <span class="chat-msg-time">${esc(fmtDateTime(m.createdAt))}</span>
             <button type="button" class="link chat-reply-btn" data-msg-reply="${idx}">${tr('Ответить')}</button>
           </div>
@@ -2216,7 +2319,12 @@
             <div class="chat-thread-head">
               <button type="button" class="btn sm chat-back-btn" id="btnChatBack" aria-label="${tr('Назад к списку чатов')}">← ${tr('Чаты')}</button>
               <div class="chat-thread-meta">
-                <h2>${esc(room.title)}</h2>
+                ${(() => {
+                  const directPeer = room.kind === 'direct' ? matchChatUser('', room.title) : null;
+                  const pAv = directPeer && ctx?.avatarHtml ? ctx.avatarHtml(directPeer, 'xs') : '';
+                  const pFl = directPeer && ctx?.flagHtml ? ctx.flagHtml(directPeer, { size: 13 }) : '';
+                  return `<h2 class="chat-room-who">${pAv}<span>${esc(room.title)}</span>${pFl}</h2>`;
+                })()}
                 <div class="sub">${roomKindLabel} · Nextcloud Talk</div>
               </div>
               <div class="hdr-actions">
@@ -2475,6 +2583,13 @@
     syncUnreadSummary,
     getUnreadTalkCount,
     startGoogleOAuthFlow,
+    getIntegrationAvailability,
+    pickNextcloudFile,
+    attachFromNextcloud,
+    detachNextcloudAttachment,
+    openNextcloudPreviewModal,
+    openSafeDialog,
+    closeDialog,
     pickGoogleDriveFile,
     attachFromGoogleDrive,
     detachGoogleAttachment,

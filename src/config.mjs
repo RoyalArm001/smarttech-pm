@@ -21,36 +21,79 @@ export function isLoopbackHost(hostname) {
   return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
-function loadSmtpConfig(env) {
+function loadSmtpConfig(env, { lenient = false } = {}) {
   const host = String(env.SMTP_HOST || '').trim();
   if (!host) return null;
-  const from = String(env.SMTP_FROM || '').trim();
-  if (!/^[^\s<>@"]+@[^\s<>@"]+$/.test(from.replace(/^.*<([^>]+)>\s*$/, '$1'))) {
-    throw new Error('SMTP_FROM must be set to a valid sender address when SMTP_HOST is configured');
+  const rawFromEmail = String(env.SMTP_FROM_EMAIL || '').trim();
+  const rawFromName = String(env.SMTP_FROM_NAME || '').trim().replace(/^"|"$/g, '').replace(/[\r\n]+/g, ' ');
+  const legacyFrom = String(env.SMTP_FROM || '').trim();
+  let from = '';
+  let fromEmail = '';
+  let fromName = '';
+  if (rawFromEmail) {
+    if (!/^[^\s<>@"]+@[^\s<>@"]+$/.test(rawFromEmail)) {
+      const msg = 'SMTP_FROM_EMAIL must be a valid sender email address when configured';
+      if (!lenient) throw new Error(msg);
+      return { configured: false, host, fromEmail: '', fromName: rawFromName, error: msg };
+    }
+    fromEmail = rawFromEmail;
+    fromName = rawFromName || 'Smart Tech | Administration';
+    from = `"${fromName}" <${fromEmail}>`;
+  } else {
+    const legacyEmail = legacyFrom.replace(/^.*<([^>]+)>\s*$/, '$1').trim();
+    if (!/^[^\s<>@"]+@[^\s<>@"]+$/.test(legacyEmail)) {
+      const msg = 'SMTP_FROM must be set to a valid sender address when SMTP_HOST is configured';
+      if (!lenient) throw new Error(msg);
+      return { configured: false, host, fromEmail: '', fromName: '', error: msg };
+    }
+    fromEmail = legacyEmail;
+    const mName = /^(.*)<[^>]+>\s*$/.exec(legacyFrom);
+    fromName = mName ? mName[1].trim().replace(/^"|"$/g, '') : '';
+    from = legacyFrom;
   }
-  const port = env.SMTP_PORT ? Number(env.SMTP_PORT) : 587;
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) throw new Error(`Invalid SMTP_PORT: ${env.SMTP_PORT}`);
+
   const rawSecure = String(env.SMTP_SECURE ?? '').trim().toLowerCase();
+  const defaultPort = ['1', 'true', 'tls', 'ssl'].includes(rawSecure) ? 465 : 587;
+  const port = env.SMTP_PORT ? Number(env.SMTP_PORT) : defaultPort;
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    const msg = `Invalid SMTP_PORT: ${env.SMTP_PORT}`;
+    if (!lenient) throw new Error(msg);
+    return { configured: false, host, from, fromEmail, fromName, error: msg };
+  }
   let security;
   if (['1', 'true', 'tls', 'ssl'].includes(rawSecure)) security = 'tls';
   else if (['0', 'false', 'starttls'].includes(rawSecure)) security = 'starttls';
   else if (rawSecure === 'none') security = 'none';
   else if (rawSecure === '') security = port === 465 ? 'tls' : 'starttls';
-  else throw new Error(`Invalid SMTP_SECURE: ${env.SMTP_SECURE} (use tls, starttls or none)`);
-  if (security === 'none' && !isLoopbackHost(host)) {
-    throw new Error('SMTP_SECURE=none is only allowed for a local MTA on localhost/127.0.0.1');
+  else {
+    const msg = `Invalid SMTP_SECURE: ${env.SMTP_SECURE} (use true/tls, false/starttls or none)`;
+    if (!lenient) throw new Error(msg);
+    return { configured: false, host, port, from, fromEmail, fromName, error: msg };
   }
-  const user = String(env.SMTP_USER || '');
+  if (security === 'none' && !isLoopbackHost(host)) {
+    const msg = 'SMTP_SECURE=none is only allowed for a local MTA on localhost/127.0.0.1';
+    if (!lenient) throw new Error(msg);
+    return { configured: false, host, port, security, from, fromEmail, fromName, error: msg };
+  }
+  const user = String(env.SMTP_USER || '').trim();
   const password = String(env.SMTP_PASSWORD || '');
-  if (Boolean(user) !== Boolean(password)) throw new Error('SMTP_USER and SMTP_PASSWORD must be set together');
+  const passwordMissing = Boolean(user) && !password;
+  if (!user && password && !lenient) {
+    throw new Error('SMTP_USER must be set when SMTP_PASSWORD is provided');
+  }
   let ca = null;
   if (env.SMTP_CA_FILE) ca = fs.readFileSync(path.resolve(env.SMTP_CA_FILE), 'utf8');
+  const configured = !passwordMissing && !(!user && Boolean(password));
   const smtp = {
+    configured,
+    ...(passwordMissing ? { error: 'SMTP_PASSWORD is not configured' } : {}),
     host,
     port,
     security,
     user,
     from,
+    fromEmail,
+    fromName,
     ca,
     timeoutMs: Math.max(1000, Number(env.SMTP_TIMEOUT_MS) || 15000),
   };
@@ -568,7 +611,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     httpsRedirect: env.HTTPS_REDIRECT !== '0',
     hostingDiskQuotaBytes,
     simulatedDiskStats,
-    smtp: loadSmtpConfig(env),
+    smtp: loadSmtpConfig(env, { lenient: Boolean(allowSetupMode) }),
     integrations: loadIntegrationsConfig(env, { nodeEnv, appOrigin }),
     webPush: (() => {
       const wp = {

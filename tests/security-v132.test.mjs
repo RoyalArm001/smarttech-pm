@@ -588,11 +588,12 @@ test('Password recovery by e-mail: one-time hashed tokens, no enumeration, MFA k
     const s = await req(ctx.base, 'POST', '/api/auth/mfa/setup', { bearer: live.accessToken, body: { currentPassword: PW } });
     await req(ctx.base, 'POST', '/api/auth/mfa/confirm', { bearer: live.accessToken, body: { code: generateTotpCode(s.data.secret) } });
 
+    const beforeReset = smtp.messages.length;
     const known = await req(ctx.base, 'POST', '/api/auth/password-reset/request', { body: { email: 'e1@st.am' } });
     const unknown = await req(ctx.base, 'POST', '/api/auth/password-reset/request', { body: { email: 'ghost@st.am' } });
     assert.equal(known.status, 200);
     assert.deepEqual(unknown.data, known.data, 'Same answer for existing and unknown addresses');
-    const msg = await waitFor(() => smtp.messages.find(m => m.to.includes('<e1@st.am>')));
+    const msg = await waitFor(() => smtp.messages.slice(beforeReset).find(m => m.to.includes('<e1@st.am>')));
     await new Promise(r => setTimeout(r, 200));
     assert.equal(smtp.messages.filter(m => m.to.includes('<ghost@st.am>')).length, 0);
     assert.ok(/Subject: =\?UTF-8\?B\?/.test(msg.data));

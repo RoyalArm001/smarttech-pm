@@ -80,6 +80,13 @@ export const UNIFIED_TABLES_DDL = [
     mfa_pending_expires_at BIGINT NULL DEFAULT NULL,
     mfa_last_used_step BIGINT NULL DEFAULT NULL,
     permissions_json MEDIUMTEXT NULL,
+    gender VARCHAR(16) NOT NULL DEFAULT 'unspecified',
+    nationality VARCHAR(8) NOT NULL DEFAULT '',
+    preferred_language VARCHAR(8) NOT NULL DEFAULT '',
+    invite_status VARCHAR(24) NOT NULL DEFAULT '',
+    invite_lang VARCHAR(8) NOT NULL DEFAULT '',
+    invite_sent_at DATETIME NULL DEFAULT NULL,
+    invite_error VARCHAR(255) NOT NULL DEFAULT '',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -787,6 +794,86 @@ function mysqlIndexExists(db, table, indexName) {
   return Boolean(row);
 }
 
+const SYSTEM_SETTINGS_COLUMN_SPECS = [
+  { name: 'db_mode', ddl: "VARCHAR(32) NOT NULL DEFAULT 'mysql_only'", nullable: false },
+  { name: 'mysql_host', ddl: "VARCHAR(191) NOT NULL DEFAULT 'localhost'", nullable: false },
+  { name: 'mysql_port', ddl: 'INT NOT NULL DEFAULT 3306', nullable: false },
+  { name: 'mysql_database', ddl: "VARCHAR(128) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'mysql_user', ddl: "VARCHAR(128) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'mysql_password_enc', ddl: 'TEXT NULL', nullable: true },
+  { name: 'mysql_ssl_ca', ddl: 'TEXT NULL', nullable: true },
+  { name: 'mysql_server_version', ddl: "VARCHAR(128) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'mysql_initialized_at', ddl: 'DATETIME NULL DEFAULT NULL', nullable: true },
+  { name: 'mysql_schema_version', ddl: "VARCHAR(32) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'last_migrated_at', ddl: 'DATETIME NULL DEFAULT NULL', nullable: true },
+  { name: 'last_migration_summary', ddl: 'MEDIUMTEXT NULL', nullable: true, expectedDataType: 'mediumtext' },
+  { name: 'setup_completed_at', ddl: 'DATETIME NULL DEFAULT NULL', nullable: true },
+  { name: 'setup_locked', ddl: 'TINYINT NOT NULL DEFAULT 0', nullable: false },
+  { name: 'google_client_id', ddl: "VARCHAR(255) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'google_client_secret_enc', ddl: 'TEXT NULL', nullable: true },
+  { name: 'google_api_key', ddl: "VARCHAR(255) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'google_app_id', ddl: "VARCHAR(128) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'google_redirect_uri', ddl: "VARCHAR(512) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'vapid_public_key', ddl: "VARCHAR(255) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'vapid_private_key_enc', ddl: 'TEXT NULL', nullable: true },
+  { name: 'vapid_subject', ddl: "VARCHAR(255) NOT NULL DEFAULT ''", nullable: false },
+  { name: 'updated_at', ddl: 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP', nullable: false },
+];
+
+/**
+ * Adds missing columns and non-destructively normalizes pre-existing strict-mode
+ * columns (e.g. legacy TEXT NOT NULL columns missing defaults) to match canonical DDL.
+ */
+function reconcileMysqlColumns(db, table, specs) {
+  if (!mysqlTableExists(db, table)) return false;
+  const rows = typeof db.all === 'function'
+    ? db.all(
+        `SELECT COLUMN_NAME AS colName, DATA_TYPE AS dataType, IS_NULLABLE AS isNullable, COLUMN_DEFAULT AS colDefault
+         FROM information_schema.columns
+         WHERE table_schema = DATABASE() AND table_name = ?`,
+        table
+      )
+    : (db.raw?.query?.(
+        `SELECT COLUMN_NAME AS colName, DATA_TYPE AS dataType, IS_NULLABLE AS isNullable, COLUMN_DEFAULT AS colDefault
+         FROM information_schema.columns
+         WHERE table_schema = DATABASE() AND table_name = ?`,
+        [table]
+      ) || []);
+  // Lightweight mock DBs in unit tests may stub column lookups per-column rather than metadata rows.
+  if (!rows.some(r => r.colName !== undefined || r.COLUMN_NAME !== undefined)) {
+    let fallbackModified = false;
+    for (const spec of specs) {
+      if (ensureColumn(db, table, spec.name, spec.ddl)) fallbackModified = true;
+    }
+    return fallbackModified;
+  }
+  const existing = new Map(rows.map(r => [String(r.colName ?? r.COLUMN_NAME ?? '').toLowerCase(), {
+    colName: r.colName ?? r.COLUMN_NAME,
+    dataType: r.dataType ?? r.DATA_TYPE,
+    isNullable: r.isNullable ?? r.IS_NULLABLE,
+    colDefault: r.colDefault !== undefined ? r.colDefault : r.COLUMN_DEFAULT,
+  }]));
+  let modified = false;
+  for (const spec of specs) {
+    const cur = existing.get(spec.name.toLowerCase());
+    if (!cur) {
+      db.raw.query(`ALTER TABLE ${mysqlIdentifier(table)} ADD COLUMN ${mysqlIdentifier(spec.name)} ${spec.ddl}`);
+      modified = true;
+      continue;
+    }
+    const isNotNull = String(cur.isNullable || '').toUpperCase() === 'NO';
+    const hasNoDefault = cur.colDefault === null || cur.colDefault === undefined;
+    const needsNullableRelax = Boolean(spec.nullable) && isNotNull;
+    const needsDefaultRestore = !spec.nullable && isNotNull && hasNoDefault;
+    const needsTypeUpgrade = Boolean(spec.expectedDataType) && String(cur.dataType || '').toLowerCase() !== spec.expectedDataType;
+    if (needsNullableRelax || needsDefaultRestore || needsTypeUpgrade) {
+      db.raw.query(`ALTER TABLE ${mysqlIdentifier(table)} MODIFY COLUMN ${mysqlIdentifier(spec.name)} ${spec.ddl}`);
+      modified = true;
+    }
+  }
+  return modified;
+}
+
 function ensureColumn(db, table, column, columnDdl) {
   if (!mysqlTableExists(db, table) || mysqlColumnExists(db, table, column)) return false;
   db.raw.query(`ALTER TABLE ${mysqlIdentifier(table)} ADD COLUMN ${mysqlIdentifier(column)} ${columnDdl}`);
@@ -853,6 +940,13 @@ export function upgradeMysqlSchema(db) {
     ['mfa_pending_expires_at', 'BIGINT NULL DEFAULT NULL'],
     ['mfa_last_used_step', 'BIGINT NULL DEFAULT NULL'],
     ['permissions_json', 'MEDIUMTEXT NULL'],
+    ['gender', "VARCHAR(16) NOT NULL DEFAULT 'unspecified'"],
+    ['nationality', "VARCHAR(8) NOT NULL DEFAULT ''"],
+    ['preferred_language', "VARCHAR(8) NOT NULL DEFAULT ''"],
+    ['invite_status', "VARCHAR(24) NOT NULL DEFAULT ''"],
+    ['invite_lang', "VARCHAR(8) NOT NULL DEFAULT ''"],
+    ['invite_sent_at', 'DATETIME NULL DEFAULT NULL'],
+    ['invite_error', "VARCHAR(255) NOT NULL DEFAULT ''"],
   ];
   for (const [col, def] of userAdditions) {
     if (ensureColumn(db, 'users', col, def)) changed = true;
@@ -878,18 +972,9 @@ export function upgradeMysqlSchema(db) {
 
   ensureColumn(db, 'backup_history', 'format', "VARCHAR(32) NOT NULL DEFAULT 'sqlite_enc_v1'");
   ensureColumn(db, 'backup_history', 'notes', "VARCHAR(500) NOT NULL DEFAULT ''");
-  ensureColumn(db, 'system_settings', 'last_migrated_at', 'DATETIME NULL DEFAULT NULL');
-  ensureColumn(db, 'system_settings', 'last_migration_summary', 'MEDIUMTEXT NULL');
-  ensureColumn(db, 'system_settings', 'setup_completed_at', 'DATETIME NULL DEFAULT NULL');
-  ensureColumn(db, 'system_settings', 'setup_locked', 'TINYINT NOT NULL DEFAULT 0');
-  ensureColumn(db, 'system_settings', 'google_client_id', "VARCHAR(255) NOT NULL DEFAULT ''");
-  ensureColumn(db, 'system_settings', 'google_client_secret_enc', 'TEXT NULL');
-  ensureColumn(db, 'system_settings', 'google_api_key', "VARCHAR(255) NOT NULL DEFAULT ''");
-  ensureColumn(db, 'system_settings', 'google_app_id', "VARCHAR(128) NOT NULL DEFAULT ''");
-  ensureColumn(db, 'system_settings', 'google_redirect_uri', "VARCHAR(512) NOT NULL DEFAULT ''");
-  ensureColumn(db, 'system_settings', 'vapid_public_key', "VARCHAR(255) NOT NULL DEFAULT ''");
-  ensureColumn(db, 'system_settings', 'vapid_private_key_enc', 'TEXT NULL');
-  ensureColumn(db, 'system_settings', 'vapid_subject', "VARCHAR(255) NOT NULL DEFAULT ''");
+  if (reconcileMysqlColumns(db, 'system_settings', SYSTEM_SETTINGS_COLUMN_SPECS)) {
+    changed = true;
+  }
   ensureColumn(db, 'notifications', 'discussion_id', 'BIGINT NULL DEFAULT NULL');
   ensureColumn(db, 'notifications', 'target_url', "VARCHAR(255) NOT NULL DEFAULT ''");
   ensureColumn(db, 'schema_migrations', 'checksum', "VARCHAR(64) NOT NULL DEFAULT ''");
@@ -989,47 +1074,115 @@ export function initializeMysqlSchema(db, dbName = '') {
  * `system_settings` row id=1 reflects permanent MySQL-only locked state without ever overwriting
  * existing timestamps, encrypted credentials, integration configs, or user records.
  */
+/**
+ * Ensures the singleton `system_settings` row (id=1) exists using complete canonical defaults
+ * without ever overwriting an existing configuration or `mysql_password_enc`.
+ */
+export function ensureSystemSettingsRow(db, nowSql = null) {
+  const existing = db.get('SELECT id FROM system_settings WHERE id = 1');
+  if (existing) return false;
+  const ts = nowSql || new Date().toISOString().slice(0, 19).replace('T', ' ');
+  db.run(
+    `INSERT IGNORE INTO system_settings (
+       id, db_mode, mysql_host, mysql_port, mysql_database, mysql_user,
+       mysql_password_enc, mysql_ssl_ca, mysql_server_version, mysql_initialized_at,
+       mysql_schema_version, last_migrated_at, last_migration_summary,
+       setup_completed_at, setup_locked, google_client_id, google_client_secret_enc,
+       google_api_key, google_app_id, google_redirect_uri,
+       vapid_public_key, vapid_private_key_enc, vapid_subject, updated_at
+     ) VALUES (1, 'mysql_only', 'localhost', 3306, '', '', NULL, NULL, '', NULL, '', NULL, NULL, NULL, 0, '', NULL, '', '', '', '', NULL, '', ?)`,
+    ts
+  );
+  return true;
+}
+
+function isIgnorableSettingsError(err) {
+  return Boolean(
+    err?.errno === 1146
+    || err?.errno === 1054
+    || err?.code === 'MYSQL_1146'
+    || err?.code === 'MYSQL_1054'
+    || err?.code === 'ER_NO_SUCH_TABLE'
+    || err?.code === 'ER_BAD_FIELD_ERROR'
+    || err?.code === 'DATABASE_UNAVAILABLE'
+  );
+}
+
+/**
+ * Synchronizes non-secret live MySQL metadata on `system_settings` row id=1 without
+ * unnecessarily rewriting an unchanged configuration or touching `mysql_password_enc`.
+ */
 export function syncSystemSettingsFromLiveConfig(db, cfg, initRes = null) {
   if (!db || db.isSetupMemory || (typeof db.isConnected === 'function' && !db.isConnected()) || cfg.setupMode) return false;
   const mc = cfg.mysqlConfig || {};
   if (!mc.database || !mc.user) return false;
-  const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const desiredHost = mc.host || '127.0.0.1';
+  const desiredPort = Number(mc.port || 3306);
+  const desiredSsl = mc.caFile || '';
   const serverVersion = initRes?.serverVersion || db.serverVersion || db.raw?.serverVersion || '';
   const schemaVersion = initRes?.schemaVersion || MYSQL_SCHEMA_VERSION;
+  const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ');
   try {
+    const existing = db.get(
+      `SELECT id, db_mode, mysql_host, mysql_port, mysql_database, mysql_user,
+              mysql_ssl_ca, mysql_server_version, mysql_initialized_at,
+              mysql_schema_version, setup_completed_at, setup_locked
+       FROM system_settings WHERE id = 1`
+    );
+    if (existing) {
+      const schemaNeedsBump = !existing.mysql_schema_version || String(existing.mysql_schema_version) < schemaVersion;
+      const versionChanged = Boolean(serverVersion) && String(existing.mysql_server_version || '') !== serverVersion;
+      const sslChanged = Boolean(desiredSsl) && String(existing.mysql_ssl_ca || '') !== desiredSsl;
+      const unchanged = existing.db_mode === 'mysql_only'
+        && String(existing.mysql_host || '') === desiredHost
+        && Number(existing.mysql_port || 0) === desiredPort
+        && String(existing.mysql_database || '') === mc.database
+        && String(existing.mysql_user || '') === mc.user
+        && !sslChanged
+        && !versionChanged
+        && Boolean(existing.mysql_initialized_at)
+        && !schemaNeedsBump
+        && Boolean(existing.setup_completed_at)
+        && Number(existing.setup_locked) === 1;
+      if (unchanged) return true;
+    } else {
+      ensureSystemSettingsRow(db, nowSql);
+    }
+
+    // Use targeted UPDATE (never partial INSERT) so strict-mode defaults or mysql_password_enc are never affected
     db.run(
-      `INSERT INTO system_settings (
-         id, db_mode, mysql_host, mysql_port, mysql_database, mysql_user,
-         mysql_ssl_ca, mysql_server_version, mysql_initialized_at, mysql_schema_version,
-         setup_completed_at, setup_locked, updated_at
-       ) VALUES (1, 'mysql_only', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-       ON DUPLICATE KEY UPDATE
-         db_mode = 'mysql_only',
-         mysql_host = VALUES(mysql_host),
-         mysql_port = VALUES(mysql_port),
-         mysql_database = VALUES(mysql_database),
-         mysql_user = VALUES(mysql_user),
-         mysql_ssl_ca = VALUES(mysql_ssl_ca),
-         mysql_server_version = CASE WHEN VALUES(mysql_server_version) <> '' THEN VALUES(mysql_server_version) ELSE mysql_server_version END,
-         mysql_initialized_at = COALESCE(mysql_initialized_at, VALUES(mysql_initialized_at)),
-         mysql_schema_version = CASE WHEN mysql_schema_version IS NULL OR mysql_schema_version = '' OR mysql_schema_version < VALUES(mysql_schema_version) THEN VALUES(mysql_schema_version) ELSE mysql_schema_version END,
-         setup_completed_at = COALESCE(setup_completed_at, VALUES(setup_completed_at)),
-         setup_locked = 1,
-         updated_at = VALUES(updated_at)`,
-      mc.host || '127.0.0.1',
-      Number(mc.port || 3306),
+      `UPDATE system_settings
+       SET db_mode = 'mysql_only',
+           mysql_host = ?,
+           mysql_port = ?,
+           mysql_database = ?,
+           mysql_user = ?,
+           mysql_ssl_ca = CASE WHEN ? <> '' THEN ? ELSE mysql_ssl_ca END,
+           mysql_server_version = CASE WHEN ? <> '' THEN ? ELSE mysql_server_version END,
+           mysql_initialized_at = COALESCE(mysql_initialized_at, ?),
+           mysql_schema_version = CASE WHEN mysql_schema_version IS NULL OR mysql_schema_version = '' OR mysql_schema_version < ? THEN ? ELSE mysql_schema_version END,
+           setup_completed_at = COALESCE(setup_completed_at, ?),
+           setup_locked = 1,
+           updated_at = ?
+       WHERE id = 1`,
+      desiredHost,
+      desiredPort,
       mc.database,
       mc.user,
-      mc.caFile || '',
+      desiredSsl,
+      desiredSsl,
+      serverVersion,
       serverVersion,
       nowSql,
+      schemaVersion,
       schemaVersion,
       nowSql,
       nowSql
     );
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (isIgnorableSettingsError(err)) return false;
+    throw err;
   }
 }
 

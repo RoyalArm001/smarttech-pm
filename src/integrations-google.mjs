@@ -7,6 +7,7 @@ import { decryptField, deriveSubkey, encryptField, randomToken } from './crypto.
 import { utcNowSql, utcShiftSql } from './db.mjs';
 import { allowLocalIntegrations, safeOutboundRequest } from './integrations-net.mjs';
 import { getIntegrationWithSecrets, updateIntegrationStatus, updateIntegrationTokens } from './integrations-store.mjs';
+import { ensureSystemSettingsRow } from './mysql-schema.mjs';
 import { isMissingSchemaError } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 
@@ -266,17 +267,16 @@ export function saveCentralGoogleConfig(db, cfg, input = {}, fallbackRedirectUri
     : null;
   const nowSql = utcNowSql();
 
+  ensureSystemSettingsRow(db, nowSql);
   db.run(
-    `INSERT INTO system_settings (
-       id, google_client_id, google_client_secret_enc, google_api_key, google_app_id, google_redirect_uri, updated_at
-     ) VALUES (1, ?, ?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       google_client_id = VALUES(google_client_id),
-       google_client_secret_enc = VALUES(google_client_secret_enc),
-       google_api_key = VALUES(google_api_key),
-       google_app_id = VALUES(google_app_id),
-       google_redirect_uri = VALUES(google_redirect_uri),
-       updated_at = VALUES(updated_at)`,
+    `UPDATE system_settings
+     SET google_client_id = ?,
+         google_client_secret_enc = ?,
+         google_api_key = ?,
+         google_app_id = ?,
+         google_redirect_uri = ?,
+         updated_at = ?
+     WHERE id = 1`,
     clientId,
     encSecret,
     apiKey,

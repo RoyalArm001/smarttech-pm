@@ -3,6 +3,7 @@ import net from 'node:net';
 import { isLoopbackHost } from './config.mjs';
 import { decryptField, deriveSubkey, encryptField, sha256Hex } from './crypto.mjs';
 import { utcNowSql } from './db.mjs';
+import { ensureSystemSettingsRow } from './mysql-schema.mjs';
 import { isMissingSchemaError } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 
@@ -132,14 +133,14 @@ export function ensureVapidKeys(db, cfg) {
   const encPriv = encryptField(generated.privateKey, vapidSubkey(cfg), VAPID_AAD);
   const nowSql = utcNowSql();
   try {
+    ensureSystemSettingsRow(db, nowSql);
     db.run(
-      `INSERT INTO system_settings (id, vapid_public_key, vapid_private_key_enc, vapid_subject, updated_at)
-       VALUES (1, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         vapid_public_key = CASE WHEN vapid_public_key = '' OR vapid_private_key_enc IS NULL THEN VALUES(vapid_public_key) ELSE vapid_public_key END,
-         vapid_private_key_enc = CASE WHEN vapid_public_key = '' OR vapid_private_key_enc IS NULL THEN VALUES(vapid_private_key_enc) ELSE vapid_private_key_enc END,
-         vapid_subject = CASE WHEN vapid_subject = '' THEN VALUES(vapid_subject) ELSE vapid_subject END,
-         updated_at = VALUES(updated_at)`,
+      `UPDATE system_settings
+       SET vapid_public_key = CASE WHEN vapid_public_key = '' OR vapid_private_key_enc IS NULL THEN ? ELSE vapid_public_key END,
+           vapid_private_key_enc = CASE WHEN vapid_public_key = '' OR vapid_private_key_enc IS NULL THEN ? ELSE vapid_private_key_enc END,
+           vapid_subject = CASE WHEN vapid_subject = '' THEN ? ELSE vapid_subject END,
+           updated_at = ?
+       WHERE id = 1`,
       generated.publicKey,
       encPriv,
       subject,

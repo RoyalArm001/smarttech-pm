@@ -660,7 +660,7 @@
 
   // Section (view base or "base/arg") → help topic for the contextual «?» button.
   const CONTEXT = {
-    dashboard: 'start', projects: 'projects', project: 'projects', board: 'tasks', mine: 'tasks',
+    dashboard: 'start', projects: 'projects', project: 'projects', board: 'tasks', mine: 'tasks', archive: 'tasks',
     worklogs: 'worklogs', files: 'files', chat: 'nextcloud', team: 'start', settings: 'settings',
     'settings/security': 'security', 'settings/notifications': 'notifications', 'settings/integrations': 'google-drive',
     admin: 'admin', users: 'admin', storage: 'admin', security: 'admin', system: 'admin', setup: 'admin',

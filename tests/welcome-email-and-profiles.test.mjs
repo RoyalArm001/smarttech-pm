@@ -1,0 +1,358 @@
+import './isolated-env.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/app.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { renderWelcomeEmail } from '../src/welcome-email.mjs';
+import { createTestMysqlDb } from './helpers.mjs';
+import { startFakeSmtp } from './smtp-fake.mjs';
+import { makeSelfSignedCert } from './tls-fixture.mjs';
+
+function decodeMimeBodies(raw) {
+  const parts = [];
+  const boundaryMatch = /boundary="([^"]+)"/i.exec(raw);
+  if (!boundaryMatch) {
+    const [, body = ''] = raw.split('\r\n\r\n');
+    return { text: Buffer.from(body.replace(/\r\n/g, ''), 'base64').toString('utf8'), html: '' };
+  }
+  const chunks = raw.split(`--${boundaryMatch[1]}`);
+  let text = '';
+  let html = '';
+  for (const ch of chunks) {
+    const sep = ch.indexOf('\r\n\r\n');
+    if (sep === -1) continue;
+    const hdr = ch.slice(0, sep);
+    const b64 = ch.slice(sep + 4).replace(/\r\n/g, '');
+    if (!b64) continue;
+    const decoded = Buffer.from(b64, 'base64').toString('utf8');
+    if (/text\/plain/i.test(hdr)) text = decoded;
+    if (/text\/html/i.test(hdr)) html = decoded;
+    parts.push({ hdr, decoded });
+  }
+  return { text, html, parts };
+}
+
+function reqJson(baseUrl, pathname, { method = 'GET', headers = {}, body, cookie = '' } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(pathname, baseUrl);
+    const h = { Host: 'bebest.am', 'X-Forwarded-Proto': 'https', ...headers };
+    if (cookie) h.Cookie = cookie;
+    let payload = null;
+    if (body !== undefined) {
+      payload = JSON.stringify(body);
+      h['Content-Type'] = 'application/json';
+      h['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const req = http.request(u, { method, headers: h }, res => {
+      const bufs = [];
+      res.on('data', d => bufs.push(d));
+      res.on('end', () => {
+        const text = Buffer.concat(bufs).toString('utf8');
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* non-json */ }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+function extractCookieHeader(prev, setCookie) {
+  const map = new Map();
+  for (const p of String(prev || '').split(';').map(s => s.trim()).filter(Boolean)) {
+    const eq = p.indexOf('=');
+    if (eq > 0) map.set(p.slice(0, eq), p.slice(eq + 1));
+  }
+  for (const raw of Array.isArray(setCookie) ? setCookie : setCookie ? [setCookie] : []) {
+    const kv = String(raw).split(';')[0].trim();
+    const eq = kv.indexOf('=');
+    if (eq > 0) map.set(kv.slice(0, eq), kv.slice(eq + 1));
+  }
+  return [...map.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+test('Predefined welcome email templates render HY, RU, and EN accurately and safely', () => {
+  const pw = 'TempPass#<2026>&!';
+  const hy = renderWelcomeEmail({ nationality: 'AM', employeeEmail: 'ani@bebest.am', temporaryPassword: pw });
+  assert.equal(hy.language, 'hy');
+  assert.equal(hy.subject, 'Smart Tech — Մուտք BeBest.am աշխատանքային հարթակ');
+  assert.match(hy.text, /Հարգելի՛ գործընկեր/);
+  assert.match(hy.text, /ani@bebest\.am/);
+  assert.match(hy.html, /TempPass#&lt;2026&gt;&amp;!/);
+
+  const ru = renderWelcomeEmail({ nationality: 'RU', employeeEmail: 'ivan@bebest.am', temporaryPassword: pw });
+  assert.equal(ru.language, 'ru');
+  assert.equal(ru.subject, 'Smart Tech — Доступ к рабочей платформе BeBest.am');
+  assert.match(ru.text, /Уважаемый коллега!/);
+  assert.match(ru.text, /Smart Tech \| Administration/);
+
+  const enFallback = renderWelcomeEmail({ nationality: 'FR', employeeEmail: 'jean@bebest.am', temporaryPassword: pw });
+  assert.equal(enFallback.language, 'en');
+  assert.equal(enFallback.subject, 'Smart Tech — Access to the BeBest.am Workplace Platform');
+  assert.match(enFallback.text, /Dear Colleague,/);
+
+  const override = renderWelcomeEmail({ nationality: 'AM', language: 'ru', employeeEmail: 'ov@bebest.am', temporaryPassword: pw });
+  assert.equal(override.language, 'ru');
+});
+
+test('Pending SMTP_PASSWORD never crashes boot or activates Setup Mode; secrets remain hidden', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-smtp-pending-'));
+  const mysql = createTestMysqlDb('smtp_pend');
+  let app;
+  try {
+    const env = {
+      NODE_ENV: 'production',
+      HOST: '127.0.0.1',
+      PORT: '0',
+      APP_URL: 'https://bebest.am',
+      TRUST_PROXY: '1',
+      TRUSTED_PROXIES: '127.0.0.1,::1',
+      SMARTTECH_DATA_DIR: dir,
+      ...mysql.env,
+      SETUP_LOCKED: '1',
+      REQUIRE_MFA_FOR_PRIVILEGED: '0',
+      DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+      BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      ADMIN_EMAIL: 'sa@bebest.am',
+      ADMIN_PASSWORD: 'SuperStrong#Admin2026',
+      SMTP_HOST: 'mail.smarttechllc.am',
+      SMTP_PORT: '465',
+      SMTP_SECURE: 'true',
+      SMTP_USER: 'support@smarttechllc.am',
+      SMTP_PASSWORD: '',
+      SMTP_FROM_EMAIL: 'support@smarttechllc.am',
+      SMTP_FROM_NAME: 'Smart Tech | Administration',
+    };
+    const cfg = loadConfig(env, { allowSetupMode: true });
+    assert.equal(cfg.setupMode, false);
+    assert.equal(cfg.smtp.configured, false);
+    assert.equal(cfg.smtp.security, 'tls');
+    assert.equal(JSON.stringify(cfg.smtp).includes('password'), false);
+
+    app = createApp(env, { allowSetupMode: true });
+    await app.start(0, '127.0.0.1');
+    const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
+    const health = await reqJson(baseUrl, '/api/v1/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.setupMode, false);
+  } finally {
+    await app?.stop().catch(() => {});
+    mysql.drop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Employee registration sends localized welcome emails, preserves on SMTP failure, resends invites, and preserves avatars', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-welcome-flow-'));
+  const tlsFiles = makeSelfSignedCert(dir);
+  const smtp = await startFakeSmtp({
+    implicitTls: { key: fs.readFileSync(tlsFiles.key), cert: fs.readFileSync(tlsFiles.cert) },
+    requireAuth: true,
+  });
+  const mysql = createTestMysqlDb('welc');
+  let app;
+  try {
+    const adminPass = 'SuperStrong#Admin2026!';
+    const smtpPass = 'SecretSmtp#MailPass!';
+    app = createApp({
+      NODE_ENV: 'test',
+      HOST: '127.0.0.1',
+      PORT: '0',
+      APP_URL: 'https://bebest.am',
+      SMARTTECH_DATA_DIR: dir,
+      ...mysql.env,
+      DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+      BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      ADMIN_EMAIL: 'admin@bebest.am',
+      ADMIN_PASSWORD: adminPass,
+      SMTP_HOST: '127.0.0.1',
+      SMTP_PORT: String(smtp.port),
+      SMTP_SECURE: 'true',
+      SMTP_USER: 'support@smarttechllc.am',
+      SMTP_PASSWORD: smtpPass,
+      SMTP_FROM_EMAIL: 'support@smarttechllc.am',
+      SMTP_FROM_NAME: 'Smart Tech | Administration',
+      SMTP_CA_FILE: tlsFiles.cert,
+    });
+    await app.start(0, '127.0.0.1');
+    const base = `http://127.0.0.1:${app.server.address().port}`;
+
+    const loginRes = await reqJson(base, '/api/v1/login', {
+      method: 'POST',
+      body: { email: 'admin@bebest.am', password: adminPass },
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = extractCookieHeader('', loginRes.headers['set-cookie']);
+    const csrf = loginRes.json.csrfToken;
+
+    // 1. Check Super Admin SMTP status & verification (no secret leak)
+    const smtpStatus = await reqJson(base, '/api/v1/admin/smtp/status?verify=1', { cookie });
+    assert.equal(smtpStatus.status, 200, smtpStatus.text);
+    assert.equal(smtpStatus.json.verified, true);
+    assert.equal(smtpStatus.json.smtp.fromEmail, 'support@smarttechllc.am');
+    assert.equal(smtpStatus.text.includes(smtpPass), false);
+
+    // 2. Register Armenian employee -> automatic HY email + AM nationality + female gender
+    const emp1Pass = 'InitArmenia#Pass99!';
+    const reg1 = await reqJson(base, '/api/v1/users', {
+      method: 'POST',
+      cookie,
+      headers: { 'X-CSRF-Token': csrf },
+      body: {
+        name: 'Ani Sargsyan',
+        title: 'Designer',
+        email: 'ani@bebest.am',
+        access: 'employee',
+        gender: 'female',
+        nationality: 'AM',
+        password: emp1Pass,
+      },
+    });
+    assert.equal(reg1.status, 200, reg1.text);
+    assert.equal(reg1.json.gender, 'female');
+    assert.equal(reg1.json.nationality, 'AM');
+    assert.equal(reg1.json.inviteStatus, 'sent');
+    assert.equal(reg1.json.inviteLang, 'hy');
+    assert.equal(reg1.json.welcomeEmail.delivered, true);
+
+    assert.equal(smtp.messages.length, 1);
+    assert.deepEqual(smtp.messages[0].to, ['<ani@bebest.am>']);
+    const mail1 = decodeMimeBodies(smtp.messages[0].data);
+    assert.match(mail1.text, /Հարգելի՛ գործընկեր/);
+    assert.match(mail1.text, /ani@bebest\.am/);
+    assert.match(mail1.text, new RegExp(emp1Pass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(mail1.html, /Smart Tech \| Administration/);
+
+    // Verify zero plaintext temporary password stored anywhere in users or audit_logs
+    const dbUser1 = app.db.get('SELECT password_hash, must_change_password, gender, nationality, invite_status FROM users WHERE id = ?', reg1.json.id);
+    assert.equal(dbUser1.must_change_password, 1);
+    assert.notEqual(dbUser1.password_hash, emp1Pass);
+    assert.equal(app.db.all('SELECT details_json FROM audit_logs WHERE details_json LIKE ?', `%${emp1Pass}%`).length, 0);
+
+    // 3. Register Russian-speaking override for Germany nationality -> RU email
+    const emp2Pass = 'InitBerlin#RuPass88!';
+    const reg2 = await reqJson(base, '/api/v1/users', {
+      method: 'POST',
+      cookie,
+      headers: { 'X-CSRF-Token': csrf },
+      body: {
+        name: 'Dmitry Volkov',
+        email: 'dmitry@bebest.am',
+        access: 'employee',
+        gender: 'male',
+        nationality: 'DE',
+        preferredLanguage: 'ru',
+        password: emp2Pass,
+      },
+    });
+    assert.equal(reg2.status, 200, reg2.text);
+    assert.equal(reg2.json.inviteLang, 'ru');
+    assert.equal(reg2.json.preferredLanguage, 'ru');
+    const mail2 = decodeMimeBodies(smtp.messages[1].data);
+    assert.match(mail2.text, /Уважаемый коллега!/);
+    assert.match(mail2.text, new RegExp(emp2Pass.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+    // 4. Resend invitation generates a NEW temporary password, sends email, invalidates old password
+    const resend = await reqJson(base, `/api/v1/users/${reg2.json.id}/resend-invite`, {
+      method: 'POST',
+      cookie,
+      headers: { 'X-CSRF-Token': csrf },
+      body: { language: 'en' },
+    });
+    assert.equal(resend.status, 200, resend.text);
+    assert.equal(resend.json.lang, 'en');
+    assert.equal(smtp.messages.length, 3);
+    const mail3 = decodeMimeBodies(smtp.messages[2].data);
+    assert.match(mail3.text, /Dear Colleague,/);
+    assert.equal(mail3.text.includes(emp2Pass), false);
+
+    // Old temporary password no longer works
+    const oldLogin = await reqJson(base, '/api/v1/login', {
+      method: 'POST',
+      body: { email: 'dmitry@bebest.am', password: emp2Pass },
+    });
+    assert.equal(oldLogin.status, 401);
+
+    // 5. Upload personal photo for ani@bebest.am, change gender -> uploaded photo is preserved; delete restores default
+    const emp1Login = await reqJson(base, '/api/v1/login', {
+      method: 'POST',
+      body: { email: 'ani@bebest.am', password: emp1Pass },
+    });
+    assert.equal(emp1Login.status, 200);
+    const e1Cookie = extractCookieHeader('', emp1Login.headers['set-cookie']);
+    const e1Csrf = emp1Login.json.csrfToken;
+    const emp1NewPw = 'ChangedAni#Pass2026!';
+    assert.equal((await reqJson(base, '/api/v1/me/password', {
+      method: 'PUT',
+      cookie: e1Cookie,
+      headers: { 'X-CSRF-Token': e1Csrf },
+      body: { current: emp1Pass, next: emp1NewPw },
+    })).status, 200);
+
+    // Minimal valid 1x1 PNG
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const upAv = await reqJson(base, '/api/v1/me/avatar', {
+      method: 'PUT',
+      cookie: e1Cookie,
+      headers: { 'X-CSRF-Token': e1Csrf },
+      body: { image: tinyPng },
+    });
+    assert.equal(upAv.status, 200, upAv.text);
+    assert.equal(upAv.json.avatarVersion, 1);
+
+    // Updating gender/nationality via PUT /api/employees/me preserves avatarVersion
+    const selfUpd = await reqJson(base, '/api/v1/employees/me', {
+      method: 'PUT',
+      cookie: e1Cookie,
+      headers: { 'X-CSRF-Token': e1Csrf },
+      body: { gender: 'unspecified', nationality: 'US', preferredLanguage: 'en' },
+    });
+    assert.equal(selfUpd.status, 200, selfUpd.text);
+    assert.equal(selfUpd.json.gender, 'unspecified');
+    assert.equal(selfUpd.json.nationality, 'US');
+    assert.equal(app.db.get('SELECT version FROM user_avatars WHERE user_id = ?', reg1.json.id).version, 1);
+
+    // Resend-invite MUST be rejected once employee already changed temporary password
+    const blockedResend = await reqJson(base, `/api/v1/users/${reg1.json.id}/resend-invite`, {
+      method: 'POST',
+      cookie,
+      headers: { 'X-CSRF-Token': csrf },
+      body: {},
+    });
+    assert.equal(blockedResend.status, 400);
+
+    // 6. Stop SMTP server -> employee registration preserves account with inviteStatus='failed'
+    await smtp.close();
+    const failEmpPass = 'PreservedAcct#2026!';
+    const regFail = await reqJson(base, '/api/v1/users', {
+      method: 'POST',
+      cookie,
+      headers: { 'X-CSRF-Token': csrf },
+      body: {
+        name: 'Offline Smtp User',
+        email: 'offline@bebest.am',
+        access: 'employee',
+        nationality: 'AM',
+        password: failEmpPass,
+      },
+    });
+    assert.equal(regFail.status, 200, regFail.text);
+    assert.equal(regFail.json.inviteStatus, 'failed');
+    assert.equal(regFail.json.welcomeEmail.delivered, false);
+    assert.ok(app.db.get("SELECT id FROM users WHERE email = 'offline@bebest.am'"));
+  } finally {
+    await app?.stop().catch(() => {});
+    await smtp.close().catch(() => {});
+    mysql.drop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

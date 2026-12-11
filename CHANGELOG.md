@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.7.5 — 2026-12-11
+
+- **Critical Production v1.7.0 Upgrade & Schema Compatibility Fix (`src/mysql-schema.mjs`, `src/web-push.mjs`, `src/integrations-google.mjs`):**
+  - Fixed `boot_auto_rollback — MySQL error 1364: Field 'mysql_password_enc' doesn't have a default value` when upgrading configured `v1.7.0` MySQL/MariaDB schemas in strict SQL mode.
+  - Replaced partial `INSERT INTO system_settings ... ON DUPLICATE KEY UPDATE` calls during startup (`ensureVapidKeys`, `syncSystemSettingsFromLiveConfig`) and central Google setup with singleton-row existence checks (`ensureSystemSettingsRow`) plus targeted `UPDATE` statements so existing `mysql_password_enc` credentials are never overwritten or validated as missing insert fields.
+  - Added non-destructive `reconcileMysqlColumns(db, 'system_settings', SYSTEM_SETTINGS_COLUMN_SPECS)` in `upgradeMysqlSchema` so pre-existing strict `TEXT NOT NULL` columns safely relax to `TEXT NULL` while preserving all stored credentials and settings across upgrades.
+
+- **Task Attachments on Assignment & Completed Tasks Archive (`src/routes.mjs`, `src/storage.mjs`, `src/storage-routes.mjs`, `public/app.js`, `public/integrations.js`, `public/app.css`, `public/i18n.js`):**
+  - Added multi-source attachment staging directly inside task creation and editing forms (local files, platform files, Nextcloud, Google Drive) with previews, removal, quota checks, and unified assignment notifications listing attached files.
+  - Added the dedicated **Completed Tasks Archive** (`#archive`) with filters (employee, project, department, date range), search, preserved full history/attachments/comments, and authorized manager/admin reopen workflow.
+
+- **Employee Registration, Welcome Emails (`HY`/`RU`/`EN`), Gender Avatars & Searchable ISO 3166 Flags (`src/welcome-email.mjs`, `src/countries.mjs`, `src/mail.mjs`, `src/config.mjs`, `public/countries-flags.js`, `public/avatar-*.svg`):**
+  - Implemented predefined responsive HTML + plain-text welcome email templates in Armenian (`hy`), Russian (`ru`), and English (`en`) automatically triggered upon employee registration with mandatory first-login password change, delivery status tracking, failure preservation, and `Resend Invitation` with fresh temporary password generation (zero plaintext password storage).
+  - Extended SMTP support for `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` (TLS 465 / STARTTLS 587), `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, and `SMTP_FROM_NAME`, plus Super Admin SMTP verification and test-email controls; missing/partial SMTP settings never block startup or trigger Setup Mode.
+  - Added `gender` (`male`/`female`/`unspecified`), `nationality` (ISO 3166-1 searchable selector with locally stored SVG flags and language auto-suggestion), `preferred_language`, and automatic gender-based offline SVG avatars across profiles, directory, projects, tasks, comments, discussions, pickers, and chat participants.
+
 ## 1.7.4 — 2026-12-11
 
 - **Setup Mode & Encrypted Data Detection Fix (`src/setup.mjs`, `src/app.mjs`, `src/web-push.mjs`, `.github/workflows/ci.yml`):**

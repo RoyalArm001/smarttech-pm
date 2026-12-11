@@ -14,7 +14,38 @@ export class MailNotConfiguredError extends Error {
 }
 
 export function isMailConfigured(cfg) {
-  return Boolean(cfg?.smtp?.host);
+  return Boolean(cfg?.smtp?.host && cfg?.smtp?.configured !== false);
+}
+
+/** Returns safe, secret-free SMTP status summary for Super Admin diagnostics. */
+export function getSmtpStatusSummary(cfg) {
+  const s = cfg?.smtp;
+  if (!s || !s.host) {
+    return {
+      configured: false,
+      ready: false,
+      host: '',
+      port: 0,
+      security: '',
+      userConfigured: false,
+      passwordConfigured: false,
+      fromEmail: '',
+      fromName: '',
+      error: 'SMTP_HOST not configured',
+    };
+  }
+  return {
+    configured: true,
+    ready: Boolean(s.configured !== false && s.fromEmail !== ''),
+    host: s.host,
+    port: Number(s.port || 0),
+    security: s.security || '',
+    userConfigured: Boolean(s.user),
+    passwordConfigured: Boolean(s.password),
+    fromEmail: s.fromEmail || extractAddress(s.from),
+    fromName: s.fromName || '',
+    error: s.error || '',
+  };
 }
 
 export function extractAddress(from) {
@@ -36,21 +67,49 @@ function formatFrom(from) {
   return name ? `${encodeHeaderWord(name)} <${addr}>` : `<${addr}>`;
 }
 
-export function buildMessage({ from, to, subject, text, date = new Date() }) {
+function encodeBase64Body(content) {
+  return Buffer.from(String(content).replace(/\r?\n/g, '\r\n'), 'utf8')
+    .toString('base64')
+    .replace(/.{1,76}/g, '$&\r\n');
+}
+
+export function buildMessage({ from, to, subject, text, html = '', date = new Date() }) {
   const domain = extractAddress(from).split('@')[1] || 'localhost';
-  const body = Buffer.from(String(text).replace(/\r?\n/g, '\r\n'), 'utf8').toString('base64').replace(/.{1,76}/g, '$&\r\n');
-  return [
+  const headers = [
     `From: ${formatFrom(from)}`,
     `To: <${to}>`,
     `Subject: ${encodeHeaderWord(subject)}`,
     `Date: ${date.toUTCString()}`,
     `Message-ID: <${crypto.randomUUID()}@${domain}>`,
     'MIME-Version: 1.0',
+    'Auto-Submitted: auto-generated',
+  ];
+  if (!html) {
+    return [
+      ...headers,
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      encodeBase64Body(text),
+    ].join('\r\n');
+  }
+  const boundary = `----=_Part_${crypto.randomBytes(12).toString('hex')}`;
+  return [
+    ...headers,
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
-    'Auto-Submitted: auto-generated',
     '',
-    body,
+    encodeBase64Body(text),
+    `--${boundary}`,
+    'Content-Type: text/html; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    encodeBase64Body(html),
+    `--${boundary}--`,
+    '',
   ].join('\r\n');
 }
 
@@ -170,46 +229,70 @@ class SmtpConnection {
   }
 }
 
+async function openAuthenticatedSmtp(conn, smtp) {
+  const helo = (os.hostname() || 'localhost').replace(/[^A-Za-z0-9.-]/g, '') || 'localhost';
+  await conn.open();
+  await conn.expect(220, 'greeting');
+  let ehlo = await conn.cmd(`EHLO ${helo}`, 250, 'EHLO');
+  if (smtp.security === 'starttls') {
+    if (!/[\s-]STARTTLS\b/i.test(ehlo.text)) {
+      throw new Error('SMTP server does not offer STARTTLS; refusing to send credentials or mail in plaintext');
+    }
+    await conn.cmd('STARTTLS', 220, 'STARTTLS');
+    await conn.upgrade();
+    ehlo = await conn.cmd(`EHLO ${helo}`, 250, 'EHLO');
+  }
+  if (smtp.user) {
+    if (!smtp.password) throw new Error('SMTP_PASSWORD is not configured');
+    const authLine = (/^250[\s-]AUTH[ =](.*)$/im.exec(ehlo.text)?.[1] || '').toUpperCase();
+    if (/\bPLAIN\b/.test(authLine)) {
+      const token = Buffer.from(`\0${smtp.user}\0${smtp.password}`, 'utf8').toString('base64');
+      await conn.cmd(`AUTH PLAIN ${token}`, 235, 'AUTH');
+    } else if (/\bLOGIN\b/.test(authLine)) {
+      await conn.cmd('AUTH LOGIN', 334, 'AUTH');
+      await conn.cmd(Buffer.from(smtp.user, 'utf8').toString('base64'), 334, 'AUTH');
+      await conn.cmd(Buffer.from(smtp.password, 'utf8').toString('base64'), 235, 'AUTH');
+    } else {
+      throw new Error('SMTP server offers no supported AUTH mechanism (PLAIN/LOGIN)');
+    }
+  }
+}
+
+/** Tests SMTP connectivity, TLS/STARTTLS handshake, and authentication without sending email. */
+export async function verifySmtpConnection(cfg) {
+  const smtp = cfg?.smtp;
+  if (!smtp?.host || smtp.configured === false) {
+    throw new MailNotConfiguredError();
+  }
+  const conn = new SmtpConnection(smtp);
+  try {
+    await openAuthenticatedSmtp(conn, smtp);
+    await conn.cmd('NOOP', 250, 'NOOP');
+    try { conn.socket.write('QUIT\r\n'); } catch { /* ignore */ }
+    return { ok: true, host: smtp.host, port: smtp.port, security: smtp.security };
+  } finally {
+    conn.close();
+  }
+}
+
 /**
- * Sends one plain-text message. Resolves on "250 queued", rejects with an Error otherwise.
+ * Sends one email message (plain text or multipart HTML+text). Resolves on "250 queued".
  * Never logs or returns credentials or message bodies.
  */
-export async function sendMail(cfg, { to, subject, text }) {
+export async function sendMail(cfg, { to, subject, text, html = '' }) {
   const smtp = cfg?.smtp;
-  if (!smtp?.host) throw new MailNotConfiguredError();
+  if (!smtp?.host || smtp.configured === false) throw new MailNotConfiguredError();
   const rcpt = String(to || '').trim();
   if (!ADDRESS_RE.test(rcpt)) throw new Error('Invalid recipient address');
   const sender = extractAddress(smtp.from);
-  const helo = (os.hostname() || 'localhost').replace(/[^A-Za-z0-9.-]/g, '') || 'localhost';
 
   const conn = new SmtpConnection(smtp);
   try {
-    await conn.open();
-    await conn.expect(220, 'greeting');
-    let ehlo = await conn.cmd(`EHLO ${helo}`, 250, 'EHLO');
-    if (smtp.security === 'starttls') {
-      if (!/[\s-]STARTTLS\b/i.test(ehlo.text)) throw new Error('SMTP server does not offer STARTTLS; refusing to send credentials or mail in plaintext');
-      await conn.cmd('STARTTLS', 220, 'STARTTLS');
-      await conn.upgrade();
-      ehlo = await conn.cmd(`EHLO ${helo}`, 250, 'EHLO');
-    }
-    if (smtp.user) {
-      const authLine = (/^250[\s-]AUTH[ =](.*)$/im.exec(ehlo.text)?.[1] || '').toUpperCase();
-      if (/\bPLAIN\b/.test(authLine)) {
-        const token = Buffer.from(`\0${smtp.user}\0${smtp.password}`, 'utf8').toString('base64');
-        await conn.cmd(`AUTH PLAIN ${token}`, 235, 'AUTH');
-      } else if (/\bLOGIN\b/.test(authLine)) {
-        await conn.cmd('AUTH LOGIN', 334, 'AUTH');
-        await conn.cmd(Buffer.from(smtp.user, 'utf8').toString('base64'), 334, 'AUTH');
-        await conn.cmd(Buffer.from(smtp.password, 'utf8').toString('base64'), 235, 'AUTH');
-      } else {
-        throw new Error('SMTP server offers no supported AUTH mechanism (PLAIN/LOGIN)');
-      }
-    }
+    await openAuthenticatedSmtp(conn, smtp);
     await conn.cmd(`MAIL FROM:<${sender}>`, 250, 'MAIL FROM');
     await conn.cmd(`RCPT TO:<${rcpt}>`, [250, 251], 'RCPT TO');
     await conn.cmd('DATA', 354, 'DATA');
-    const msg = buildMessage({ from: smtp.from, to: rcpt, subject, text });
+    const msg = buildMessage({ from: smtp.from, to: rcpt, subject, text, html });
     // Base64 bodies never contain a line consisting of a single dot; headers are CRLF-sanitised.
     await conn.cmd(`${msg}\r\n.`, 250, 'message');
     try { conn.socket.write('QUIT\r\n'); } catch { /* ignore */ }

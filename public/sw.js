@@ -6,7 +6,7 @@ const APP_VERSION = '__APP_VERSION__';
 const APP_BUILD = '__APP_BUILD__';
 const CACHE_PREFIX = 'smarttech-pm-shell-';
 const CURRENT_CACHE = `${CACHE_PREFIX}${APP_VERSION}-${APP_BUILD}`;
-const SHELL_ASSET_RE = /^\/(index\.html|app\.js|integrations\.js|info\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$/;
+const SHELL_ASSET_RE = /^\/(index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$/;
 
 function isAppCacheName(name) {
   return /^(smarttech|smart-tech|workbox|pwa-shell)/i.test(String(name || ''));

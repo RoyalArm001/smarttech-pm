@@ -65,6 +65,8 @@ export async function startFakeSmtp({ implicitTls = null, starttls = null, requi
         } else if (upper === 'DATA') {
           inData = true;
           send('354 End data with <CR><LF>.<CR><LF>');
+        } else if (upper === 'NOOP' || upper === 'RSET') {
+          send('250 2.0.0 OK');
         } else if (upper === 'QUIT') {
           send('221 Bye');
           socket.end();

@@ -16,6 +16,7 @@ const filesToCheck = [
   ...['lib', 'scripts', 'src']
     .flatMap(dir => fs.readdirSync(path.join(root, dir)).filter(f => f.endsWith('.mjs')).map(f => `${dir}/${f}`)),
   'public/i18n.js',
+  'public/countries-flags.js',
   'public/matrix.js',
   'public/qr.js',
   'public/sw.js',
@@ -35,7 +36,7 @@ const dest = path.join(root, 'dist', 'public');
 fs.mkdirSync(dest, { recursive: true });
 fs.cpSync(path.join(root, 'public'), dest, { recursive: true });
 
-for (const file of ['index.html', 'i18n.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest', 'app.js', 'app.css', 'logo.svg']) {
+for (const file of ['index.html', 'i18n.js', 'countries-flags.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest', 'app.js', 'app.css', 'logo.svg', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg']) {
   if (!fs.statSync(path.join(dest, file)).size) throw new Error(`Missing web asset: ${file}`);
 }
 console.log('Backend checked and production web assets built.');

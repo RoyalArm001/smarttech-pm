@@ -90,8 +90,13 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       `SELECT d.id, d.project_id AS projectId, d.kind, d.title, d.body, d.status, d.author_id AS authorId,
               d.converted_task_id AS convertedTaskId, d.mentions_json AS mentionsJson, d.reply_count AS replyCount,
               d.last_activity_at AS lastActivityAt, d.created_at AS createdAt, d.updated_at AS updatedAt,
-              COALESCE(u.name, '') AS authorName
-       FROM project_discussions d LEFT JOIN users u ON u.id = d.author_id
+              COALESCE(u.name, '') AS authorName,
+              COALESCE(u.gender, 'unspecified') AS authorGender,
+              COALESCE(u.nationality, '') AS authorNationality,
+              COALESCE(ua.version, 0) AS authorAvatarVersion
+       FROM project_discussions d
+       LEFT JOIN users u ON u.id = d.author_id
+       LEFT JOIN user_avatars ua ON ua.user_id = d.author_id
        WHERE d.id = ?`,
       id
     );
@@ -189,10 +194,14 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     }
     const discussions = workDb.all(
       `SELECT d.id, d.kind, d.title, d.status, d.author_id AS authorId, COALESCE(u.name, '') AS authorName,
+              COALESCE(u.gender, 'unspecified') AS authorGender, COALESCE(u.nationality, '') AS authorNationality,
+              COALESCE(ua.version, 0) AS authorAvatarVersion,
               d.converted_task_id AS convertedTaskId, d.reply_count AS replyCount,
               d.last_activity_at AS lastActivityAt, d.created_at AS createdAt,
               (SELECT COUNT(*) FROM project_discussion_attachments a WHERE a.discussion_id = d.id) AS attachmentCount
-       FROM project_discussions d LEFT JOIN users u ON u.id = d.author_id
+       FROM project_discussions d
+       LEFT JOIN users u ON u.id = d.author_id
+       LEFT JOIN user_avatars ua ON ua.user_id = d.author_id
        WHERE ${where.join(' AND ')}
        ORDER BY d.last_activity_at DESC, d.id DESC
        LIMIT 300`,
@@ -272,9 +281,14 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     const project = getProject(d.projectId);
     assertProjectAccess(user, project, ip, userAgent);
     const replies = workDb.all(
-      `SELECT r.id, r.author_id AS authorId, COALESCE(u.name, '') AS authorName, r.body, r.mentions_json AS mentionsJson,
+      `SELECT r.id, r.author_id AS authorId, COALESCE(u.name, '') AS authorName,
+              COALESCE(u.gender, 'unspecified') AS authorGender, COALESCE(u.nationality, '') AS authorNationality,
+              COALESCE(ua.version, 0) AS authorAvatarVersion,
+              r.body, r.mentions_json AS mentionsJson,
               r.created_at AS createdAt
-       FROM project_discussion_replies r LEFT JOIN users u ON u.id = r.author_id
+       FROM project_discussion_replies r
+       LEFT JOIN users u ON u.id = r.author_id
+       LEFT JOIN user_avatars ua ON ua.user_id = r.author_id
        WHERE r.discussion_id = ? ORDER BY r.id`,
       d.id
     ).map(({ mentionsJson, ...r }) => ({ ...r, mentionIds: parseMentions(mentionsJson) }));

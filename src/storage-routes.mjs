@@ -191,10 +191,11 @@ export function registerStorageRoutes(route, db, cfg) {
     });
   });
 
-  fileRoute('GET', '/api/files/:id/download', {}, async ({ user, params, res, ip, userAgent }) => {
+  fileRoute('GET', '/api/files/:id/download', {}, async ({ user, params, url, res, ip, userAgent }) => {
     const fileId = Number(params.id);
     if (!Number.isInteger(fileId) || fileId <= 0) throw new HttpError(400, 'Некорректный ID файла');
-    await streamDecryptedFileDownload(db, cfg, user, fileId, res, { ip, userAgent });
+    const inline = url.searchParams.get('mode') === 'preview';
+    await streamDecryptedFileDownload(db, cfg, user, fileId, res, { ip, userAgent, inline });
     return RAW_RESPONSE;
   });
 

@@ -18,12 +18,15 @@ export const TABLE_SPECS = [
     pk: ['id'],
     autoInc: true,
     uniqueKeys: [['email']],
-    datetimeCols: new Set(['password_changed_at', 'created_at', 'updated_at']),
+    datetimeCols: new Set(['password_changed_at', 'invite_sent_at', 'created_at', 'updated_at']),
     cols: [
       'id', 'name', 'title', 'email', 'password_hash', 'access', 'active',
       'failed_login_attempts', 'locked_until', 'must_change_password', 'password_changed_at',
       'mfa_enabled', 'mfa_secret_enc', 'mfa_pending_secret_enc', 'mfa_pending_expires_at',
-      'mfa_last_used_step', 'permissions_json', 'created_at', 'updated_at',
+      'mfa_last_used_step', 'permissions_json',
+      'gender', 'nationality', 'preferred_language',
+      'invite_status', 'invite_lang', 'invite_sent_at', 'invite_error',
+      'created_at', 'updated_at',
     ],
     defaults: {
       title: '',
@@ -39,6 +42,13 @@ export const TABLE_SPECS = [
       mfa_pending_expires_at: null,
       mfa_last_used_step: null,
       permissions_json: null,
+      gender: 'unspecified',
+      nationality: '',
+      preferred_language: '',
+      invite_status: '',
+      invite_lang: '',
+      invite_sent_at: null,
+      invite_error: '',
     },
   },
   {
@@ -693,6 +703,18 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       notes TEXT NOT NULL DEFAULT ''
     );
   `);
+  const userCols = new Set(sqliteDb.prepare('PRAGMA table_info(users)').all().map(c => c.name));
+  for (const [col, def] of [
+    ['gender', "TEXT NOT NULL DEFAULT 'unspecified'"],
+    ['nationality', "TEXT NOT NULL DEFAULT ''"],
+    ['preferred_language', "TEXT NOT NULL DEFAULT ''"],
+    ['invite_status', "TEXT NOT NULL DEFAULT ''"],
+    ['invite_lang', "TEXT NOT NULL DEFAULT ''"],
+    ['invite_sent_at', 'TEXT DEFAULT NULL'],
+    ['invite_error', "TEXT NOT NULL DEFAULT ''"],
+  ]) {
+    if (!userCols.has(col)) sqliteDb.exec(`ALTER TABLE users ADD COLUMN ${col} ${def}`);
+  }
 }
 
 function sqliteValueForCell(val) {

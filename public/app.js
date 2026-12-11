@@ -123,9 +123,10 @@ let view = location.hash.slice(1) || 'dashboard';
 let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
 const adminViews = new Set(['admin', 'users', 'storage', 'security', 'setup', 'system']);
-const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
+const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
 const boardFilter = {project:'', assignee:'', approval:'', q:''};
 const projFilter = {status:'', q:''};
+const archiveFilter = {q:'', employeeId:'', projectId:'', department:'', dateFrom:'', dateTo:'', page:1};
 
 AppI18n.localize(document.body);
 AppI18n.updateControls();
@@ -194,6 +195,13 @@ const awaitingMyApproval = t => (
   || (t.approvalStage === 'director_review' && (t.directorId === S.me?.id || isAdmin()))
 );
 const canDeleteTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.createdBy === S.me.id;
+const isArchivedTask = t => Boolean(t && (t.status === 'done' || t.approvalStage === 'approved'));
+const canReopenTask = t => Boolean(t && isArchivedTask(t) && (
+  isAdmin()
+  || S.me?.access === 'manager'
+  || (project(t.projectId)?.ownerId === S.me?.id)
+  || (t.managerId === S.me?.id)
+));
 
 function allowedRolesForMe() {
   if (S.me?.access === 'super_admin') return ['super_admin', 'admin', 'hr', 'manager', 'employee'];
@@ -210,11 +218,61 @@ function progress(pid) {
   return ts.length ? Math.round(ts.filter(t => t.status === 'done').length / ts.length * 100) : 0;
 }
 
-const who = id => { const u = user(id); return u ? `<span class="who">${avatarHtml(u)}${esc(u.name)}</span>` : '<span class="muted">—</span>'; };
+const GENDER_OPTS = [
+  { value: 'unspecified', label: 'Не указан' },
+  { value: 'male', label: 'Мужской' },
+  { value: 'female', label: 'Женский' },
+];
+const WELCOME_LANG_OPTS = [
+  { value: '', label: 'Автоматически (по гражданству / EN)' },
+  { value: 'hy', label: 'Армянский (HY)' },
+  { value: 'ru', label: 'Русский (RU)' },
+  { value: 'en', label: 'Английский (EN)' },
+];
+const countryLabel = code => (code && window.SmartTechCountries?.getCountryName ? window.SmartTechCountries.getCountryName(code) : code || '');
+const flagHtml = (u, { size = 14 } = {}) => {
+  const code = u?.nationality ? String(u.nationality).trim().toUpperCase() : '';
+  if (!code || !window.SmartTechCountries?.flagSvg) return '';
+  const svg = window.SmartTechCountries.flagSvg(code, { size });
+  return svg ? `<span class="emp-flag" title="${esc(countryLabel(code))}">${svg}</span>` : '';
+};
+const inviteBadgeHtml = u => {
+  if (!u || !u.inviteStatus) return '';
+  if (u.inviteStatus === 'sent') return badge(`✉ ${AppI18n.translate('Приглашение отправлено')}`, 'b-ok');
+  if (u.inviteStatus === 'failed') return badge(`⚠ ${AppI18n.translate('Ошибка отправки')}`, 'b-bad');
+  if (u.inviteStatus === 'not_configured') return badge(`SMTP ${AppI18n.translate('не настроен')}`, 'b-warn');
+  return badge(AppI18n.translate('Ожидает входа'), 'b-mute');
+};
+function generateClientTempPassword(len = 14) {
+  const groups = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnpqrstuvwxyz', '23456789', '!@#$%&*?+-'];
+  const all = groups.join('');
+  const rand = max => {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return arr[0] % max;
+  };
+  const out = groups.map(g => g[rand(g.length)]);
+  while (out.length < len) out.push(all[rand(all.length)]);
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = rand(i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out.join('');
+}
+
+const who = id => {
+  const u = user(id);
+  return u ? `<span class="who">${avatarHtml(u)}<span class="who-name">${esc(u.name)}</span>${flagHtml(u)}</span>` : '<span class="muted">—</span>';
+};
+const whoOrPerson = (id, fallbackName = '') => {
+  const u = user(id);
+  if (u) return who(id);
+  return fallbackName ? `<span class="who">${avatarHtml(null)}<span class="who-name">${esc(fallbackName)}</span></span>` : '<span class="muted">—</span>';
+};
 const avatars = (ids = [], max = 4) => {
   if (!ids.length) return '<span class="muted">—</span>';
   const list = ids.map(user).filter(Boolean);
-  return `<span class="stack" title="${esc(list.map(u => u.name).join(', '))}">${list.slice(0, max).map(u => avatarHtml(u)).join('')}${list.length > max ? `<span class="avatar more">+${list.length - max}</span>` : ''}</span>`;
+  return `<span class="stack" title="${esc(list.map(u => u.name + (u.nationality ? ` (${countryLabel(u.nationality)})` : '')).join(', '))}">${list.slice(0, max).map(u => avatarHtml(u)).join('')}${list.length > max ? `<span class="avatar more">+${list.length - max}</span>` : ''}</span>`;
 };
 const badge = (txt, cls = '') => `<span class="badge ${cls}">${esc(txt)}</span>`;
 const progBar = v => `<div class="prog"><progress class="pbar" value="${Number(v)}" max="100"></progress><span>${Number(v)}%</span></div>`;
@@ -1143,6 +1201,7 @@ const DOCK_ICONS = {
   projects: '<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M3 10.5h18"/>',
   board: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="M15 4v16"/><path d="M5.5 8.5h1"/><path d="M11.5 11.5h1"/>',
   mine: '<circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.4 4.8-5.1"/>',
+  archive: '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>',
   worklogs: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3.2 2"/>',
   files: '<path d="M14 2.5H7a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7.5L14 2.5z"/><path d="M14 2.5v5h5"/><path d="M8.5 13h7"/><path d="M8.5 16.5h4.5"/>',
   chat: '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>',
@@ -1301,9 +1360,10 @@ function openMobileSheet() {
   const inAdminArea = adminViews.has(base);
 
   const myOpenTasks = (S.tasks || []).filter(
-    t => t.status !== 'done' && (t.assigneeId === S.me.id || (t.coassignees || []).includes(S.me.id))
+    t => !isArchivedTask(t) && (t.assigneeId === S.me.id || (t.coassignees || []).includes(S.me.id))
   ).length;
-  const waitingApproval = (S.tasks || []).filter(awaitingMyApproval).length;
+  const archivedTasksCount = (S.tasks || []).filter(isArchivedTask).length;
+  const waitingApproval = (S.tasks || []).filter(t => !isArchivedTask(t) && awaitingMyApproval(t)).length;
   const unreadNotifs = Number(notifState.unreadCount || 0);
   const unreadTalk = Number(window.SmartTechIntegrations?.getUnreadTalkCount?.() || 0);
   const hasUpdateOffer = Boolean($('#updateOfferBanner') && !$('#updateOfferBanner').hidden);
@@ -1351,6 +1411,14 @@ function openMobileSheet() {
           icon: 'mine',
           active: curBase === 'mine',
           count: myOpenTasks,
+          countTone: 'mute',
+        },
+        canOpenView('archive') && {
+          key: 'archive',
+          label: 'Архив задач',
+          icon: 'archive',
+          active: curBase === 'archive',
+          count: archivedTasksCount,
           countTone: 'mute',
         },
         !S.setupMode && {
@@ -1428,7 +1496,7 @@ function openMobileSheet() {
         <button type="button" class="mnav-profile-card" data-act="profile">
           <span class="mnav-avatar">${avatarHtml(S.me)}</span>
           <span class="mnav-user-meta">
-            <span class="mnav-user-name">${esc(S.me.name)}</span>
+            <span class="mnav-user-name">${esc(S.me.name)} ${flagHtml(S.me, { size: 13 })}</span>
             <span class="mnav-user-sub">
               <span class="mnav-role-pill">${esc(roleLabel)}</span>
               ${subInfo ? `<span class="mnav-user-detail">${esc(subInfo)}</span>` : ''}
@@ -1481,6 +1549,7 @@ function canOpenView(name) {
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
   if (base === 'settings') return true; // personal settings: every signed-in user
   if (base === 'task') return hasPerm('board') || hasPerm('projects');
+  if (base === 'archive') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
   if (['setup', 'system'].includes(base)) return isSuperAdmin();
   if (base === 'admin') return ['users', 'storage', 'security', 'setup', 'system'].some(canOpenView);
@@ -1657,7 +1726,7 @@ function render() {
     return window.SmartTechIntegrations.renderChat(roomToken);
   }
   if (base === 'security') return renderSecurity(arg);
-  ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage}[base] || renderDashboard)();
+  ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, archive:renderArchive, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage}[base] || renderDashboard)();
 }
 function renderAdmin() {
   setHeader('Админ-панель');
@@ -1916,7 +1985,74 @@ async function renderSetup({ editing = false } = {}) {
             <div><span>${tr('Ключ шифрования резервных копий')}</span>${enc.backupKey ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-bad')}</div>
             <div><span>${tr('Эл. почта главного администратора')}</span>${esc(S.me?.email || d.adminEmail || '—')}</div>
           </div>
-        </section>`;
+        </section>
+        ${(() => {
+          const smtp = info.smtp || {};
+          const smtpReady = Boolean(smtp.ready);
+          const secLabel = smtp.security === 'tls' ? 'TLS (465)' : smtp.security === 'starttls' ? 'STARTTLS (587)' : (smtp.security || '—');
+          return `<section class="panel" id="smtpAdminPanel">
+            <div class="sec-panel-head">
+              <div>
+                <h2>${tr('Почтовый сервер (SMTP)')}</h2>
+                <p class="sub">${tr('Параметры считываются из shared/.env без хранения секретов в базе данных')}</p>
+              </div>
+              ${smtpReady ? badge(AppI18n.translate('Настроен и готов'), 'b-ok') : badge(AppI18n.translate(smtp.configured ? 'Не завершена настройка' : 'Не настроен'), 'b-warn')}
+            </div>
+            <div class="ro-grid">
+              <div><span>${tr('Сервер SMTP')}</span>${smtp.host ? `<code>${esc(smtp.host)}:${esc(String(smtp.port || 0))}</code>` : '—'}</div>
+              <div><span>${tr('Шифрование')}</span>${esc(secLabel)}</div>
+              <div><span>${tr('Отправитель (SMTP_FROM_EMAIL)')}</span>${esc(smtp.fromEmail || '—')}</div>
+              <div><span>${tr('Имя отправителя')}</span>${esc(smtp.fromName || '—')}</div>
+              <div><span>${tr('Логин (SMTP_USER)')}</span>${smtp.userConfigured ? badge(AppI18n.translate('Указан'), 'b-ok') : badge(AppI18n.translate('Не задан'), 'b-mute')}</div>
+              <div><span>${tr('Пароль (SMTP_PASSWORD)')}</span>${smtp.passwordConfigured ? badge(AppI18n.translate('Сохранён'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-warn')}</div>
+            </div>
+            ${smtp.error ? `<div class="alert-banner alert-warn mt-12">${esc(smtp.error)}</div>` : ''}
+            <div class="smtp-test-row">
+              <button type="button" class="btn sm" id="btnVerifySmtp">${tr('Проверить SMTP')}</button>
+              <input type="email" id="smtpTestEmailInp" value="${esc(S.me?.email || d.adminEmail || '')}" placeholder="admin@bebest.am" autocomplete="email">
+              <button type="button" class="btn sm primary" id="btnSendSmtpTest" ${smtpReady ? '' : 'disabled'}>${tr('Отправить тестовое письмо')}</button>
+            </div>
+            <div id="smtpTestOut" class="mt-8" hidden></div>
+          </section>`;
+        })()}`;
+
+      const showSmtpOut = (ok, msg) => {
+        const out = $('#smtpTestOut');
+        if (!out) return;
+        out.hidden = false;
+        out.className = `alert-banner mt-8 ${ok ? 'alert-ok' : 'alert-bad'}`;
+        out.textContent = msg;
+      };
+      if ($('#btnVerifySmtp')) {
+        $('#btnVerifySmtp').onclick = async () => {
+          const btn = $('#btnVerifySmtp');
+          btn.disabled = true;
+          try {
+            const res = await api('GET', '/api/admin/smtp/status?verify=1');
+            if (res.verified) showSmtpOut(true, `${AppI18n.translate('Соединение с SMTP успешно установлено')} (${res.smtp?.host}:${res.smtp?.port})`);
+            else showSmtpOut(false, res.verifyError || AppI18n.translate('SMTP недоступен'));
+          } catch (err) {
+            showSmtpOut(false, err.message);
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      }
+      if ($('#btnSendSmtpTest')) {
+        $('#btnSendSmtpTest').onclick = async () => {
+          const btn = $('#btnSendSmtpTest');
+          const to = $('#smtpTestEmailInp')?.value?.trim() || '';
+          btn.disabled = true;
+          try {
+            const res = await api('POST', '/api/admin/smtp/test', { to });
+            showSmtpOut(true, `${AppI18n.translate('Тестовое письмо отправлено на')} ${res.to}`);
+          } catch (err) {
+            showSmtpOut(false, err.message);
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      }
 
       const showStatusBox = (ok, msg) => {
         if (!isCurrent()) return;
@@ -2259,7 +2395,9 @@ function renderProject(id, rest = []) {
     <button class="btn" data-act="open-board" data-id="${p.id}">🗂 На доске</button>
     ${S.me?.access === 'hr' ? '' : `<button class="btn primary" data-act="new-task" data-project="${p.id}">+ Задача в проект</button>`}</div>`);
   const ts = S.tasks.filter(t => t.projectId === p.id);
-  const open = ts.filter(t => t.status !== 'done');
+  const activeTs = ts.filter(t => !isArchivedTask(t));
+  const archivedTs = ts.filter(isArchivedTask);
+  const open = activeTs;
   const sortT = (a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9');
   const row = t => `<tr>
     <td><button class="link" data-act="edit-task" data-id="${t.id}">${esc(t.title)}</button></td>
@@ -2274,8 +2412,15 @@ function renderProject(id, rest = []) {
       <div class="kv"><span>Клиент</span>${esc(p.client || '—')}</div>
       <div class="kv"><span>Сроки</span>${esc(fmtDate(p.start))} → ${deadlineCell(p)}</div>
       <div class="kv"><span>Бюджет</span>${p.budget != null ? esc(Number(p.budget).toLocaleString(AppI18n.locale)) + ' $' : '—'}</div>
-      <div class="kv"><span>Задачи</span>${ts.length - open.length} из ${ts.length} выполнено${open.filter(isOverdue).length ? ` · ${badge(open.filter(isOverdue).length + ' просрочено', 'b-bad')}` : ''}</div>
+      <div class="kv"><span>Задачи</span>${archivedTs.length} из ${ts.length} выполнено${open.filter(isOverdue).length ? ` · ${badge(open.filter(isOverdue).length + ' просрочено', 'b-bad')}` : ''}</div>
       <div class="kv wide"><span>Прогресс</span>${progBar(progress(p.id))}</div>
+      ${(() => {
+        const participantIds = [...new Set([
+          p.ownerId,
+          ...ts.flatMap(t => [t.assigneeId, t.managerId, t.directorId, t.createdBy, ...(t.coassignees || []), ...(t.watchers || [])]),
+        ].map(Number).filter(uid => uid > 0 && user(uid)))];
+        return participantIds.length ? `<div class="kv wide"><span>${esc(AppI18n.translate('Участники проекта'))}</span><div class="proj-participants">${participantIds.map(uid => who(uid)).join('')}</div></div>` : '';
+      })()}
       ${p.description ? `<div class="kv wide"><span>Описание</span><div class="desc">${esc(p.description)}</div></div>` : ''}
     </div>
     <div class="panel" id="projDocsPanel">
@@ -2285,12 +2430,17 @@ function renderProject(id, rest = []) {
       </div>
       <div id="projDocsList" class="sub">Загрузка…</div>
     </div>
-    ${ts.length ? Object.entries(STATUS_T).map(([st, label]) => {
-      const list = ts.filter(t => t.status === st).sort(sortT);
+    ${activeTs.length ? Object.entries(STATUS_T).filter(([st]) => st !== 'done').map(([st, label]) => {
+      const list = activeTs.filter(t => t.status === st).sort(sortT);
       return list.length ? `<div class="panel"><h2>${label} <span class="muted">${list.length}</span></h2><table>
         <tr><th>Задача</th><th>Исполнитель</th><th>Соисполнители</th><th>Наблюдатели</th><th>Приоритет</th><th>Срок</th><th>Оценка</th></tr>
         ${list.map(row).join('')}</table></div>` : '';
-    }).join('') : `<div class="panel empty">В проекте пока нет задач.</div>`}`;
+    }).join('') : `<div class="panel empty">${archivedTs.length ? esc(AppI18n.translate('Все задачи проекта завершены и перенесены в архив.')) : esc(AppI18n.translate('В проекте пока нет задач.'))}</div>`}
+    ${archivedTs.length ? `<div class="panel archive-link-panel">
+      <div><strong>${esc(AppI18n.translate('Архив завершённых задач'))}</strong> <span class="badge b-ok">${archivedTs.length}</span>
+      <div class="sub">${esc(AppI18n.translate('Завершённые и утверждённые задачи проекта доступны в архиве с полными вложениями, комментариями и историей.'))}</div></div>
+      <button type="button" class="btn sm" data-act="open-project-archive" data-id="${p.id}">${esc(AppI18n.translate('Открыть архив проекта'))} →</button>
+    </div>` : ''}`;
 
   const projectViewKey = `project/${p.id}`;
   const loadProjectDocs = async () => {
@@ -2644,7 +2794,10 @@ async function renderProjectDiscussions(p, discussionId) {
   const item = d => `<button type="button" class="disc-item" data-act="nav" data-view="project/${p.id}/discussions/${d.id}">
       <span class="disc-item-head">${badge(DISC_KIND[d.kind], d.kind === 'suggestion' ? 'b-kind-sug' : 'b-kind-disc')} ${badge(discStatusLabel(d.status), DSTAT_CLS[d.status])}${d.convertedTaskId ? ' ' + badge('Задача создана', 'b-ok') : ''}</span>
       <b class="disc-item-title" data-no-translate>${esc(d.title)}</b>
-      <span class="disc-item-meta"><span class="who" data-no-translate>${user(d.authorId) ? avatarHtml(user(d.authorId)) : ''}${esc(d.authorName || '—')}</span>
+      <span class="disc-item-meta"><span class="who" data-no-translate>${(() => {
+        const au = user(d.authorId) || (d.authorName ? { id: d.authorId, name: d.authorName, gender: d.authorGender, nationality: d.authorNationality, avatarVersion: d.authorAvatarVersion } : null);
+        return au ? `${avatarHtml(au)}<span class="who-name">${esc(au.name)}</span>${flagHtml(au)}` : esc(d.authorName || '—');
+      })()}</span>
         <span>${esc(fmtDateTime(d.lastActivityAt || d.createdAt))}</span>
         <span class="disc-count" title="${esc(AppI18n.translate('Ответы'))}">${discIco(ICO_REPLY)}${d.replyCount}</span>
         ${d.attachmentCount ? `<span class="disc-count" title="${esc(AppI18n.translate('Файлы'))}">${discIco(ICO_CLIP)}${d.attachmentCount}</span>` : ''}</span>
@@ -2712,14 +2865,17 @@ async function renderDiscussionDetail(p, discussionId) {
     if (e.event === 'converted') return AppI18n.translate('Преобразовано в задачу');
     return `${AppI18n.translate(discStatusLabel(e.fromStatus))} → ${AppI18n.translate(discStatusLabel(e.toStatus))}`;
   };
-  const authorLine = (uid, name, at) => `<span class="who" data-no-translate>${user(uid) ? avatarHtml(user(uid)) : ''}${esc(name || AppI18n.translate('Удалённый пользователь'))}</span><span class="sub">${esc(fmtDateTime(at))}</span>`;
+  const authorLine = (uid, name, at, extraUser = null) => {
+    const au = user(uid) || extraUser || (name ? { id: uid, name } : null);
+    return `<span class="who" data-no-translate>${au ? `${avatarHtml(au)}<span class="who-name">${esc(au.name || name)}</span>${flagHtml(au)}` : esc(name || AppI18n.translate('Удалённый пользователь'))}</span><span class="sub">${esc(fmtDateTime(at))}</span>`;
+  };
   $('#view').innerHTML = `${projectTabs(p, 'discussions')}
     <div class="disc-detail" id="discDetail">
       <button type="button" class="link disc-back" data-act="nav" data-view="project/${p.id}/discussions">← ${esc(AppI18n.translate('Все предложения и обсуждения'))}</button>
       <article class="panel disc-main">
         <div class="disc-item-head">${badge(DISC_KIND[d.kind], isSug ? 'b-kind-sug' : 'b-kind-disc')} ${badge(discStatusLabel(d.status), DSTAT_CLS[d.status])}</div>
         <h2 class="disc-title" data-no-translate>${esc(d.title)}</h2>
-        <div class="disc-author">${authorLine(d.authorId, d.authorName, d.createdAt)}</div>
+        <div class="disc-author">${authorLine(d.authorId, d.authorName, d.createdAt, { id: d.authorId, name: d.authorName, gender: d.authorGender, nationality: d.authorNationality, avatarVersion: d.authorAvatarVersion })}</div>
         <div class="disc-body" data-no-translate>${discBodyHtml(d.body, d.mentionIds)}</div>
         ${attachmentListHtml(topFiles)}
         ${d.convertedTaskId ? `<div class="disc-task">${badge('Задача создана', 'b-ok')} ${task ? `<button type="button" class="link" data-act="edit-task" data-id="${task.id}" data-no-translate>${esc(task.title)}</button>` : `<span class="sub">#${d.convertedTaskId}</span>`}</div>` : ''}
@@ -2836,17 +2992,20 @@ function taskCard(t) {
       ${t.estimate ? `<span>⏱ ${esc(t.estimate)} ч</span>` : ''}
       ${t.watchers?.length ? `<span title="Наблюдатели: ${esc(t.watchers.map(id => user(id)?.name).filter(Boolean).join(', '))}">👁 ${t.watchers.length}</span>` : ''}
       <span class="stack people" title="${esc(['Исполнитель: ' + (a?.name || 'не назначен'), ...(t.coassignees?.length ? ['Соисполнители: ' + t.coassignees.map(id => user(id)?.name).filter(Boolean).join(', ')] : [])].join('\n'))}">
-        ${avatarHtml(a)}${t.coassignees?.length ? `<span class="avatar more">+${t.coassignees.length}</span>` : ''}</span></div>
+        ${avatarHtml(a)}${flagHtml(a, { size: 12 })}${t.coassignees?.length ? `<span class="avatar more">+${t.coassignees.length}</span>` : ''}</span></div>
   </div>`;
 }
 
 function renderBoard() {
   setHeader('Доска задач', hasPerm('tasks_manage') ? `<div class="hdr-actions">${btnNewTask}</div>` : '');
   const q = boardFilter.q.toLowerCase();
-  const baseList = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
+  const scopedAll = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
     && (!boardFilter.assignee || isParticipant(t, Number(boardFilter.assignee)))
     && (!q || `${t.title} ${t.description} #tk-${t.id}`.toLowerCase().includes(q)));
+  const baseList = scopedAll.filter(t => !isArchivedTask(t));
+  const archivedCount = scopedAll.length - baseList.length;
   const waitCount = baseList.filter(awaitingMyApproval).length;
+  if (boardFilter.approval === 'approved') boardFilter.approval = '';
   const list = baseList.filter(t => {
     if (!boardFilter.approval) return true;
     if (boardFilter.approval === 'mine_wait') return awaitingMyApproval(t);
@@ -2859,17 +3018,22 @@ function renderBoard() {
       <input id="bq" placeholder="Поиск задач" value="${esc(boardFilter.q)}">
     </div>
     <div class="filters tabs">
-      <button type="button" class="btn sm ${boardFilter.approval === '' ? 'primary' : ''}" data-act="board-approval" data-stage="">Все · ${baseList.length}</button>
+      <button type="button" class="btn sm ${boardFilter.approval === '' ? 'primary' : ''}" data-act="board-approval" data-stage="">Активные · ${baseList.length}</button>
       <button type="button" class="btn sm ${boardFilter.approval === 'mine_wait' ? 'primary' : ''}" data-act="board-approval" data-stage="mine_wait">Ждут меня · ${waitCount}</button>
       <button type="button" class="btn sm ${boardFilter.approval === 'manager_review' ? 'primary' : ''}" data-act="board-approval" data-stage="manager_review">У менеджера · ${baseList.filter(t => t.approvalStage === 'manager_review').length}</button>
       <button type="button" class="btn sm ${boardFilter.approval === 'director_review' ? 'primary' : ''}" data-act="board-approval" data-stage="director_review">У директора · ${baseList.filter(t => t.approvalStage === 'director_review').length}</button>
-      <button type="button" class="btn sm ${boardFilter.approval === 'approved' ? 'primary' : ''}" data-act="board-approval" data-stage="approved">Утверждено · ${baseList.filter(t => t.approvalStage === 'approved').length}</button>
       <button type="button" class="btn sm ${boardFilter.approval === 'rejected' ? 'primary' : ''}" data-act="board-approval" data-stage="rejected">На доработке · ${baseList.filter(t => t.approvalStage === 'rejected').length}</button>
+      <button type="button" class="btn sm" data-act="open-archive">${esc(AppI18n.translate('Архив завершённых'))} · ${archivedCount} →</button>
     </div>
     <div class="board">${Object.entries(STATUS_T).map(([st, label]) => {
-      const col = list.filter(t => t.status === st).sort((a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9'));
-      return `<div class="col" data-status="${st}"><h3>${label}<span>${col.length}</span></h3>
-        ${col.map(taskCard).join('') || '<div class="empty small">Перетащите задачу сюда</div>'}</div>`;
+      const col = st === 'done'
+        ? []
+        : list.filter(t => t.status === st).sort((a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9'));
+      const emptyHint = st === 'done'
+        ? esc(AppI18n.translate('Перетащите сюда для завершения и переноса в архив'))
+        : esc(AppI18n.translate('Перетащите задачу сюда'));
+      return `<div class="col ${st === 'done' ? 'col-archive-drop' : ''}" data-status="${st}"><h3>${label}<span>${st === 'done' ? archivedCount : col.length}</span></h3>
+        ${col.map(taskCard).join('') || `<div class="empty small">${emptyHint}${st === 'done' && archivedCount ? `<div class="mt-8"><button type="button" class="link" data-act="open-archive">${esc(AppI18n.translate('Открыть архив'))} (${archivedCount}) →</button></div>` : ''}</div>`}</div>`;
     }).join('')}</div>`;
   $('#bp').onchange = e => { boardFilter.project = e.target.value; renderBoard(); };
   $('#ba').onchange = e => { boardFilter.assignee = e.target.value; renderBoard(); };
@@ -2887,7 +3051,10 @@ function renderBoard() {
       if (!t || t.status === col.dataset.status) return;
       const prev = t.status;
       t.status = col.dataset.status; renderBoard();
-      try { await api('PUT', `/api/tasks/${t.id}`, {status: t.status}); }
+      try {
+        await api('PUT', `/api/tasks/${t.id}`, {status: t.status});
+        if (t.status === 'done') toast('Задача завершена и перенесена в архив');
+      }
       catch (err) { t.status = prev; renderBoard(); toast(err.message, true); }
     };
   });
@@ -2908,14 +3075,17 @@ function myRoles(t) {
 }
 function renderMine() {
   setHeader('Мои задачи', hasPerm('tasks_manage') ? `<div class="hdr-actions">${btnNewTask}</div>` : '');
-  const all = S.tasks.map(t => ({t, roles: myRoles(t)})).filter(x => x.roles.length);
+  const allMineRaw = S.tasks.map(t => ({t, roles: myRoles(t)})).filter(x => x.roles.length);
+  const all = allMineRaw.filter(x => !isArchivedTask(x.t));
+  const myArchivedCount = allMineRaw.length - all.length;
   const count = role => all.filter(x => x.roles.includes(role)).length;
   const mine = all.filter(x => mineFilter.role ? x.roles.includes(mineFilter.role) : x.roles.some(r => r !== 'creator'))
-    .sort((a, b) => (a.t.status === 'done') - (b.t.status === 'done') || (a.t.due || '9').localeCompare(b.t.due || '9'));
+    .sort((a, b) => (a.t.due || '9').localeCompare(b.t.due || '9'));
   $('#view').innerHTML = `
     <div class="filters tabs">
       <button class="btn ${mineFilter.role === '' ? 'primary' : ''}" data-act="mine-role" data-role="">Участвую</button>
       ${Object.entries(MY_ROLES).map(([k, v]) => `<button class="btn ${mineFilter.role === k ? 'primary' : ''}" data-act="mine-role" data-role="${k}">${v} · ${count(k)}</button>`).join('')}
+      <button class="btn" data-act="open-my-archive">${esc(AppI18n.translate('Архив завершённых'))} · ${myArchivedCount} →</button>
     </div>
     <div class="panel">${mine.length ? `<table>
     <tr><th>Задача</th><th>Моя роль</th><th>Статус</th><th>Исполнитель</th><th>Приоритет</th><th>Срок</th></tr>
@@ -2925,11 +3095,181 @@ function renderMine() {
       <td><select class="w-auto" data-status-of="${t.id}" ${canEditTask(t) ? '' : `disabled title="${esc(AppI18n.translate('Наблюдатель не может менять статус'))}"`}>${Object.entries(STATUS_T).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
       <td>${who(t.assigneeId)}</td>
       <td>${badge(PRIO[t.priority], PRIO_CLS[t.priority])}</td><td>${dueCell(t)}</td></tr>`).join('')}
-  </table>` : '<div class="empty">Задач нет</div>'}</div>`;
+  </table>` : `<div class="empty">${myArchivedCount ? esc(AppI18n.translate('Активных задач нет — все завершённые задачи находятся в архиве')) : esc(AppI18n.translate('Задач нет'))}</div>`}</div>`;
   document.querySelectorAll('[data-status-of]').forEach(sel => sel.onchange = async () => {
-    try { await api('PUT', `/api/tasks/${sel.dataset.statusOf}`, {status: sel.value}); await refresh(); toast('Статус обновлён'); }
+    try {
+      const nextSt = sel.value;
+      await api('PUT', `/api/tasks/${sel.dataset.statusOf}`, {status: nextSt});
+      await refresh();
+      toast(nextSt === 'done' ? 'Задача завершена и перенесена в архив' : 'Статус обновлён');
+    }
     catch (err) { toast(err.message, true); await refresh(); }
   });
+}
+
+/* ---------- Архив завершённых задач ---------- */
+async function renderArchive() {
+  if (view !== 'archive') return;
+  const isCurrent = beginPageLoad('archive');
+  setHeader('Архив завершённых задач', `<div class="hdr-actions"><button type="button" class="btn sm" id="archRefreshBtn">↻ ${esc(AppI18n.translate('Обновить'))}</button></div>`);
+  if (!$('#archTableWrap')) {
+    $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${esc(AppI18n.translate('Загрузка архива…'))}</div>`;
+  }
+  const qs = new URLSearchParams({ page: String(archiveFilter.page || 1), pageSize: '25' });
+  if (archiveFilter.q.trim()) qs.set('q', archiveFilter.q.trim());
+  if (archiveFilter.employeeId) qs.set('employeeId', archiveFilter.employeeId);
+  if (archiveFilter.projectId) qs.set('projectId', archiveFilter.projectId);
+  if (archiveFilter.department) qs.set('department', archiveFilter.department);
+  if (archiveFilter.dateFrom) qs.set('dateFrom', archiveFilter.dateFrom);
+  if (archiveFilter.dateTo) qs.set('dateTo', archiveFilter.dateTo);
+
+  try {
+    const data = await api('GET', `/api/tasks/archive?${qs.toString()}`);
+    if (!isCurrent()) return;
+    const items = data.items || [];
+    const stats = data.stats || { total: 0, approved: 0, last30Days: 0 };
+    const pg = data.pagination || { page: 1, pageSize: 25, total: items.length, totalPages: 1 };
+    const fOpts = data.filters || { projects: [], employees: [], departments: [] };
+    const hasActiveFilters = Boolean(archiveFilter.q || archiveFilter.employeeId || archiveFilter.projectId || archiveFilter.department || archiveFilter.dateFrom || archiveFilter.dateTo);
+    const startIdx = pg.total ? ((pg.page - 1) * pg.pageSize + 1) : 0;
+    const endIdx = Math.min(pg.total, pg.page * pg.pageSize);
+
+    $('#view').innerHTML = `
+      <div class="cards archive-kpis">
+        <div class="card"><span>${esc(AppI18n.translate('Всего в архиве'))}</span><b>${stats.total}</b></div>
+        <div class="card"><span>${esc(AppI18n.translate('Полностью утверждено'))}</span><b>${stats.approved}</b></div>
+        <div class="card"><span>${esc(AppI18n.translate('Завершено за 30 дней'))}</span><b>${stats.last30Days}</b></div>
+      </div>
+      <section class="panel archive-filter-panel">
+        <div class="archive-filters">
+          <input id="archQ" type="search" placeholder="${esc(AppI18n.translate('Поиск по названию, #TK, проекту…'))}" value="${esc(archiveFilter.q)}">
+          <select id="archEmp" aria-label="${esc(AppI18n.translate('Сотрудник'))}">
+            <option value="">${esc(AppI18n.translate('Все сотрудники'))}</option>
+            ${fOpts.employees.map(u => `<option value="${u.id}" ${archiveFilter.employeeId === String(u.id) ? 'selected' : ''}>${esc(u.name)}${u.active ? '' : ` (${AppI18n.translate('отключён')})`}</option>`).join('')}
+          </select>
+          <select id="archProj" aria-label="${esc(AppI18n.translate('Проект'))}">
+            <option value="">${esc(AppI18n.translate('Все проекты'))}</option>
+            ${fOpts.projects.map(p => `<option value="${p.id}" ${archiveFilter.projectId === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+          <select id="archDept" aria-label="${esc(AppI18n.translate('Отдел'))}">
+            <option value="">${esc(AppI18n.translate('Все отделы'))}</option>
+            ${fOpts.departments.map(d => `<option value="${esc(d)}" ${archiveFilter.department === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}
+          </select>
+          <label class="arch-date-field"><span>${esc(AppI18n.translate('С даты'))}</span><input id="archFrom" type="date" value="${esc(archiveFilter.dateFrom)}"></label>
+          <label class="arch-date-field"><span>${esc(AppI18n.translate('По дату'))}</span><input id="archTo" type="date" value="${esc(archiveFilter.dateTo)}"></label>
+          ${hasActiveFilters ? `<button type="button" class="btn sm" id="archReset">${esc(AppI18n.translate('Сбросить'))}</button>` : ''}
+        </div>
+      </section>
+      <section class="panel" id="archTableWrap">
+        ${items.length ? `<table>
+          <tr>
+            <th>${esc(AppI18n.translate('Задача'))}</th>
+            <th>${esc(AppI18n.translate('Проект'))}</th>
+            <th>${esc(AppI18n.translate('Исполнитель'))}</th>
+            <th>${esc(AppI18n.translate('Статус'))}</th>
+            <th>${esc(AppI18n.translate('Дата завершения'))}</th>
+            <th></th>
+          </tr>
+          ${items.map((t, idx) => {
+            const isApproved = t.approvalStage === 'approved';
+            const statusHtml = isApproved
+              ? badge('Утверждена', 'b-ok')
+              : badge('Завершена', 'b-ok');
+            const assigneeUser = user(t.assigneeId);
+            const assigneeCell = assigneeUser
+              ? `${who(t.assigneeId)}${t.assigneeDepartment ? `<div class="sub">${esc(t.assigneeDepartment)}</div>` : ''}`
+              : (t.assigneeName ? `<b>${esc(t.assigneeName)}</b>${t.assigneeDepartment ? `<div class="sub">${esc(t.assigneeDepartment)}</div>` : ''}` : '<span class="muted">—</span>');
+            const metaBits = [
+              t.attachmentCount ? `📎 ${t.attachmentCount}` : '',
+              t.commentCount ? `💬 ${t.commentCount}` : '',
+              t.checklistTotal ? `☑ ${Number(t.checklistDone || 0)}/${Number(t.checklistTotal)}` : '',
+            ].filter(Boolean).join(' · ');
+            return `<tr>
+              <td>
+                <button type="button" class="link" data-arch-open="${idx}">${t.workflowType === 'ticket' ? `<span class="ticket-code">#TK-${t.id}</span> ` : ''}${esc(t.title)}</button>
+                <div class="sub">${badge(PRIO[t.priority], PRIO_CLS[t.priority])}${metaBits ? ` · ${esc(metaBits)}` : ''}</div>
+              </td>
+              <td>${t.projectId ? `<button type="button" class="link" data-act="open-project" data-id="${t.projectId}">${esc(t.projectName || '—')}</button>` : '—'}</td>
+              <td>${assigneeCell}</td>
+              <td>${statusHtml}${t.directorApprovedByName ? `<div class="sub">${esc(t.directorApprovedByName)}</div>` : ''}</td>
+              <td class="sub">${t.completedAt ? esc(fmtDateTime(t.completedAt)) : '—'}</td>
+              <td class="row-actions">
+                <button type="button" class="btn sm" data-arch-open="${idx}">${esc(AppI18n.translate('Открыть'))}</button>
+                ${t.canReopen ? `<button type="button" class="btn sm" data-arch-reopen="${t.id}">↩ ${esc(AppI18n.translate('Переоткрыть'))}</button>` : ''}
+              </td>
+            </tr>`;
+          }).join('')}
+        </table>
+        <div class="arch-pager">
+          <span class="sub">${esc(AppI18n.translate('Показано'))}: ${startIdx}–${endIdx} / ${pg.total}</span>
+          <div class="hdr-actions">
+            <button type="button" class="btn sm" id="archPrev" ${pg.page <= 1 ? 'disabled' : ''}>← ${esc(AppI18n.translate('Назад'))}</button>
+            <span class="sub">${pg.page} / ${pg.totalPages}</span>
+            <button type="button" class="btn sm" id="archNext" ${pg.page >= pg.totalPages ? 'disabled' : ''}>${esc(AppI18n.translate('Вперёд'))} →</button>
+          </div>
+        </div>` : `<div class="empty">${esc(AppI18n.translate(hasActiveFilters ? 'По заданным фильтрам завершённых задач не найдено' : 'Завершённых задач в архиве пока нет'))}</div>`}
+      </section>`;
+
+    if ($('#archRefreshBtn')) $('#archRefreshBtn').onclick = () => renderArchive();
+    let archTimer;
+    const qInput = $('#archQ');
+    if (qInput) {
+      qInput.oninput = e => {
+        archiveFilter.q = e.target.value;
+        archiveFilter.page = 1;
+        clearTimeout(archTimer);
+        archTimer = setTimeout(() => {
+          const pos = qInput.selectionStart;
+          renderArchive().then(() => {
+            const el = $('#archQ');
+            if (el) { el.focus(); el.setSelectionRange(pos, pos); }
+          });
+        }, 240);
+      };
+    }
+    const bindSelectFilter = (sel, key) => {
+      const el = $(sel);
+      if (el) el.onchange = e => { archiveFilter[key] = e.target.value; archiveFilter.page = 1; renderArchive(); };
+    };
+    bindSelectFilter('#archEmp', 'employeeId');
+    bindSelectFilter('#archProj', 'projectId');
+    bindSelectFilter('#archDept', 'department');
+    bindSelectFilter('#archFrom', 'dateFrom');
+    bindSelectFilter('#archTo', 'dateTo');
+    if ($('#archReset')) {
+      $('#archReset').onclick = () => {
+        Object.assign(archiveFilter, { q: '', employeeId: '', projectId: '', department: '', dateFrom: '', dateTo: '', page: 1 });
+        renderArchive();
+      };
+    }
+    if ($('#archPrev')) $('#archPrev').onclick = () => { if (archiveFilter.page > 1) { archiveFilter.page--; renderArchive(); } };
+    if ($('#archNext')) $('#archNext').onclick = () => { if (archiveFilter.page < pg.totalPages) { archiveFilter.page++; renderArchive(); } };
+
+    document.querySelectorAll('[data-arch-open]').forEach(btn => {
+      btn.onclick = () => {
+        const task = items[Number(btn.dataset.archOpen)];
+        if (task) editTask(task.id, { fromArchive: true, archivedTask: task });
+      };
+    });
+    document.querySelectorAll('[data-arch-reopen]').forEach(btn => {
+      btn.onclick = async () => {
+        const tid = Number(btn.dataset.archReopen);
+        const note = prompt(AppI18n.translate('Укажите причину переоткрытия (необязательно):'));
+        if (note === null) return;
+        btn.disabled = true;
+        try {
+          await api('POST', `/api/tasks/${tid}/reopen`, { status: 'progress', note: note.trim() });
+          await refresh();
+          toast('Задача переоткрыта и возвращена в активный список');
+        } catch (err) {
+          toast(err.message, true);
+          btn.disabled = false;
+        }
+      };
+    });
+  } catch (err) {
+    if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+  }
 }
 
 /* ---------- Команда ---------- */
@@ -2938,23 +3278,47 @@ function renderTeam() {
   setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing ? `<button class="btn primary" data-act="new-user">+ Сотрудник</button>` : '');
   const showEmails = canManageUsers();
   $('#view').innerHTML = `<div class="panel"><table>
-    <tr><th>Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Роль</th><th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
+    <tr><th>Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Роль</th>${managing ? '<th>Приглашение</th>' : ''}<th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
     ${S.users.map(u => {
       const ts = S.tasks.filter(t => t.assigneeId === u.id);
       const canManageThis = managing && (isSuperAdmin() || (u.access !== 'super_admin' && !(S.me.access === 'hr' && u.access === 'admin')));
+      const canResendRow = canManageThis && u.active && Boolean(u.mustChangePassword);
       return `<tr class="${u.active ? '' : 'inactive'}">
       <td>${who(u.id)}${u.active ? '' : ' <span class="sub">(отключён)</span>'}</td><td>${esc(u.title)}</td>
       ${showEmails ? `<td>${u.email ? `<a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : '—'}</td>` : ''}
       <td>${badge(ACCESS[u.access] || u.access, u.access === 'super_admin' || u.access === 'admin' ? 'b-warn' : u.access === 'hr' ? '' : 'b-mute')}${u.hasCustomPermissions ? ' ' + badge('Настроенный доступ', 'b-ok') : ''}</td>
+      ${managing ? `<td>${inviteBadgeHtml(u) || (u.mustChangePassword ? badge('Ожидает смены пароля', 'b-mute') : badge('Активен', 'b-ok'))}${u.inviteStatus === 'failed' && u.inviteError ? `<div class="sub">${esc(u.inviteError)}</div>` : ''}</td>` : ''}
       <td>${S.projects.filter(p => p.ownerId === u.id).length}</td>
       <td><button class="link" data-act="user-tasks" data-id="${u.id}">${ts.filter(t => t.status !== 'done').length}</button></td>
       <td>${ts.filter(t => t.status === 'done').length}</td>
       <td class="row-actions">
+        ${canResendRow ? `<button type="button" class="btn sm" data-act="resend-invite" data-id="${u.id}">${esc(AppI18n.translate('Повторить приглашение'))}</button>` : ''}
         ${managing && isHr() && (isSuperAdmin() || u.access !== 'super_admin') ? `<button class="btn sm" data-act="hr-profile" data-id="${u.id}">HR-профиль</button>` : ''}
         ${canManageThis ? `<button class="btn sm" data-act="edit-user" data-id="${u.id}">Изменить</button>` : ''}
       </td></tr>`;
     }).join('')}
   </table></div>`;
+  if (managing) {
+    $('#view').querySelectorAll('[data-act="resend-invite"]').forEach(btn => {
+      btn.onclick = async () => {
+        const uid = Number(btn.dataset.id);
+        const target = user(uid);
+        if (!target) return;
+        if (!confirm(AppI18n.translate(`Создать новый временный пароль и повторно отправить приветственное письмо для ${target.name}?`))) return;
+        btn.disabled = true;
+        try {
+          await api('POST', `/api/users/${uid}/resend-invite`, {});
+          toast('Приглашение отправлено');
+          await refresh();
+        } catch (err) {
+          toast(err.message, true);
+          await refresh().catch(() => {});
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    });
+  }
 }
 
 /* ---------- Безопасность, Аудит и Резервные копии (Admin / Super Admin) ---------- */
@@ -3827,20 +4191,28 @@ function userOpts(currentId) {
     ...S.users.filter(u => u.active || u.id === currentId).map(u => ({value:u.id, label:u.name + (u.active ? '' : ' (отключён)')}))];
 }
 
-function openForm({title, fields, values = {}, readOnly = false, onSave, onDelete, extra = '', afterOpen}) {
+function openForm({title, fields, values = {}, readOnly = false, onSave, onDelete, extra = '', afterOpen, headerHtml = '', successToast = 'Сохранено'}) {
   const f = $('#dlgForm');
-  f.innerHTML = `<h2>${esc(title)}</h2><div class="fgrid">${fields.map(fl => {
+  f.innerHTML = `<h2>${esc(title)}</h2>${headerHtml}<div class="fgrid">${fields.map(fl => {
     const v = values[fl.name] ?? fl.default ?? '';
     const dis = readOnly ? 'disabled' : '';
     let input;
     if (fl.type === 'multi') {
       const sel = (Array.isArray(v) ? v : []).map(String);
       return `<div class="field ${fl.full ? 'full' : ''}"><div class="field-label">${esc(fl.label)} <span class="cnt" data-cnt="${fl.name}">${sel.length || ''}</span></div>
-        <div class="multi">${fl.options.map(o => `<label class="chk"><input type="checkbox" name="${fl.name}" value="${esc(o.value)}" ${sel.includes(String(o.value)) ? 'checked' : ''} ${dis}><span>${esc(o.label)}</span></label>`).join('') || '<span class="muted">Нет сотрудников</span>'}</div></div>`;
+        <div class="multi">${fl.options.map(o => `<label class="chk ${o.avatarUser ? 'chk-user' : ''}"><input type="checkbox" name="${fl.name}" value="${esc(o.value)}" ${sel.includes(String(o.value)) ? 'checked' : ''} ${dis}>${o.avatarUser ? avatarHtml(o.avatarUser, 'xs') : ''}<span>${esc(o.label)}</span>${o.avatarUser ? flagHtml(o.avatarUser, { size: 12 }) : ''}</label>`).join('') || '<span class="muted">Нет сотрудников</span>'}</div></div>`;
     }
-    if (fl.type === 'select') input = `<select name="${fl.name}" ${dis}>${fl.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
-    else if (fl.type === 'textarea') input = `<textarea name="${fl.name}" ${dis}>${esc(v)}</textarea>`;
-    else input = `<input type="${fl.type || 'text'}" name="${fl.name}" value="${esc(v)}" ${dis} ${fl.type === 'number' ? `min="${fl.min ?? 0}" step="${fl.step ?? 'any'}"` : ''} ${fl.placeholder ? `placeholder="${esc(fl.placeholder)}"` : ''} ${fl.autocomplete ? `autocomplete="${fl.autocomplete}"` : ''}>`;
+    if (fl.type === 'nationality') {
+      return `<div class="field ${fl.full ? 'full' : ''}"><div class="field-label">${esc(fl.label)}</div><div class="nat-picker-host" data-nat-field="${esc(fl.name)}" data-nat-val="${esc(v)}"></div></div>`;
+    }
+    if (fl.type === 'select') {
+      input = `<select name="${fl.name}" ${dis} ${fl.userPreview ? 'data-user-sel="1"' : ''}>${fl.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>${fl.userPreview ? `<div class="sel-user-preview" data-sel-preview="${esc(fl.name)}"></div>` : ''}`;
+    } else if (fl.type === 'textarea') {
+      input = `<textarea name="${fl.name}" ${dis}>${esc(v)}</textarea>`;
+    } else {
+      const rawInp = `<input type="${fl.type || 'text'}" name="${fl.name}" value="${esc(v)}" ${dis} ${fl.type === 'number' ? `min="${fl.min ?? 0}" step="${fl.step ?? 'any'}"` : ''} ${fl.placeholder ? `placeholder="${esc(fl.placeholder)}"` : ''} ${fl.autocomplete ? `autocomplete="${fl.autocomplete}"` : ''}>`;
+      input = fl.actionBtn ? `<div class="pw-gen-row">${rawInp}<button type="button" class="btn sm" id="${esc(fl.actionBtn.id)}">${esc(AppI18n.translate(fl.actionBtn.label))}</button></div>` : rawInp;
+    }
     return `<label class="${fl.full ? 'full' : ''}">${esc(fl.label)}${fl.required ? ' *' : ''}${input}</label>${fl.hint ? `<div class="hint full">${esc(fl.hint)}</div>` : ''}`;
   }).join('')}</div>
   <div class="form-error" id="fErr"></div>
@@ -3848,6 +4220,26 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     <button type="button" class="btn" id="fCancel">${readOnly ? 'Закрыть' : 'Отмена'}</button>
     ${readOnly || !onSave ? '' : '<button type="submit" class="btn primary" id="fSave">Сохранить</button>'}</div>${extra}`;
   const dlg = $('#dlg');
+  f.querySelectorAll('.nat-picker-host[data-nat-field]').forEach(host => {
+    const flName = host.dataset.natField;
+    const fl = fields.find(x => x.name === flName);
+    window.SmartTechCountries?.mountNationalityPicker(host, {
+      name: flName,
+      value: host.dataset.natVal || '',
+      disabled: readOnly,
+      onChange: val => fl?.onNationalityChange?.(val),
+    });
+  });
+  const paintUserSelPreview = sel => {
+    const pv = f.querySelector(`[data-sel-preview="${sel.name}"]`);
+    if (!pv) return;
+    const u = user(Number(sel.value));
+    pv.innerHTML = u ? `${avatarHtml(u, 'xs')}<span>${esc(u.name)}</span>${flagHtml(u, { size: 13 })}` : '';
+  };
+  f.querySelectorAll('select[data-user-sel="1"]').forEach(sel => {
+    paintUserSelPreview(sel);
+    sel.addEventListener('change', () => paintUserSelPreview(sel));
+  });
   const fail = err => { $('#fErr').textContent = AppI18n.translate(err.message); };
   $('#fCancel').onclick = () => dlg.close();
   if (onDelete && !readOnly) $('#fDel').onclick = async () => {
@@ -3863,7 +4255,7 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     const missing = fields.find(fl => fl.required && !String(data[fl.name] ?? '').trim());
     if (missing) return fail(new Error(`Заполните поле «${missing.label}»`));
     const btn = $('#fSave'); btn.disabled = true;
-    try { await onSave(data); dlg.close(); await refresh(); toast('Сохранено'); }
+    try { const saveRes = await onSave(data); dlg.close(); await refresh(); if (successToast) toast(typeof successToast === 'function' ? successToast(saveRes) : successToast); }
     catch (err) { fail(err); }
     finally { btn.disabled = false; }
   };
@@ -3894,7 +4286,7 @@ function editProject(id) {
     fields: [
       {name:'name', label:'Название', required:true, full:true},
       {name:'client', label:'Клиент'},
-      ...(isAdmin() ? [{name:'ownerId', label:'Руководитель', type:'select', options:userOpts(p?.ownerId)}] : []),
+      ...(isAdmin() ? [{name:'ownerId', label:'Руководитель', type:'select', options:userOpts(p?.ownerId), userPreview:true}] : []),
       {name:'status', label:'Статус', type:'select', options:opts(STATUS_P), default:'planning'},
       {name:'priority', label:'Приоритет', type:'select', options:opts(PRIO), default:'medium'},
       {name:'start', label:'Начало', type:'date'},
@@ -3916,7 +4308,7 @@ function editProject(id) {
 }
 
 const peopleOpts = (selected = []) => S.users.filter(u => u.active || selected.includes(u.id))
-  .map(u => ({value:u.id, label:u.name + (u.active ? '' : ' (отключён)')}));
+  .map(u => ({value:u.id, label:u.name + (u.active ? '' : ' (отключён)'), avatarUser: u}));
 
 const managerOpts = (currentId = null) => [{value:'', label:'— Авто / Руководитель проекта —'},
   ...S.users.filter(u => (u.active && ['manager','admin','super_admin'].includes(u.access)) || u.id === currentId)
@@ -3925,16 +4317,238 @@ const directorOpts = (currentId = null) => [{value:'', label:'— Авто / Д�
   ...S.users.filter(u => (u.active && ['admin','super_admin'].includes(u.access)) || u.id === currentId)
     .map(u => ({value:u.id, label:`${u.name} (${ACCESS[u.access] || u.access})`}))];
 
+const TASK_ACTIVITY_LABELS = {
+  'task.created': 'Задача создана',
+  'task.completed': 'Задача завершена и перенесена в архив',
+  'task.reopened': 'Задача переоткрыта',
+  'task.approval_submit_manager': 'Отправлено менеджеру на проверку',
+  'task.approval_manager_approve': 'Проверено менеджером → отправлено директору',
+  'task.approval_director_approve': 'Утверждено директором',
+  'task.approval_reject': 'Возвращено на доработку',
+  'task.approval_reopen': 'Согласование сброшено в черновик',
+  'task.attach_platform_file': 'Прикреплён файл платформы',
+  'task.detach_attachment': 'Файл откреплён от задачи',
+  'integration.google_attach': 'Прикреплён файл Google Drive',
+  'integration.nextcloud_attach': 'Прикреплён файл Nextcloud',
+};
+
+function detectPreviewKind(mimeType = '', fileName = '') {
+  const m = String(mimeType || '').toLowerCase();
+  const ext = String(fileName || '').toLowerCase().split('.').pop();
+  if (m.startsWith('image/') && !m.includes('svg')) return 'image';
+  if (m === 'application/pdf' || ext === 'pdf') return 'pdf';
+  if (m.startsWith('text/') || m === 'application/json' || ['txt', 'csv', 'json', 'md', 'log'].includes(ext)) return 'text';
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) return 'image';
+  return '';
+}
+
+function safeExtHref(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    return (u.protocol === 'https:' || u.protocol === 'http:') ? u.href : '';
+  } catch { return ''; }
+}
+
+async function openTaskAttachmentPreview(item) {
+  if (!item) return;
+  if (item.source === 'google_drive' && window.SmartTechIntegrations?.openGooglePreviewModal) {
+    window.SmartTechIntegrations.openGooglePreviewModal(item);
+    return;
+  }
+  if (item.source === 'nextcloud' && window.SmartTechIntegrations?.openNextcloudPreviewModal) {
+    const qs = new URLSearchParams({ path: item.path || item.previewUrl || '/' });
+    if (item.fileId) qs.set('fileId', String(item.fileId));
+    window.SmartTechIntegrations.openNextcloudPreviewModal({
+      title: item.name,
+      previewUrl: `/api/v1/integrations/nextcloud/files/content?${qs.toString()}&mode=preview`,
+      downloadUrl: `/api/v1/integrations/nextcloud/files/content?${qs.toString()}&mode=download`,
+      webUrl: item.webUrl || '',
+      mimeType: item.mimeType || '',
+    });
+    return;
+  }
+  if (!window.SmartTechIntegrations?.openSafeDialog) return;
+  const kind = detectPreviewKind(item.mimeType, item.name);
+  let objectUrl = '';
+  let previewUrl = '';
+  if (item.source === 'local' && item.file instanceof File) {
+    if (kind === 'image' || kind === 'pdf') {
+      objectUrl = URL.createObjectURL(item.file);
+      previewUrl = objectUrl;
+    }
+  } else if (item.fileId) {
+    previewUrl = `/api/v1/files/${Number(item.fileId)}/download?mode=preview`;
+  }
+
+  let bodyHtml = `<div class="empty">${esc(AppI18n.translate('Предпросмотр для этого формата недоступен. Вы можете скачать файл после сохранения или открыть его напрямую.'))}</div>`;
+  if (kind === 'image' && previewUrl) {
+    bodyHtml = `<div class="ext-preview-stage"><img src="${esc(previewUrl)}" alt="${esc(item.name)}" class="ext-preview-img"></div>`;
+  } else if (kind === 'pdf' && previewUrl) {
+    bodyHtml = `<div class="ext-preview-stage"><iframe src="${esc(previewUrl)}" title="${esc(item.name)}" sandbox="" class="ext-preview-frame"></iframe></div>`;
+  } else if (kind === 'text') {
+    bodyHtml = `<pre class="ext-preview-text" id="taskPrevText">${esc(AppI18n.translate('Загрузка…'))}</pre>`;
+  }
+
+  const metaLine = [item.mimeType || '', item.sizeBytes ? fmtBytes(item.sizeBytes) : '', item.ownerName || item.attachedByName || ''].filter(Boolean).join(' · ');
+  const opened = window.SmartTechIntegrations.openSafeDialog(`
+    <h3>${esc(item.name)}</h3>
+    <div class="sub mb-8">${esc(metaLine)}</div>
+    ${bodyHtml}
+    <div class="actions mt-12">
+      ${item.fileId ? `<button type="button" class="btn sm primary" id="taskPrevDl">${esc(AppI18n.translate('Скачать'))}</button>` : ''}
+      <button type="button" class="btn sm" id="taskPrevClose">${esc(AppI18n.translate('Закрыть'))}</button>
+    </div>`, { wide: true });
+  if (!opened) {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    return;
+  }
+  const cleanup = () => { if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = ''; } };
+  const prevOnClose = opened.dlg.onclose;
+  opened.dlg.onclose = () => { cleanup(); prevOnClose?.(); };
+  opened.form.querySelector('#taskPrevClose').onclick = () => window.SmartTechIntegrations.closeDialog();
+  const dlBtn = opened.form.querySelector('#taskPrevDl');
+  if (dlBtn) dlBtn.onclick = () => downloadSharedFile(Number(item.fileId));
+
+  if (kind === 'text') {
+    const pre = opened.form.querySelector('#taskPrevText');
+    try {
+      if (item.source === 'local' && item.file instanceof File) {
+        const txt = (await item.file.text()).slice(0, 65536);
+        if (pre) pre.textContent = txt || AppI18n.translate('(Пустой файл)');
+      } else if (previewUrl) {
+        const res = await fetch(previewUrl, { credentials: 'same-origin' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const txt = (await res.text()).slice(0, 65536);
+        if (pre) pre.textContent = txt || AppI18n.translate('(Пустой файл)');
+      }
+    } catch (err) {
+      if (pre) pre.textContent = err.message;
+    }
+  }
+}
+
+async function openPlatformFilePickerModal({ excludeIds = [], onPick } = {}) {
+  if (!window.SmartTechIntegrations?.openSafeDialog) return;
+  const excludeSet = new Set((excludeIds || []).map(Number));
+  const opened = window.SmartTechIntegrations.openSafeDialog(
+    `<h3>${esc(AppI18n.translate('Выбрать файлы платформы'))}</h3><div class="empty">${esc(AppI18n.translate('Загрузка…'))}</div>`,
+    { wide: true }
+  );
+  if (!opened) return;
+  try {
+    const data = await api('GET', '/api/files?status=active');
+    const seen = new Set();
+    const pool = [];
+    for (const f of [...(data.files || []), ...(data.sharedWithMe || [])]) {
+      const id = Number(f.id);
+      if (seen.has(id) || excludeSet.has(id)) continue;
+      seen.add(id);
+      pool.push({
+        id,
+        fileId: id,
+        source: 'platform',
+        name: f.originalName,
+        originalName: f.originalName,
+        mimeType: f.mimeType || 'application/octet-stream',
+        sizeBytes: Number(f.sizeBytes || 0),
+        ownerName: f.ownerName || '',
+        shared: f.ownerId !== S.me?.id,
+      });
+    }
+    const selected = new Set();
+    let q = '';
+
+    const draw = () => {
+      const low = q.trim().toLowerCase();
+      const filtered = pool.filter(f => !low || `${f.name} ${f.ownerName} ${f.mimeType}`.toLowerCase().includes(low));
+      opened.form.innerHTML = `
+        <h3>${esc(AppI18n.translate('Выбрать файлы платформы'))}</h3>
+        <div class="sub mb-8">${esc(AppI18n.translate('Файлы прикрепляются как ссылки без дублирования на сервере и с сохранением прав доступа.'))}</div>
+        <div class="hdr-actions mb-8">
+          <input id="pfPickSearch" class="w-auto" placeholder="${esc(AppI18n.translate('Поиск файлов…'))}" value="${esc(q)}">
+          <span class="badge ${selected.size ? 'b-ok' : 'b-mute'}">${esc(AppI18n.translate('Выбрано'))}: ${selected.size}</span>
+        </div>
+        <div class="picker-list">
+          ${filtered.length ? filtered.map(f => `
+            <label class="picker-row picker-check-row">
+              <input type="checkbox" data-pf-id="${f.id}" ${selected.has(f.id) ? 'checked' : ''}>
+              <span class="picker-name">📄 ${esc(f.name)}</span>
+              <span class="sub">${esc(fmtBytes(f.sizeBytes))}${f.shared ? ` · ${esc(f.ownerName)}` : ''}</span>
+            </label>`).join('') : `<div class="empty">${esc(AppI18n.translate('Подходящих файлов не найдено'))}</div>`}
+        </div>
+        <div class="actions mt-12">
+          <button type="button" class="btn sm" id="pfPickCancel">${esc(AppI18n.translate('Отмена'))}</button>
+          <button type="button" class="btn sm primary" id="pfPickConfirm" ${selected.size ? '' : 'disabled'}>${esc(AppI18n.translate('Прикрепить выбранные'))}${selected.size ? ` (${selected.size})` : ''}</button>
+        </div>`;
+      if (window.AppI18n?.localize) window.AppI18n.localize(opened.form);
+      const searchEl = opened.form.querySelector('#pfPickSearch');
+      searchEl.oninput = e => {
+        q = e.target.value;
+        const pos = e.target.selectionStart;
+        draw();
+        const nextEl = opened.form.querySelector('#pfPickSearch');
+        if (nextEl) { nextEl.focus(); nextEl.setSelectionRange(pos, pos); }
+      };
+      opened.form.querySelectorAll('[data-pf-id]').forEach(cb => {
+        cb.onchange = () => {
+          const fid = Number(cb.dataset.pfId);
+          if (cb.checked) selected.add(fid);
+          else selected.delete(fid);
+          draw();
+        };
+      });
+      opened.form.querySelector('#pfPickCancel').onclick = () => window.SmartTechIntegrations.closeDialog();
+      opened.form.querySelector('#pfPickConfirm').onclick = () => {
+        const chosen = pool.filter(f => selected.has(f.id));
+        window.SmartTechIntegrations.closeDialog();
+        if (chosen.length && typeof onPick === 'function') onPick(chosen);
+      };
+    };
+    draw();
+  } catch (err) {
+    opened.form.innerHTML = `<h3>${esc(AppI18n.translate('Выбрать файлы платформы'))}</h3>
+      <div class="empty">${esc(err.message)}</div>
+      <div class="actions mt-12"><button type="button" class="btn sm" id="pfPickCancel">${esc(AppI18n.translate('Закрыть'))}</button></div>`;
+    opened.form.querySelector('#pfPickCancel').onclick = () => window.SmartTechIntegrations.closeDialog();
+  }
+}
+
+function formatActivityLine(ev) {
+  const baseLabel = AppI18n.translate(TASK_ACTIVITY_LABELS[ev.action] || ev.action);
+  const d = ev.details || {};
+  const extraParts = [];
+  if (d.fileName) extraParts.push(d.fileName);
+  else if (Array.isArray(d.fileNames) && d.fileNames.length) extraParts.push(d.fileNames.slice(0, 3).join(', '));
+  if (d.note) extraParts.push(d.note);
+  return {
+    title: baseLabel,
+    note: extraParts.join(' · '),
+  };
+}
+
 function editTask(id, preset = {}) {
-  if (!S.projects.length) { toast(isMgr() ? 'Сначала создайте проект' : 'Пока нет проектов', true); if (isMgr()) go('projects'); return; }
-  const t = id ? S.tasks.find(x => x.id === id) : null;
+  const existingTask = id ? (S.tasks.find(x => x.id === id) || preset.archivedTask || null) : null;
+  if (!existingTask && !S.projects.length) { toast(isMgr() ? 'Сначала создайте проект' : 'Пока нет проектов', true); if (isMgr()) go('projects'); return; }
+  const t = existingTask;
   if (id && !t) return;
-  const author = t && user(t.createdBy);
+  const author = t && (user(t.createdBy) || (t.creatorName ? { name: t.creatorName } : null));
   const curProject = view.startsWith('project/') ? view.split('/')[1] : '';
   const draftChecklist = [];
+  const draftLocalFiles = [];
+  const draftPlatformFiles = [];
+  const draftNextcloudFiles = [];
+  const draftGoogleFiles = [];
   const initType = t?.workflowType || preset.workflowType || 'task';
   const defaultMgr = t?.managerId ?? (S.users.find(u => u.active && u.access === 'manager')?.id || '');
   const defaultDir = t?.directorId ?? '';
+  const projectListForField = S.projects.some(p => p.id === t?.projectId)
+    ? S.projects
+    : (t?.projectId ? [...S.projects, { id: t.projectId, name: t.projectName || `#${t.projectId}` }] : S.projects);
+  const canAttachFiles = S.me?.access !== 'hr' || Boolean(S.me?.hasCustomPermissions);
+  const archivedNow = isArchivedTask(t);
+  const canReopenNow = Boolean(t && (t.canReopen ?? canReopenTask(t)));
+  const completedStamp = t ? (t.completedAt || t.directorApprovedAt || (t.status === 'done' ? t.updatedAt : '')) : '';
+
   openForm({
     title: t
       ? (canEditTask(t) ? `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача` : `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача (только просмотр)`)
@@ -3951,12 +4565,12 @@ function editTask(id, preset = {}) {
     },
     fields: [
       {name:'title', label:'Название', required:true, full:true},
-      {name:'projectId', label:'Проект', type:'select', options:S.projects.map(p => ({value:p.id, label:p.name}))},
+      {name:'projectId', label:'Проект', type:'select', options:projectListForField.map(p => ({value:p.id, label:p.name}))},
       {name:'workflowType', label:'Режим задачи', type:'select', options:[{value:'task', label:'Обычная задача'}, {value:'ticket', label:'Заявка (согласование)'}], default:initType},
-      {name:'assigneeId', label:'Исполнитель (ответственный)', type:'select', options:userOpts(t?.assigneeId)},
+      {name:'assigneeId', label:'Исполнитель (ответственный)', type:'select', options:userOpts(t?.assigneeId), userPreview:true},
       {name:'status', label:'Статус', type:'select', options:opts(STATUS_T), default:'todo'},
-      {name:'managerId', label:'Проверяющий менеджер', type:'select', options:managerOpts(t?.managerId)},
-      {name:'directorId', label:'Утверждающий директор', type:'select', options:directorOpts(t?.directorId)},
+      {name:'managerId', label:'Проверяющий менеджер', type:'select', options:managerOpts(t?.managerId), userPreview:true},
+      {name:'directorId', label:'Утверждающий директор', type:'select', options:directorOpts(t?.directorId), userPreview:true},
       {name:'priority', label:'Приоритет', type:'select', options:opts(PRIO), default:'medium'},
       {name:'due', label:'Срок', type:'date'},
       {name:'estimate', label:'Оценка, ч', type:'number'},
@@ -3964,42 +4578,136 @@ function editTask(id, preset = {}) {
       {name:'watchers', label:'Наблюдатели — видят ход работы и комментируют', type:'multi', options:peopleOpts(t?.watchers)},
       {name:'description', label:'Описание', type:'textarea', full:true},
     ],
-    onSave: d => {
+    onSave: async d => {
       if (d.estimate === '') d.estimate = null;
       if (d.managerId === '') d.managerId = null;
       if (d.directorId === '') d.directorId = null;
       if (t) return api('PUT', `/api/tasks/${t.id}`, d);
       if (draftChecklist.length) d.checklist = draftChecklist;
       if ($('#submitOnCreateChk')?.checked) d.submitForApproval = true;
-      return api('POST', '/api/tasks', d);
+      if (draftPlatformFiles.length) d.existingFileIds = draftPlatformFiles.map(f => f.id);
+      const hasDeferred = draftLocalFiles.length > 0 || draftNextcloudFiles.length > 0 || draftGoogleFiles.length > 0;
+      if (hasDeferred) d.deferAssignNotify = true;
+
+      const created = await api('POST', '/api/tasks', d);
+      if (!hasDeferred || !created?.id) return created;
+
+      const errors = [];
+      const progWrap = $('#draftUploadProg');
+      const progBarEl = $('#draftUploadBar');
+      const progPctEl = $('#draftUploadPct');
+      if (draftLocalFiles.length && progWrap) progWrap.hidden = false;
+      try {
+        for (let i = 0; i < draftLocalFiles.length; i++) {
+          const entry = draftLocalFiles[i];
+          try {
+            await uploadFileStream(entry.file, {
+              taskId: created.id,
+              projectId: created.projectId,
+              onProgress: pct => {
+                if (progBarEl) progBarEl.value = pct;
+                if (progPctEl) progPctEl.textContent = `${i + 1}/${draftLocalFiles.length} · ${pct}%`;
+              },
+            });
+          } catch (err) {
+            errors.push(`${entry.name}: ${err.message}`);
+          }
+        }
+        for (const ncFile of draftNextcloudFiles) {
+          try {
+            await api('POST', '/api/integrations/nextcloud/attachments', {
+              path: ncFile.path,
+              targetType: 'task',
+              taskId: created.id,
+              projectId: created.projectId,
+            });
+          } catch (err) {
+            errors.push(`${ncFile.name}: ${err.message}`);
+          }
+        }
+        for (const gdFile of draftGoogleFiles) {
+          try {
+            await api('POST', '/api/integrations/google/attachments', {
+              fileId: gdFile.fileId || gdFile.id,
+              targetType: 'task',
+              taskId: created.id,
+              projectId: created.projectId,
+            });
+          } catch (err) {
+            errors.push(`${gdFile.name}: ${err.message}`);
+          }
+        }
+        await api('POST', `/api/tasks/${created.id}/notify-assigned`, {}).catch(() => {});
+      } finally {
+        if (progWrap) progWrap.hidden = true;
+      }
+      if (errors.length) {
+        setTimeout(() => toast(`${AppI18n.translate('Задача создана, но не все файлы прикреплены')}: ${errors[0]}`, true), 120);
+      }
+      return created;
     },
     onDelete: t && canDeleteTask(t) && (() => api('DELETE', `/api/tasks/${t.id}`)),
     extra: t ? `<div class="comments">
-      <div class="sub mb-8">Создал(а): ${esc(author?.name || '—')} · ${esc(fmtDateTime(t.createdAt))}</div>
+      ${archivedNow ? `<div class="archive-task-banner mb-8">
+        <div>
+          <strong>${esc(AppI18n.translate('Задача в архиве завершённых'))}</strong>
+          ${completedStamp ? `<div class="sub">${esc(AppI18n.translate('Дата завершения'))}: ${esc(fmtDateTime(completedStamp))}</div>` : ''}
+        </div>
+        ${canReopenNow ? `<button type="button" class="btn sm primary" id="btnReopenArchivedTask">↩ ${esc(AppI18n.translate('Переоткрыть задачу'))}</button>` : ''}
+      </div>` : ''}
+      <div class="sub mb-8 who">${esc(AppI18n.translate('Создал(а)'))}: ${whoOrPerson(t.createdBy, t.creatorName)} · ${esc(fmtDateTime(t.createdAt))}</div>
       <div id="approvalWorkflowPanel" class="approval-box"></div>
       <div id="taskChecklistPanel" class="cl-box"></div>
-      <h3>Файлы задачи</h3><div id="tFiles" class="sub mb-8">Загрузка…</div>
-      <div class="hdr-actions mb-8">
-        <input type="file" id="tFileInp">
-        <button type="button" class="btn sm" id="tFileBtn">Прикрепить файл</button>
-        ${S.me?.access === 'hr' ? '' : '<button type="button" class="btn sm gdrive-btn" id="tGoogleDriveBtn">Прикрепить из Google Drive</button>'}
+      <div class="att-box mt-12">
+        <div class="cl-head">
+          <h3>${esc(AppI18n.translate('Файлы задачи'))}</h3>
+          <span id="tFilesCnt" class="badge b-mute">0</span>
+        </div>
+        <div id="tFiles" class="sub mb-8">${esc(AppI18n.translate('Загрузка…'))}</div>
+        ${canAttachFiles ? `<div class="hdr-actions att-toolbar mb-8">
+          ${hasPerm('files') ? `<input type="file" id="tFileInp" multiple class="visually-hidden">
+          <button type="button" class="btn sm" id="tFileBtn">📎 ${esc(AppI18n.translate('Загрузить с устройства'))}</button>
+          <button type="button" class="btn sm" id="tPlatformFileBtn">📁 ${esc(AppI18n.translate('С платформы'))}</button>` : ''}
+          <button type="button" class="btn sm" id="tNextcloudBtn" hidden>☁ Nextcloud</button>
+          <button type="button" class="btn sm gdrive-btn" id="tGoogleDriveBtn" hidden>${esc(AppI18n.translate('Прикрепить из Google Drive'))}</button>
+        </div>` : ''}
+        <div id="tUploadProg" class="upload-bar" hidden><progress class="pbar" id="tUploadBar" max="100" value="0"></progress><span id="tUploadPct">0%</span></div>
       </div>
-      <div id="tUploadProg" class="upload-bar" hidden><progress class="pbar" id="tUploadBar" max="100" value="0"></progress><span id="tUploadPct">0%</span></div>
-      <h3>Комментарии</h3><div id="cList" class="sub">Загрузка…</div>
+      <details class="task-activity-box mt-12" id="taskActivityDetails" ${archivedNow ? 'open' : ''}>
+        <summary><span>${esc(AppI18n.translate('История активности'))}</span><span id="taskActCnt" class="badge b-mute">0</span></summary>
+        <div id="taskActivityList" class="task-activity-list sub">${esc(AppI18n.translate('Загрузка…'))}</div>
+      </details>
+      <h3 class="mt-12">${esc(AppI18n.translate('Комментарии'))}</h3><div id="cList" class="sub">${esc(AppI18n.translate('Загрузка…'))}</div>
       <div class="c-new">
         <div class="c-compose">
-          <textarea id="cText" placeholder="Написать комментарий…" maxlength="5000"></textarea>
+          <textarea id="cText" placeholder="${esc(AppI18n.translate('Написать комментарий…'))}" maxlength="5000"></textarea>
           <div id="cPendingDrive"></div>
           <div class="hdr-actions mt-4">
-            <button type="button" class="btn sm gdrive-btn" id="cGoogleDriveBtn">Прикрепить из Google Drive</button>
-            <button type="button" class="btn primary" id="cSend">Отправить</button>
+            <button type="button" class="btn sm gdrive-btn" id="cGoogleDriveBtn">${esc(AppI18n.translate('Прикрепить из Google Drive'))}</button>
+            <button type="button" class="btn primary" id="cSend">${esc(AppI18n.translate('Отправить'))}</button>
           </div>
         </div>
-      </div></div>` : `<div class="cl-box">
-      <div class="cl-head"><h3>Чек-лист (пункты проверки)</h3><span id="draftClCnt" class="badge b-mute">0</span></div>
+      </div></div>` : `<div class="att-box mt-12" id="draftAttachBox">
+      <div class="cl-head">
+        <h3>${esc(AppI18n.translate('Файлы и вложения'))}</h3>
+        <span id="draftAttCnt" class="badge b-mute">0</span>
+      </div>
+      <div class="sub mb-8">${esc(AppI18n.translate('Прикрепите файлы сразу при создании задачи — исполнитель получит уведомление вместе со списком вложений.'))}</div>
+      ${canAttachFiles ? `<div class="hdr-actions att-toolbar mb-8">
+        ${hasPerm('files') ? `<input type="file" id="draftLocalInp" multiple class="visually-hidden">
+        <button type="button" class="btn sm" id="btnDraftLocal">📎 ${esc(AppI18n.translate('Загрузить с устройства'))}</button>
+        <button type="button" class="btn sm" id="btnDraftPlatform">📁 ${esc(AppI18n.translate('С платформы'))}</button>` : ''}
+        <button type="button" class="btn sm" id="btnDraftNextcloud" hidden>☁ Nextcloud</button>
+        <button type="button" class="btn sm gdrive-btn" id="btnDraftGDrive" hidden>${esc(AppI18n.translate('Прикрепить из Google Drive'))}</button>
+      </div>` : ''}
+      <div id="draftAttList" class="att-list"><div class="sub">${esc(AppI18n.translate('Вложения не выбраны'))}</div></div>
+      <div id="draftUploadProg" class="upload-bar" hidden><progress class="pbar" id="draftUploadBar" max="100" value="0"></progress><span id="draftUploadPct">0%</span></div>
+      </div>
+      <div class="cl-box">
+      <div class="cl-head"><h3>${esc(AppI18n.translate('Чек-лист (пункты проверки)'))}</h3><span id="draftClCnt" class="badge b-mute">0</span></div>
       <div id="draftClList" class="cl-list"></div>
-      <div class="cl-add"><input id="draftClInp" placeholder="Добавить пункт (напр. Согласовать смету)"><button type="button" class="btn sm" id="draftClAdd">+ Пункт</button></div>
-      <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${initType === 'ticket' ? 'checked' : ''}><span>Сразу отправить менеджеру на проверку</span></label>
+      <div class="cl-add"><input id="draftClInp" placeholder="${esc(AppI18n.translate('Добавить пункт (напр. Согласовать смету)'))}"><button type="button" class="btn sm" id="draftClAdd">+ ${esc(AppI18n.translate('Пункт'))}</button></div>
+      <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${initType === 'ticket' ? 'checked' : ''}><span>${esc(AppI18n.translate('Сразу отправить менеджеру на проверку'))}</span></label>
       </div>`,
     afterOpen: t ? () => {
       let curTask = { ...t };
@@ -4023,13 +4731,13 @@ function editTask(id, preset = {}) {
             </div>
             <div class="stepper">
               <div class="step-pill ${st === 'none' || st === 'rejected' ? (st === 'rejected' ? 'rejected' : 'active') : 'done'}">
-                <b>1. Заявка</b><span>${esc(user(curTask.createdBy)?.name || '—')}</span>
+                <b>1. Заявка</b><span>${esc(user(curTask.createdBy)?.name || curTask.creatorName || '—')}</span>
               </div>
               <div class="step-pill ${st === 'manager_review' ? 'active' : (curTask.managerApprovedAt ? 'done' : '')}">
-                <b>2. Менеджер</b><span>${esc(mgrUser?.name || 'Не выбран')}${curTask.managerApprovedAt ? ` · ✓ ${esc(fmtDateTime(curTask.managerApprovedAt))}` : ''}</span>
+                <b>2. Менеджер</b><span>${esc(mgrUser?.name || curTask.managerApprovedByName || 'Не выбран')}${curTask.managerApprovedAt ? ` · ✓ ${esc(fmtDateTime(curTask.managerApprovedAt))}` : ''}</span>
               </div>
               <div class="step-pill ${st === 'director_review' ? 'active' : (st === 'approved' ? 'done' : '')}">
-                <b>3. Директор</b><span>${esc(dirUser?.name || 'Директор')}${curTask.directorApprovedAt ? ` · ✓ ${esc(fmtDateTime(curTask.directorApprovedAt))}` : ''}</span>
+                <b>3. Директор</b><span>${esc(dirUser?.name || curTask.directorApprovedByName || 'Директор')}${curTask.directorApprovedAt ? ` · ✓ ${esc(fmtDateTime(curTask.directorApprovedAt))}` : ''}</span>
               </div>
             </div>
             ${curTask.approvalNote ? `<div class="alert-banner ${st === 'rejected' ? 'alert-bad' : 'alert-warn'}">${esc(curTask.approvalNote)}</div>` : ''}
@@ -4112,6 +4820,7 @@ function editTask(id, preset = {}) {
             });
             curTask = { ...curTask, ...updated };
             renderApprovalAndChecklist();
+            loadTaskActivity();
             toast('Статус согласования обновлён');
             refresh().catch(() => {});
           } catch (err) { toast(err.message, true); }
@@ -4126,53 +4835,215 @@ function editTask(id, preset = {}) {
         $('#btnReopenApproval')?.addEventListener('click', () => runTransition('reopen'));
       };
 
+      const loadTaskActivity = async () => {
+        const listEl = $('#taskActivityList');
+        const cntEl = $('#taskActCnt');
+        if (!listEl) return;
+        try {
+          const res = await api('GET', `/api/tasks/${curTask.id}/activity`);
+          const items = res?.items || [];
+          if (cntEl) cntEl.textContent = String(items.length);
+          if (!items.length) {
+            listEl.innerHTML = `<div class="sub">${esc(AppI18n.translate('Записей истории пока нет'))}</div>`;
+            return;
+          }
+          listEl.innerHTML = `<ol class="disc-history">${items.map(ev => {
+            const info = formatActivityLine(ev);
+            return `<li><span class="disc-hist-dot"></span><div><b>${esc(info.title)}</b>
+              ${info.note ? `<div class="disc-hist-note">${esc(info.note)}</div>` : ''}
+              <div class="sub">${esc(ev.actorName || '—')} · ${esc(fmtDateTime(ev.createdAt))}</div></div></li>`;
+          }).join('')}</ol>`;
+        } catch (err) {
+          listEl.textContent = err.message;
+        }
+      };
+
+      const reopenBtn = $('#btnReopenArchivedTask');
+      if (reopenBtn) {
+        reopenBtn.onclick = async () => {
+          const note = prompt(AppI18n.translate('Укажите причину переоткрытия (необязательно):'));
+          if (note === null) return;
+          reopenBtn.disabled = true;
+          try {
+            await api('POST', `/api/tasks/${curTask.id}/reopen`, { status: 'progress', note: note.trim() });
+            $('#dlg').close();
+            await refresh();
+            toast('Задача переоткрыта и возвращена в активный список');
+          } catch (err) {
+            toast(err.message, true);
+            reopenBtn.disabled = false;
+          }
+        };
+      }
+
       renderApprovalAndChecklist();
       api('GET', `/api/tasks/${curTask.id}/checklist`).then(res => {
         clItems = res.items || [];
         renderApprovalAndChecklist();
       }).catch(() => {});
-
+      loadTaskActivity();
       loadComments(t.id);
+
+      let currentPlatformIds = [];
       const loadTaskFiles = async () => {
+        const box = $('#tFiles');
+        if (!box) return;
         try {
-          const [data, gdRes] = await Promise.all([
-            api('GET', `/api/files?taskId=${t.id}`),
-            api('GET', `/api/integrations/google/attachments?targetType=task&taskId=${t.id}`).catch(() => ({ attachments: [] })),
-          ]);
-          const list = [...data.files, ...data.taskFiles];
-          const gdList = gdRes?.attachments || [];
-          const localRows = list.map(f => `<div class="comment"><div class="h"><b>${esc(f.originalName)}</b>
-            <span class="sub">${esc(fmtBytes(f.sizeBytes))} · ${esc(f.ownerName)}</span>
-            <button type="button" class="link" data-dl-file="${f.id}">скачать</button></div></div>`).join('');
-          const gdRows = window.SmartTechIntegrations
-            ? window.SmartTechIntegrations.renderGoogleAttachmentRows(gdList, {
-                canDeleteFn: att => att.attachedBy === S.me?.id || canEditTask(curTask),
-              })
-            : '';
-          $('#tFiles').className = '';
-          $('#tFiles').innerHTML = (localRows || gdRows)
-            ? `${localRows}${gdRows}`
-            : '<div class="sub mb-8">Прикреплённых файлов нет</div>';
-          document.querySelectorAll('#tFiles [data-dl-file]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.dlFile)));
-          window.SmartTechIntegrations?.bindGoogleAttachmentRows($('#tFiles'), gdList, { onDeleted: loadTaskFiles });
-        } catch (err) { $('#tFiles').textContent = err.message; }
+          const data = await api('GET', `/api/tasks/${t.id}/attachments`);
+          const items = [
+            ...(data.directFiles || []),
+            ...(data.platformLinks || []),
+            ...(data.nextcloud || []),
+            ...(data.googleDrive || []),
+          ];
+          currentPlatformIds = [
+            ...(data.directFiles || []).map(f => Number(f.fileId)),
+            ...(data.platformLinks || []).map(f => Number(f.fileId)),
+          ];
+          if ($('#tFilesCnt')) $('#tFilesCnt').textContent = String(items.length);
+          if (!items.length) {
+            box.className = 'sub mb-8';
+            box.innerHTML = esc(AppI18n.translate('Прикреплённых файлов нет'));
+            return;
+          }
+          const srcLabel = item => {
+            if (item.source === 'nextcloud') return { text: 'Nextcloud', cls: 'b-warn' };
+            if (item.source === 'google_drive') return { text: 'Google Drive', cls: 'b-ok' };
+            if (item.source === 'platform') return { text: AppI18n.translate('Платформа'), cls: 'b-mute' };
+            return { text: AppI18n.translate('Файл'), cls: '' };
+          };
+          box.className = 'att-list mb-8';
+          box.innerHTML = items.map((item, idx) => {
+            const sl = srcLabel(item);
+            const canPreview = item.source === 'google_drive'
+              ? Boolean(item.previewUrl)
+              : (item.source === 'nextcloud' ? Boolean(item.path) : Boolean(detectPreviewKind(item.mimeType, item.name)));
+            const safeWeb = safeExtHref(item.webUrl);
+            const canDetach = item.attachedBy === S.me?.id || item.ownerId === S.me?.id || canEditTask(curTask) || isAdmin();
+            const meta = [item.sizeBytes ? fmtBytes(item.sizeBytes) : '', item.attachedByName || item.ownerName || ''].filter(Boolean).join(' · ');
+            const ncDlQs = item.source === 'nextcloud' && item.path
+              ? `/api/v1/integrations/nextcloud/files/content?${new URLSearchParams({ path: item.path, ...(item.fileId ? { fileId: String(item.fileId) } : {}), mode: 'download' }).toString()}`
+              : '';
+            return `<div class="att-row">
+              <div class="att-main">
+                <span class="badge ${sl.cls} att-src-badge">${esc(sl.text)}</span>
+                <span class="att-info">
+                  ${safeWeb ? `<a class="gd-file-link" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${esc(item.name)}</a>` : `<b>${esc(item.name)}</b>`}
+                  ${meta ? `<span class="sub">${esc(meta)}</span>` : ''}
+                </span>
+              </div>
+              <div class="att-actions">
+                ${canPreview ? `<button type="button" class="link" data-tatt-prev="${idx}">${esc(AppI18n.translate('Просмотр'))}</button>` : ''}
+                ${(item.source === 'direct' || item.source === 'platform') ? `<button type="button" class="link" data-tatt-dl="${item.fileId}">${esc(AppI18n.translate('Скачать'))}</button>` : ''}
+                ${ncDlQs ? `<a class="link" href="${esc(ncDlQs)}">${esc(AppI18n.translate('Скачать'))}</a>` : ''}
+                ${safeWeb ? `<a class="link" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${esc(AppI18n.translate('Открыть'))}</a>` : ''}
+                ${canDetach ? `<button type="button" class="link danger-link" data-tatt-del="${idx}">${esc(AppI18n.translate('Открепить'))}</button>` : ''}
+              </div>
+            </div>`;
+          }).join('');
+
+          box.querySelectorAll('[data-tatt-prev]').forEach(b => b.onclick = () => {
+            openTaskAttachmentPreview(items[Number(b.dataset.tattPrev)]);
+          });
+          box.querySelectorAll('[data-tatt-dl]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.tattDl)));
+          box.querySelectorAll('[data-tatt-del]').forEach(b => b.onclick = async () => {
+            const item = items[Number(b.dataset.tattDel)];
+            if (!item) return;
+            if (!confirm(AppI18n.translate('Открепить файл от задачи? Исходный файл не будет удалён.'))) return;
+            try {
+              if (item.source === 'direct') {
+                await api('DELETE', `/api/tasks/${t.id}/attachments/file/${item.fileId}`);
+              } else {
+                await api('DELETE', `/api/tasks/${t.id}/attachments/link/${item.linkId || item.id}`);
+              }
+              toast('Файл откреплён');
+              await loadTaskFiles();
+              loadTaskActivity();
+            } catch (err) { toast(err.message, true); }
+          });
+        } catch (err) { box.textContent = err.message; }
       };
       loadTaskFiles();
-      $('#tFileBtn').onclick = async () => {
-        const file = $('#tFileInp').files?.[0];
-        if (!file) return toast('Выберите файл', true);
-        $('#tUploadProg').hidden = false;
-        try {
-          await uploadFileStream(file, {
-            taskId: t.id,
-            onProgress: pct => { $('#tUploadBar').value = pct; $('#tUploadPct').textContent = `${pct}%`; },
-          });
-          $('#tFileInp').value = '';
-          toast('Файл прикреплён');
-          await loadTaskFiles();
-        } catch (err) { toast(err.message, true); }
-        finally { $('#tUploadProg').hidden = true; }
-      };
+
+      if (canAttachFiles && window.SmartTechIntegrations?.getIntegrationAvailability) {
+        window.SmartTechIntegrations.getIntegrationAvailability().then(avail => {
+          const ncBtn = $('#tNextcloudBtn');
+          if (ncBtn && avail.nextcloudConnected) ncBtn.hidden = false;
+          const gdBtn = $('#tGoogleDriveBtn');
+          if (gdBtn && avail.googleConfigured) gdBtn.hidden = false;
+        }).catch(() => {});
+      }
+
+      const tFileInp = $('#tFileInp');
+      const tFileBtn = $('#tFileBtn');
+      if (tFileBtn && tFileInp) {
+        tFileBtn.onclick = () => tFileInp.click();
+        tFileInp.onchange = async () => {
+          const files = [...(tFileInp.files || [])];
+          if (!files.length) return;
+          $('#tUploadProg').hidden = false;
+          const uploadedNames = [];
+          const errors = [];
+          try {
+            for (let i = 0; i < files.length; i++) {
+              const file = files[i];
+              try {
+                await uploadFileStream(file, {
+                  taskId: t.id,
+                  projectId: t.projectId,
+                  onProgress: pct => {
+                    $('#tUploadBar').value = pct;
+                    $('#tUploadPct').textContent = files.length > 1 ? `${i + 1}/${files.length} · ${pct}%` : `${pct}%`;
+                  },
+                });
+                uploadedNames.push(file.name);
+              } catch (err) {
+                errors.push(`${file.name}: ${err.message}`);
+              }
+            }
+            tFileInp.value = '';
+            if (uploadedNames.length) {
+              await api('POST', `/api/tasks/${t.id}/attachments/notify`, { fileNames: uploadedNames, count: uploadedNames.length }).catch(() => {});
+              toast(uploadedNames.length === 1 ? 'Файл прикреплён' : `Прикреплено файлов: ${uploadedNames.length}`);
+              await loadTaskFiles();
+            }
+            if (errors.length) toast(errors[0], true);
+          } finally {
+            $('#tUploadProg').hidden = true;
+          }
+        };
+      }
+      const tPlatBtn = $('#tPlatformFileBtn');
+      if (tPlatBtn) {
+        tPlatBtn.onclick = () => openPlatformFilePickerModal({
+          excludeIds: currentPlatformIds,
+          onPick: async chosen => {
+            try {
+              await api('POST', `/api/tasks/${t.id}/attachments/platform`, {
+                fileIds: chosen.map(f => f.id),
+                notify: true,
+              });
+              toast(chosen.length === 1 ? 'Файл прикреплён' : `Прикреплено файлов: ${chosen.length}`);
+              await loadTaskFiles();
+              loadTaskActivity();
+            } catch (err) { toast(err.message, true); }
+          },
+        });
+      }
+      const tNcBtn = $('#tNextcloudBtn');
+      if (tNcBtn && window.SmartTechIntegrations?.attachFromNextcloud) {
+        tNcBtn.onclick = () => window.SmartTechIntegrations.attachFromNextcloud({
+          targetType: 'task',
+          taskId: t.id,
+          projectId: t.projectId,
+          returnView: view,
+          onAttached: async att => {
+            if (att?.name) await api('POST', `/api/tasks/${t.id}/attachments/notify`, { fileNames: [att.name], count: 1 }).catch(() => {});
+            await loadTaskFiles();
+            loadTaskActivity();
+          },
+        });
+      }
       const tGdBtn = $('#tGoogleDriveBtn');
       if (tGdBtn && window.SmartTechIntegrations) {
         tGdBtn.onclick = () => window.SmartTechIntegrations.attachFromGoogleDrive({
@@ -4180,7 +5051,11 @@ function editTask(id, preset = {}) {
           taskId: t.id,
           projectId: t.projectId,
           returnView: view,
-          onAttached: loadTaskFiles,
+          onAttached: async att => {
+            if (att?.name) await api('POST', `/api/tasks/${t.id}/attachments/notify`, { fileNames: [att.name], count: 1 }).catch(() => {});
+            await loadTaskFiles();
+            loadTaskActivity();
+          },
         });
       }
       let pendingCommentDrive = [];
@@ -4243,6 +5118,151 @@ function editTask(id, preset = {}) {
         }
       };
     } : () => {
+      const renderDraftAttachments = () => {
+        const all = [
+          ...draftLocalFiles.map((x, i) => ({ ...x, _kind: 'local', _idx: i })),
+          ...draftPlatformFiles.map((x, i) => ({ ...x, _kind: 'platform', _idx: i })),
+          ...draftNextcloudFiles.map((x, i) => ({ ...x, _kind: 'nextcloud', _idx: i })),
+          ...draftGoogleFiles.map((x, i) => ({ ...x, _kind: 'google_drive', _idx: i })),
+        ];
+        if ($('#draftAttCnt')) $('#draftAttCnt').textContent = String(all.length);
+        const listEl = $('#draftAttList');
+        if (!listEl) return;
+        if (!all.length) {
+          listEl.innerHTML = `<div class="sub">${esc(AppI18n.translate('Вложения не выбраны'))}</div>`;
+          return;
+        }
+        const tagInfo = kind => {
+          if (kind === 'local') return { text: AppI18n.translate('Устройство'), cls: '' };
+          if (kind === 'platform') return { text: AppI18n.translate('Платформа'), cls: 'b-mute' };
+          if (kind === 'nextcloud') return { text: 'Nextcloud', cls: 'b-warn' };
+          return { text: 'Google Drive', cls: 'b-ok' };
+        };
+        listEl.innerHTML = all.map((item, globalIdx) => {
+          const ti = tagInfo(item._kind);
+          const canPrev = item._kind === 'google_drive'
+            ? Boolean(item.previewUrl)
+            : (item._kind === 'nextcloud' ? Boolean(item.path) : Boolean(detectPreviewKind(item.mimeType, item.name)));
+          return `<div class="att-row">
+            <div class="att-main">
+              <span class="badge ${ti.cls} att-src-badge">${esc(ti.text)}</span>
+              <span class="att-info">
+                <b>${esc(item.name)}</b>
+                ${item.sizeBytes ? `<span class="sub">${esc(fmtBytes(item.sizeBytes))}</span>` : ''}
+              </span>
+            </div>
+            <div class="att-actions">
+              ${canPrev ? `<button type="button" class="link" data-datt-prev="${globalIdx}">${esc(AppI18n.translate('Просмотр'))}</button>` : ''}
+              <button type="button" class="link danger-link" data-datt-rm="${item._kind}:${item._idx}" title="${esc(AppI18n.translate('Убрать'))}">×</button>
+            </div>
+          </div>`;
+        }).join('');
+        listEl.querySelectorAll('[data-datt-prev]').forEach(btn => {
+          btn.onclick = () => openTaskAttachmentPreview(all[Number(btn.dataset.dattPrev)]);
+        });
+        listEl.querySelectorAll('[data-datt-rm]').forEach(btn => {
+          btn.onclick = () => {
+            const [kind, idxStr] = btn.dataset.dattRm.split(':');
+            const idx = Number(idxStr);
+            if (kind === 'local') draftLocalFiles.splice(idx, 1);
+            else if (kind === 'platform') draftPlatformFiles.splice(idx, 1);
+            else if (kind === 'nextcloud') draftNextcloudFiles.splice(idx, 1);
+            else if (kind === 'google_drive') draftGoogleFiles.splice(idx, 1);
+            renderDraftAttachments();
+          };
+        });
+      };
+
+      if (canAttachFiles && window.SmartTechIntegrations?.getIntegrationAvailability) {
+        window.SmartTechIntegrations.getIntegrationAvailability().then(avail => {
+          const ncBtn = $('#btnDraftNextcloud');
+          if (ncBtn && avail.nextcloudConnected) ncBtn.hidden = false;
+          const gdBtn = $('#btnDraftGDrive');
+          if (gdBtn && avail.googleConfigured) gdBtn.hidden = false;
+        }).catch(() => {});
+      }
+
+      const dLocalInp = $('#draftLocalInp');
+      const dLocalBtn = $('#btnDraftLocal');
+      if (dLocalBtn && dLocalInp) {
+        dLocalBtn.onclick = () => dLocalInp.click();
+        dLocalInp.onchange = () => {
+          const files = [...(dLocalInp.files || [])];
+          for (const file of files) {
+            const exists = draftLocalFiles.some(x => x.name === file.name && x.sizeBytes === file.size && x.file.lastModified === file.lastModified);
+            if (!exists) {
+              draftLocalFiles.push({
+                source: 'local',
+                file,
+                name: file.name,
+                mimeType: file.type || 'application/octet-stream',
+                sizeBytes: file.size,
+              });
+            }
+          }
+          dLocalInp.value = '';
+          renderDraftAttachments();
+        };
+      }
+      const dPlatBtn = $('#btnDraftPlatform');
+      if (dPlatBtn) {
+        dPlatBtn.onclick = () => openPlatformFilePickerModal({
+          excludeIds: draftPlatformFiles.map(f => f.id),
+          onPick: chosen => {
+            for (const f of chosen) {
+              if (!draftPlatformFiles.some(x => x.id === f.id)) draftPlatformFiles.push(f);
+            }
+            renderDraftAttachments();
+          },
+        });
+      }
+      const dNcBtn = $('#btnDraftNextcloud');
+      if (dNcBtn && window.SmartTechIntegrations?.pickNextcloudFile) {
+        dNcBtn.onclick = () => window.SmartTechIntegrations.pickNextcloudFile({
+          returnView: view,
+          onPicked: file => {
+            if (!file?.path) return;
+            if (!draftNextcloudFiles.some(x => x.path === file.path)) {
+              draftNextcloudFiles.push({
+                source: 'nextcloud',
+                provider: 'nextcloud',
+                path: file.path,
+                fileId: file.fileId || file.id || '',
+                name: file.name,
+                mimeType: file.mimeType || 'application/octet-stream',
+                sizeBytes: Number(file.sizeBytes || 0),
+                webUrl: file.webUrl || '',
+                previewUrl: file.path,
+              });
+            }
+            renderDraftAttachments();
+          },
+        });
+      }
+      const dGdBtn = $('#btnDraftGDrive');
+      if (dGdBtn && window.SmartTechIntegrations?.pickGoogleDriveFile) {
+        dGdBtn.onclick = () => window.SmartTechIntegrations.pickGoogleDriveFile({
+          returnView: view,
+          onPicked: file => {
+            const fid = file?.fileId || file?.id;
+            if (!fid) return;
+            if (!draftGoogleFiles.some(x => (x.fileId || x.id) === fid)) {
+              draftGoogleFiles.push({
+                source: 'google_drive',
+                provider: 'google_drive',
+                fileId: fid,
+                name: file.name,
+                mimeType: file.mimeType || 'application/octet-stream',
+                sizeBytes: Number(file.sizeBytes || 0),
+                webUrl: file.webUrl || '',
+                previewUrl: file.previewUrl || '',
+              });
+            }
+            renderDraftAttachments();
+          },
+        });
+      }
+
       const renderDraftCl = () => {
         $('#draftClCnt').textContent = String(draftChecklist.length);
         $('#draftClList').innerHTML = draftChecklist.map((text, idx) => `<div class="cl-item"><span>${esc(text)}</span><button type="button" class="link" data-draft-del="${idx}">×</button></div>`).join('');
@@ -4271,8 +5291,10 @@ async function loadComments(taskId) {
   try {
     const list = await api('GET', `/api/tasks/${taskId}/comments`);
     box.className = '';
-    box.innerHTML = list.length ? list.map((c, idx) => `<div class="comment" data-comment-idx="${idx}">
-      <div class="h"><b>${esc(c.userName)}</b><span>${esc(fmtDateTime(c.createdAt))}</span>
+    box.innerHTML = list.length ? list.map((c, idx) => {
+      const cu = user(c.userId) || { id: c.userId, name: c.userName, gender: c.userGender, nationality: c.userNationality, avatarVersion: c.avatarVersion };
+      return `<div class="comment" data-comment-idx="${idx}">
+      <div class="h"><span class="who">${avatarHtml(cu)}<b>${esc(c.userName)}</b>${flagHtml(cu)}</span><span>${esc(fmtDateTime(c.createdAt))}</span>
       ${c.userId === S.me.id || isAdmin() ? `<button type="button" class="link" data-act="del-comment" data-id="${c.id}" data-task="${taskId}">удалить</button>` : ''}</div>
       <div class="b">${esc(c.body)}</div>
       ${(c.attachments?.length && window.SmartTechIntegrations)
@@ -4280,7 +5302,8 @@ async function loadComments(taskId) {
             canDeleteFn: att => att.attachedBy === S.me.id || c.userId === S.me.id || isAdmin(),
           })
         : ''}
-    </div>`).join('') : '<div class="sub mb-8">Комментариев пока нет</div>';
+    </div>`;
+    }).join('') : '<div class="sub mb-8">Комментариев пока нет</div>';
     if (window.SmartTechIntegrations) {
       list.forEach((c, idx) => {
         if (!c.attachments?.length) return;
@@ -4334,17 +5357,69 @@ function editUser(id) {
       </div>
     </div>`;
 
+  let langManuallyChanged = Boolean(u?.preferredLanguage);
+  let draftGender = u?.gender || 'unspecified';
+  let draftNat = u?.nationality || '';
+  const initialLang = u
+    ? (u.preferredLanguage || '')
+    : (window.SmartTechCountries?.suggestLanguageForNationality(draftNat) || 'en');
+
+  const previewBannerHtml = `<div class="user-preview-head" id="userModalPreview">
+    ${avatarHtml({ id: u?.id || 0, name: u?.name || 'Новый сотрудник', avatarVersion: u?.avatarVersion || 0, gender: draftGender }, '')}
+    <div class="user-preview-meta">
+      <b id="userModalPreviewName">${esc(u?.name || AppI18n.translate('Новый сотрудник'))} ${flagHtml({ nationality: draftNat }, { size: 14 })}</b>
+      <span class="sub" id="userModalPreviewSub">${esc(u?.email || AppI18n.translate('Временные учётные данные отправятся на email после регистрации'))}</span>
+    </div>
+  </div>`;
+
+  const inviteSectionHtml = u ? `<div class="sec-block">
+    <div class="invite-box">
+      <div class="invite-meta">
+        <div>${inviteBadgeHtml(u) || (u.mustChangePassword ? badge(AppI18n.translate('Ожидает первого входа'), 'b-mute') : badge(AppI18n.translate('Активен'), 'b-ok'))}</div>
+        <div class="sub">${u.inviteSentAt ? `${esc(AppI18n.translate('Отправлено'))}: ${esc(fmtDateTime(u.inviteSentAt))}${u.inviteLang ? ` (${esc(u.inviteLang.toUpperCase())})` : ''}` : ''}${u.inviteError ? esc(u.inviteError) : ''}</div>
+      </div>
+      ${u.active && u.mustChangePassword ? `<button type="button" class="btn sm" id="btnResendInvite">${esc(AppI18n.translate('Повторить приглашение'))}</button>` : ''}
+    </div>
+  </div>` : '';
+
   openForm({
     title: u ? 'Редактировать сотрудника' : 'Новый сотрудник',
-    values: u ? {...u, active: u.active ? '1' : '0'} : {access:'employee', active:'1'},
+    headerHtml: previewBannerHtml,
+    values: u
+      ? { ...u, active: u.active ? '1' : '0', gender: draftGender, nationality: draftNat, preferredLanguage: u.preferredLanguage || '' }
+      : { access: 'employee', active: '1', gender: 'unspecified', nationality: '', preferredLanguage: initialLang },
+    successToast: saved => {
+      if (!u && saved?.welcomeEmail) {
+        if (saved.welcomeEmail.delivered) {
+          return `${AppI18n.translate('Сотрудник создан')} · ${AppI18n.translate('Приветственное письмо отправлено')} (${String(saved.welcomeEmail.lang || '').toUpperCase()})`;
+        }
+        return `${AppI18n.translate('Сотрудник создан, но приветственное письмо не отправлено')}: ${saved.welcomeEmail.error || ''}`;
+      }
+      return 'Сохранено';
+    },
     fields: [
       {name:'name', label:'Имя и фамилия', required:true, full:true},
       {name:'title', label:'Должность'},
       {name:'email', label:'Email (логин)', type:'email', required:true, autocomplete:'off'},
       {name:'access', label:'Права', type:'select', options:roleOpts},
       ...(u ? [{name:'active', label:'Доступ', type:'select', options:[{value:'1', label:'Активен'}, {value:'0', label:'Отключён'}]}] : []),
-      {name:'password', label: u ? 'Новый пароль' : 'Пароль', type:'password', required:!u, full:true, autocomplete:'new-password',
-        hint: u ? 'Оставьте пустым, чтобы не менять. Минимум 10 символов и 3 категории.' : 'Минимум 10 символов и 3 категории. При первом входе потребуется смена пароля.'},
+      {name:'gender', label:'Пол', type:'select', options:GENDER_OPTS.map(o => ({ value: o.value, label: AppI18n.translate(o.label) }))},
+      {name:'nationality', label:'Гражданство / страна (ISO 3166)', type:'nationality', onNationalityChange: code => {
+        draftNat = code;
+        const previewNameEl = $('#userModalPreviewName');
+        const typedName = $('#dlgForm [name=name]')?.value?.trim() || u?.name || AppI18n.translate('Новый сотрудник');
+        if (previewNameEl) previewNameEl.innerHTML = `${esc(typedName)} ${flagHtml({ nationality: draftNat }, { size: 14 })}`;
+        if (!u && !langManuallyChanged) {
+          const sug = window.SmartTechCountries?.suggestLanguageForNationality(code) || 'en';
+          const langSel = $('#dlgForm [name=preferredLanguage]');
+          if (langSel) langSel.value = sug;
+        }
+      }},
+      {name:'preferredLanguage', label:'Язык писем', type:'select', full:true, options:WELCOME_LANG_OPTS.map(o => ({ value: o.value, label: AppI18n.translate(o.label) })),
+        hint: 'Определяет язык приветственного письма (HY, RU или EN). При смене гражданства подбирается автоматически.'},
+      {name:'password', label: u ? 'Новый пароль' : 'Временный пароль', type:'password', required:!u, full:true, autocomplete:'new-password',
+        actionBtn: !u ? { id: 'btnGenTempPw', label: 'Сгенерировать' } : null,
+        hint: u ? 'Оставьте пустым, чтобы не менять. Минимум 10 символов и 3 категории.' : 'Минимум 10 символов и 3 категории. При первом входе потребуется смена временного пароля.'},
       ...(canEditQuota ? [{
         name:'maxStorageMb',
         label:'Квота хранилища (МБ)',
@@ -4393,7 +5468,7 @@ function editUser(id) {
       }
       return savedUser;
     },
-    extra: `${quotaBlockHtml}${permHtml}${u ? `<div class="sec-block">
+    extra: `${inviteSectionHtml}${quotaBlockHtml}${permHtml}${u ? `<div class="sec-block">
       <div class="hdr-actions">
         <button type="button" class="btn sm" id="btnUnlockUser">Разблокировать вход</button>
         <button type="button" class="btn sm" id="btnResetToken">Отправить письмо для сброса пароля</button>
@@ -4403,6 +5478,31 @@ function editUser(id) {
       <div id="userAdminOut"></div>
     </div>` : ''}`,
     afterOpen: () => {
+      const genderSel = $('#dlgForm [name=gender]');
+      const langSel = $('#dlgForm [name=preferredLanguage]');
+      const nameInp = $('#dlgForm [name=name]');
+      const paintModalPreview = () => {
+        const wrap = $('#userModalPreview');
+        if (!wrap) return;
+        const nVal = nameInp?.value?.trim() || u?.name || AppI18n.translate('Новый сотрудник');
+        const gVal = genderSel?.value || draftGender;
+        const prevAv = wrap.querySelector('.avatar');
+        if (prevAv) prevAv.outerHTML = avatarHtml({ id: u?.id || 0, name: nVal, avatarVersion: u?.avatarVersion || 0, gender: gVal });
+        const prevName = $('#userModalPreviewName');
+        if (prevName) prevName.innerHTML = `${esc(nVal)} ${flagHtml({ nationality: draftNat }, { size: 14 })}`;
+      };
+      genderSel?.addEventListener('change', () => { draftGender = genderSel.value; paintModalPreview(); });
+      nameInp?.addEventListener('input', paintModalPreview);
+      langSel?.addEventListener('change', () => { langManuallyChanged = true; });
+      if ($('#btnGenTempPw')) {
+        $('#btnGenTempPw').onclick = () => {
+          const pwInp = $('#dlgForm [name=password]');
+          if (!pwInp) return;
+          pwInp.type = 'text';
+          pwInp.value = generateClientTempPassword(14);
+          pwInp.focus();
+        };
+      }
       if (canEditQuota) {
         const qInput = $('#dlgForm [name=maxStorageMb]');
         const qStatus = $('#userQuotaStatus');
@@ -4486,6 +5586,23 @@ function editUser(id) {
         }, false);
       };
       if (!u) return;
+      if ($('#btnResendInvite')) {
+        $('#btnResendInvite').onclick = async () => {
+          if (!confirm(AppI18n.translate(`Создать новый временный пароль и повторно отправить приветственное письмо для ${u.name}?`))) return;
+          const btn = $('#btnResendInvite');
+          btn.disabled = true;
+          try {
+            const chosenLang = $('#dlgForm [name=preferredLanguage]')?.value || '';
+            const res = await api('POST', `/api/users/${u.id}/resend-invite`, chosenLang ? { language: chosenLang } : {});
+            $('#userAdminOut').innerHTML = `<div class="alert-banner alert-ok">${esc(AppI18n.translate('Приглашение повторно отправлено на'))} ${esc(u.email)} (${esc(String(res.lang || '').toUpperCase())}).</div>`;
+            await refresh();
+          } catch (err) {
+            toast(err.message, true);
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      }
       $('#btnUnlockUser').onclick = async () => {
         try { await api('POST', `/api/users/${u.id}/unlock`); toast('Блокировка снята'); }
         catch (err) { toast(err.message, true); }
@@ -4518,8 +5635,10 @@ function editUser(id) {
 async function openHrProfile(userId) {
   try {
     const prof = await api('GET', `/api/employees/${userId}`);
+    const hrUser = user(userId) || { id: userId, name: prof.name, gender: prof.gender, nationality: prof.nationality, avatarVersion: 0 };
     openForm({
       title: `HR-профиль: ${prof.name}`,
+      headerHtml: `<div class="user-preview-head">${avatarHtml(hrUser)}<div class="user-preview-meta"><b>${esc(prof.name)} ${flagHtml(hrUser, { size: 14 })}</b><span class="sub">${esc(prof.email || '')}</span></div></div>`,
       values: prof,
       fields: [
         {name:'department', label:'Отдел'},
@@ -4707,20 +5826,25 @@ async function savePrefs(patch) {
   }
 }
 
-/* Profile photo or initials. Photos are served same-origin (CSP img-src 'self'). */
+/* Profile photo or gender-based local SVG avatar. Photos are served same-origin (CSP img-src 'self'). */
 function avatarHtml(u, extraCls = '') {
-  if (!u) return `<span class="avatar ${extraCls}">?</span>`;
+  const gender = u?.gender || 'unspecified';
+  const defSrc = window.SmartTechCountries?.defaultAvatarUrl ? window.SmartTechCountries.defaultAvatarUrl(gender) : '/avatar-neutral.svg';
+  if (!u) return `<span class="avatar has-default-svg ${extraCls}"><img class="avatar-svg" src="${defSrc}" alt="" loading="lazy" decoding="async"></span>`;
   const v = Number(u.avatarVersion || 0);
   return v
-    ? `<span class="avatar has-photo ${extraCls}" data-initials="${esc(initials(u.name))}"><img src="/api/v1/users/${Number(u.id)}/avatar?v=${v}" alt="" loading="lazy" decoding="async"></span>`
-    : `<span class="avatar ${extraCls}">${esc(initials(u.name))}</span>`;
+    ? `<span class="avatar has-photo ${extraCls}" data-gender="${esc(gender)}" data-initials="${esc(initials(u.name))}"><img src="/api/v1/users/${Number(u.id)}/avatar?v=${v}" alt="" loading="lazy" decoding="async"></span>`
+    : `<span class="avatar has-default-svg ${extraCls}" data-gender="${esc(gender)}"><img class="avatar-svg" src="${defSrc}" alt="" loading="lazy" decoding="async"></span>`;
 }
 document.addEventListener('error', e => {
   const img = e.target;
   const box = img instanceof HTMLImageElement ? img.parentElement : null;
   if (!box?.classList.contains('has-photo')) return;
   box.classList.remove('has-photo');
-  box.textContent = box.dataset.initials || '?';
+  box.classList.add('has-default-svg');
+  const gender = box.dataset.gender || 'unspecified';
+  img.className = 'avatar-svg';
+  img.src = window.SmartTechCountries?.defaultAvatarUrl ? window.SmartTechCountries.defaultAvatarUrl(gender) : '/avatar-neutral.svg';
 }, true);
 
 function setMyAvatarVersion(v) {
@@ -4729,10 +5853,11 @@ function setMyAvatarVersion(v) {
   const u = S.users.find(x => x.id === S.me.id);
   if (u) u.avatarVersion = v;
   renderMe();
+  renderMobileNavigation();
 }
 function renderMe() {
   if (!S.me) return;
-  $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span>${esc(S.me.name)}<small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
+  $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span><span class="who">${esc(S.me.name)}${flagHtml(S.me, { size: 12 })}</span><small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
   const topProf = $('#topProfileBtn');
   if (topProf) {
     topProf.innerHTML = avatarHtml(S.me);
@@ -4808,6 +5933,9 @@ async function renderSettings(section) {
       shell(`<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`);
       const prof = await api('GET', '/api/employees/me');
       if (!isCurrent()) return;
+      S.me.gender = prof.gender || S.me.gender || 'unspecified';
+      S.me.nationality = prof.nationality ?? S.me.nationality ?? '';
+      S.me.preferredLanguage = prof.preferredLanguage ?? S.me.preferredLanguage ?? '';
       const hasPhoto = Number(S.me.avatarVersion || 0) > 0;
       const splitFullName = full => {
         const parts = String(full || '').trim().split(/\s+/).filter(Boolean);
@@ -4818,7 +5946,7 @@ async function renderSettings(section) {
         <section class="panel"><h2>${tr('Профиль')}</h2>
           <div class="profile-head">
             ${avatarHtml(S.me, 'xl')}
-            <div class="who-main"><b>${esc(S.me.name)}</b><span class="sub">${esc(ACCESS[S.me.access] || S.me.access)}${prof.title ? ' · ' + esc(prof.title) : ''}</span></div>
+            <div class="who-main"><b class="who">${esc(S.me.name)}${flagHtml(S.me, { size: 15 })}</b><span class="sub">${esc(ACCESS[S.me.access] || S.me.access)}${prof.title ? ' · ' + esc(prof.title) : ''}</span></div>
             <div class="hdr-actions">
               <label class="btn sm primary" for="avatarFile">${tr(hasPhoto ? 'Заменить фото' : 'Загрузить фото')}</label>
               <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp" hidden>
@@ -4837,12 +5965,50 @@ async function renderSettings(section) {
           <form id="profForm" class="profile-fields" novalidate>
             <label>${tr('Имя')}<input name="firstName" maxlength="60" autocomplete="given-name" value="${esc(firstName)}" required></label>
             <label>${tr('Фамилия')}<input name="lastName" maxlength="60" autocomplete="family-name" value="${esc(lastName)}"></label>
+            <label>${tr('Пол')}
+              <select name="gender" id="profGenderSel">
+                ${GENDER_OPTS.map(o => `<option value="${esc(o.value)}" ${(prof.gender || 'unspecified') === o.value ? 'selected' : ''}>${tr(o.label)}</option>`).join('')}
+              </select>
+            </label>
+            <div class="field">
+              <div class="field-label">${tr('Гражданство / страна')}</div>
+              <div id="profNatPickerHost"></div>
+            </div>
+            <label>${tr('Язык писем')}
+              <select name="preferredLanguage" id="profLangSel">
+                ${WELCOME_LANG_OPTS.map(o => `<option value="${esc(o.value)}" ${(prof.preferredLanguage || '') === o.value ? 'selected' : ''}>${tr(o.label)}</option>`).join('')}
+              </select>
+            </label>
             <label>${tr('Личный телефон')}<input name="phone" maxlength="60" autocomplete="tel" inputmode="tel" value="${esc(prof.phone || '')}"></label>
             <label>${tr('Экстренный контакт')}<input name="emergencyContact" maxlength="200" value="${esc(prof.emergencyContact || '')}"></label>
             <label class="full">${tr('Адрес проживания')}<input name="address" maxlength="300" autocomplete="street-address" value="${esc(prof.address || '')}"></label>
             <div class="full actions"><span class="settings-saved left" id="profSaved"></span><button type="submit" class="btn primary">${tr('Сохранить')}</button></div>
           </form>
         </section>`);
+      let liveGender = prof.gender || 'unspecified';
+      let liveNat = prof.nationality || '';
+      const paintProfileHead = () => {
+        const headAv = document.querySelector('.profile-head .avatar');
+        if (headAv) {
+          headAv.outerHTML = avatarHtml({ ...S.me, gender: liveGender }, 'xl');
+        }
+        const headName = document.querySelector('.profile-head .who-main b');
+        if (headName) {
+          headName.innerHTML = `${esc(S.me.name)}${flagHtml({ nationality: liveNat }, { size: 15 })}`;
+        }
+      };
+      $('#profGenderSel')?.addEventListener('change', e => {
+        liveGender = e.target.value;
+        paintProfileHead();
+      });
+      window.SmartTechCountries?.mountNationalityPicker($('#profNatPickerHost'), {
+        name: 'nationality',
+        value: prof.nationality || '',
+        onChange: code => {
+          liveNat = code;
+          paintProfileHead();
+        },
+      });
       $('#avatarFile').onchange = async e => {
         const file = e.target.files?.[0];
         e.target.value = '';
@@ -4868,19 +6034,29 @@ async function renderSettings(section) {
           const savedProf = await api('PUT', '/api/employees/me', {
             firstName: f.firstName.value.trim(),
             lastName: f.lastName.value.trim(),
+            gender: f.gender?.value || 'unspecified',
+            nationality: f.nationality?.value || '',
+            preferredLanguage: f.preferredLanguage?.value || '',
             phone: f.phone.value,
             emergencyContact: f.emergencyContact.value,
             address: f.address.value,
           });
-          if (savedProf?.name) {
-            S.me.name = savedProf.name;
+          if (savedProf) {
+            if (savedProf.name) S.me.name = savedProf.name;
+            S.me.gender = savedProf.gender || 'unspecified';
+            S.me.nationality = savedProf.nationality || '';
+            S.me.preferredLanguage = savedProf.preferredLanguage || '';
+            liveGender = S.me.gender;
+            liveNat = S.me.nationality;
             const u = S.users.find(x => x.id === S.me.id);
-            if (u) u.name = savedProf.name;
-            const headName = document.querySelector('.profile-head .who-main b');
-            if (headName) headName.textContent = savedProf.name;
-            const headAv = document.querySelector('.profile-head .avatar');
-            if (headAv && !headAv.classList.contains('has-photo')) headAv.textContent = initials(savedProf.name);
-            const parts = splitFullName(savedProf.name);
+            if (u) {
+              if (savedProf.name) u.name = savedProf.name;
+              u.gender = S.me.gender;
+              u.nationality = S.me.nationality;
+              u.preferredLanguage = S.me.preferredLanguage;
+            }
+            paintProfileHead();
+            const parts = splitFullName(S.me.name);
             f.firstName.value = parts.firstName;
             f.lastName.value = parts.lastName;
             renderMe();
@@ -5148,6 +6324,42 @@ document.addEventListener('click', async e => {
     case 'new-project': editProject(); break;
     case 'edit-project': editProject(id); break;
     case 'open-board': boardFilter.project = String(id); boardFilter.assignee = ''; go('board'); break;
+    case 'open-archive':
+      Object.assign(archiveFilter, {
+        q: boardFilter.q || '',
+        projectId: boardFilter.project || '',
+        employeeId: boardFilter.assignee || '',
+        department: '',
+        dateFrom: '',
+        dateTo: '',
+        page: 1,
+      });
+      go('archive');
+      break;
+    case 'open-my-archive':
+      Object.assign(archiveFilter, {
+        q: '',
+        projectId: '',
+        employeeId: S.me ? String(S.me.id) : '',
+        department: '',
+        dateFrom: '',
+        dateTo: '',
+        page: 1,
+      });
+      go('archive');
+      break;
+    case 'open-project-archive':
+      Object.assign(archiveFilter, {
+        q: '',
+        projectId: String(id || ''),
+        employeeId: '',
+        department: '',
+        dateFrom: '',
+        dateTo: '',
+        page: 1,
+      });
+      go('archive');
+      break;
     case 'user-tasks': boardFilter.assignee = String(id); boardFilter.project = ''; go('board'); break;
     case 'new-user': editUser(); break;
     case 'edit-user': editUser(id); break;
@@ -5246,11 +6458,13 @@ window.SmartTechIntegrations?.init({
   fmtBytes,
   fmtDateTime,
   avatarHtml,
+  flagHtml,
   badge,
   setHeader,
   beginPageLoad,
   go,
   getMe: () => S.me,
+  getUsers: () => S.users,
   getView: () => view,
   isOnline: () => navigator.onLine !== false,
   openForm,
