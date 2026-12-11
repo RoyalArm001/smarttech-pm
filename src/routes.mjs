@@ -6,6 +6,7 @@ import { parseEnv } from 'node:util';
 import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
+import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import {
   attachDeviceCookie,
@@ -400,7 +401,7 @@ export function createRoutes(db, cfg, opts = {}) {
       configured: Boolean(!cfg.setupMode || (cfg.mysqlConfig?.database && cfg.mysqlConfig?.user)),
       connected: Boolean(!db.isSetupMemory && db.isConnected()),
       initialized: Boolean(s?.mysql_initialized_at || (!cfg.setupMode && hasUsers)),
-      schemaVersion: s?.mysql_schema_version || (!db.isSetupMemory ? '012' : ''),
+      schemaVersion: s?.mysql_schema_version || (!db.isSetupMemory ? '013' : ''),
       serverVersion: s?.mysql_server_version || db.serverVersion || '',
       hasEncryptedPassword: Boolean(s?.mysql_password_enc),
       lastMigratedAt: s?.last_migrated_at || null,
@@ -3255,7 +3256,7 @@ export function createRoutes(db, cfg, opts = {}) {
       dbPort: Number(sysRow?.mysql_port || cfg.mysqlConfig?.port || 3306),
       dbName: sysRow?.mysql_database || cfg.mysqlConfig?.database || '',
       dbUser: sysRow?.mysql_user || cfg.mysqlConfig?.user || '',
-      schemaVersion: sysRow?.mysql_schema_version || '012',
+      schemaVersion: sysRow?.mysql_schema_version || '013',
       setupLocked: Boolean(cfg.setupLocked || sysRow?.setup_locked),
       lastMigratedAt: sysRow?.last_migrated_at || null,
       dbQuickCheck: dbConnected ? 'ok' : 'error',
@@ -3268,6 +3269,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   registerStorageRoutes(route, workDb, cfg);
+  registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg });
 
   return routes;
