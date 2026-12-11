@@ -173,13 +173,13 @@ try {
     console.log('PASS iphone: accept and convert suggestion to a task');
   }
 
-  // English and Armenian with dark theme: new screens contain no Russian interface text.
+  // English and Armenian on a dark-mode device (default theme "system"): new screens contain no Russian interface text.
   for (const lang of ['en', 'am']) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: lang === 'en' ? 'en-US' : 'hy-AM' });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: lang === 'en' ? 'en-US' : 'hy-AM', colorScheme: 'dark' });
     const page = await context.newPage();
     page.on('pageerror', e => errors.push(lang + ': ' + e.message));
     await login(page, 'manager');
-    await page.evaluate(l => { selectLanguage(l); AppI18n.setTheme('dark'); }, lang);
+    await page.evaluate(l => selectLanguage(l), lang);
     for (const v of [`project/${pid}/discussions`, `project/${pid}/discussions/${did}`, 'help', 'help/discussions', 'security-info', 'legal/privacy']) {
       await open(page, v);
       await page.waitForTimeout(150);
