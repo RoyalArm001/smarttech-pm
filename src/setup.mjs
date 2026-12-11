@@ -82,45 +82,41 @@ export function hasEncryptedRecords(db) {
   if (!db || db.engine === 'setup_memory') {
     return { any: false, profiles: 0, mfaUsers: 0, integrations: 0, documents: 0, files: 0 };
   }
-  try {
-    let profiles = 0;
-    let mfaUsers = 0;
-    let integrations = 0;
-    let documents = 0;
-    let files = 0;
-    const hasTable = name => Boolean(
-      db.get('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', name)
-    );
-    if (hasTable('employee_profiles')) {
-      profiles = Number(
-        db.get(
-          `SELECT COUNT(*) AS n FROM employee_profiles
-           WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%'
-              OR national_id_enc LIKE 'enc:v1:%' OR emergency_contact_enc LIKE 'enc:v1:%'
-              OR salary_enc LIKE 'enc:v1:%' OR hr_notes_enc LIKE 'enc:v1:%'`
-        )?.n || 0
+  const hasTable = name => {
+    try {
+      return Boolean(
+        db.get('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', name)
       );
+    } catch {
+      return false;
     }
-    if (hasTable('users')) {
-      mfaUsers = Number(
-        db.get("SELECT COUNT(*) AS n FROM users WHERE mfa_secret_enc LIKE 'enc:v1:%' OR mfa_pending_secret_enc LIKE 'enc:v1:%'")?.n || 0
-      );
+  };
+  const safeCount = (table, sql) => {
+    if (!hasTable(table)) return 0;
+    try {
+      return Number(db.get(sql)?.n || 0);
+    } catch {
+      return 0;
     }
-    if (hasTable('user_integrations')) {
-      integrations = Number(
-        db.get("SELECT COUNT(*) AS n FROM user_integrations WHERE access_secret_enc LIKE 'enc:v1:%' OR refresh_secret_enc LIKE 'enc:v1:%'")?.n || 0
-      );
-    }
-    if (hasTable('documents')) {
-      documents = Number(db.get('SELECT COUNT(*) AS n FROM documents')?.n || 0);
-    }
-    if (hasTable('files')) {
-      files = Number(db.get('SELECT COUNT(*) AS n FROM files WHERE deleted_at IS NULL')?.n || 0);
-    }
-    return { any: profiles + mfaUsers + integrations > 0, profiles, mfaUsers, integrations, documents, files };
-  } catch {
-    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0, documents: 0, files: 0 };
-  }
+  };
+  const profiles = safeCount(
+    'employee_profiles',
+    `SELECT COUNT(*) AS n FROM employee_profiles
+     WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%'
+        OR national_id_enc LIKE 'enc:v1:%' OR emergency_contact_enc LIKE 'enc:v1:%'
+        OR salary_enc LIKE 'enc:v1:%' OR hr_notes_enc LIKE 'enc:v1:%'`
+  );
+  const mfaUsers = safeCount(
+    'users',
+    "SELECT COUNT(*) AS n FROM users WHERE mfa_secret_enc LIKE 'enc:v1:%' OR mfa_pending_secret_enc LIKE 'enc:v1:%'"
+  );
+  const integrations = safeCount(
+    'user_integrations',
+    "SELECT COUNT(*) AS n FROM user_integrations WHERE access_secret_enc LIKE 'enc:v1:%' OR refresh_secret_enc LIKE 'enc:v1:%'"
+  );
+  const documents = safeCount('documents', 'SELECT COUNT(*) AS n FROM documents');
+  const files = safeCount('files', "SELECT COUNT(*) AS n FROM files WHERE status = 'active'");
+  return { any: profiles + mfaUsers + integrations > 0, profiles, mfaUsers, integrations, documents, files };
 }
 
 /**

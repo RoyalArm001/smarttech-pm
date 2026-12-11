@@ -162,8 +162,10 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
   if (!currentDb.isSetupMemory) {
     try {
       currentDb.connect({ initializeSchema: true });
-      hydrateCentralGoogleConfig(currentDb, cfg);
-      ensureVapidKeys(currentDb, cfg);
+      if (!cfg.setupMode) {
+        hydrateCentralGoogleConfig(currentDb, cfg);
+        ensureVapidKeys(currentDb, cfg);
+      }
     } catch (err) {
       if (!MYSQL_UNAVAILABLE_CODES.has(err?.code) && err?.code !== 'DATABASE_UNAVAILABLE') {
         currentDb.close();

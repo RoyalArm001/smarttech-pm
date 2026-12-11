@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.4 — 2026-12-11
+
+- **Setup Mode & Encrypted Data Detection Fix (`src/setup.mjs`, `src/app.mjs`, `src/web-push.mjs`, `.github/workflows/ci.yml`):**
+  - Fixed `hasEncryptedRecords()` querying nonexistent `files.deleted_at` column (replaced with `files.status = 'active'`) and isolated each table count so optional schema queries cannot suppress detection of existing encrypted PII, 2FA, or integration records.
+  - Prevented `ensureVapidKeys()` and `hydrateCentralGoogleConfig()` from running during Setup Mode recovery when `DATA_ENCRYPTION_KEY` is still a placeholder, and guarded re-read decryption in `src/web-push.mjs` so key mismatches never abort Setup Mode boot.
+  - Disabled CI matrix `fail-fast` in `.github/workflows/ci.yml` so all four supported Node.js versions (`22.13.0`, `22.23.5`, `22`, `24`) report independent test results.
+  - Includes all `1.7.1`–`1.7.3` updates below.
+
 ## 1.7.3 — 2026-12-11
 
 - **Release Integrity Verification Fix (`scripts/build.mjs`):**

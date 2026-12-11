@@ -104,7 +104,7 @@ export function ensureVapidKeys(db, cfg) {
     return bundle;
   }
 
-  if (!db || db.isSetupMemory || !cfg.dataKey) return null;
+  if (!db || db.isSetupMemory || cfg.setupMode || !cfg.dataKey) return null;
 
   let row = null;
   try {
@@ -148,11 +148,15 @@ export function ensureVapidKeys(db, cfg) {
     // Re-read after upsert so concurrent workers settle on the exact same persisted keypair
     const persisted = db.get('SELECT vapid_public_key, vapid_private_key_enc, vapid_subject FROM system_settings WHERE id = 1');
     if (persisted?.vapid_public_key && persisted?.vapid_private_key_enc) {
-      const decPriv = decryptField(String(persisted.vapid_private_key_enc), vapidSubkey(cfg), VAPID_AAD);
-      if (isValidVapidPair(persisted.vapid_public_key, decPriv)) {
-        const bundle = makeVapidBundle(String(persisted.vapid_public_key).trim(), decPriv, String(persisted.vapid_subject || '').trim() || subject, 'database');
-        Object.defineProperty(cfg, '_vapidKeys', { value: bundle, enumerable: false, writable: true, configurable: true });
-        return bundle;
+      try {
+        const decPriv = decryptField(String(persisted.vapid_private_key_enc), vapidSubkey(cfg), VAPID_AAD);
+        if (isValidVapidPair(persisted.vapid_public_key, decPriv)) {
+          const bundle = makeVapidBundle(String(persisted.vapid_public_key).trim(), decPriv, String(persisted.vapid_subject || '').trim() || subject, 'database');
+          Object.defineProperty(cfg, '_vapidKeys', { value: bundle, enumerable: false, writable: true, configurable: true });
+          return bundle;
+        }
+      } catch {
+        // Stored key encrypted with a different key; fall back to in-memory pair without crashing boot
       }
     }
   } catch (err) {
