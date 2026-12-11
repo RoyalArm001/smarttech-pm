@@ -276,7 +276,7 @@ export function serveStaticFile(cfg, req, res, url) {
   if (ext === '.html' && cfg.webBuildId) {
     const html = buf.toString('utf8')
       .replace('</head>', `<meta name="app-version" content="${appVer}"><meta name="app-build" content="${cfg.webBuildId}"></head>`)
-      .replace(/((?:src|href)="\/[^"?]+\.(?:js|css|webmanifest|svg|png))"/g, `$1?v=${cfg.webBuildId}"`);
+      .replace(/((?:src|href)="\/[^"?]+\.(?:js|css|webmanifest))"/g, `$1?v=${cfg.webBuildId}"`);
     buf = Buffer.from(html);
   } else if (baseName === 'sw.js') {
     const swSrc = buf.toString('utf8')
