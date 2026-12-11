@@ -276,7 +276,7 @@ export function serveStaticFile(cfg, req, res, url) {
   if (ext === '.html' && cfg.webBuildId) {
     const html = buf.toString('utf8')
       .replace('</head>', `<meta name="app-version" content="${appVer}"><meta name="app-build" content="${cfg.webBuildId}"></head>`)
-      .replace(/((?:src|href)="\/[^"?]+\.(?:js|css|webmanifest))"/g, `$1?v=${cfg.webBuildId}"`);
+      .replace(/((?:src|href)="\/[^"?]+\.(?:js|css|webmanifest|svg|png))"/g, `$1?v=${cfg.webBuildId}"`);
     buf = Buffer.from(html);
   } else if (baseName === 'sw.js') {
     const swSrc = buf.toString('utf8')
@@ -289,6 +289,13 @@ export function serveStaticFile(cfg, req, res, url) {
       const m = JSON.parse(buf.toString('utf8'));
       m.version = appVer;
       m.version_name = `v${appVer}`;
+      if (cfg.webBuildId && Array.isArray(m.icons)) {
+        m.icons = m.icons.map(icon => (
+          icon && typeof icon.src === 'string' && icon.src.startsWith('/') && !icon.src.includes('?')
+            ? { ...icon, src: `${icon.src}?v=${cfg.webBuildId}` }
+            : icon
+        ));
+      }
       buf = Buffer.from(JSON.stringify(m, null, 2) + '\n');
     } catch { /* serve verbatim if malformed */ }
   }
@@ -296,6 +303,8 @@ export function serveStaticFile(cfg, req, res, url) {
     'Content-Type': MIME[ext] || 'application/octet-stream',
     'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
     Pragma: 'no-cache',
+    Expires: '0',
+    'Surrogate-Control': 'no-store',
     ...extraHeaders,
   });
   res.end(req.method === 'HEAD' ? undefined : buf);
@@ -305,7 +314,12 @@ export const RAW_RESPONSE = Symbol('raw');
 
 export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
-  for (const name of ['index.html', 'app.js', 'integrations.js', 'info.js', 'app.css', 'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest', 'logo.svg']) {
+  for (const name of [
+    'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
+    'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
+    'logo.svg', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
+    'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png',
+  ]) {
     const file = path.join(cfg.publicDir, name);
     if (fs.existsSync(file)) buildHash.update(fs.readFileSync(file));
   }
@@ -365,6 +379,8 @@ export function createRequestHandler({ db, cfg, routes }) {
               ready = pointer.current === cfg.releaseInstance;
             } catch { ready = false; }
           }
+          res.setHeader('Expires', '0');
+          res.setHeader('Surrogate-Control', 'no-store');
           return sendJson(res, 200, { ...status, ready, version, build: cfg.webBuildId });
         }
         globalLimiter.check(`g:${ip}`);
@@ -477,8 +493,11 @@ export function createRequestHandler({ db, cfg, routes }) {
         }
       } else {
         const setupStaticAllow = new Set([
-          '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/matrix.js',
-          '/qr.js', '/integrations.js', '/info.js', '/maintenance.js', '/sw.js', '/logo.svg', '/manifest.webmanifest', '/favicon.ico',
+          '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/countries-flags.js', '/matrix.js',
+          '/qr.js', '/integrations.js', '/info.js', '/maintenance.js', '/sw.js', '/logo.svg',
+          '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
+          '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
+          '/manifest.webmanifest', '/favicon.ico',
         ]);
         if (cfg.setupMode && !setupStaticAllow.has(url.pathname)) {
           res.writeHead(302, { Location: '/setup' });

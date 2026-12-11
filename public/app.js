@@ -563,12 +563,19 @@ const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < toda
 
 const INITIAL_APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || '';
 const INITIAL_APP_BUILD = document.querySelector('meta[name="app-build"]')?.content || '';
-const SW_RELOADED_BUILD_KEY = 'smarttech-sw-reloaded-build';
+const PWA_DRAFTS_KEY = 'smarttech-pwa-drafts';
+const PWA_DRAFTS_TTL_MS = 120_000;
+const PWA_SENSITIVE_FIELD_RE = /pass|secret|token|mfa|totp|code|key|recovery/i;
 let appVersionLabel = INITIAL_APP_VERSION;
+let availablePwaRelease = null;
 let swRegistration = null;
-let pendingSwReloadBuild = '';
+let pendingSwUpdate = null;
 let swUpdateReloading = false;
+let swUpdateInFlight = false;
 let swLastCheckMs = 0;
+let swLastToastKey = '';
+let pwaComposing = false;
+const dirtyPwaFields = new Set();
 let swHadController = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
 
 const isWebPushSupported = () => Boolean(
@@ -586,65 +593,231 @@ const webPushState = {
   lastError: '',
 };
 
-function performPwaReload(nextBuild) {
-  if (swUpdateReloading || window.SmartTechMaintenance?.active) return;
-  swUpdateReloading = true;
-  try {
-    sessionStorage.setItem(SW_RELOADED_BUILD_KEY, String(nextBuild || Date.now()));
-  } catch { /* ignore */ }
-  try {
-    const url = new URL(location.href);
-    url.searchParams.set('_app', String(nextBuild || Date.now()));
-    location.replace(url.href);
-  } catch {
-    location.reload();
+function isTrackableDraftField(el) {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  if (el.hasAttribute('data-pref') || el.hasAttribute('data-no-draft')) return false;
+  if (el.id === 'helpSearch' || el.closest('#maintenanceOverlay')) return false;
+  if (el.isContentEditable) return true;
+  if (el.disabled || el.readOnly) return false;
+  if (el.tagName === 'TEXTAREA') return true;
+  if (el.tagName === 'INPUT') {
+    const t = String(el.type || 'text').toLowerCase();
+    return !['search', 'checkbox', 'radio', 'button', 'submit', 'reset', 'hidden'].includes(t);
+  }
+  return false;
+}
+
+function fieldHasDraftValue(el) {
+  if (!el || !el.isConnected) return false;
+  if (el.isContentEditable) return Boolean(String(el.textContent || '').trim());
+  if (el.type === 'file') return Boolean(el.files && el.files.length > 0);
+  return Boolean(String(el.value || '').trim());
+}
+
+function pruneDirtyPwaFields() {
+  for (const el of [...dirtyPwaFields]) {
+    if (!fieldHasDraftValue(el)) dirtyPwaFields.delete(el);
   }
 }
 
-function schedulePwaReload(nextBuild, nextVersion) {
-  if (swUpdateReloading || window.SmartTechMaintenance?.active) return;
+function clearDirtyFieldsInside(root) {
+  if (!root) return;
+  for (const el of [...dirtyPwaFields]) {
+    if (!el.isConnected || root.contains(el)) dirtyPwaFields.delete(el);
+  }
+}
+
+function hasUnsavedPwaWork() {
+  pruneDirtyPwaFields();
+  if (pwaComposing) return true;
+  if (document.querySelector('dialog[open]:not(#maintenanceOverlay)')) return true;
+  return dirtyPwaFields.size > 0;
+}
+
+function savePwaDrafts() {
+  pruneDirtyPwaFields();
+  if (!dirtyPwaFields.size) return;
+  const entries = [];
+  for (const el of dirtyPwaFields) {
+    if (el.type === 'password' || el.type === 'file') continue;
+    const id = el.id || '';
+    const name = el.getAttribute('name') || '';
+    if ((!id && !name) || PWA_SENSITIVE_FIELD_RE.test(`${id} ${name}`)) continue;
+    const value = el.isContentEditable ? String(el.textContent || '') : String(el.value || '');
+    if (!value.trim() || value.length > 20_000) continue;
+    entries.push({ id, name, contentEditable: el.isContentEditable, value });
+  }
+  if (!entries.length) return;
+  try {
+    sessionStorage.setItem(PWA_DRAFTS_KEY, JSON.stringify({ hash: location.hash || '', ts: Date.now(), entries }));
+  } catch { /* ignore storage quota errors */ }
+}
+
+function restorePwaDrafts() {
+  let payload = null;
+  try {
+    const raw = sessionStorage.getItem(PWA_DRAFTS_KEY);
+    if (!raw) return;
+    payload = JSON.parse(raw);
+    if (!payload || Date.now() - Number(payload.ts || 0) > PWA_DRAFTS_TTL_MS) {
+      sessionStorage.removeItem(PWA_DRAFTS_KEY);
+      return;
+    }
+    if ((payload.hash || '') !== (location.hash || '')) return;
+  } catch {
+    return;
+  }
+  let restored = 0;
+  for (const item of payload.entries || []) {
+    const el = item.id
+      ? document.getElementById(item.id)
+      : (item.name ? document.querySelector(`[name="${CSS.escape(item.name)}"]`) : null);
+    if (!el || !isTrackableDraftField(el) || el.type === 'password' || el.type === 'file') continue;
+    if (fieldHasDraftValue(el)) continue;
+    if (item.contentEditable && el.isContentEditable) el.textContent = item.value;
+    else if ('value' in el) el.value = item.value;
+    dirtyPwaFields.add(el);
+    restored++;
+  }
+  if (restored > 0) {
+    try { sessionStorage.removeItem(PWA_DRAFTS_KEY); } catch { /* ignore */ }
+  }
+}
+
+document.addEventListener('compositionstart', () => { pwaComposing = true; });
+document.addEventListener('compositionend', () => { pwaComposing = false; tryApplyPendingPwaUpdate(); });
+document.addEventListener('input', event => {
+  const target = event.target;
+  if (!isTrackableDraftField(target)) return;
+  if (fieldHasDraftValue(target)) dirtyPwaFields.add(target);
+  else {
+    dirtyPwaFields.delete(target);
+    if (pendingSwUpdate) tryApplyPendingPwaUpdate();
+  }
+});
+document.addEventListener('submit', event => {
+  clearDirtyFieldsInside(event.target);
+  if (pendingSwUpdate) setTimeout(tryApplyPendingPwaUpdate, 400);
+}, true);
+document.addEventListener('reset', event => {
+  clearDirtyFieldsInside(event.target);
+  if (pendingSwUpdate) setTimeout(tryApplyPendingPwaUpdate, 150);
+}, true);
+document.addEventListener('close', event => {
+  if (event.target instanceof HTMLDialogElement && event.target.id !== 'maintenanceOverlay') {
+    clearDirtyFieldsInside(event.target);
+    if (pendingSwUpdate) setTimeout(tryApplyPendingPwaUpdate, 100);
+  }
+}, true);
+window.addEventListener('hashchange', () => {
+  pruneDirtyPwaFields();
+  if (pendingSwUpdate) setTimeout(tryApplyPendingPwaUpdate, 150);
+  setTimeout(restorePwaDrafts, 250);
+});
+
+async function performPwaReload(nextBuild, { force = false } = {}) {
+  if (swUpdateReloading || window.SmartTechMaintenance?.active) return false;
+  const targetKey = String(nextBuild || '');
+  const maint = window.SmartTechMaintenance;
+  if (targetKey && maint?.canAutoReload && !maint.canAutoReload(targetKey, { force })) return false;
+  if (swUpdateInFlight) return false;
+  swUpdateInFlight = true;
+  try {
+    if (maint?.verifyReleaseReady) {
+      const expectedBuild = targetKey && !targetKey.includes('.') ? targetKey : '';
+      const healthy = await maint.verifyReleaseReady(expectedBuild).catch(() => null);
+      if (!healthy) return false;
+    }
+    swUpdateReloading = true;
+    savePwaDrafts();
+    if (maint?.freshPage) {
+      const launched = await maint.freshPage(targetKey, { force });
+      if (!launched) swUpdateReloading = false;
+      return launched;
+    }
+    const url = new URL(location.href);
+    url.searchParams.set('_app', targetKey || String(Date.now()));
+    location.replace(url.href);
+    return true;
+  } catch {
+    swUpdateReloading = false;
+    return false;
+  } finally {
+    swUpdateInFlight = false;
+  }
+}
+
+function isReleaseNewer(nextBuild, nextVersion) {
   const cleanBuild = nextBuild && nextBuild !== '__APP_BUILD__' ? String(nextBuild) : '';
   const cleanVer = nextVersion && nextVersion !== '__APP_VERSION__' ? String(nextVersion) : '';
   const buildChanged = Boolean(cleanBuild && INITIAL_APP_BUILD && cleanBuild !== INITIAL_APP_BUILD);
   const versionChanged = Boolean(cleanVer && INITIAL_APP_VERSION && cleanVer !== INITIAL_APP_VERSION);
   const legacyUpgrade = Boolean(!INITIAL_APP_BUILD && !INITIAL_APP_VERSION && (cleanBuild || cleanVer));
-  if (!buildChanged && !versionChanged && !legacyUpgrade) return;
-  const reloadKey = cleanBuild || cleanVer;
-  try {
-    if (sessionStorage.getItem(SW_RELOADED_BUILD_KEY) === reloadKey) return;
-  } catch { /* ignore */ }
-  if ($('#dlg')?.open || $('#extDlg')?.open) {
-    pendingSwReloadBuild = reloadKey;
-    toast('Доступна новая версия — приложение обновится после закрытия окна');
-    return;
-  }
-  performPwaReload(reloadKey);
+  return { changed: buildChanged || versionChanged || legacyUpgrade, build: cleanBuild, version: cleanVer, key: cleanBuild || cleanVer };
 }
 
-$('#dlg')?.addEventListener('close', () => {
-  if (pendingSwReloadBuild) {
-    const build = pendingSwReloadBuild;
-    pendingSwReloadBuild = '';
-    performPwaReload(build);
+function schedulePwaReload(nextBuild, nextVersion, { force = false } = {}) {
+  if (swUpdateReloading || window.SmartTechMaintenance?.active) return false;
+  const diff = isReleaseNewer(nextBuild, nextVersion);
+  if (!diff.changed) return false;
+  availablePwaRelease = { build: diff.build, version: diff.version || appVersionLabel };
+  if (!force && window.SmartTechMaintenance?.canAutoReload && !window.SmartTechMaintenance.canAutoReload(diff.key)) {
+    return false;
   }
-});
+  if (!force && hasUnsavedPwaWork()) {
+    pendingSwUpdate = { build: diff.build, version: diff.version, key: diff.key };
+    if (swLastToastKey !== diff.key) {
+      swLastToastKey = diff.key;
+      toast('Доступна новая версия — приложение обновится после закрытия окна');
+    }
+    return true;
+  }
+  pendingSwUpdate = null;
+  performPwaReload(diff.key, { force }).catch(() => {});
+  return true;
+}
 
-async function checkPwaSwUpdate({ force = false } = {}) {
+function tryApplyPendingPwaUpdate() {
+  if (!pendingSwUpdate || swUpdateReloading || window.SmartTechMaintenance?.active) return;
+  if (hasUnsavedPwaWork()) return;
+  const target = pendingSwUpdate;
+  pendingSwUpdate = null;
+  performPwaReload(target.key).catch(() => {});
+}
+
+window.SmartTechPwaUpdate = {
+  notifyAvailable({ build = '', version = '' } = {}) {
+    return schedulePwaReload(build, version);
+  },
+  applyNow() {
+    const target = pendingSwUpdate || availablePwaRelease;
+    if (!target) return checkPwaSwUpdate({ force: true });
+    return performPwaReload(target.build || target.version, { force: true });
+  },
+  hasPending: () => Boolean(pendingSwUpdate || availablePwaRelease),
+};
+
+async function checkPwaSwUpdate({ force = false, forceCheck = false, forceReload = false } = {}) {
+  const bypassThrottle = Boolean(force || forceCheck);
+  const bypassDeferral = Boolean(force || forceReload);
   const now = Date.now();
-  if (!force && now - swLastCheckMs < 60_000) return false;
+  if (!bypassThrottle && now - swLastCheckMs < 15_000) return Boolean(availablePwaRelease);
   swLastCheckMs = now;
   try {
     if (swRegistration) {
       await swRegistration.update();
-      if (swRegistration.waiting) {
+      if (swRegistration.waiting && (bypassDeferral || !hasUnsavedPwaWork())) {
         swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
       }
     }
   } catch { /* ignore transient offline errors */ }
-  const prevVersion = appVersionLabel;
-  await loadAppVersion(true).then(renderFooters).catch(() => {});
-  if (force) window.SmartTechMaintenance?.check?.();
-  return Boolean(appVersionLabel && prevVersion && appVersionLabel !== prevVersion);
+  const health = await loadAppVersion(true, { forceReload: bypassDeferral });
+  renderFooters();
+  if (bypassDeferral && availablePwaRelease && !swUpdateReloading) {
+    await performPwaReload(availablePwaRelease.build || availablePwaRelease.version, { force: true });
+  }
+  if (bypassThrottle) window.SmartTechMaintenance?.check?.();
+  return Boolean(availablePwaRelease || (health && isReleaseNewer(health.build, health.version).changed));
 }
 
 async function handleNotificationNavigation(data) {
@@ -703,12 +876,12 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.addEventListener('message', event => {
     const msg = event.data;
     if (!msg || typeof msg !== 'object') return;
-    if (msg.type === 'smarttech:sw-activated' || msg.type === 'smarttech:sw-version') {
-      if (msg.version && msg.version !== '__APP_VERSION__') {
+    if (msg.type === 'smarttech:sw-waiting' || msg.type === 'smarttech:sw-activated' || msg.type === 'smarttech:sw-version') {
+      if (!INITIAL_APP_VERSION && msg.version && msg.version !== '__APP_VERSION__') {
         appVersionLabel = String(msg.version);
         renderFooters();
       }
-      if (msg.type === 'smarttech:sw-activated') {
+      if (msg.type === 'smarttech:sw-waiting' || msg.type === 'smarttech:sw-activated') {
         schedulePwaReload(msg.build, msg.version);
       }
       return;
@@ -751,17 +924,21 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 
   navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(reg => {
     swRegistration = reg;
-    const activateWaiting = worker => {
+    const handleWaiting = worker => {
       if (!worker) return;
-      try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch { /* ignore */ }
+      if (!hasUnsavedPwaWork()) {
+        try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch { /* ignore */ }
+      } else {
+        loadAppVersion(true).catch(() => {});
+      }
     };
-    if (reg.waiting) activateWaiting(reg.waiting);
+    if (reg.waiting) handleWaiting(reg.waiting);
     reg.addEventListener('updatefound', () => {
       const installing = reg.installing;
       if (!installing) return;
       installing.addEventListener('statechange', () => {
         if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-          activateWaiting(installing);
+          handleWaiting(installing);
         }
       });
     });
@@ -2938,19 +3115,24 @@ const INFO_VIEWS = new Set(['help', 'legal', 'security-info']);
 const LEGAL_KINDS = new Set(['privacy', 'terms', 'copyright']);
 let helpQuery = '';
 
-async function loadAppVersion(force = false) {
-  if (appVersionLabel && !force) return appVersionLabel;
+async function loadAppVersion(force = false, { forceReload = false } = {}) {
+  if (appVersionLabel && !force) return null;
   try {
     const r = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin' });
     if (r.ok) {
       const h = await r.json();
-      if (h?.version) appVersionLabel = String(h.version);
-      if ((h?.build && INITIAL_APP_BUILD && h.build !== INITIAL_APP_BUILD) || (h?.version && INITIAL_APP_VERSION && h.version !== INITIAL_APP_VERSION)) {
-        schedulePwaReload(String(h.build || ''), String(h.version || ''));
+      if (!h?.ok || !['healthy', 'setup_required'].includes(h.status)) return null;
+      if (!INITIAL_APP_VERSION && h.version) appVersionLabel = String(h.version);
+      if (isReleaseNewer(h.build, h.version).changed) {
+        schedulePwaReload(String(h.build || ''), String(h.version || ''), { force: forceReload });
+      } else {
+        availablePwaRelease = null;
+        pendingSwUpdate = null;
       }
+      return h;
     }
   } catch { /* the footer simply omits the version */ }
-  return appVersionLabel;
+  return null;
 }
 function renderFooters() {
   if (!window.SmartTechInfo) return;
@@ -3139,7 +3321,7 @@ function renderMentionBodyHtml(text, mentionIds = [], extraUsers = []) {
     const entry = targets.get(hit.slice(1).toLowerCase());
     out += esc(raw.slice(last, idx)).replace(/\n/g, '<br>');
     if (entry) {
-      out += `<button type="button" class="mention-tag" data-mention-uid="${entry.id}" data-no-translate>@${esc(entry.name)}</button>`;
+      out += `<button type="button" class="mention mention-tag" data-mention-uid="${entry.id}" data-no-translate>@${esc(entry.name)}</button>`;
     } else {
       out += esc(hit);
     }
@@ -7364,7 +7546,7 @@ async function renderSettings(section) {
         ${setRow('Уведомления браузера', perm === 'granted' ? 'Разрешены' : perm === 'denied' ? 'Заблокированы в настройках браузера' : perm === 'unsupported' ? 'Браузер не поддерживает' : 'Не запрошены',
           perm === 'default' ? `<button type="button" class="btn sm" id="btnAskNotifPerm">${tr('Разрешить')}</button>` : '')}
         ${setRow('Push-уведомления на устройстве (PWA)', pushHint, pushControl)}
-        ${setRow('Версия приложения (PWA)', appVersionLabel ? `v${appVersionLabel}` : '—', `<button type="button" class="btn sm" id="btnCheckPwaUpdate">${tr('Проверить обновления')}</button>`)}
+        ${setRow('Версия приложения (PWA)', appVersionLabel ? (availablePwaRelease?.version && availablePwaRelease.version !== appVersionLabel ? `v${appVersionLabel} → v${availablePwaRelease.version}` : `v${appVersionLabel}`) : '—', `<button type="button" class="btn sm" id="btnCheckPwaUpdate">${tr(availablePwaRelease ? 'Обновить сейчас' : 'Проверить обновления')}</button>`)}
         <div class="actions"><button type="button" class="btn sm" data-act="notifications">${tr('Центр уведомлений')}</button></div>
         </section>`);
       if ($('#btnAskNotifPerm')) $('#btnAskNotifPerm').onclick = async () => {
@@ -7661,18 +7843,30 @@ setInterval(() => {
 // Phones suspend timers in the background: bring tasks, notifications and the session state up to date
 // as soon as the app (or an installed PWA, also when restored from the back/forward cache) is shown again.
 let lastResumeRefresh = 0;
-function refreshOnResume() {
-  if (document.visibilityState === 'visible') checkPwaSwUpdate().catch(() => {});
+let lastHiddenAtMs = 0;
+function refreshOnResume({ forceUpdate = false } = {}) {
+  if (document.visibilityState === 'hidden') {
+    lastHiddenAtMs = Date.now();
+    return;
+  }
+  const hiddenDuration = lastHiddenAtMs ? (Date.now() - lastHiddenAtMs) : 0;
+  lastHiddenAtMs = 0;
+  if (pendingSwUpdate) tryApplyPendingPwaUpdate();
+  checkPwaSwUpdate({ forceCheck: forceUpdate || hiddenDuration >= 5000 }).catch(() => {});
   if (!S.me || document.visibilityState !== 'visible' || $('#dlg').open || Boolean($('#extDlg')?.open)) return;
   if (view.split('/')[0] === 'chat') return;
   if (Date.now() - lastResumeRefresh < 15000) return;
   lastResumeRefresh = Date.now();
   refresh().catch(() => {});
 }
-document.addEventListener('visibilitychange', refreshOnResume);
+document.addEventListener('visibilitychange', () => refreshOnResume());
+window.addEventListener('focus', () => {
+  if (document.visibilityState === 'visible') checkPwaSwUpdate().catch(() => {});
+});
 window.addEventListener('pageshow', event => {
-  checkPwaSwUpdate().catch(() => {});
-  if (event.persisted) refreshOnResume();
+  checkPwaSwUpdate({ forceCheck: Boolean(event.persisted) }).catch(() => {});
+  if (event.persisted) refreshOnResume({ forceUpdate: true });
+  setTimeout(restorePwaDrafts, 250);
 });
 
 window.SmartTechIntegrations?.init({

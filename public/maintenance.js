@@ -3,7 +3,10 @@
 (() => {
   const initialBuild = document.querySelector('meta[name="app-build"]')?.content || '';
   const initialVersion = document.querySelector('meta[name="app-version"]')?.content || '';
-  // Remove transient cache-bust query param after a completed PWA/app reload, preserving the route hash.
+  const GUARD_KEY = 'smarttech-pwa-reload-guard';
+  const GUARD_TTL_MS = 120_000;
+
+  // Remove transient cache-bust query param after a completed PWA/app reload, preserving the route hash and other params.
   try {
     const curUrl = new URL(location.href);
     if (curUrl.searchParams.has('_app')) {
@@ -11,6 +14,97 @@
       history.replaceState(null, '', curUrl.pathname + (curUrl.searchParams.toString() ? '?' + curUrl.searchParams.toString() : '') + curUrl.hash);
     }
   } catch { /* ignore */ }
+
+  function readReloadGuard() {
+    try {
+      const raw = sessionStorage.getItem(GUARD_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (Date.now() - Number(parsed.ts || 0) > GUARD_TTL_MS) {
+        sessionStorage.removeItem(GUARD_KEY);
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearReloadGuard() {
+    try {
+      sessionStorage.removeItem(GUARD_KEY);
+      sessionStorage.removeItem('smarttech-reloaded-build');
+      sessionStorage.removeItem('smarttech-sw-reloaded-build');
+    } catch { /* ignore */ }
+  }
+
+  // Once the target build is actually executing, clear the reload-loop guard so future deployments reload cleanly.
+  (() => {
+    const guard = readReloadGuard();
+    if (guard && ((initialBuild && guard.build === initialBuild) || (!initialBuild && initialVersion && guard.build === initialVersion))) {
+      clearReloadGuard();
+    }
+  })();
+
+  function canAutoReload(targetKey, { force = false } = {}) {
+    if (force) return true;
+    const key = String(targetKey || '');
+    if (!key) return false;
+    const guard = readReloadGuard();
+    if (!guard || guard.build !== key) return true;
+    return Number(guard.count || 0) < 1;
+  }
+
+  function markReloadAttempt(targetKey) {
+    const key = String(targetKey || Date.now());
+    try {
+      const prev = readReloadGuard();
+      const count = prev && prev.build === key ? Number(prev.count || 0) + 1 : 1;
+      sessionStorage.setItem(GUARD_KEY, JSON.stringify({ build: key, count, ts: Date.now() }));
+    } catch { /* ignore */ }
+  }
+
+  async function waitForSwActivation(registration, timeoutMs = 2500) {
+    if (!registration || !('serviceWorker' in navigator)) return;
+    const waiting = registration.waiting || (registration.installing?.state === 'installed' ? registration.installing : null);
+    if (!waiting) return;
+    await new Promise(resolve => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        navigator.serviceWorker.removeEventListener('controllerchange', finish);
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      navigator.serviceWorker.addEventListener('controllerchange', finish);
+      try { waiting.postMessage({ type: 'SKIP_WAITING' }); } catch { finish(); }
+    });
+  }
+
+  async function verifyReleaseReady(expectedBuild = '') {
+    const health = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(5000) });
+    if (!health.ok) return null;
+    const result = await health.json();
+    if (!result?.ok || !['healthy', 'setup_required'].includes(result.status)) return null;
+    if (expectedBuild && result.build && String(result.build) !== String(expectedBuild)) return null;
+    return result;
+  }
+
+  function hasBlockingFallbackInput() {
+    if (document.querySelector('dialog[open]:not(#maintenanceOverlay)')) return true;
+    const active = document.activeElement;
+    if (!active) return false;
+    if (active.isContentEditable && String(active.textContent || '').trim()) return true;
+    if (active.tagName === 'TEXTAREA' && String(active.value || '').trim()) return true;
+    if (active.tagName === 'INPUT' && !['search', 'checkbox', 'radio', 'button', 'submit', 'reset', 'hidden'].includes(active.type) && String(active.value || '').trim()) {
+      return true;
+    }
+    return false;
+  }
+
   const tr = text => window.AppI18n?.translate(text) || text;
   const phases = {
     preparing: 'Приостанавливаем работу и завершаем текущие запросы',
@@ -24,10 +118,10 @@
     failed: 'Обновление не завершено. Проверяем доступную версию.',
     reconnecting: 'Восстанавливаем соединение с сервером',
   };
-  const key = 'smarttech-update-pending';
+  const pendingKey = 'smarttech-update-pending';
   let overlay, progress, detail, log, title, busy = false, inFlight = false, reloading = false;
   let lastEvent = '';
-  const recordPending = value => { try { if (value) sessionStorage.setItem(key, '1'); else sessionStorage.removeItem(key); } catch {} };
+  const recordPending = value => { try { if (value) sessionStorage.setItem(pendingKey, '1'); else sessionStorage.removeItem(pendingKey); } catch { /* ignore */ } };
 
   function show(status) {
     if (!overlay) {
@@ -64,11 +158,36 @@
     }
   }
 
-  async function freshPage(build) {
-    if (reloading) return;
+  async function freshPage(build, { force = false } = {}) {
+    const targetKey = String(build || '');
+    if (reloading) return false;
+    if (targetKey && !canAutoReload(targetKey, { force })) return false;
     reloading = true;
     try {
-      if ('caches' in window) {
+      if ('serviceWorker' in navigator) {
+        const registration = await navigator.serviceWorker.getRegistration();
+        if (registration) {
+          await Promise.race([registration.update().catch(() => {}), new Promise(resolve => setTimeout(resolve, 3500))]);
+          if (registration.installing) {
+            await new Promise(resolve => {
+              const worker = registration.installing;
+              if (!worker || worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') {
+                resolve();
+                return;
+              }
+              const timer = setTimeout(resolve, 3500);
+              worker.addEventListener('statechange', () => {
+                if (worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') {
+                  clearTimeout(timer);
+                  resolve();
+                }
+              });
+            });
+          }
+          await waitForSwActivation(registration, 2500);
+          try { navigator.serviceWorker.controller?.postMessage({ type: 'PURGE_OLD_CACHES' }); } catch { /* ignore */ }
+        }
+      } else if ('caches' in window) {
         const names = await caches.keys().catch(() => []);
         await Promise.all(
           names
@@ -76,21 +195,16 @@
             .map(name => caches.delete(name).catch(() => {}))
         );
       }
-      if ('serviceWorker' in navigator) {
-        const registration = await navigator.serviceWorker.getRegistration();
-        if (registration) {
-          await Promise.race([registration.update().catch(() => {}), new Promise(resolve => setTimeout(resolve, 3000))]);
-          if (registration.waiting) {
-            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-          }
-        }
-      }
       recordPending(false);
-      try { if (build) sessionStorage.setItem('smarttech-reloaded-build', String(build)); } catch { /* ignore */ }
+      markReloadAttempt(targetKey || Date.now());
       const url = new URL(location.href);
-      url.searchParams.set('_app', build || String(Date.now()));
+      url.searchParams.set('_app', targetKey || String(Date.now()));
       location.replace(url.href);
-    } catch { reloading = false; }
+      return true;
+    } catch {
+      reloading = false;
+      return false;
+    }
   }
 
   async function check() {
@@ -100,29 +214,50 @@
       const response = await fetch('/api/v1/maintenance', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error('Status unavailable');
       const status = await response.json();
-      const lastReloadedBuild = (() => { try { return sessionStorage.getItem('smarttech-reloaded-build') || ''; } catch { return ''; } })();
-      const buildChanged = Boolean(status.build && initialBuild && status.build !== initialBuild);
-      const versionChanged = Boolean(status.version && initialVersion && status.version !== initialVersion);
-      const legacyNoMeta = Boolean(!initialBuild && !initialVersion && status.build && lastReloadedBuild !== status.build);
+      const targetBuild = String(status.build || '');
+      const targetVersion = String(status.version || '');
+      const targetKey = targetBuild || targetVersion;
+      const buildChanged = Boolean(targetBuild && initialBuild && targetBuild !== initialBuild);
+      const versionChanged = Boolean(targetVersion && initialVersion && targetVersion !== initialVersion);
+      const legacyNoMeta = Boolean(!initialBuild && !initialVersion && targetKey && canAutoReload(targetKey));
       if (status.active || !status.ready) {
         show(!status.ready ? { ...status, phase: 'restarting' } : status);
-      } else if (busy || buildChanged || versionChanged || legacyNoMeta) {
-        const health = await fetch('/api/v1/health', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-        const result = health.ok ? await health.json() : null;
-        if (!result?.ok || !['healthy', 'setup_required'].includes(result.status)) throw new Error('Application not ready');
-        if (busy) show({ ...status, phase: status.state === 'failed' ? 'failed' : 'ready', progress: 100 });
-        await new Promise(resolve => setTimeout(resolve, busy ? 1000 : 250));
-        await freshPage(status.build || status.version);
+      } else if (busy) {
+        const health = await verifyReleaseReady(targetBuild);
+        if (!health) throw new Error('Application not ready');
+        show({ ...status, phase: status.state === 'failed' ? 'failed' : 'ready', progress: 100 });
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        await freshPage(targetKey, { force: true });
+      } else if (buildChanged || versionChanged || legacyNoMeta) {
+        const health = await verifyReleaseReady(targetBuild);
+        if (!health) return;
+        if (window.SmartTechPwaUpdate?.notifyAvailable) {
+          window.SmartTechPwaUpdate.notifyAvailable({ build: targetBuild, version: targetVersion });
+        } else if (!hasBlockingFallbackInput() && canAutoReload(targetKey)) {
+          await freshPage(targetKey);
+        }
       }
     } catch {
       if (busy) show({ phase: 'reconnecting' });
     } finally { inFlight = false; }
   }
 
-  window.SmartTechMaintenance = { check, observe: show, get active() { return busy; } };
-  try { if (sessionStorage.getItem(key)) show({ phase: 'reconnecting' }); } catch {}
-  setInterval(check, 2000);
+  window.SmartTechMaintenance = {
+    check,
+    observe: show,
+    freshPage,
+    verifyReleaseReady,
+    canAutoReload,
+    clearReloadGuard,
+    markReloadAttempt,
+    waitForSwActivation,
+    get active() { return busy; },
+  };
+  try { if (sessionStorage.getItem(pendingKey)) show({ phase: 'reconnecting' }); } catch { /* ignore */ }
+  setInterval(() => { if (!document.hidden || busy) check(); }, 2000);
   window.addEventListener('online', check);
+  window.addEventListener('focus', check);
+  window.addEventListener('pageshow', check);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
   check();
 })();

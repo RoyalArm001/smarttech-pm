@@ -369,7 +369,11 @@ function deliverInBackground(db, cfg, { userId, to, subject, text, auditAction }
     return;
   }
   sendMail(cfg, { to, subject, text }).then(
-    () => db.appendAuditLog({ action: auditAction, targetType: 'user', targetId: userId, status: 'success' }),
+    () => {
+      try {
+        db.appendAuditLog({ action: auditAction, targetType: 'user', targetId: userId, status: 'success' });
+      } catch { /* database may be closing */ }
+    },
     err => {
       try {
         db.appendAuditLog({ action: auditAction, targetType: 'user', targetId: userId, status: 'failure', details: { error: String(err.message).slice(0, 160) } });

@@ -1,30 +1,118 @@
 'use strict';
 
-// Automatically stamped per release by src/http.mjs and scripts/build.mjs so every release
-// changes /sw.js byte-for-byte, triggering native browser Service Worker updates.
+// Automatically stamped per release by src/http.mjs so every release changes /sw.js byte-for-byte,
+// triggering native Service Worker updates while dist/public/sw.js remains byte-identical to release checksums.
 const APP_VERSION = '__APP_VERSION__';
 const APP_BUILD = '__APP_BUILD__';
+const IS_STAMPED = Boolean(APP_BUILD && APP_BUILD !== '__APP_BUILD__' && APP_BUILD !== 'dev');
 const CACHE_PREFIX = 'smarttech-pm-shell-';
 const CURRENT_CACHE = `${CACHE_PREFIX}${APP_VERSION}-${APP_BUILD}`;
+const CRITICAL_SHELL_ASSETS = [
+  '/app.css',
+  '/i18n.js',
+  '/countries-flags.js',
+  '/qr.js',
+  '/matrix.js',
+  '/maintenance.js',
+  '/integrations.js',
+  '/info.js',
+  '/app.js',
+  '/manifest.webmanifest',
+  '/logo.svg',
+];
 const SHELL_ASSET_RE = /^\/(index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$/;
 
 function isAppCacheName(name) {
   return /^(smarttech|smart-tech|workbox|pwa-shell)/i.test(String(name || ''));
 }
 
+function buildVersionedUrl(pathname) {
+  return IS_STAMPED ? `${pathname}?v=${encodeURIComponent(APP_BUILD)}` : pathname;
+}
+
+function isValidAssetResponse(pathname, response) {
+  if (!response || !response.ok || response.status !== 200 || response.type === 'opaque') return false;
+  const ct = String(response.headers.get('content-type') || '').toLowerCase();
+  if (pathname.endsWith('.js')) return ct.includes('javascript');
+  if (pathname.endsWith('.css')) return ct.includes('text/css');
+  if (pathname.endsWith('.webmanifest')) return ct.includes('manifest') || ct.includes('json');
+  if (pathname.endsWith('.svg')) return ct.includes('image/svg');
+  if (pathname.endsWith('.png')) return ct.includes('image/png');
+  if (pathname === '/' || pathname.endsWith('.html')) return ct.includes('text/html');
+  return true;
+}
+
+async function verifyAndPrecacheRelease() {
+  const healthRes = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin' });
+  if (!healthRes.ok) throw new Error('Health endpoint unavailable during SW install');
+  const health = await healthRes.json();
+  if (!health?.ok || !['healthy', 'setup_required'].includes(health.status)) {
+    throw new Error('Server release is not ready');
+  }
+  if (IS_STAMPED && health.build && String(health.build) !== APP_BUILD) {
+    throw new Error('Release build mismatch during deployment');
+  }
+
+  const entryRes = await fetch('/', { cache: 'no-store', credentials: 'same-origin', redirect: 'follow' });
+  if (!isValidAssetResponse('/index.html', entryRes)) {
+    throw new Error('App entry shell invalid during SW install');
+  }
+  const entryHtml = await entryRes.text();
+  if (!entryHtml || (IS_STAMPED && !entryHtml.includes(APP_BUILD))) {
+    throw new Error('App entry shell version mismatch');
+  }
+
+  const cache = await caches.open(CURRENT_CACHE);
+  await Promise.all(CRITICAL_SHELL_ASSETS.map(async asset => {
+    const res = await fetch(buildVersionedUrl(asset), { cache: 'no-store', credentials: 'same-origin' });
+    if (!isValidAssetResponse(asset, res)) {
+      throw new Error(`Invalid shell asset: ${asset}`);
+    }
+    const bytes = await res.clone().arrayBuffer();
+    if (!bytes.byteLength) {
+      throw new Error(`Empty shell asset: ${asset}`);
+    }
+    await cache.put(asset, res);
+  }));
+}
+
+async function purgeObsoleteCaches() {
+  // Remove only outdated application caches; preserves cookies, storage, sessions, MFA & push subscriptions.
+  const names = await caches.keys();
+  await Promise.all(
+    names
+      .filter(name => name !== CURRENT_CACHE && isAppCacheName(name))
+      .map(name => caches.delete(name))
+  );
+}
+
 self.addEventListener('install', event => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil((async () => {
+    try {
+      await verifyAndPrecacheRelease();
+    } catch (err) {
+      await caches.delete(CURRENT_CACHE).catch(() => {});
+      throw err;
+    }
+    if (!self.registration.active) {
+      await self.skipWaiting();
+      return;
+    }
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const hasVisibleClient = clients.some(c => c.visibilityState === 'visible');
+    if (!hasVisibleClient) {
+      await self.skipWaiting();
+      return;
+    }
+    for (const client of clients) {
+      client.postMessage({ type: 'smarttech:sw-waiting', version: APP_VERSION, build: APP_BUILD });
+    }
+  })());
 });
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    // Remove only outdated application caches; preserves cookies, storage, sessions & push subscriptions.
-    const names = await caches.keys();
-    await Promise.all(
-      names
-        .filter(name => name !== CURRENT_CACHE && isAppCacheName(name))
-        .map(name => caches.delete(name))
-    );
+    await purgeObsoleteCaches();
     await self.clients.claim();
     const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const client of clients) {
@@ -37,7 +125,11 @@ self.addEventListener('message', event => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'SKIP_WAITING') {
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
+  if (data.type === 'PURGE_OLD_CACHES') {
+    event.waitUntil(purgeObsoleteCaches());
     return;
   }
   if (data.type === 'GET_VERSION') {
@@ -47,7 +139,7 @@ self.addEventListener('message', event => {
   }
 });
 
-// Online-first app shell: always fetch fresh assets from the server without mutating navigate Request mode.
+// Online-first app shell: always fetch fresh version-matched assets from the server without mutating navigate mode.
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
@@ -58,19 +150,47 @@ self.addEventListener('fetch', event => {
   if (!isNav && !isShellAsset) return;
 
   event.respondWith((async () => {
-    try {
+    if (isNav) {
       const response = await fetch(event.request.url, {
         cache: 'no-store',
         credentials: 'same-origin',
       });
-      if (response.ok && isShellAsset && url.pathname !== '/index.html') {
-        const clone = response.clone();
-        caches.open(CURRENT_CACHE).then(cache => cache.put(url.pathname, clone)).catch(() => {});
+      if (response.redirected && response.url.startsWith(self.location.origin)) {
+        return Response.redirect(response.url, 302);
+      }
+      return response;
+    }
+
+    const readCached = async () => {
+      try {
+        const cur = await caches.open(CURRENT_CACHE);
+        const hit = await cur.match(url.pathname);
+        if (hit && isValidAssetResponse(url.pathname, hit)) return hit;
+      } catch { /* ignore */ }
+      const fallback = await caches.match(url.pathname);
+      return fallback && isValidAssetResponse(url.pathname, fallback) ? fallback : null;
+    };
+
+    try {
+      const response = await fetch(buildVersionedUrl(url.pathname), {
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (isValidAssetResponse(url.pathname, response)) {
+        if (url.pathname !== '/index.html') {
+          const clone = response.clone();
+          caches.open(CURRENT_CACHE).then(cache => cache.put(url.pathname, clone)).catch(() => {});
+        }
+        return response;
+      }
+      if (url.pathname !== '/index.html') {
+        const cached = await readCached();
+        if (cached) return cached;
       }
       return response;
     } catch (err) {
-      if (isShellAsset) {
-        const cached = await caches.match(url.pathname);
+      if (url.pathname !== '/index.html') {
+        const cached = await readCached();
         if (cached) return cached;
       }
       throw err;
