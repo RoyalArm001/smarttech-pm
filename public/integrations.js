@@ -43,6 +43,8 @@
     syncing: false,
     loadSeq: 0,
   };
+  let lastUnreadPollMs = 0;
+  let unreadPollInFlight = false;
 
   function safeExternalUrl(raw) {
     if (typeof raw !== 'string' || !raw.trim()) return '';
@@ -148,6 +150,10 @@
       chat.oldestId = null;
       chat.lastGivenId = 0;
       chat.syncError = null;
+      lastUnreadPollMs = 0;
+      unreadPollInFlight = false;
+      ctx?.setChatThreadOpen?.(false);
+      ctx?.onChatUnreadChange?.(0);
       chat.replyTo = null;
       chat.pendingAttachment = null;
       chat.pendingClientRef = '';
@@ -1755,6 +1761,36 @@
     return Boolean(ctx?.getMe()) && String(ctx.getView() || '').split('/')[0] === 'chat';
   }
 
+  function isSinglePaneChat() {
+    return Boolean(window.matchMedia?.('(max-width: 960px)').matches);
+  }
+
+  function getUnreadTalkCount() {
+    return (chat.state?.rooms || []).reduce((sum, r) => sum + Number(r?.unreadCount || 0), 0);
+  }
+
+  function notifyUnreadChanged() {
+    try { ctx?.onChatUnreadChange?.(getUnreadTalkCount()); } catch { /* ignore */ }
+  }
+
+  async function syncUnreadSummary({ force = false } = {}) {
+    if (!ctx?.getMe?.() || !ctx.isOnline() || isChatActiveView() || unreadPollInFlight) return;
+    if (!force && Date.now() - lastUnreadPollMs < 60_000) return;
+    if (!force && chat.state && (!chat.state.connected || !chat.state.talkInstalled)) return;
+    unreadPollInFlight = true;
+    lastUnreadPollMs = Date.now();
+    try {
+      const res = await ctx.api('GET', `/api/chat/talk/rooms${force ? '?force=1' : ''}`);
+      if (res.connected && !res.available && chat.state?.rooms?.length) {
+        chat.state = { ...chat.state, available: false, error: res.error, code: res.code };
+      } else {
+        chat.state = res;
+      }
+      notifyUnreadChanged();
+    } catch { /* non-fatal: never interrupt workspace */ }
+    finally { unreadPollInFlight = false; }
+  }
+
   function mergeTalkMessages(existing, incoming) {
     const map = new Map();
     const refs = new Set();
@@ -1792,6 +1828,7 @@
       await ctx.api('POST', `/api/chat/talk/${encodeURIComponent(room.token)}/read`, { lastReadMessage: maxId });
       room.unreadCount = 0;
       paintRoomList();
+      notifyUnreadChanged();
     } catch { /* non-fatal */ }
   }
 
@@ -2015,7 +2052,7 @@
     if (ca) ca.onclick = () => { chat.pendingAttachment = null; paintComposerMeta(); };
   }
 
-  function openRoom(token) {
+  function openRoom(token, { updateRoute = true } = {}) {
     stopChatSync();
     chat.loadSeq += 1;
     chat.activeToken = token;
@@ -2029,6 +2066,9 @@
     chat.pendingClientRef = '';
     chat.syncDelayMs = 5000;
     chat.syncing = false;
+    if (updateRoute) {
+      ctx?.setChatRoute?.(token, { push: isSinglePaneChat() });
+    }
     paintChatShell();
     syncActiveMessages({ incremental: false });
   }
@@ -2100,6 +2140,7 @@
     // Exclusive Nextcloud Talk policy: when disconnected, never enable a local fallback chat.
     if (!st.connected || !st.talkInstalled) {
       stopChatSync();
+      ctx?.setChatThreadOpen?.(false);
       if (!st.connected && !ncFlow) ncFlow = loadNcFlowStorage();
       const title = !st.connected ? 'Чат работает через Nextcloud Talk' : 'Nextcloud Talk не установлен';
       const detail = st.error || (!st.connected
@@ -2129,6 +2170,7 @@
 
     if (!st.available && !(st.rooms || []).length) {
       stopChatSync();
+      ctx?.setChatThreadOpen?.(false);
       viewEl.innerHTML = `
         <section class="panel chat-gate">
           <h2>${tr('Nextcloud Talk временно недоступен')}</h2>
@@ -2143,6 +2185,8 @@
     }
 
     const room = activeRoom();
+    ctx?.setChatThreadOpen?.(Boolean(room));
+    const roomKindLabel = room ? (room.kind === 'direct' ? tr('Личный') : room.kind === 'public' ? tr('Публичный') : tr('Группа')) : '';
     const pickerEnabled = Boolean(cachedStatus?.config?.googlePickerEnabled);
     const gdConnected = cachedStatus?.googleDrive?.status === 'connected';
     const warnStrip = !st.available
@@ -2170,10 +2214,10 @@
         <section class="panel chat-pane-thread">
           ${room ? `
             <div class="chat-thread-head">
-              <button type="button" class="btn sm chat-back-btn" id="btnChatBack">← ${tr('Чаты')}</button>
+              <button type="button" class="btn sm chat-back-btn" id="btnChatBack" aria-label="${tr('Назад к списку чатов')}">← ${tr('Чаты')}</button>
               <div class="chat-thread-meta">
                 <h2>${esc(room.title)}</h2>
-                <div class="sub">${tr('Nextcloud Talk · все сообщения хранятся в Nextcloud')}</div>
+                <div class="sub">${roomKindLabel} · Nextcloud Talk</div>
               </div>
               <div class="hdr-actions">
                 <button type="button" class="btn sm" id="btnSyncThread" title="${tr('Синхронизировать')}">↻</button>
@@ -2190,7 +2234,7 @@
                   ${gdConnected && pickerEnabled ? `<button type="button" class="btn sm" data-chat-att="google_drive">Drive</button>` : ''}
                 </div>
                 <div class="chat-input-row">
-                  <textarea id="chatInput" rows="2" maxlength="4000" placeholder="${tr('Напишите сообщение…')}"></textarea>
+                  <textarea id="chatInput" rows="1" maxlength="4000" placeholder="${tr('Напишите сообщение…')}"></textarea>
                   <button type="submit" class="btn primary" id="btnChatSend">${tr('Отправить')}</button>
                 </div>
               </form>`}
@@ -2213,6 +2257,8 @@
       viewEl.querySelector('#btnChatBack').onclick = () => {
         stopChatSync();
         chat.activeToken = '';
+        ctx?.setChatThreadOpen?.(false);
+        ctx?.setChatRoute?.('', { push: false });
         paintChatShell();
       };
       viewEl.querySelector('#btnSyncThread').onclick = () => {
@@ -2228,8 +2274,23 @@
           });
         });
         const input = viewEl.querySelector('#chatInput');
+        const autoSizeInput = () => {
+          input.style.height = 'auto';
+          input.style.height = `${Math.min(108, Math.max(40, input.scrollHeight))}px`;
+        };
+        input.addEventListener('input', autoSizeInput);
+        input.addEventListener('focus', () => {
+          if (window.matchMedia?.('(max-width: 760px)').matches) {
+            setTimeout(() => {
+              if (window.scrollY > 0) window.scrollTo(0, 0);
+              const box = document.getElementById('chatMessages');
+              if (box) box.scrollTop = box.scrollHeight;
+            }, 180);
+          }
+        });
         input.onkeydown = e => {
-          if (e.key === 'Enter' && !e.shiftKey) {
+          const isTouchMobile = Boolean(window.matchMedia?.('(max-width: 760px), (pointer: coarse)').matches);
+          if (!isTouchMobile && e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             form.requestSubmit();
           }
@@ -2252,6 +2313,7 @@
           try {
             const res = await ctx.api('POST', `/api/chat/talk/${encodeURIComponent(room.token)}/messages`, payload);
             input.value = '';
+            input.style.height = '';
             chat.replyTo = null;
             chat.pendingAttachment = null;
             chat.pendingClientRef = '';
@@ -2287,10 +2349,14 @@
     } else {
       chat.state = res;
     }
+    notifyUnreadChanged();
     if (Array.isArray(res.newlyUnreadTalk) && res.newlyUnreadTalk.length && ctx.showBrowserNotification) {
       const top = res.newlyUnreadTalk[0];
       if (!(chat.activeToken === top.token && document.visibilityState === 'visible')) {
-        ctx.showBrowserNotification(`Nextcloud Talk · ${top.title}`, `${top.senderName}: ${top.body}`);
+        ctx.showBrowserNotification(`Nextcloud Talk · ${top.title}`, `${top.senderName}: ${top.body}`, {
+          tag: `smarttech-talk-${top.token}`,
+          url: `/#chat/${encodeURIComponent(top.token)}`,
+        });
       }
     }
     if (isChatActiveView()) {
@@ -2299,18 +2365,54 @@
     }
   }
 
-  async function renderChat() {
-    const isCurrent = ctx.beginPageLoad('chat');
+  async function renderChat(requestedToken = '') {
+    const isCurrent = ctx.beginPageLoad(ctx.getView());
     stopChatSync();
     ctx.setHeader('Чат', `<div class="hdr-actions"><button type="button" class="btn sm" data-act="nav" data-view="settings/integrations">${ctx.tr('Интеграции')}</button></div>`);
+
+    // Fast path when rooms are already loaded (e.g. mobile back navigation between thread & list).
+    if (chat.state && chat.state.connected && chat.state.talkInstalled) {
+      if (requestedToken) {
+        const exists = (chat.state.rooms || []).some(r => r.token === requestedToken);
+        if (exists) {
+          if (chat.activeToken !== requestedToken || !document.getElementById('chatMessages')) {
+            openRoom(requestedToken, { updateRoute: false });
+          } else {
+            paintChatShell();
+            scheduleActiveSync();
+          }
+          return;
+        }
+      } else if (isSinglePaneChat() && chat.activeToken) {
+        chat.activeToken = '';
+        ctx?.setChatThreadOpen?.(false);
+        paintChatShell();
+        reloadRooms({ force: false, silent: true }).catch(() => {});
+        return;
+      } else if (document.querySelector('.chat-shell')) {
+        paintChatShell();
+        if (chat.activeToken && activeRoom()) scheduleActiveSync();
+        reloadRooms({ force: false, silent: true }).catch(() => {});
+        return;
+      }
+    }
+
     document.getElementById('view').innerHTML = `<div class="panel empty" aria-busy="true">${ctx.tr('Загрузка…')}</div>`;
     try {
       await Promise.all([fetchStatus().catch(() => null), reloadRooms({ force: false })]);
       if (!isCurrent()) return;
+      if (requestedToken && (chat.state?.rooms || []).some(r => r.token === requestedToken)) {
+        openRoom(requestedToken, { updateRoute: false });
+        return;
+      }
+      if (!requestedToken && isSinglePaneChat()) {
+        chat.activeToken = '';
+      }
       paintChatShell();
       if (chat.activeToken && activeRoom()) syncActiveMessages({ incremental: false });
     } catch (err) {
       if (!isCurrent()) return;
+      ctx?.setChatThreadOpen?.(false);
       document.getElementById('view').innerHTML = `<section class="panel"><div class="empty">${ctx.esc(err.message)}</div></section>`;
     }
   }
@@ -2370,7 +2472,8 @@
     renderExternalFilesTab,
     renderIntegrationsSettings,
     renderChat,
-    getUnreadTalkCount: () => (chat.state?.rooms || []).reduce((sum, r) => sum + Number(r?.unreadCount || 0), 0),
+    syncUnreadSummary,
+    getUnreadTalkCount,
     startGoogleOAuthFlow,
     pickGoogleDriveFile,
     attachFromGoogleDrive,

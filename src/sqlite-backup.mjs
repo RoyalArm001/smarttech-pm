@@ -153,7 +153,8 @@ export const TABLE_SPECS = [
       'mysql_password_enc', 'mysql_ssl_ca', 'mysql_server_version', 'mysql_initialized_at',
       'mysql_schema_version', 'last_migrated_at', 'last_migration_summary', 'setup_completed_at',
       'setup_locked', 'google_client_id', 'google_client_secret_enc', 'google_api_key',
-      'google_app_id', 'google_redirect_uri', 'updated_at',
+      'google_app_id', 'google_redirect_uri', 'vapid_public_key', 'vapid_private_key_enc',
+      'vapid_subject', 'updated_at',
     ],
     defaults: {
       db_mode: 'mysql_only',
@@ -175,6 +176,9 @@ export const TABLE_SPECS = [
       google_api_key: '',
       google_app_id: '',
       google_redirect_uri: '',
+      vapid_public_key: '',
+      vapid_private_key_enc: null,
+      vapid_subject: '',
     },
   },
   {
@@ -470,8 +474,20 @@ export const TABLE_SPECS = [
     autoInc: true,
     uniqueKeys: [],
     datetimeCols: new Set(['read_at', 'created_at']),
-    cols: ['id', 'user_id', 'type', 'title', 'body', 'task_id', 'project_id', 'actor_user_id', 'read_at', 'created_at'],
-    defaults: { body: '', task_id: null, project_id: null, actor_user_id: null, read_at: null },
+    cols: ['id', 'user_id', 'type', 'title', 'body', 'task_id', 'project_id', 'discussion_id', 'target_url', 'actor_user_id', 'read_at', 'created_at'],
+    defaults: { body: '', task_id: null, project_id: null, discussion_id: null, target_url: '', actor_user_id: null, read_at: null },
+  },
+  {
+    table: 'push_subscriptions',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['endpoint_hash']],
+    datetimeCols: new Set(['last_success_at', 'created_at', 'updated_at']),
+    cols: [
+      'id', 'user_id', 'endpoint_hash', 'endpoint', 'p256dh', 'auth_enc',
+      'user_agent', 'app_version', 'fail_count', 'last_error', 'last_success_at', 'created_at', 'updated_at',
+    ],
+    defaults: { user_agent: '', app_version: '', fail_count: 0, last_error: '', last_success_at: null },
   },
   {
     table: 'user_preferences',
@@ -605,6 +621,40 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       google_api_key TEXT NOT NULL DEFAULT '',
       google_app_id TEXT NOT NULL DEFAULT '',
       google_redirect_uri TEXT NOT NULL DEFAULT '',
+      vapid_public_key TEXT NOT NULL DEFAULT '',
+      vapid_private_key_enc TEXT DEFAULT NULL,
+      vapid_subject TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    DROP TABLE IF EXISTS notifications;
+    CREATE TABLE notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      task_id INTEGER DEFAULT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      project_id INTEGER DEFAULT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      discussion_id INTEGER DEFAULT NULL,
+      target_url TEXT NOT NULL DEFAULT '',
+      actor_user_id INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+      read_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, read_at, id);
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint_hash TEXT NOT NULL UNIQUE,
+      endpoint TEXT NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth_enc TEXT NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      app_version TEXT NOT NULL DEFAULT '',
+      fail_count INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT NOT NULL DEFAULT '',
+      last_success_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS external_file_links (

@@ -221,8 +221,208 @@ const progBar = v => `<div class="prog"><progress class="pbar" value="${Number(v
 const dueCell = t => isOverdue(t) ? badge('⚠ ' + fmtDate(t.due), 'b-bad') : esc(fmtDate(t.due));
 const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < today() ? badge('⚠ ' + fmtDate(p.deadline), 'b-bad') : esc(fmtDate(p.deadline));
 
+const INITIAL_APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || '';
+const INITIAL_APP_BUILD = document.querySelector('meta[name="app-build"]')?.content || '';
+const SW_RELOADED_BUILD_KEY = 'smarttech-sw-reloaded-build';
+let appVersionLabel = INITIAL_APP_VERSION;
+let swRegistration = null;
+let pendingSwReloadBuild = '';
+let swUpdateReloading = false;
+let swLastCheckMs = 0;
+let swHadController = Boolean('serviceWorker' in navigator && navigator.serviceWorker.controller);
+
+const isWebPushSupported = () => Boolean(
+  'serviceWorker' in navigator
+  && 'PushManager' in window
+  && typeof Notification !== 'undefined'
+  && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+);
+const webPushState = {
+  supported: isWebPushSupported(),
+  vapidEnabled: false,
+  subscribed: false,
+  count: 0,
+  syncing: false,
+  lastError: '',
+};
+
+function performPwaReload(nextBuild) {
+  if (swUpdateReloading || window.SmartTechMaintenance?.active) return;
+  swUpdateReloading = true;
+  try {
+    sessionStorage.setItem(SW_RELOADED_BUILD_KEY, String(nextBuild || Date.now()));
+  } catch { /* ignore */ }
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('_app', String(nextBuild || Date.now()));
+    location.replace(url.href);
+  } catch {
+    location.reload();
+  }
+}
+
+function schedulePwaReload(nextBuild, nextVersion) {
+  if (swUpdateReloading || window.SmartTechMaintenance?.active) return;
+  const cleanBuild = nextBuild && nextBuild !== '__APP_BUILD__' ? String(nextBuild) : '';
+  const cleanVer = nextVersion && nextVersion !== '__APP_VERSION__' ? String(nextVersion) : '';
+  const buildChanged = Boolean(cleanBuild && INITIAL_APP_BUILD && cleanBuild !== INITIAL_APP_BUILD);
+  const versionChanged = Boolean(cleanVer && INITIAL_APP_VERSION && cleanVer !== INITIAL_APP_VERSION);
+  const legacyUpgrade = Boolean(!INITIAL_APP_BUILD && !INITIAL_APP_VERSION && (cleanBuild || cleanVer));
+  if (!buildChanged && !versionChanged && !legacyUpgrade) return;
+  const reloadKey = cleanBuild || cleanVer;
+  try {
+    if (sessionStorage.getItem(SW_RELOADED_BUILD_KEY) === reloadKey) return;
+  } catch { /* ignore */ }
+  if ($('#dlg')?.open || $('#extDlg')?.open) {
+    pendingSwReloadBuild = reloadKey;
+    toast('Доступна новая версия — приложение обновится после закрытия окна');
+    return;
+  }
+  performPwaReload(reloadKey);
+}
+
+$('#dlg')?.addEventListener('close', () => {
+  if (pendingSwReloadBuild) {
+    const build = pendingSwReloadBuild;
+    pendingSwReloadBuild = '';
+    performPwaReload(build);
+  }
+});
+
+async function checkPwaSwUpdate({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - swLastCheckMs < 60_000) return false;
+  swLastCheckMs = now;
+  try {
+    if (swRegistration) {
+      await swRegistration.update();
+      if (swRegistration.waiting) {
+        swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+    }
+  } catch { /* ignore transient offline errors */ }
+  const prevVersion = appVersionLabel;
+  await loadAppVersion(true).then(renderFooters).catch(() => {});
+  if (force) window.SmartTechMaintenance?.check?.();
+  return Boolean(appVersionLabel && prevVersion && appVersionLabel !== prevVersion);
+}
+
+async function handleNotificationNavigation(data) {
+  if (!data || typeof data !== 'object') return;
+  const nid = Number(data.notificationId || 0);
+  const taskId = Number(data.taskId || 0);
+  const projectId = Number(data.projectId || 0);
+  const discussionId = Number(data.discussionId || 0);
+  const fallbackRoute = typeof data.url === 'string' && /^\/#[a-z0-9/_-]+$/i.test(data.url) ? data.url.slice(2) : 'board';
+
+  if (!S.me || S.setupMode) {
+    const targetRoute = taskId
+      ? `task/${taskId}`
+      : (projectId && discussionId ? `project/${projectId}/discussions/${discussionId}` : (projectId ? `project/${projectId}` : fallbackRoute));
+    view = targetRoute;
+    startViewPending = false;
+    try { history.replaceState(null, '', location.pathname + location.search + '#' + targetRoute); } catch { /* ignore */ }
+    return;
+  }
+
+  if (nid > 0) {
+    await api('POST', '/api/notifications/read', { id: nid }).catch(() => {});
+    syncNotifications({ notify: false }).catch(() => {});
+  }
+  if ($('#dlg')?.open) $('#dlg').close();
+
+  if (taskId > 0) {
+    if (!S.tasks.some(x => x.id === taskId)) {
+      await refresh().catch(() => {});
+    }
+    if (S.tasks.some(x => x.id === taskId)) {
+      editTask(taskId);
+      return;
+    }
+    if (projectId > 0) { go(`project/${projectId}`); return; }
+    go('board');
+    return;
+  }
+  if (projectId > 0 && discussionId > 0) {
+    if (!project(projectId)) await refresh().catch(() => {});
+    go(`project/${projectId}/discussions/${discussionId}`);
+    return;
+  }
+  if (projectId > 0) {
+    if (!project(projectId)) await refresh().catch(() => {});
+    go(`project/${projectId}`);
+    return;
+  }
+  go(fallbackRoute);
+}
+
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(reg => reg.update()).catch(() => {});
+  navigator.serviceWorker.addEventListener('message', event => {
+    const msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'smarttech:sw-activated' || msg.type === 'smarttech:sw-version') {
+      if (msg.version && msg.version !== '__APP_VERSION__') {
+        appVersionLabel = String(msg.version);
+        renderFooters();
+      }
+      if (msg.type === 'smarttech:sw-activated') {
+        schedulePwaReload(msg.build, msg.version);
+      }
+      return;
+    }
+    if (msg.type === 'smarttech:push-received') {
+      const nid = Number(msg.notificationId || 0);
+      if (nid > lastSeenNotifId) {
+        lastSeenNotifId = nid;
+        if (S.me?.id) localStorage.setItem(lastNotifKey(), String(nid));
+      }
+      if (S.me && !S.setupMode) syncNotifications({ notify: false }).catch(() => {});
+      return;
+    }
+    if (msg.type === 'smarttech:push-resubscribed') {
+      if (S.me && !S.setupMode && msg.subscription?.endpoint && msg.subscription?.keys) {
+        api('POST', '/api/push/subscribe', {
+          endpoint: msg.subscription.endpoint,
+          keys: msg.subscription.keys,
+          appVersion: appVersionLabel || undefined,
+        }).then(r => {
+          webPushState.subscribed = true;
+          webPushState.count = Number(r?.count || 1);
+          updateQuickActionIcons();
+        }).catch(() => {});
+      }
+      return;
+    }
+    if (msg.type === 'smarttech:open-notification') {
+      handleNotificationNavigation(msg).catch(() => {});
+    }
+  });
+
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swHadController) {
+      navigator.serviceWorker.controller?.postMessage({ type: 'GET_VERSION' });
+    }
+    swHadController = true;
+  });
+
+  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(reg => {
+    swRegistration = reg;
+    const activateWaiting = worker => {
+      if (!worker) return;
+      try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch { /* ignore */ }
+    };
+    if (reg.waiting) activateWaiting(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const installing = reg.installing;
+      if (!installing) return;
+      installing.addEventListener('statechange', () => {
+        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+          activateWaiting(installing);
+        }
+      });
+    });
+    reg.update().catch(() => {});
+  }).catch(() => {});
 }
 
 let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
@@ -241,6 +441,7 @@ const isNotifActivated = () => Boolean(
   && localStorage.getItem(`smarttech-notif-activated-${S.me.id}`) === '1'
   && notifState.preferences?.enabled
   && (typeof Notification === 'undefined' || Notification.permission === 'granted')
+  && (!webPushState.supported || webPushState.subscribed || Number(notifState.pushSubscriptionsCount || 0) > 0)
 );
 
 function updateQuickActionIcons() {
@@ -261,6 +462,7 @@ function syncOnlineStatus() {
 window.addEventListener('offline', syncOnlineStatus);
 window.addEventListener('online', () => {
   syncOnlineStatus();
+  checkPwaSwUpdate().catch(() => {});
   if (S.me) refresh().catch(() => {});
 });
 syncOnlineStatus();
@@ -275,6 +477,8 @@ function showLogin() {
   prefsSessionApplied = false;
   S.me = null;
   notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
+  webPushState.subscribed = false;
+  webPushState.count = 0;
   lastSeenNotifId = 0;
   csrfToken = '';
   pendingChallengeId = null;
@@ -527,7 +731,14 @@ async function refresh() {
   const inSetup = Boolean(S.setupMode);
   updateQuickActionIcons();
   if (!inSetup) {
-    syncNotifications({ notify: lastSeenNotifId > 0 }).catch(() => {});
+    syncNotifications({ notify: lastSeenNotifId > 0 }).then(() => {
+      if (S.me && !S.setupMode && notifState.preferences?.enabled && webPushState.supported && Notification.permission === 'granted') {
+        syncWebPushSubscription({ prompt: false }).catch(() => {});
+      }
+    }).catch(() => {});
+    if (canOpenView('chat')) {
+      window.SmartTechIntegrations?.syncUnreadSummary?.().catch(() => {});
+    }
     if (isSuperAdmin() && Date.now() - lastOfferCheckMs > 5 * 60_000) {
       lastOfferCheckMs = Date.now();
       checkUpdateOffer().catch(() => {});
@@ -542,16 +753,132 @@ async function refresh() {
   }
 }
 
-async function showBrowserNotification(title, body) {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function arrayBuffersEqual(a, b) {
+  if (!a || !b) return false;
+  const va = a instanceof Uint8Array ? a : new Uint8Array(a);
+  const vb = b instanceof Uint8Array ? b : new Uint8Array(b);
+  if (va.byteLength !== vb.byteLength) return false;
+  for (let i = 0; i < va.byteLength; i++) {
+    if (va[i] !== vb[i]) return false;
+  }
+  return true;
+}
+
+async function syncWebPushSubscription({ prompt = false } = {}) {
+  if (!S.me || S.setupMode) return { ok: false, reason: 'unauthenticated' };
+  webPushState.supported = isWebPushSupported();
+  if (!webPushState.supported) {
+    webPushState.subscribed = false;
+    return { ok: false, reason: 'unsupported' };
+  }
+  if (webPushState.syncing) return { ok: webPushState.subscribed, reason: 'busy' };
+  webPushState.syncing = true;
+  webPushState.lastError = '';
   try {
-    const reg = await navigator.serviceWorker?.getRegistration?.();
+    if (prompt && Notification.permission === 'default') {
+      await Notification.requestPermission().catch(() => 'default');
+    }
+    if (Notification.permission !== 'granted') {
+      webPushState.subscribed = false;
+      return { ok: false, reason: Notification.permission === 'denied' ? 'denied' : 'default' };
+    }
+    const vapid = await api('GET', '/api/push/vapid-public-key');
+    webPushState.vapidEnabled = Boolean(vapid?.enabled && vapid?.publicKey);
+    if (!webPushState.vapidEnabled) {
+      webPushState.subscribed = false;
+      return { ok: false, reason: 'vapid_disabled' };
+    }
+    const reg = swRegistration || await navigator.serviceWorker.ready;
+    if (!reg?.pushManager) {
+      webPushState.subscribed = false;
+      return { ok: false, reason: 'unsupported' };
+    }
+    const expectedKey = urlBase64ToUint8Array(vapid.publicKey);
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options?.applicationServerKey && !arrayBuffersEqual(sub.options.applicationServerKey, expectedKey)) {
+      await sub.unsubscribe().catch(() => {});
+      sub = null;
+    }
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedKey,
+      });
+    }
+    const subJson = sub.toJSON();
+    if (!subJson?.endpoint || !subJson?.keys?.p256dh || !subJson?.keys?.auth) {
+      throw new Error('Браузер не вернул ключи Web Push подписки');
+    }
+    const saved = await api('POST', '/api/push/subscribe', {
+      endpoint: subJson.endpoint,
+      keys: subJson.keys,
+      appVersion: appVersionLabel || undefined,
+    });
+    webPushState.subscribed = true;
+    webPushState.count = Number(saved?.count || 1);
+    updateQuickActionIcons();
+    return { ok: true, count: webPushState.count };
+  } catch (err) {
+    webPushState.lastError = err?.message || 'Push subscription failed';
+    return { ok: false, reason: 'error', error: webPushState.lastError };
+  } finally {
+    webPushState.syncing = false;
+  }
+}
+
+async function unsubscribeWebPush({ all = false } = {}) {
+  let sub = null;
+  try {
+    const reg = swRegistration || await navigator.serviceWorker?.getRegistration?.();
+    sub = await reg?.pushManager?.getSubscription?.();
+  } catch { /* ignore */ }
+  const endpoint = sub?.endpoint || '';
+  if (S.me && !S.setupMode && (endpoint || all)) {
+    await api('POST', '/api/push/unsubscribe', all ? { all: true } : { endpoint }).catch(() => {});
+  }
+  if (sub) await sub.unsubscribe().catch(() => {});
+  webPushState.subscribed = false;
+  if (all) webPushState.count = 0;
+  updateQuickActionIcons();
+}
+
+async function showBrowserNotification(title, body, opts = {}) {
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  const tag = opts.tag || undefined;
+  const notifData = {
+    url: opts.url || '/#board',
+    taskId: opts.taskId ?? null,
+    projectId: opts.projectId ?? null,
+    discussionId: opts.discussionId ?? null,
+    notificationId: opts.notificationId ?? null,
+  };
+  try {
+    const reg = swRegistration || await navigator.serviceWorker?.getRegistration?.();
     if (reg?.showNotification) {
-      await reg.showNotification(title, { body: body || '', icon: '/logo.svg', data: { url: '/#board' } });
+      await reg.showNotification(title, {
+        body: body || '',
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        tag,
+        renotify: false,
+        data: notifData,
+      });
       return;
     }
   } catch { /* fallback below */ }
-  try { new Notification(title, { body: body || '', icon: '/logo.svg' }); } catch { /* ignore */ }
+  try {
+    const n = new Notification(title, { body: body || '', icon: '/icon-192.png', tag });
+    n.onclick = () => { window.focus(); handleNotificationNavigation(notifData).catch(() => {}); };
+  } catch { /* ignore */ }
 }
 
 async function activateTaskNotifications() {
@@ -567,12 +894,17 @@ async function activateTaskNotifications() {
   });
   notifState.preferences = res.preferences;
   localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
+  const pushRes = await syncWebPushSubscription({ prompt: false });
   updateQuickActionIcons();
   if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
     toast('Браузер запретил системные уведомления: разрешите их в настройках сайта. Пока уведомления видны только в приложении.', true);
     return;
   }
-  toast('Уведомления о задачах включены');
+  if (pushRes.ok) {
+    toast('Push-уведомления на устройстве включены');
+  } else {
+    toast('Уведомления о задачах включены');
+  }
 }
 
 $('#quickNotifBtn')?.addEventListener('click', async () => {
@@ -587,6 +919,9 @@ async function syncNotifications({ notify = false } = {}) {
     const res = await api('GET', '/api/notifications?limit=30');
     if (epoch !== sessionEpoch || !S.me) return;
     notifState = res;
+    if (typeof res.pushSubscriptionsCount === 'number') {
+      webPushState.count = res.pushSubscriptionsCount;
+    }
     const bad = $('#notifBadge');
     if (bad) {
       bad.hidden = !res.unreadCount;
@@ -600,7 +935,20 @@ async function syncNotifications({ notify = false } = {}) {
       const fresh = list.find(n => !n.readAt && Number(n.id) > lastSeenNotifId);
       if (fresh) {
         toast(fresh.title);
-        showBrowserNotification(AppI18n.translate(fresh.title), fresh.body);
+        if (!webPushState.subscribed) {
+          const targetUrl = fresh.targetUrl
+            || (fresh.taskId ? `/#task/${fresh.taskId}`
+              : (fresh.projectId && fresh.discussionId ? `/#project/${fresh.projectId}/discussions/${fresh.discussionId}`
+                : (fresh.projectId ? `/#project/${fresh.projectId}` : '/#board')));
+          showBrowserNotification(AppI18n.translate(fresh.title), fresh.body, {
+            tag: `smarttech-notif-${fresh.id}`,
+            url: targetUrl,
+            taskId: fresh.taskId ?? null,
+            projectId: fresh.projectId ?? null,
+            discussionId: fresh.discussionId ?? null,
+            notificationId: fresh.id,
+          });
+        }
       }
     }
     if (maxId > lastSeenNotifId) {
@@ -680,17 +1028,23 @@ function openNotificationsModal() {
     const enabled = Boolean(notifState.preferences?.enabled);
     const list = notifState.notifications || [];
     const browserPerm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
-    const showStatusCard = !(enabled && (browserPerm === 'granted' || browserPerm === 'unsupported'));
+    const pushReady = !webPushState.supported || webPushState.subscribed;
+    const showStatusCard = !(enabled && (browserPerm === 'granted' || browserPerm === 'unsupported') && pushReady);
+    const statusSub = browserPerm === 'denied'
+      ? 'Уведомления заблокированы в настройках браузера'
+      : (browserPerm === 'granted'
+        ? (pushReady ? 'Уведомления браузера разрешены' : 'Нажмите «Включить уведомления», чтобы активировать push на этом устройстве')
+        : 'Включите уведомления, чтобы сразу получать назначенные задачи');
     f.innerHTML = `
       <h2>Уведомления о задачах</h2>
       ${showStatusCard ? `<div class="card">
         <div class="notif-head">
           <div>
             <b>Статус уведомлений:</b> ${enabled ? badge('Включены', 'b-ok') : badge('Выключены', 'b-mute')}
-            <div class="sub mt-4">${browserPerm === 'granted' ? 'Уведомления браузера разрешены' : browserPerm === 'denied' ? 'Уведомления заблокированы в настройках браузера' : 'Включите уведомления, чтобы сразу получать назначенные задачи'}</div>
+            <div class="sub mt-4">${esc(AppI18n.translate(statusSub))}</div>
           </div>
           <div class="hdr-actions">
-            <button type="button" class="btn sm ${enabled ? '' : 'primary'}" id="btnToggleNotifPref">${enabled ? 'Выключить уведомления' : '🔔 Включить уведомления'}</button>
+            <button type="button" class="btn sm ${enabled && pushReady ? '' : 'primary'}" id="btnToggleNotifPref">${enabled && pushReady ? 'Выключить уведомления' : '🔔 Включить уведомления'}</button>
             ${notifState.unreadCount ? '<button type="button" class="btn sm" id="btnReadAllNotif">Прочитать все</button>' : ''}
           </div>
         </div>
@@ -705,7 +1059,8 @@ function openNotificationsModal() {
             ${n.body ? `<div class="sub">${esc(n.body)}</div>` : ''}
             <div class="hdr-actions mt-4">
               ${n.taskId ? `<button type="button" class="btn sm" data-open-ntask="${n.taskId}" data-nid="${n.id}">Открыть задачу</button>` : ''}
-              ${!n.taskId && n.projectId && /^(discussion|suggestion)_/.test(n.type || '') ? `<button type="button" class="btn sm" data-open-ndisc="${n.projectId}" data-nid="${n.id}">Открыть обсуждения</button>` : ''}
+              ${!n.taskId && n.projectId && (n.discussionId || /^(discussion|suggestion)_/.test(n.type || '')) ? `<button type="button" class="btn sm" data-open-ndisc="${n.projectId}" data-disc-id="${n.discussionId || ''}" data-nid="${n.id}">Открыть обсуждения</button>` : ''}
+              ${!n.taskId && n.projectId && !n.discussionId && !/^(discussion|suggestion)_/.test(n.type || '') ? `<button type="button" class="btn sm" data-open-nproj="${n.projectId}" data-nid="${n.id}">Открыть проект</button>` : ''}
               ${n.readAt ? '' : `<button type="button" class="btn sm" data-read-nid="${n.id}">Прочитано</button>`}
             </div>
           </div>
@@ -717,7 +1072,7 @@ function openNotificationsModal() {
       </div>`;
     $('#notifCloseBtn').onclick = () => $('#dlg').close();
     if ($('#btnToggleNotifPref')) $('#btnToggleNotifPref').onclick = async () => {
-      const next = !enabled;
+      const next = !(enabled && pushReady);
       try {
         if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
           await Notification.requestPermission().catch(() => {});
@@ -728,6 +1083,8 @@ function openNotificationsModal() {
           if (next) localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
           else localStorage.removeItem(`smarttech-notif-activated-${S.me.id}`);
         }
+        if (next) await syncWebPushSubscription({ prompt: false }).catch(() => {});
+        else await unsubscribeWebPush().catch(() => {});
         updateQuickActionIcons();
         toast(next ? 'Уведомления о задачах включены' : 'Уведомления отключены');
         draw();
@@ -758,10 +1115,19 @@ function openNotificationsModal() {
       editTask(tid);
     });
     f.querySelectorAll('[data-open-ndisc]').forEach(btn => btn.onclick = async () => {
+      const pid = Number(btn.dataset.openNdisc);
+      const did = Number(btn.dataset.discId || 0);
       await api('POST', '/api/notifications/read', { id: Number(btn.dataset.nid) }).catch(() => {});
       await syncNotifications().catch(() => {});
       $('#dlg').close();
-      go(`project/${Number(btn.dataset.openNdisc)}/discussions`);
+      go(did ? `project/${pid}/discussions/${did}` : `project/${pid}/discussions`);
+    });
+    f.querySelectorAll('[data-open-nproj]').forEach(btn => btn.onclick = async () => {
+      const pid = Number(btn.dataset.openNproj);
+      await api('POST', '/api/notifications/read', { id: Number(btn.dataset.nid) }).catch(() => {});
+      await syncNotifications().catch(() => {});
+      $('#dlg').close();
+      go(`project/${pid}`);
     });
   };
   draw();
@@ -851,13 +1217,42 @@ document.addEventListener('keydown', e => {
   else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 });
 
+function updateChatUnreadIndicators() {
+  const unreadTalk = Number(window.SmartTechIntegrations?.getUnreadTalkCount?.() || 0);
+  const navBadge = $('#navChatBadge');
+  if (navBadge) {
+    navBadge.hidden = unreadTalk <= 0;
+    navBadge.textContent = unreadTalk > 99 ? '99+' : String(unreadTalk);
+  }
+  renderMobileNavigation();
+  const sheet = $('#mobileSheet');
+  if (sheet && !sheet.hidden && !sheet.classList.contains('is-closing')) {
+    const chatRow = sheet.querySelector('[data-view="chat"]');
+    if (chatRow) {
+      let badgeEl = chatRow.querySelector('.mnav-count');
+      if (unreadTalk > 0) {
+        if (!badgeEl) {
+          badgeEl = document.createElement('span');
+          badgeEl.className = 'mnav-count mnav-count-accent';
+          const chev = chatRow.querySelector('.mnav-chev');
+          if (chev) chatRow.insertBefore(badgeEl, chev);
+          else chatRow.appendChild(badgeEl);
+        }
+        badgeEl.textContent = unreadTalk > 99 ? '99+' : String(unreadTalk);
+      } else if (badgeEl) {
+        badgeEl.remove();
+      }
+    }
+  }
+}
+
 function renderMobileNavigation() {
   const dock = $('#mobileDock');
   if (!dock || !S.me) return;
   const [base] = view.split('/');
   const curBase = base === 'project' ? 'projects' : base;
   const visibleBtns = [...document.querySelectorAll('#nav button[data-view]')].filter(b => !b.hidden && !b.closest('.nav-group')?.hidden);
-  const preferredOrder = ['dashboard', 'mine', 'files', 'team', 'projects', 'board'];
+  const preferredOrder = ['dashboard', 'mine', 'chat', 'files', 'team', 'projects', 'board'];
   const picked = [];
   for (const key of preferredOrder) {
     const found = visibleBtns.find(b => b.dataset.view === key);
@@ -869,15 +1264,23 @@ function renderMobileNavigation() {
   // The open section is always in the dock, so it has an active item (e.g. the task board).
   const current = visibleBtns.find(b => b.dataset.view === curBase);
   if (current && !picked.includes(current)) picked[picked.length - 1] = current;
-  const shortLabel = txt => AppI18n.translate(txt.replace(/^[^\p{L}\p{N}]+/u, '').trim());
+  const unreadTalk = Number(window.SmartTechIntegrations?.getUnreadTalkCount?.() || 0);
+  const hasChatInDock = picked.some(b => b.dataset.view === 'chat');
+  const shortLabel = b => {
+    const txt = (b.querySelector('.nav-lbl')?.textContent || b.textContent || '').replace(/^[^\p{L}\p{N}]+/u, '').trim();
+    return AppI18n.translate(txt);
+  };
   const itemHtml = picked.map(b => {
     const v = b.dataset.view;
-    const lbl = v === 'mine' ? AppI18n.translate('Задачи') : shortLabel(b.textContent);
+    const lbl = v === 'mine' ? AppI18n.translate('Задачи') : shortLabel(b);
     const active = curBase === v ? 'active' : '';
-    return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}"><span class="dock-ico">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}</span><span>${esc(lbl)}</span></button>`;
+    const itemBadge = v === 'chat' && unreadTalk > 0
+      ? `<span class="dock-badge" aria-hidden="true">${unreadTalk > 99 ? '99+' : unreadTalk}</span>`
+      : '';
+    return `<button type="button" class="${active}" data-act="nav" data-view="${esc(v)}"><span class="dock-ico">${dockSvg(DOCK_ICONS[v] || DOCK_ICONS.dashboard)}${itemBadge}</span><span>${esc(lbl)}</span></button>`;
   });
-  const totalBadge = Number(notifState.unreadCount || 0) + Number(window.SmartTechIntegrations?.getUnreadTalkCount?.() || 0);
-  const badgeHtml = totalBadge > 0 ? `<span class="dock-badge" aria-hidden="true">${totalBadge > 99 ? '99+' : totalBadge}</span>` : '';
+  const menuBadgeCount = Number(notifState.unreadCount || 0) + (hasChatInDock ? 0 : unreadTalk);
+  const badgeHtml = menuBadgeCount > 0 ? `<span class="dock-badge" aria-hidden="true">${menuBadgeCount > 99 ? '99+' : menuBadgeCount}</span>` : '';
   const isSheetOpen = $('#mobileSheet')?.hidden === false && !$('#mobileSheet')?.classList.contains('is-closing');
   const menuHtml = `<button type="button" id="mobileMenuBtn" data-act="mobile-menu" aria-haspopup="dialog" aria-controls="mobileSheet" aria-expanded="${isSheetOpen}"><span class="dock-ico">${dockSvg(DOCK_ICONS.menu)}${badgeHtml}</span><span>${esc(AppI18n.translate('Меню'))}</span></button>`;
   itemHtml.splice(Math.ceil(itemHtml.length / 2), 0, menuHtml);
@@ -981,7 +1384,7 @@ function openMobileSheet() {
         canOpenView('users') && { key: 'users', label: 'Сотрудники и доступ', icon: 'users', active: curBase === 'users' },
         canOpenView('storage') && { key: 'storage', label: 'Хранилище', icon: 'storage', active: curBase === 'storage' },
         canOpenView('security') && { key: 'security', label: 'Безопасность', icon: 'security', active: curBase === 'security' },
-        canOpenView('setup') && { key: 'setup', label: 'Настройка БД / ENV', icon: 'setup', active: curBase === 'setup' },
+        canOpenView('setup') && { key: 'setup', label: 'Настройка системы', icon: 'setup', active: curBase === 'setup' },
         canOpenView('system') && {
           key: 'system',
           label: 'Обновления',
@@ -1044,7 +1447,10 @@ function openMobileSheet() {
         </section>`).join('')}
     </div>
     <div class="mnav-footer">
-      ${canOpenView('settings') ? `<div class="mnav-section-title">${esc(AppI18n.translate('Настройки'))}</div>` : ''}
+      <div class="mnav-footer-head">
+        ${canOpenView('settings') ? `<div class="mnav-section-title">${esc(AppI18n.translate('Настройки'))}</div>` : '<span></span>'}
+        ${appVersionLabel ? `<span class="mnav-version">v${esc(appVersionLabel)}</span>` : ''}
+      </div>
       <div class="mnav-footer-stack">
         ${canOpenView('settings') ? `${navRow({ key: 'settings', label: 'Настройки', icon: 'settings', active: curBase === 'settings' })}<div class="mnav-footer-divider" aria-hidden="true"></div>` : ''}
         ${navRow({ key: 'logout', label: 'Выйти', icon: 'logout', act: 'logout', danger: true })}
@@ -1074,6 +1480,7 @@ function canOpenView(name) {
   if (base === 'help' || base === 'legal' || base === 'security-info') return true; // help & legal: every signed-in user
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
   if (base === 'settings') return true; // personal settings: every signed-in user
+  if (base === 'task') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
   if (['setup', 'system'].includes(base)) return isSuperAdmin();
   if (base === 'admin') return ['users', 'storage', 'security', 'setup', 'system'].some(canOpenView);
@@ -1133,6 +1540,8 @@ function syncNavigation() {
   if (admin) lastAdminView = view; else if (base !== 'unavailable') lastWorkspaceView = view;
   if (location.hash.slice(1) !== view) history.replaceState(null, '', location.pathname + location.search + '#' + view);
   $('#app').dataset.area = admin ? 'admin' : 'workspace';
+  $('#app').dataset.view = base;
+  if (base !== 'chat') delete $('#app').dataset.chatThread;
   $('#areaSwitcher').hidden = !(canOpenView('admin') || S.setupMode && isSuperAdmin());
   $('#areaSwitcher').querySelectorAll('button').forEach(button => {
     button.setAttribute('aria-pressed', String((button.dataset.area === 'admin') === admin));
@@ -1160,7 +1569,16 @@ function syncNavigation() {
   syncSidebarTooltips();
 }
 function go(v) { closeMobileSheet(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); }
-window.addEventListener('hashchange', () => { const next = location.hash.slice(1) || navigationFallback(); if (next !== view) { view = next; closeMobileSheet(); render(); } });
+function onLocationRouteChange() {
+  const next = location.hash.slice(1) || navigationFallback();
+  if (next !== view) {
+    view = next;
+    closeMobileSheet();
+    render();
+  }
+}
+window.addEventListener('hashchange', onLocationRouteChange);
+window.addEventListener('popstate', onLocationRouteChange);
 
 let labelingMobileTables = false;
 function labelMobileTables(root = $('#view')) {
@@ -1218,9 +1636,28 @@ function render() {
   if (base === 'setup') return renderSetup();
   if (INFO_VIEWS.has(base)) return renderInfoView(base, arg);
   if (base === 'project') return renderProject(Number(arg), view.split('/').slice(2));
+  if (base === 'task') {
+    const targetTaskId = Number(arg);
+    const fallback = canOpenView('board') ? 'board' : (canOpenView('mine') ? 'mine' : navigationFallback());
+    view = fallback;
+    try { history.replaceState(null, '', location.pathname + location.search + '#' + view); } catch { /* ignore */ }
+    syncNavigation();
+    renderedBase = view.split('/')[0];
+    ({ dashboard: renderDashboard, projects: renderProjects, board: renderBoard, mine: renderMine }[renderedBase] || renderDashboard)();
+    if (Number.isInteger(targetTaskId) && targetTaskId > 0) {
+      if (S.tasks.some(x => x.id === targetTaskId)) editTask(targetTaskId);
+      else toast('Задача не найдена или нет доступа', true);
+    }
+    return;
+  }
   if (base === 'settings') return renderSettings(arg);
-  if (base === 'chat' && window.SmartTechIntegrations) return window.SmartTechIntegrations.renderChat();
-  ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage, security:renderSecurity}[base] || renderDashboard)();
+  if (base === 'chat' && window.SmartTechIntegrations) {
+    let roomToken = '';
+    if (arg) { try { roomToken = decodeURIComponent(arg); } catch { roomToken = arg; } }
+    return window.SmartTechIntegrations.renderChat(roomToken);
+  }
+  if (base === 'security') return renderSecurity(arg);
+  ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage}[base] || renderDashboard)();
 }
 function renderAdmin() {
   setHeader('Админ-панель');
@@ -1366,128 +1803,229 @@ async function renderSystem() {
   } catch (error) { if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
 }
 
-async function renderSetup() {
+async function renderSetup({ editing = false } = {}) {
   if (view !== 'setup') return;
   const isCurrent = beginPageLoad('setup');
   if (!isSuperAdmin()) { go('dashboard'); return; }
-  setHeader('Система · Настройка MySQL и ENV');
-  $('#view').innerHTML = '<div class="panel">Загрузка параметров системы и MySQL…</div>';
+  setHeader('Настройка системы');
+  $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`;
   try {
     const info = await api('GET', '/api/setup/config');
     if (!isCurrent()) return;
     setupStatus = info;
     const d = info.defaults || {};
     const dbInfo = info.database || {};
-    const pending = [...(info.placeholderKeys || []), ...(info.missingKeys || []), ...(info.invalidKeys || [])];
-    const encSummary = info.encryptedSummary || {};
-    const needKeyConfirm = Boolean(encSummary.any && !info.hasValidDataKey);
-    const dbStatusLabel = dbInfo.connected
-      ? `MySQL OK${dbInfo.schemaVersion ? ' · v' + dbInfo.schemaVersion : ''}`
-      : (info.setupMode ? 'Требуется подключение MySQL' : 'MySQL недоступна');
-    const lockLabel = info.setupMode
-      ? 'Setup Mode (ожидание первой настройки)'
-      : 'Закреплено (Permanent Lock)';
+    const enc = info.encryption || {};
+    const encRec = enc.encryptedRecords || info.encryptedSummary || {};
+    const bk = info.backup || {};
+    const isInitialSetup = Boolean(info.setupMode || S.setupMode);
+    const isEditMode = isInitialSetup || Boolean(editing);
+    const appVer = info.appVersion || appVersionLabel || '—';
+
+    // Default read-only System Status Dashboard once MySQL configuration is permanently saved & locked.
+    if (!isEditMode) {
+      setHeader('Настройка системы', `<div class="hdr-actions">
+        <button type="button" class="btn sm" id="btnTestDbConn">${tr('Проверить подключение')}</button>
+        <button type="button" class="btn sm primary" id="btnEditSysConfig">${tr('Редактировать конфигурацию')}</button>
+      </div>`);
+
+      const schemaUpToDate = Boolean(dbInfo.schemaVersion && (!dbInfo.targetSchemaVersion || dbInfo.schemaVersion >= dbInfo.targetSchemaVersion));
+      const encCountTotal = Number(encRec.mfaUsers || 0) + Number(encRec.profiles || 0) + Number(encRec.integrations || 0);
+      const latestBkLabel = bk.latestAt ? fmtDateTime(bk.latestAt) : AppI18n.translate('Не создавались');
+
+      $('#view').innerHTML = `
+        <div class="alert-banner ${dbInfo.connected ? 'alert-ok' : 'alert-bad'}">
+          ${dbInfo.connected
+            ? tr('Система работает на постоянной базе данных MySQL/MariaDB. Конфигурация сохранена и закреплена; SQLite используется только для зашифрованных резервных копий.')
+            : tr('Нет подключения к базе данных MySQL/MariaDB. Проверьте доступность сервера или измените параметры подключения.')}
+        </div>
+        <div id="setupTestResult" hidden></div>
+        <div class="sys-status-grid">
+          <section class="panel sys-status-card">
+            <div class="sys-card-head">
+              <h3>${tr('Подключение MySQL')}</h3>
+              ${dbInfo.connected ? badge(AppI18n.translate('Подключено'), 'b-ok') : badge(AppI18n.translate('Недоступно'), 'b-bad')}
+            </div>
+            <div class="sys-card-val">${esc(dbInfo.serverVersion || 'MySQL / MariaDB')}</div>
+            <div class="sub">${esc(dbInfo.host || d.dbHost || 'localhost')}:${esc(String(dbInfo.port || d.dbPort || 3306))}</div>
+          </section>
+          <section class="panel sys-status-card">
+            <div class="sys-card-head">
+              <h3>${tr('Инициализация базы данных')}</h3>
+              ${dbInfo.initialized ? badge(AppI18n.translate('Инициализирована'), 'b-ok') : badge(AppI18n.translate('Ожидает'), 'b-warn')}
+            </div>
+            <div class="sys-card-val"><code>${esc(dbInfo.database || d.dbName || '—')}</code></div>
+            <div class="sub">${dbInfo.initializedAt ? `${tr('Дата инициализации')}: ${esc(fmtDateTime(dbInfo.initializedAt))}` : tr('Существующая база MySQL распознана автоматически')}</div>
+          </section>
+          <section class="panel sys-status-card">
+            <div class="sys-card-head">
+              <h3>${tr('Версия схемы БД')}</h3>
+              ${schemaUpToDate ? badge(AppI18n.translate('Актуальна'), 'b-ok') : badge(AppI18n.translate('Обновляется'), 'b-warn')}
+            </div>
+            <div class="sys-card-val">${dbInfo.schemaVersion ? `v${esc(dbInfo.schemaVersion)}` : '—'}</div>
+            <div class="sub">${tr('Автоматические безопасные обновления схемы активны')}</div>
+          </section>
+          <section class="panel sys-status-card">
+            <div class="sys-card-head">
+              <h3>${tr('Статус конфигурации')}</h3>
+              ${info.configurationLocked || dbInfo.setupLocked ? badge(AppI18n.translate('Сохранена и закреплена'), 'b-ok') : badge(AppI18n.translate('Открыта'), 'b-warn')}
+            </div>
+            <div class="sys-card-val">${tr('Только MySQL')}</div>
+            <div class="sub">${dbInfo.setupCompletedAt ? `${tr('Закреплено')}: ${esc(fmtDateTime(dbInfo.setupCompletedAt))}` : tr('Постоянная конфигурация защищена от сброса')}</div>
+          </section>
+          <section class="panel sys-status-card">
+            <div class="sys-card-head">
+              <h3>${tr('Шифрование данных')}</h3>
+              ${enc.configured ? badge(AppI18n.translate('Настроено'), 'b-ok') : badge(AppI18n.translate('Требует проверки'), 'b-warn')}
+            </div>
+            <div class="sys-card-val">AES-256-GCM</div>
+            <div class="sub">${tr('Ключи хранятся отдельно от базы данных')}${encCountTotal ? ` · ${tr('Защищённых записей')}: ${encCountTotal}` : ''}</div>
+          </section>
+          <section class="panel sys-status-card">
+            <div class="sys-card-head">
+              <h3>${tr('Резервное копирование')}</h3>
+              ${bk.verifiedCount > 0 ? badge(AppI18n.translate('Проверено'), 'b-ok') : badge(AppI18n.translate('Копий пока нет'), 'b-warn')}
+            </div>
+            <div class="sys-card-val">${Number(bk.verifiedCount || 0)} · SQLite (AES-256-GCM)</div>
+            <div class="sub">${tr('Последняя копия')}: ${esc(latestBkLabel)}</div>
+            <div class="mt-8"><button type="button" class="btn sm" data-act="nav" data-view="security">${tr('Открыть резервные копии')}</button></div>
+          </section>
+          <section class="panel sys-status-card">
+            <div class="sys-card-head">
+              <h3>${tr('Текущая версия приложения')}</h3>
+              ${badge(`v${appVer}`, 'b-ok')}
+            </div>
+            <div class="sys-card-val">Smart Tech PM v${esc(appVer)}</div>
+            <div class="sub">${esc(d.appUrl || location.origin)}</div>
+            <div class="mt-8"><button type="button" class="btn sm" data-act="nav" data-view="system">${tr('Открыть обновления')}</button></div>
+          </section>
+        </div>
+        <section class="panel">
+          <h2>${tr('Сохранённые параметры подключения')}</h2>
+          <div class="ro-grid">
+            <div><span>${tr('Адрес приложения (URL)')}</span>${esc(d.appUrl || location.origin)}</div>
+            <div><span>${tr('Движок базы данных')}</span>MySQL / MariaDB</div>
+            <div><span>${tr('Хост MySQL')}</span>${esc(dbInfo.host || d.dbHost || 'localhost')}</div>
+            <div><span>${tr('Порт MySQL')}</span>${esc(String(dbInfo.port || d.dbPort || 3306))}</div>
+            <div><span>${tr('Имя базы данных')}</span><code>${esc(dbInfo.database || d.dbName || '—')}</code></div>
+            <div><span>${tr('Пользователь MySQL')}</span><code>${esc(dbInfo.user || d.dbUser || '—')}</code></div>
+            <div><span>${tr('Пароль MySQL')}</span>${badge(AppI18n.translate('Сохранён и зашифрован'), 'b-ok')}</div>
+            <div><span>${tr('Сертификат SSL CA')}</span>${d.dbSslCaFile ? `<code>${esc(d.dbSslCaFile)}</code>` : tr('Не используется')}</div>
+            <div><span>${tr('Ключ шифрования данных')}</span>${enc.dataKey ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-bad')}</div>
+            <div><span>${tr('Секретный ключ авторизации')}</span>${enc.authSecret ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-bad')}</div>
+            <div><span>${tr('Ключ шифрования резервных копий')}</span>${enc.backupKey ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-bad')}</div>
+            <div><span>${tr('Эл. почта главного администратора')}</span>${esc(S.me?.email || d.adminEmail || '—')}</div>
+          </div>
+        </section>`;
+
+      const showStatusBox = (ok, msg) => {
+        if (!isCurrent()) return;
+        const box = $('#setupTestResult');
+        if (!box) return;
+        box.hidden = false;
+        box.className = `alert-banner ${ok ? 'alert-ok' : 'alert-bad'}`;
+        box.textContent = msg;
+      };
+
+      $('#btnTestDbConn').onclick = async () => {
+        const btn = $('#btnTestDbConn');
+        btn.disabled = true;
+        try {
+          const res = await api('POST', '/api/setup/test-db', {});
+          const ver = res.serverVersion ? ` (${res.serverVersion})` : '';
+          showStatusBox(true, `${AppI18n.translate('Подключение к MySQL успешно')}${ver}`);
+        } catch (err) {
+          showStatusBox(false, err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+
+      $('#btnEditSysConfig').onclick = () => renderSetup({ editing: true });
+      return;
+    }
+
+    // Explicit Edit Configuration Mode (Super Admin only) OR Initial First-Time Setup Mode.
+    const needKeyConfirm = Boolean(encRec.any && !info.hasValidDataKey);
+    setHeader(
+      isInitialSetup ? 'Первичная настройка системы' : 'Редактирование конфигурации системы',
+      !isInitialSetup ? `<div class="hdr-actions"><button type="button" class="btn sm" id="btnCancelSysEditTop">${tr('Назад к статусу системы')}</button></div>` : ''
+    );
 
     $('#view').innerHTML = `
-      ${info.setupMode
-        ? `<div class="alert-banner alert-warn">Активен <b>Setup Mode</b>. Укажите параметры подключения к <b>MySQL/MariaDB</b> и домена (<code>shared/.env</code>). После подтверждения конфигурация будет закреплена, а SQLite останется только как зашифрованный формат резервных копий.</div>`
-        : `<div class="alert-banner alert-ok">Система работает в режиме <b>Единая БД MySQL/MariaDB</b> (конфигурация закреплена). Изменения разрешены только при явном подтверждении и вводе текущего пароля Super Admin.</div>`}
-      <div class="cards">
-        <div class="stat"><div class="v">${esc(dbStatusLabel)}</div><div class="l">Основная БД приложения (Auth, Projects, Tasks, Settings, Audit)</div></div>
-        <div class="stat"><div class="v">${esc(lockLabel)}</div><div class="l">Постоянная конфигурация (.env + system_settings)</div></div>
-        <div class="stat"><div class="v">${pending.length}</div><div class="l">Ненастроенных ключей ENV</div></div>
+      <div class="alert-banner alert-warn">
+        ${isInitialSetup
+          ? tr('Укажите параметры подключения к MySQL/MariaDB и адрес приложения. После сохранения конфигурация будет закреплена, а SQLite останется только как формат резервных копий.')
+          : tr('Вы редактируете закреплённую конфигурацию системы. Существующие данные, пароли и ключи шифрования сохраняются, если соответствующие поля оставлены пустыми.')}
       </div>
-      ${encSummary.any ? `<section class="panel"><h2>Действующие зашифрованные данные (сохраняются полностью)</h2>
-        <p>Записей: 2FA=${Number(encSummary.mfaCount || 0)}, зашифр. профили=${Number(encSummary.piiCount || 0)}, документы=${Number(encSummary.docCount || 0)}, файлы=${Number(encSummary.fileCount || 0)}. Инициализация и обновление схемы никогда не удаляют существующие записи MySQL.</p></section>` : ''}
       <section class="panel">
-        <h2>Параметры системы, ключи (.env) и подключение MySQL / MariaDB</h2>
+        <h2>${tr(isInitialSetup ? 'Подключение MySQL/MariaDB и параметры приложения' : 'Изменение сохранённой конфигурации')}</h2>
         <form id="setupConfigForm" class="fgrid">
           <input type="hidden" name="dbType" value="mysql">
-          <label class="full">Production URL (домен) *
+          <label class="full">${tr('Адрес приложения (URL)')} *
             <input type="url" name="appUrl" value="${esc(d.appUrl || 'https://bebest.am')}" placeholder="https://bebest.am" required>
           </label>
-          <label>Admin Email *
+          <label>${tr('Эл. почта главного администратора')} *
             <input type="email" name="adminEmail" value="${esc(S.me?.email || d.adminEmail)}" required>
           </label>
-          <label>Пароль Super Admin ${info.hasUsers ? '(оставьте пустым, чтобы не менять)' : '*'}
-            <input type="password" name="adminPassword" autocomplete="new-password" placeholder="${info.hasUsers ? 'Текущий пароль сохраняется' : 'Минимум 10 символов'}">
-          </label>
-          <label>MySQL Host *
+          ${isInitialSetup && !info.hasUsers ? `
+            <label>${tr('Пароль главного администратора')} *
+              <input type="password" name="adminPassword" autocomplete="new-password" placeholder="${tr('Минимум 10 символов')}" required>
+            </label>
+          ` : `<div></div>`}
+          <label>${tr('Хост MySQL')} *
             <input type="text" name="dbHost" value="${esc(d.dbHost || 'localhost')}" placeholder="localhost" required>
           </label>
-          <label>MySQL Port *
+          <label>${tr('Порт MySQL')} *
             <input type="number" name="dbPort" min="1" max="65535" value="${esc(String(d.dbPort || 3306))}" required>
           </label>
-          <label>Имя базы данных (DB_NAME) *
-            <input type="text" name="dbName" value="${esc(d.dbName || '')}" placeholder="cpanel_smarttech_pm" required>
+          <label>${tr('Имя базы данных')} *
+            <input type="text" name="dbName" value="${esc(d.dbName || '')}" placeholder="smarttech_pm" required>
           </label>
-          <label>Пользователь MySQL (DB_USER) *
-            <input type="text" name="dbUser" value="${esc(d.dbUser || '')}" placeholder="cpanel_pm_user" required>
+          <label>${tr('Пользователь MySQL')} *
+            <input type="text" name="dbUser" value="${esc(d.dbUser || '')}" placeholder="smarttech_user" required>
           </label>
-          <label class="full">Пароль пользователя MySQL (DB_PASSWORD) ${dbInfo.hasEncryptedPassword || !info.setupMode ? badge('Сохранён', 'b-ok') : ''}
-            <input type="password" name="dbPassword" autocomplete="off" placeholder="${info.setupMode ? 'Пароль пользователя MySQL' : 'Оставьте пустым, чтобы сохранить текущий пароль'}">
+          <label class="full">${tr('Пароль MySQL')} ${dbInfo.hasEncryptedPassword || !isInitialSetup ? badge(AppI18n.translate('Сохранён'), 'b-ok') : ''}
+            <input type="password" name="dbPassword" autocomplete="off" placeholder="${tr(isInitialSetup ? 'Введите пароль пользователя MySQL' : 'Оставьте пустым, чтобы сохранить текущий пароль')}">
           </label>
-          <label class="full">SSL CA File (только для удалённого MySQL)
-            <input type="text" name="dbSslCaFile" value="${esc(d.dbSslCaFile || '')}" placeholder="Оставьте пустым для localhost">
+          <label class="full">${tr('Файл сертификата SSL CA (необязательно)')}
+            <input type="text" name="dbSslCaFile" value="${esc(d.dbSslCaFile || '')}" placeholder="${tr('Оставьте пустым для локального подключения')}">
           </label>
           <details class="full panel" ${needKeyConfirm ? 'open' : ''}>
-            <summary>Ключи шифрования (.env — отдельно от баз данных)</summary>
+            <summary>${tr('Ключи шифрования (хранятся отдельно от базы данных)')}</summary>
             <div class="fgrid mt-12">
-              <label class="full">DATA_ENCRYPTION_KEY (64 hex) ${info.hasValidDataKey ? badge('Настроен', 'b-ok') : badge('Автогенерация', 'b-warn')}
-                <input type="password" name="dataEncryptionKey" autocomplete="off" placeholder="${info.hasValidDataKey ? 'Сохранён действующий ключ (оставьте пустым)' : 'Оставьте пустым для автогенерации 64-hex или вставьте исходный'}">
+              <label class="full">${tr('Ключ шифрования данных')} (DATA_ENCRYPTION_KEY) ${info.hasValidDataKey ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Автогенерация'), 'b-warn')}
+                <input type="password" name="dataEncryptionKey" autocomplete="off" placeholder="${tr(info.hasValidDataKey ? 'Сохранён действующий ключ (оставьте пустым)' : 'Оставьте пустым для автоматической генерации или вставьте исходный ключ')}">
               </label>
-              <label class="full">AUTH_TOKEN_SECRET (64 hex) ${info.hasValidAuthSecret ? badge('Настроен', 'b-ok') : badge('Автогенерация', 'b-warn')}
-                <input type="password" name="authTokenSecret" autocomplete="off" placeholder="${info.hasValidAuthSecret ? 'Сохранён действующий ключ' : 'Оставьте пустым для автогенерации 64-hex'}">
+              <label class="full">${tr('Секретный ключ авторизации')} (AUTH_TOKEN_SECRET) ${info.hasValidAuthSecret ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Автогенерация'), 'b-warn')}
+                <input type="password" name="authTokenSecret" autocomplete="off" placeholder="${tr(info.hasValidAuthSecret ? 'Сохранён действующий ключ (оставьте пустым)' : 'Оставьте пустым для автоматической генерации')}">
               </label>
-              <label class="full">BACKUP_ENCRYPTION_KEY (64 hex) ${info.hasValidBackupKey ? badge('Настроен', 'b-ok') : badge('Автогенерация', 'b-warn')}
-                <input type="password" name="backupEncryptionKey" autocomplete="off" placeholder="${info.hasValidBackupKey ? 'Сохранён действующий ключ' : 'Оставьте пустым для автогенерации 64-hex'}">
+              <label class="full">${tr('Ключ шифрования резервных копий')} (BACKUP_ENCRYPTION_KEY) ${info.hasValidBackupKey ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Автогенерация'), 'b-warn')}
+                <input type="password" name="backupEncryptionKey" autocomplete="off" placeholder="${tr(info.hasValidBackupKey ? 'Сохранён действующий ключ (оставьте пустым)' : 'Оставьте пустым для автоматической генерации')}">
               </label>
-              ${needKeyConfirm ? `<label class="chk full"><input type="checkbox" name="confirmNewKeysOnEncryptedDb" id="confirmNewKeysChk"><span>Подтверждаю генерацию новых ключей, если исходный DATA_ENCRYPTION_KEY отсутствует</span></label>` : ''}
+              ${needKeyConfirm ? `<label class="chk full"><input type="checkbox" name="confirmNewKeysOnEncryptedDb" id="confirmNewKeysChk"><span>${tr('Подтверждаю генерацию новых ключей, если исходный ключ шифрования данных отсутствует')}</span></label>` : ''}
             </div>
           </details>
-          ${info.legacySqliteAvailable ? `<label class="chk full"><input type="checkbox" name="migrateToMysql" id="migrateToMysqlChk"><span>При сохранении выполнить безопасный перенос существующих данных из legacy <code>${esc(info.legacySqliteLabel || 'smarttech.db')}</code> в MySQL</span></label>` : ''}
-          ${!info.setupMode ? `
-            <label class="full">Текущий пароль Super Admin (обязателен для изменения закреплённой БД) *
-              <input type="password" name="currentPassword" autocomplete="current-password" placeholder="Подтвердите действующим паролем" required>
+          ${!isInitialSetup ? `
+            <label class="full">${tr('Текущий пароль главного администратора')} *
+              <input type="password" name="currentPassword" autocomplete="current-password" placeholder="${tr('Введите текущий пароль для подтверждения изменений')}" required>
             </label>
-            <label class="chk full"><input type="checkbox" name="confirmSystemSettingsChange" id="confirmSystemSettingsChangeChk"><span>Подтверждаю явное изменение закреплённой конфигурации БД (Setup Mode не будет включён повторно)</span></label>
+            <label class="chk full"><input type="checkbox" name="confirmSystemSettingsChange" id="confirmSystemSettingsChangeChk"><span>${tr('Подтверждаю изменение закреплённой конфигурации системы')}</span></label>
           ` : ''}
           <div id="setupTestResult" class="full" hidden></div>
           <div class="actions full">
-            <button type="button" class="btn" id="btnTestDbConn">1. Проверить подключение MySQL (Test Connection)</button>
-            <button type="submit" class="btn primary" id="btnSaveSetup">2. Сохранить настройки, схему MySQL и .env</button>
+            ${!isInitialSetup ? `<button type="button" class="btn left" id="btnCancelSysEdit">${tr('Отмена')}</button>` : ''}
+            <button type="button" class="btn" id="btnTestDbConn">${tr('Проверить подключение')}</button>
+            <button type="submit" class="btn primary" id="btnSaveSetup">${tr(isInitialSetup ? 'Сохранить и активировать' : 'Сохранить изменения')}</button>
           </div>
         </form>
-      </section>
-      <section class="panel" id="migrationPanel">
-        <h2>Миграция данных SQLite → MySQL (идемпотентный инструмент)</h2>
-        <p class="sub">${info.legacySqliteAvailable ? `Найден файл SQLite: <code>${esc(info.legacySqliteLabel)}</code>. Вы можете сначала выполнить пробный прогон (Dry-Run) без записи.` : 'Если нужно перенести данные из файла smarttech.db (в каталоге shared/), укажите путь или положите файл в shared/data/smarttech.db.'}</p>
-        <div class="fgrid">
-          <label>Файл SQLite (опционально)
-            <input type="text" id="migSqlitePath" placeholder="shared/data/smarttech.db">
-          </label>
-          <label>При конфликте ключей (Conflict Mode)
-            <select id="migConflictMode">
-              <option value="fail">fail — остановить и показать конфликт (рекомендуется)</option>
-              <option value="skip">skip — пропустить существующие строки</option>
-              <option value="overwrite">overwrite — обновить целевые строки</option>
-            </select>
-          </label>
-          <div class="actions full">
-            <button type="button" class="btn" id="btnMigrateDryRun" ${!dbInfo.connected ? 'disabled' : ''}>Пробный прогон (Dry-Run)</button>
-            <button type="button" class="btn" id="btnMigrateApply" ${!dbInfo.connected ? 'disabled' : ''}>Перенести данные в MySQL</button>
-          </div>
-          <div id="migResultBox" class="full" hidden></div>
-        </div>
-      </section>
-      ${dbInfo.lastMigrationSummary ? `<section class="panel"><h2>Последняя миграция данных SQLite → MySQL (${esc(fmtDateTime(dbInfo.lastMigratedAt || dbInfo.lastMigrationSummary.at || ''))})</h2>
-        <p class="sub">Источник: <code>${esc(dbInfo.lastMigrationSummary.source || 'smarttech.db')}</code> · Добавлено: ${Number(dbInfo.lastMigrationSummary.importedRows || 0)} · Обновлено: ${Number(dbInfo.lastMigrationSummary.updatedRows || 0)} · Пропущено: ${Number(dbInfo.lastMigrationSummary.skippedRows || 0)}</p></section>` : ''}`;
+      </section>`;
 
     const form = $('#setupConfigForm');
     const readPayload = () => ({
       appUrl: form.appUrl.value.trim(),
       adminEmail: form.adminEmail.value.trim(),
-      adminPassword: form.adminPassword.value,
+      ...(form.adminPassword ? { adminPassword: form.adminPassword.value } : {}),
       dbType: 'mysql',
       dbHost: form.dbHost.value.trim(),
       dbPort: Number(form.dbPort.value || 3306),
@@ -1499,7 +2037,6 @@ async function renderSetup() {
       authTokenSecret: form.authTokenSecret.value.trim(),
       backupEncryptionKey: form.backupEncryptionKey.value.trim(),
       confirmNewKeysOnEncryptedDb: Boolean($('#confirmNewKeysChk')?.checked),
-      migrateToMysql: Boolean($('#migrateToMysqlChk')?.checked),
       confirmSystemSettingsChange: Boolean($('#confirmSystemSettingsChangeChk')?.checked),
       currentPassword: form.currentPassword ? form.currentPassword.value : '',
     });
@@ -1514,16 +2051,20 @@ async function renderSetup() {
 
     const setBusy = busy => {
       if (!isCurrent()) return;
-      for (const id of ['#btnTestDbConn', '#btnSaveSetup', '#btnMigrateDryRun', '#btnMigrateApply']) {
+      for (const id of ['#btnTestDbConn', '#btnSaveSetup', '#btnCancelSysEdit', '#btnCancelSysEditTop']) {
         if ($(id)) $(id).disabled = busy;
       }
     };
+
+    if ($('#btnCancelSysEdit')) $('#btnCancelSysEdit').onclick = () => renderSetup({ editing: false });
+    if ($('#btnCancelSysEditTop')) $('#btnCancelSysEditTop').onclick = () => renderSetup({ editing: false });
 
     $('#btnTestDbConn').onclick = async () => {
       setBusy(true);
       try {
         const res = await api('POST', '/api/setup/test-db', readPayload());
-        showBox(true, res.message || `Подключение к MySQL (${res.serverVersion || ''}) успешно`);
+        const ver = res.serverVersion ? ` (${res.serverVersion})` : '';
+        showBox(true, `${AppI18n.translate('Подключение к MySQL успешно')}${ver}`);
       } catch (err) {
         showBox(false, err.message);
       } finally { setBusy(false); }
@@ -1537,12 +2078,11 @@ async function renderSetup() {
         const wasSetup = Boolean(setupStatus?.setupMode);
         const res = await api('POST', '/api/setup/save', payload);
         if (res.csrfToken) csrfToken = res.csrfToken;
-        showBox(true, `Конфигурация MySQL/MariaDB (${res.serverVersion || ''}) сохранена и закреплена, схема v${res.schemaVersion}.`);
-        toast('Настройки MySQL и .env закреплены');
+        toast('Конфигурация системы сохранена и закреплена');
         if (wasSetup) {
           setTimeout(() => { location.href = '/'; }, 900);
         } else {
-          await renderSetup();
+          await renderSetup({ editing: false });
         }
       } catch (err) {
         if (err?.code === 'MFA_SETUP_REQUIRED') { location.href = '/'; return; }
@@ -1550,33 +2090,6 @@ async function renderSetup() {
         setBusy(false);
       }
     };
-
-    const runSqliteMigration = async dryRun => {
-      const migBox = $('#migResultBox');
-      migBox.hidden = false;
-      migBox.className = 'full alert-banner alert-warn';
-      migBox.textContent = dryRun ? 'Выполняется пробный прогон (Dry-Run)…' : 'Выполняется транзакционный перенос SQLite → MySQL…';
-      try {
-        const body = {
-          dryRun,
-          conflictMode: $('#migConflictMode')?.value || 'fail',
-          ...(($('#migSqlitePath')?.value || '').trim() ? { sqlitePath: $('#migSqlitePath').value.trim() } : {}),
-        };
-        const r = await api('POST', '/api/setup/migrate-sqlite', body);
-        if (!isCurrent()) return;
-        const rowsHtml = (r.tables || []).filter(t => t.sourceRows > 0 || t.conflicts?.length).map(t =>
-          `<tr><td><code>${esc(t.table)}</code></td><td>${Number(t.sourceRows || 0)}</td><td>${Number(t.inserted || 0)}</td><td>${Number(t.updated || 0)}</td><td>${Number(t.skipped || 0)}</td><td>${Number(t.conflicts?.length || 0)}</td></tr>`
-        ).join('');
-        migBox.className = `full alert-banner ${r.ok ? 'alert-ok' : 'alert-bad'}`;
-        migBox.innerHTML = `<div><b>${dryRun ? 'Результат Dry-Run' : 'Миграция завершена и проверена (SHA-256)'}:</b> вставл.=${Number(r.totalInserted || 0)}, обновл.=${Number(r.totalUpdated || 0)}, пропущ.=${Number(r.totalSkipped || 0)}, конфликтов=${Number(r.conflicts?.length || 0)}</div>
-          ${rowsHtml ? `<table class="mt-8"><tr><th>Таблица</th><th>SQLite</th><th>Вставить</th><th>Обновить</th><th>Пропустить</th><th>Конфликты</th></tr>${rowsHtml}</table>` : ''}`;
-      } catch (err) {
-        migBox.className = 'full alert-banner alert-bad';
-        migBox.textContent = err.message;
-      }
-    };
-    if ($('#btnMigrateDryRun')) $('#btnMigrateDryRun').onclick = () => runSqliteMigration(true);
-    if ($('#btnMigrateApply')) $('#btnMigrateApply').onclick = () => runSqliteMigration(false);
   } catch (err) {
     if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
   }
@@ -1821,14 +2334,19 @@ function renderProject(id, rest = []) {
 /* ---------- Справочный центр, правовая информация, безопасность (v1.7.0) ---------- */
 const INFO_VIEWS = new Set(['help', 'legal', 'security-info']);
 const LEGAL_KINDS = new Set(['privacy', 'terms', 'copyright']);
-let appVersionLabel = '';
 let helpQuery = '';
 
-async function loadAppVersion() {
-  if (appVersionLabel) return appVersionLabel;
+async function loadAppVersion(force = false) {
+  if (appVersionLabel && !force) return appVersionLabel;
   try {
-    const h = await api('GET', '/api/health');
-    appVersionLabel = String(h?.version || '');
+    const r = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin' });
+    if (r.ok) {
+      const h = await r.json();
+      if (h?.version) appVersionLabel = String(h.version);
+      if ((h?.build && INITIAL_APP_BUILD && h.build !== INITIAL_APP_BUILD) || (h?.version && INITIAL_APP_VERSION && h.version !== INITIAL_APP_VERSION)) {
+        schedulePwaReload(String(h.build || ''), String(h.version || ''));
+      }
+    }
   } catch { /* the footer simply omits the version */ }
   return appVersionLabel;
 }
@@ -2440,88 +2958,309 @@ function renderTeam() {
 }
 
 /* ---------- Безопасность, Аудит и Резервные копии (Admin / Super Admin) ---------- */
-async function renderSecurity() {
-  if (view !== 'security') return;
-  const isCurrent = beginPageLoad('security');
+const BACKUP_KIND_LABELS = {
+  weekly: 'Еженедельная',
+  daily: 'Еженедельная',
+  pre_update: 'Перед обновлением',
+  pre_restore: 'Перед восстановлением',
+  pre_migrate: 'Перед миграцией',
+  manual: 'Ручная',
+};
+const SEVERITY_LABELS = {
+  critical: 'Критичный',
+  high: 'Высокий',
+  medium: 'Средний',
+  info: 'Информация',
+};
+const SEVERITY_CLS = {
+  critical: 'b-bad',
+  high: 'b-warn',
+  medium: 'b-mute',
+  info: 'b-mute',
+};
+const auditViewState = { q: '', status: '', severity: '', category: '', incidentsOnly: false, page: 1 };
+
+async function renderDetailedAuditLogs() {
+  const isCurrent = beginPageLoad(view);
+  setHeader('Подробный журнал аудита', `<div class="hdr-actions"><button type="button" class="btn sm" data-act="nav" data-view="security">← ${tr('Назад к безопасности')}</button></div>`);
+  $('#view').innerHTML = `
+    <div class="filters">
+      <input type="search" id="audQ" placeholder="${tr('Поиск по действию, пользователю, IP…')}" value="${esc(auditViewState.q)}">
+      <select id="audCat">
+        <option value="">${tr('Все события')}</option>
+        <option value="__incidents__" ${auditViewState.incidentsOnly ? 'selected' : ''}>${tr('Только инциденты безопасности')}</option>
+        <option value="login_failed" ${auditViewState.category === 'login_failed' ? 'selected' : ''}>${tr('Неудачные попытки входа')}</option>
+        <option value="account_lockout" ${auditViewState.category === 'account_lockout' ? 'selected' : ''}>${tr('Блокировки учётных записей')}</option>
+        <option value="suspicious_auth" ${auditViewState.category === 'suspicious_auth' ? 'selected' : ''}>${tr('Подозрительная активность')}</option>
+        <option value="mfa_failure" ${auditViewState.category === 'mfa_failure' ? 'selected' : ''}>${tr('Ошибки проверки 2FA')}</option>
+        <option value="unauthorized_access" ${auditViewState.category === 'unauthorized_access' ? 'selected' : ''}>${tr('Несанкционированный доступ')}</option>
+        <option value="security_error" ${auditViewState.category === 'security_error' ? 'selected' : ''}>${tr('Ошибки безопасности')}</option>
+      </select>
+      <select id="audStatus">
+        <option value="">${tr('Все статусы')}</option>
+        <option value="success" ${auditViewState.status === 'success' ? 'selected' : ''}>${tr('Успешно')}</option>
+        <option value="denied" ${auditViewState.status === 'denied' ? 'selected' : ''}>${tr('Отказано')}</option>
+        <option value="failure" ${auditViewState.status === 'failure' ? 'selected' : ''}>${tr('Ошибка')}</option>
+      </select>
+      <select id="audSev">
+        <option value="">${tr('Все уровни')}</option>
+        <option value="critical" ${auditViewState.severity === 'critical' ? 'selected' : ''}>${tr('Критичный')}</option>
+        <option value="high" ${auditViewState.severity === 'high' ? 'selected' : ''}>${tr('Высокий')}</option>
+        <option value="medium" ${auditViewState.severity === 'medium' ? 'selected' : ''}>${tr('Средний')}</option>
+        <option value="info" ${auditViewState.severity === 'info' ? 'selected' : ''}>${tr('Информация')}</option>
+      </select>
+    </div>
+    <section class="panel" id="audTablePanel"><div class="empty" aria-busy="true">${tr('Загрузка…')}</div></section>`;
+
+  const loadPage = async () => {
+    const panel = $('#audTablePanel');
+    if (!panel) return;
+    panel.innerHTML = `<div class="empty" aria-busy="true">${tr('Загрузка…')}</div>`;
+    const qs = new URLSearchParams({
+      paginated: '1',
+      page: String(auditViewState.page || 1),
+      pageSize: '25',
+    });
+    if (auditViewState.q.trim()) qs.set('q', auditViewState.q.trim());
+    if (auditViewState.status) qs.set('status', auditViewState.status);
+    if (auditViewState.severity) qs.set('severity', auditViewState.severity);
+    if (auditViewState.incidentsOnly) qs.set('incidentsOnly', '1');
+    else if (auditViewState.category) qs.set('category', auditViewState.category);
+
+    try {
+      const data = await api('GET', `/api/admin/audit-logs?${qs.toString()}`);
+      if (!isCurrent()) return;
+      const items = data.items || [];
+      const curPage = Number(data.page || 1);
+      const totalPages = Number(data.totalPages || 1);
+      const total = Number(data.total || 0);
+      panel.innerHTML = `
+        <div class="sec-panel-head">
+          <h2>${tr('Полная история аудита')}</h2>
+          <span class="sub">${tr('Всего записей')}: ${total}</span>
+        </div>
+        ${items.length ? `<table>
+          <tr><th>${tr('Дата и время')}</th><th>${tr('Событие')}</th><th>${tr('Пользователь')}</th><th>${tr('Уровень')}</th><th>${tr('Статус')}</th><th>IP</th></tr>
+          ${items.map(l => `<tr>
+            <td class="sub">${esc(fmtDateTime(l.ts))}</td>
+            <td>${l.incidentType ? `<b>${tr(l.incidentType)}</b><div class="sub"><code>${esc(l.action)}</code></div>` : `<code>${esc(l.action)}</code>`}</td>
+            <td>${esc(l.actorName || '—')}${l.actorRole ? ` <span class="sub">${esc(AppI18n.translate(ACCESS[l.actorRole] || l.actorRole))}</span>` : ''}</td>
+            <td>${badge(AppI18n.translate(SEVERITY_LABELS[l.severity] || l.severity), SEVERITY_CLS[l.severity] || 'b-mute')}</td>
+            <td>${badge(AppI18n.translate(l.status === 'success' ? 'Успешно' : l.status === 'denied' ? 'Отказано' : 'Ошибка'), l.status === 'success' ? 'b-ok' : l.status === 'denied' ? 'b-warn' : 'b-bad')}</td>
+            <td class="sub">${esc(l.ipAddress || '—')}</td>
+          </tr>`).join('')}
+        </table>` : `<div class="empty">${tr('Записи по выбранным фильтрам не найдены')}</div>`}
+        <div class="sec-pager">
+          <button type="button" class="btn sm" id="audPrev" ${curPage <= 1 ? 'disabled' : ''}>← ${tr('Назад')}</button>
+          <span class="sub">${tr('Страница')} ${curPage} / ${totalPages}</span>
+          <button type="button" class="btn sm" id="audNext" ${curPage >= totalPages ? 'disabled' : ''}>${tr('Вперёд')} →</button>
+        </div>`;
+      if ($('#audPrev')) $('#audPrev').onclick = () => { auditViewState.page = Math.max(1, curPage - 1); loadPage(); };
+      if ($('#audNext')) $('#audNext').onclick = () => { auditViewState.page = Math.min(totalPages, curPage + 1); loadPage(); };
+    } catch (err) {
+      if (isCurrent()) panel.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    }
+  };
+
+  let audQTimer = null;
+  $('#audQ').oninput = e => {
+    auditViewState.q = e.target.value;
+    auditViewState.page = 1;
+    clearTimeout(audQTimer);
+    audQTimer = setTimeout(() => { if (isCurrent()) loadPage(); }, 220);
+  };
+  $('#audCat').onchange = e => {
+    const val = e.target.value;
+    auditViewState.incidentsOnly = val === '__incidents__';
+    auditViewState.category = auditViewState.incidentsOnly ? '' : val;
+    auditViewState.page = 1;
+    loadPage();
+  };
+  $('#audStatus').onchange = e => { auditViewState.status = e.target.value; auditViewState.page = 1; loadPage(); };
+  $('#audSev').onchange = e => { auditViewState.severity = e.target.value; auditViewState.page = 1; loadPage(); };
+  await loadPage();
+}
+
+async function renderSecurity(sub) {
+  if (view.split('/')[0] !== 'security') return;
   if (!isAdmin() && !hasPerm('security_view')) { go('dashboard'); return; }
-  setHeader('Безопасность и резервные копии', isAdmin() ? `
+  if (sub === 'audit') return renderDetailedAuditLogs();
+
+  const isCurrent = beginPageLoad(view);
+  setHeader('Безопасность', isAdmin() ? `
     <div class="hdr-actions">
-      <button class="btn" id="runWeeklyBk">Создать недельный backup (7 дн.)</button>
-      <button class="btn" id="runDailyBk">Создать и проверить backup</button>
-      <button class="btn primary" data-act="download-backup">⬇ Скачать зашифр. копию</button>
+      <button type="button" class="btn sm" id="runWeeklyBk">${tr('Создать недельную копию')}</button>
+      <button type="button" class="btn sm primary" data-act="download-backup">⬇ ${tr('Скачать зашифр. копию')}</button>
     </div>` : '');
-  $('#view').innerHTML = '<div class="panel">Загрузка данных безопасности…</div>';
+  $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`;
+
   try {
-    const [logs, backups, sys] = await Promise.all([
-      api('GET', '/api/admin/audit-logs?limit=40'),
-      api('GET', '/api/admin/backups'),
-      isSuperAdmin() ? api('GET', '/api/admin/system/status') : Promise.resolve(null),
-    ]);
+    const ov = await api('GET', '/api/admin/security/overview');
     if (!isCurrent()) return;
-    const pol = backups.retentionPolicy || { weeklyDays: 28, weeklyKeepCount: 4, preUpdateKeepCount: 4 };
-    const ws = backups.weeklySchedule || {};
+
+    const incidents = ov.incidents || [];
+    const ic = ov.incidentCounts || {};
+    const mfa = ov.mfa || {};
+    const bk = ov.backups || {};
+    const ws = bk.weeklySchedule || {};
+    const pol = bk.retentionPolicy || { weeklyDays: 28, weeklyKeepCount: 4, preUpdateKeepCount: 4 };
+    const featuredWeekly = bk.featuredWeekly || [];
+    const historyFiles = bk.historyFiles || [];
+    const sys = ov.system || null;
+
+    const statusMeta = ov.status === 'critical'
+      ? { label: 'Критическое предупреждение', cls: 'b-bad' }
+      : ov.status === 'attention'
+        ? { label: 'Требует внимания', cls: 'b-warn' }
+        : { label: 'Защищено', cls: 'b-ok' };
+
+    const backupRow = b => `<tr>
+      <td>${esc(fmtDateTime(b.createdAt))}<div class="sub"><code>${esc(b.backupId)}</code></div></td>
+      <td>${badge(AppI18n.translate(BACKUP_KIND_LABELS[b.kind] || b.kind), b.kind === 'weekly' || b.kind === 'daily' ? 'b-ok' : '')}</td>
+      <td>${b.verified !== false ? badge(AppI18n.translate('Проверена'), 'b-ok') : badge(AppI18n.translate('Не проверена'), 'b-warn')}</td>
+      <td>v${esc(b.schemaVersion ?? '—')}</td>
+      <td>${esc(fmtBytes(b.sizeBytes || 0))}</td>
+      <td class="row-actions">
+        <button type="button" class="btn sm" data-verify-bk="${esc(b.backupId)}">${tr('Проверить')}</button>
+        ${isSuperAdmin() ? `<button type="button" class="btn sm" data-restore-bk="${esc(b.backupId)}">${tr('Восстановить')}</button>` : ''}
+      </td>
+    </tr>`;
+
     $('#view').innerHTML = `
-      ${sys ? `<div class="panel"><h2>Состояние системы (Super Admin)</h2>
-        <div class="proj-info">
-          <div class="kv"><span>Node.js</span>${esc(sys.nodeVersion)}</div>
-          <div class="kv"><span>Хранилище вне кода</span>${badge(sys.storageIsolatedFromAppRoot ? 'Да' : 'Внутри папки кода (dev)', sys.storageIsolatedFromAppRoot ? 'b-ok' : 'b-warn')}</div>
-          <div class="kv"><span>MySQL/MariaDB live</span>${badge(sys.dbConnected ? `OK · ${sys.dbVersion || 'mysql'}` : 'Ошибка', sys.dbConnected ? 'b-ok' : 'b-bad')}</div>
-          <div class="kv"><span>Формат бэкапов</span>${badge('SQLite AES-256-GCM', 'b-ok')}</div>
-          <div class="kv"><span>Миграции</span>${sys.migrations.map(m => m.version).join(', ')}</div>
-        </div></div>` : ''}
-      <div class="panel">
-        <h2>Зашифрованные резервные копии SQLite (${backups.files.length})</h2>
-        <p class="sub">Авто-бэкап перед каждым обновлением + недельный цикл (каждые 7 дн., хранение ${Number(pol.weeklyDays || 28)} дн. / мин. ${Number(pol.weeklyKeepCount || 4)} копии). ${ws.due ? 'Недельный backup требуется.' : (ws.lastVerifiedAt ? `Последний недельный: ${esc(fmtDateTime(ws.lastVerifiedAt))}` : '')}</p>
-        ${backups.files.length ? `<table><tr><th>ID</th><th>Тип</th><th>Схема</th><th>Размер</th><th>Создана</th><th></th></tr>
-        ${backups.files.map(b => `<tr>
-          <td class="sub">${esc(b.backupId)}</td><td>${badge(b.kind)}</td><td>v${esc(b.schemaVersion)}</td>
-          <td>${Math.round(b.sizeBytes / 1024)} КБ</td><td>${esc(fmtDateTime(b.createdAt))}</td>
-          <td class="row-actions">
-            <button class="btn sm" data-verify-bk="${esc(b.backupId)}">Проверить целостность</button>
-            ${isSuperAdmin() ? `<button class="btn sm" data-restore-bk="${esc(b.backupId)}">Восстановить в MySQL</button>` : ''}
-          </td></tr>`).join('')}</table>`
-        : '<div class="empty">Резервных копий пока нет</div>'}
+      <div class="sys-status-grid">
+        <section class="panel sys-status-card">
+          <div class="sys-card-head">
+            <h3>${tr('Статус безопасности системы')}</h3>
+            ${badge(AppI18n.translate(statusMeta.label), statusMeta.cls)}
+          </div>
+          <div class="sys-card-val">${Number(ic.last7Days || 0) === 0 ? tr('Инцидентов нет') : `${tr('Инцидентов за 7 дн.')}: ${Number(ic.last7Days || 0)}`}</div>
+          <div class="sub">${tr('Всего записей аудита')}: ${Number(ov.totalAuditRecords || 0)}</div>
+        </section>
+        <section class="panel sys-status-card">
+          <div class="sys-card-head">
+            <h3>${tr('2FA и защита аккаунтов')}</h3>
+            ${Number(mfa.privilegedWithoutMfa || 0) === 0
+              ? badge(AppI18n.translate('Защищено'), 'b-ok')
+              : badge(`${AppI18n.translate('Без 2FA')}: ${Number(mfa.privilegedWithoutMfa)}`, 'b-bad')}
+          </div>
+          <div class="sys-card-val">2FA: ${Number(mfa.mfaEnabledUsers || 0)} / ${Number(mfa.totalActiveUsers || 0)}</div>
+          <div class="sub">${tr('Блокировок входа')}: ${Number(mfa.activeLockouts || 0)} · ${tr('Активных сессий')}: ${Number(mfa.activeSessions || 0)}</div>
+        </section>
+        <section class="panel sys-status-card">
+          <div class="sys-card-head">
+            <h3>${tr('Статус резервного копирования')}</h3>
+            ${bk.verifiedCount > 0 && !ws.due
+              ? badge(AppI18n.translate('Проверено'), 'b-ok')
+              : badge(AppI18n.translate(ws.due ? 'Требуется копия' : 'Копий пока нет'), 'b-warn')}
+          </div>
+          <div class="sys-card-val">${Number(featuredWeekly.length)} / ${Number(pol.weeklyKeepCount || 4)} · AES-256-GCM</div>
+          <div class="sub">${tr('Хранение')}: ${Math.round(Number(pol.weeklyDays || 28) / 7)} ${tr('нед.')} · ${tr('Всего копий')}: ${Number(bk.totalCount || 0)}</div>
+        </section>
+        <section class="panel sys-status-card">
+          <div class="sys-card-head">
+            <h3>${tr('Расписание копирования')}</h3>
+            ${badge(AppI18n.translate('Каждые 7 дней'), ws.due ? 'b-warn' : 'b-ok')}
+          </div>
+          <div class="sub">${tr('Последняя успешная')}: <b>${bk.lastSuccessfulAt ? esc(fmtDateTime(bk.lastSuccessfulAt)) : tr('Не создавались')}</b></div>
+          <div class="sub">${tr('Следующая по расписанию')}: <b>${ws.nextScheduledAt ? esc(fmtDateTime(ws.nextScheduledAt)) : '—'}</b></div>
+        </section>
       </div>
-      <div class="panel"><h2>Журнал аудита безопасности (последние ${logs.length})</h2>
-        <table><tr><th>Время</th><th>Событие</th><th>Пользователь</th><th>Статус</th><th>IP</th><th>Цель</th></tr>
-        ${logs.map(l => `<tr>
-          <td class="sub">${esc(fmtDateTime(l.ts))}</td>
-          <td><code>${esc(l.action)}</code></td>
-          <td>${l.actorUserId ? esc(user(l.actorUserId)?.name || ('ID ' + l.actorUserId)) : '—'} <span class="sub">${esc(l.actorRole || '')}</span></td>
-          <td>${badge(l.status, l.status === 'success' ? 'b-ok' : l.status === 'denied' ? 'b-warn' : 'b-bad')}</td>
-          <td class="sub">${esc(l.ipAddress)}</td>
-          <td class="sub">${esc(l.targetType || '')} ${esc(l.targetId || '')}</td></tr>`).join('')}
-        </table>
-      </div>`;
+
+      <section class="panel">
+        <div class="sec-panel-head">
+          <div>
+            <h2>${tr('Инциденты безопасности')}</h2>
+            <p class="sub">${tr('Отображаются только важные события безопасности (неудачные входы, блокировки, ошибки 2FA и несанкционированный доступ).')}</p>
+          </div>
+          <button type="button" class="btn sm" id="btnDetailedAudit">${tr('Подробный журнал аудита')}</button>
+        </div>
+        ${incidents.length ? `<table>
+          <tr><th>${tr('Дата и время')}</th><th>${tr('Тип инцидента')}</th><th>${tr('Пользователь')}</th><th>${tr('Уровень')}</th><th>IP</th></tr>
+          ${incidents.map(l => `<tr>
+            <td class="sub">${esc(fmtDateTime(l.ts))}</td>
+            <td><b>${tr(l.incidentType || l.action)}</b><div class="sub"><code>${esc(l.action)}</code></div></td>
+            <td>${esc(l.actorName || '—')}${l.actorRole ? ` <span class="sub">${esc(AppI18n.translate(ACCESS[l.actorRole] || l.actorRole))}</span>` : ''}</td>
+            <td>${badge(AppI18n.translate(SEVERITY_LABELS[l.severity] || l.severity), SEVERITY_CLS[l.severity] || 'b-mute')}</td>
+            <td class="sub">${esc(l.ipAddress || '—')}</td>
+          </tr>`).join('')}
+        </table>` : `<div class="alert-banner alert-ok mb-0">${tr('Проблем безопасности не обнаружено.')}</div>`}
+      </section>
+
+      <section class="panel">
+        <div class="sec-panel-head">
+          <div>
+            <h2>${tr('Зашифрованные еженедельные копии')} (${featuredWeekly.length})</h2>
+            <p class="sub">${tr('По умолчанию показаны последние 4 проверенные еженедельные копии SQLite (AES-256-GCM). Устаревшие копии удаляются только после успешной проверки новой копии.')}</p>
+          </div>
+          ${isAdmin() ? `<button type="button" class="btn sm" id="runManualBk">${tr('Создать копию сейчас')}</button>` : ''}
+        </div>
+        ${featuredWeekly.length ? `<table>
+          <tr><th>${tr('Создана')}</th><th>${tr('Тип')}</th><th>${tr('Проверка')}</th><th>${tr('Схема')}</th><th>${tr('Размер')}</th><th></th></tr>
+          ${featuredWeekly.map(backupRow).join('')}
+        </table>` : `<div class="empty">${tr('Проверенных еженедельных копий пока нет')}</div>`}
+        ${historyFiles.length ? `
+          <details class="sec-expand mt-12">
+            <summary>${tr('История резервных копий')} (${historyFiles.length})</summary>
+            <p class="sub mt-8">${tr('Более ранние копии, а также обязательные копии перед обновлением и восстановлением.')}</p>
+            <table class="mt-8">
+              <tr><th>${tr('Создана')}</th><th>${tr('Тип')}</th><th>${tr('Проверка')}</th><th>${tr('Схема')}</th><th>${tr('Размер')}</th><th></th></tr>
+              ${historyFiles.map(backupRow).join('')}
+            </table>
+          </details>` : ''}
+      </section>
+
+      ${sys ? `
+        <details class="panel sec-expand">
+          <summary>${tr('Технические сведения безопасности')}</summary>
+          <div class="ro-grid mt-12">
+            <div><span>Node.js</span>${esc(sys.nodeVersion)}</div>
+            <div><span>${tr('Хранилище вне кода')}</span>${badge(AppI18n.translate(sys.storageIsolatedFromAppRoot ? 'Да' : 'Внутри каталога разработки'), sys.storageIsolatedFromAppRoot ? 'b-ok' : 'b-warn')}</div>
+            <div><span>MySQL / MariaDB</span>${badge(sys.dbConnected ? `${sys.dbVersion || 'MySQL'} · v${sys.schemaVersion}` : AppI18n.translate('Недоступно'), sys.dbConnected ? 'b-ok' : 'b-bad')}</div>
+            <div><span>${tr('Защищённые cookie и HTTPS')}</span>${badge(AppI18n.translate(sys.cookieSecure && sys.httpsRedirect ? 'Активно' : 'Локальный режим'), sys.cookieSecure && sys.httpsRedirect ? 'b-ok' : 'b-mute')}</div>
+            <div><span>${tr('Доверенный прокси')}</span>${badge(AppI18n.translate(sys.trustProxy ? 'Включён' : 'Отключён'), sys.trustProxy ? 'b-ok' : 'b-mute')}</div>
+            <div><span>${tr('Применено миграций')}</span>${Number(sys.migrationsCount || 0)}</div>
+          </div>
+        </details>` : ''}`;
+
+    $('#btnDetailedAudit').onclick = () => {
+      auditViewState.page = 1;
+      go('security/audit');
+    };
     if ($('#runWeeklyBk')) {
       $('#runWeeklyBk').onclick = async () => {
+        const btn = $('#runWeeklyBk');
+        btn.disabled = true;
         try {
           const res = await api('POST', '/api/admin/backups/run', { kind: 'weekly' });
-          toast(`Недельный SQLite-backup ${res.backupId} создан и проверен`);
+          toast(`Backup ${res.backupId} создан и проверен`);
           renderSecurity();
-        } catch (err) { toast(err.message, true); }
+        } catch (err) { toast(err.message, true); btn.disabled = false; }
       };
     }
-    $('#runDailyBk').onclick = async () => {
-      try {
-        const res = await api('POST', '/api/admin/backups/run', {kind: 'manual'});
-        toast(`Backup ${res.backupId} создан и проверен`);
-        renderSecurity();
-      } catch (err) { toast(err.message, true); }
-    };
+    if ($('#runManualBk')) {
+      $('#runManualBk').onclick = async () => {
+        const btn = $('#runManualBk');
+        btn.disabled = true;
+        try {
+          const res = await api('POST', '/api/admin/backups/run', { kind: 'manual' });
+          toast(`Backup ${res.backupId} создан и проверен`);
+          renderSecurity();
+        } catch (err) { toast(err.message, true); btn.disabled = false; }
+      };
+    }
     document.querySelectorAll('[data-verify-bk]').forEach(btn => btn.onclick = async () => {
       try {
-        const r = await api('POST', '/api/admin/backups/verify', {backupId: btn.dataset.verifyBk});
+        const r = await api('POST', '/api/admin/backups/verify', { backupId: btn.dataset.verifyBk });
         toast(r.ok ? `Целостность OK (пользователей: ${r.counts.users})` : `Ошибка: ${r.error}`, !r.ok);
       } catch (err) { toast(err.message, true); }
     });
     document.querySelectorAll('[data-restore-bk]').forEach(btn => btn.onclick = () => {
       const backupId = btn.dataset.restoreBk;
       openForm({
-        title: `Восстановление в MySQL из ${backupId}`,
+        title: `${AppI18n.translate('Восстановление в MySQL')}: ${backupId}`,
         fields: [
-          { name: 'currentPassword', label: 'Текущий пароль Super Admin', type: 'password', required: true, full: true, autocomplete: 'current-password' },
-          { name: 'confirm', label: 'Подтверждение', type: 'select', options: [{ value: 'yes', label: 'Да — создать pre_restore backup и восстановить MySQL из SQLite' }], default: 'yes', full: true },
+          { name: 'currentPassword', label: 'Текущий пароль главного администратора', type: 'password', required: true, full: true, autocomplete: 'current-password' },
+          { name: 'confirm', label: 'Подтверждение', type: 'select', options: [{ value: 'yes', label: 'Создать защитную копию и восстановить MySQL из SQLite' }], default: 'yes', full: true },
           { name: 'forceOverwrite', label: 'При наличии новых сотрудников', type: 'select', options: [{ value: '0', label: 'Блокировать перезапись (безопасно)' }, { value: '1', label: 'Принудительно перезаписать данные MySQL' }], default: '0', full: true },
         ],
         onSave: async d => {
@@ -2531,7 +3270,7 @@ async function renderSecurity() {
             forceOverwrite: d.forceOverwrite === '1',
             currentPassword: d.currentPassword,
           });
-          toast(`MySQL восстановлена из ${backupId} (safety backup: ${r.safetyBackupId})`);
+          toast(`${AppI18n.translate('База данных восстановлена')}: ${backupId} (${r.safetyBackupId})`);
           renderSecurity();
         },
       });
@@ -4244,15 +4983,68 @@ async function renderSettings(section) {
       if (!isCurrent()) return;
       const n = notifState.preferences || {};
       const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+      webPushState.supported = isWebPushSupported();
+      const isIosDevice = /iPad|iPhone|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const pushHint = !webPushState.supported
+        ? (isIosDevice ? 'На iOS добавьте приложение на экран «Домой», чтобы включить push-уведомления' : 'Push API не поддерживается в этом браузере')
+        : (perm === 'denied'
+          ? 'Заблокированы в настройках браузера'
+          : (!n.enabled
+            ? 'Включите уведомления о задачах выше'
+            : (webPushState.subscribed
+              ? 'Подписка активна — уведомления приходят даже при закрытом приложении'
+              : 'Подписка на этом устройстве не активирована')));
+      const pushControl = (webPushState.supported && perm !== 'denied' && n.enabled)
+        ? (webPushState.subscribed
+          ? `<div class="hdr-actions"><button type="button" class="btn sm" id="btnTestWebPush">${tr('Проверить push')}</button><button type="button" class="btn sm" id="btnDisableWebPush">${tr('Отключить устройство')}</button></div>`
+          : `<button type="button" class="btn sm primary" id="btnEnableWebPush">${tr('Подключить push')}</button>`)
+        : '';
       shell(`<section class="panel"><h2>${tr('Уведомления')}</h2>
         ${setRow('Уведомления о задачах', 'В приложении и на телефоне', switchControl('notif.enabled', n.enabled, 'Уведомления о задачах'))}
         ${setRow('Новые назначения', 'Когда мне назначают задачу', switchControl('notif.notifyAssigned', n.notifyAssigned, 'Новые назначения'))}
         ${setRow('Изменения в моих задачах', 'Статус, сроки и комментарии', switchControl('notif.notifyUpdated', n.notifyUpdated, 'Изменения в моих задачах'))}
         ${setRow('Уведомления браузера', perm === 'granted' ? 'Разрешены' : perm === 'denied' ? 'Заблокированы в настройках браузера' : perm === 'unsupported' ? 'Браузер не поддерживает' : 'Не запрошены',
           perm === 'default' ? `<button type="button" class="btn sm" id="btnAskNotifPerm">${tr('Разрешить')}</button>` : '')}
+        ${setRow('Push-уведомления на устройстве (PWA)', pushHint, pushControl)}
+        ${setRow('Версия приложения (PWA)', appVersionLabel ? `v${appVersionLabel}` : '—', `<button type="button" class="btn sm" id="btnCheckPwaUpdate">${tr('Проверить обновления')}</button>`)}
         <div class="actions"><button type="button" class="btn sm" data-act="notifications">${tr('Центр уведомлений')}</button></div>
         </section>`);
-      if ($('#btnAskNotifPerm')) $('#btnAskNotifPerm').onclick = async () => { await Notification.requestPermission().catch(() => {}); renderSettings('notifications'); };
+      if ($('#btnAskNotifPerm')) $('#btnAskNotifPerm').onclick = async () => {
+        await Notification.requestPermission().catch(() => {});
+        if (n.enabled) await syncWebPushSubscription({ prompt: false }).catch(() => {});
+        renderSettings('notifications');
+      };
+      if ($('#btnEnableWebPush')) $('#btnEnableWebPush').onclick = async () => {
+        const res = await syncWebPushSubscription({ prompt: true });
+        if (res.ok) toast('Push-уведомления на устройстве включены');
+        else if (res.reason === 'denied') toast('Браузер запретил системные уведомления: разрешите их в настройках сайта.', true);
+        else toast(res.error || 'Не удалось подключить push-уведомления', true);
+        renderSettings('notifications');
+      };
+      if ($('#btnDisableWebPush')) $('#btnDisableWebPush').onclick = async () => {
+        await unsubscribeWebPush().catch(() => {});
+        toast('Push-уведомления отключены на этом устройстве');
+        renderSettings('notifications');
+      };
+      if ($('#btnTestWebPush')) $('#btnTestWebPush').onclick = async () => {
+        const btn = $('#btnTestWebPush');
+        btn.disabled = true;
+        try {
+          const res = await api('POST', '/api/push/test', {});
+          if (res.ok) toast('Тестовое push-уведомление отправлено');
+          else toast('Не удалось доставить push-уведомление', true);
+        } catch (err) { toast(err.message, true); }
+        finally { btn.disabled = false; }
+      };
+      if ($('#btnCheckPwaUpdate')) $('#btnCheckPwaUpdate').onclick = async () => {
+        const btn = $('#btnCheckPwaUpdate');
+        btn.disabled = true;
+        try {
+          const changed = await checkPwaSwUpdate({ force: true });
+          if (!changed && !swUpdateReloading) toast('Установлена актуальная версия');
+        } catch (err) { toast(err.message, true); }
+        finally { btn.disabled = false; }
+      };
     } else if (sec === 'workspace') {
       const w = p.workspace;
       shell(`<section class="panel"><h2>${tr('Рабочее пространство')}</h2>
@@ -4285,8 +5077,13 @@ function bindSettingsControls(sec) {
         const res = await api('PUT', '/api/notifications/preferences', {[key]: value, mobilePlatform: 'web'});
         notifState.preferences = res.preferences;
         if (S.me?.id && key === 'enabled') {
-          if (value) localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
-          else localStorage.removeItem(`smarttech-notif-activated-${S.me.id}`);
+          if (value) {
+            localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
+            await syncWebPushSubscription({ prompt: true }).catch(() => {});
+          } else {
+            localStorage.removeItem(`smarttech-notif-activated-${S.me.id}`);
+            await unsubscribeWebPush().catch(() => {});
+          }
         }
         updateQuickActionIcons();
       } else {
@@ -4364,27 +5161,82 @@ document.addEventListener('click', async e => {
       try { await api('DELETE', `/api/comments/${id}`); loadComments(Number(el.dataset.task)); } catch (err) { toast(err.message, true); }
       break;
     case 'logout':
+      await unsubscribeWebPush().catch(() => {});
       try { await api('POST', '/api/logout'); } catch { /* всё равно выходим */ }
       showLogin(); break;
   }
 });
 
 setInterval(() => {
-  const busy = $('#dlg').open || Boolean($('#extDlg')?.open) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || view === 'chat' || view === 'settings/integrations';
+  const curBase = view.split('/')[0];
+  const busy = $('#dlg').open || Boolean($('#extDlg')?.open) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || curBase === 'chat' || view === 'settings/integrations';
   if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
 }, 30000);
+
+setInterval(() => {
+  if (document.visibilityState === 'visible') checkPwaSwUpdate().catch(() => {});
+}, 5 * 60_000);
+
+// Mobile & installed PWA visualViewport keyboard controller: keeps Chat composer & dialogs
+// visible above the on-screen keyboard and eliminates fixed-dock collisions.
+(() => {
+  const vv = window.visualViewport;
+  const isMobileViewport = () => window.matchMedia?.('(max-width: 760px)').matches;
+  const isTextField = el => Boolean(el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'file', 'range', 'color'].includes(el.type))));
+
+  function syncMobileViewport() {
+    if (!isMobileViewport()) {
+      document.documentElement.style.removeProperty('--app-vh');
+      delete document.documentElement.dataset.keyboard;
+      return;
+    }
+    const h = vv ? Math.round(vv.height) : window.innerHeight;
+    if (h > 180) document.documentElement.style.setProperty('--app-vh', `${h}px`);
+    const heightDrop = vv ? (window.innerHeight - vv.height) : 0;
+    const kbOpen = heightDrop > 120 || (isTextField(document.activeElement) && document.activeElement?.id === 'chatInput' && heightDrop > 40);
+    if (kbOpen) {
+      document.documentElement.dataset.keyboard = 'open';
+      if ($('#app')?.dataset.view === 'chat') {
+        if (window.scrollY > 0) window.scrollTo(0, 0);
+        const box = document.getElementById('chatMessages');
+        if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 220) {
+          requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+        }
+      }
+    } else {
+      delete document.documentElement.dataset.keyboard;
+    }
+  }
+
+  vv?.addEventListener('resize', syncMobileViewport);
+  vv?.addEventListener('scroll', syncMobileViewport);
+  window.addEventListener('resize', syncMobileViewport);
+  window.addEventListener('orientationchange', () => setTimeout(syncMobileViewport, 120));
+  document.addEventListener('focusin', e => {
+    if (isMobileViewport() && isTextField(e.target)) setTimeout(syncMobileViewport, 80);
+  });
+  document.addEventListener('focusout', () => {
+    if (isMobileViewport()) setTimeout(syncMobileViewport, 120);
+  });
+  syncMobileViewport();
+})();
 
 // Phones suspend timers in the background: bring tasks, notifications and the session state up to date
 // as soon as the app (or an installed PWA, also when restored from the back/forward cache) is shown again.
 let lastResumeRefresh = 0;
 function refreshOnResume() {
+  if (document.visibilityState === 'visible') checkPwaSwUpdate().catch(() => {});
   if (!S.me || document.visibilityState !== 'visible' || $('#dlg').open || Boolean($('#extDlg')?.open)) return;
+  if (view.split('/')[0] === 'chat') return;
   if (Date.now() - lastResumeRefresh < 15000) return;
   lastResumeRefresh = Date.now();
   refresh().catch(() => {});
 }
 document.addEventListener('visibilitychange', refreshOnResume);
-window.addEventListener('pageshow', event => { if (event.persisted) refreshOnResume(); });
+window.addEventListener('pageshow', event => {
+  checkPwaSwUpdate().catch(() => {});
+  if (event.persisted) refreshOnResume();
+});
 
 window.SmartTechIntegrations?.init({
   api,
@@ -4403,6 +5255,23 @@ window.SmartTechIntegrations?.init({
   isOnline: () => navigator.onLine !== false,
   openForm,
   showBrowserNotification,
+  onChatUnreadChange: updateChatUnreadIndicators,
+  setChatThreadOpen: open => {
+    const appEl = $('#app');
+    if (!appEl) return;
+    if (open && view.split('/')[0] === 'chat') appEl.dataset.chatThread = 'open';
+    else delete appEl.dataset.chatThread;
+  },
+  setChatRoute: (token, { push = false } = {}) => {
+    const next = token ? `chat/${encodeURIComponent(token)}` : 'chat';
+    if (view === next) return;
+    view = next;
+    try {
+      const targetUrl = location.pathname + location.search + '#' + next;
+      if (push) history.pushState(null, '', targetUrl);
+      else history.replaceState(null, '', targetUrl);
+    } catch { /* ignore */ }
+  },
 });
 if (location.hash.slice(1)) view = location.hash.slice(1);
 

@@ -1,7 +1,16 @@
 'use strict';
 
 (() => {
-  const initialBuild = document.querySelector('meta[name="app-build"]')?.content;
+  const initialBuild = document.querySelector('meta[name="app-build"]')?.content || '';
+  const initialVersion = document.querySelector('meta[name="app-version"]')?.content || '';
+  // Remove transient cache-bust query param after a completed PWA/app reload, preserving the route hash.
+  try {
+    const curUrl = new URL(location.href);
+    if (curUrl.searchParams.has('_app')) {
+      curUrl.searchParams.delete('_app');
+      history.replaceState(null, '', curUrl.pathname + (curUrl.searchParams.toString() ? '?' + curUrl.searchParams.toString() : '') + curUrl.hash);
+    }
+  } catch { /* ignore */ }
   const tr = text => window.AppI18n?.translate(text) || text;
   const phases = {
     preparing: 'Приостанавливаем работу и завершаем текущие запросы',
@@ -59,11 +68,25 @@
     if (reloading) return;
     reloading = true;
     try {
+      if ('caches' in window) {
+        const names = await caches.keys().catch(() => []);
+        await Promise.all(
+          names
+            .filter(name => /^(smarttech|smart-tech|workbox|pwa-shell)/i.test(name))
+            .map(name => caches.delete(name).catch(() => {}))
+        );
+      }
       if ('serviceWorker' in navigator) {
         const registration = await navigator.serviceWorker.getRegistration();
-        if (registration) await Promise.race([registration.update().catch(() => {}), new Promise(resolve => setTimeout(resolve, 3000))]);
+        if (registration) {
+          await Promise.race([registration.update().catch(() => {}), new Promise(resolve => setTimeout(resolve, 3000))]);
+          if (registration.waiting) {
+            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          }
+        }
       }
       recordPending(false);
+      try { if (build) sessionStorage.setItem('smarttech-reloaded-build', String(build)); } catch { /* ignore */ }
       const url = new URL(location.href);
       url.searchParams.set('_app', build || String(Date.now()));
       location.replace(url.href);
@@ -77,15 +100,19 @@
       const response = await fetch('/api/v1/maintenance', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error('Status unavailable');
       const status = await response.json();
+      const lastReloadedBuild = (() => { try { return sessionStorage.getItem('smarttech-reloaded-build') || ''; } catch { return ''; } })();
+      const buildChanged = Boolean(status.build && initialBuild && status.build !== initialBuild);
+      const versionChanged = Boolean(status.version && initialVersion && status.version !== initialVersion);
+      const legacyNoMeta = Boolean(!initialBuild && !initialVersion && status.build && lastReloadedBuild !== status.build);
       if (status.active || !status.ready) {
         show(!status.ready ? { ...status, phase: 'restarting' } : status);
-      } else if (busy || (initialBuild && status.build !== initialBuild)) {
+      } else if (busy || buildChanged || versionChanged || legacyNoMeta) {
         const health = await fetch('/api/v1/health', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
         const result = health.ok ? await health.json() : null;
         if (!result?.ok || !['healthy', 'setup_required'].includes(result.status)) throw new Error('Application not ready');
         if (busy) show({ ...status, phase: status.state === 'failed' ? 'failed' : 'ready', progress: 100 });
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        await freshPage(status.build);
+        await new Promise(resolve => setTimeout(resolve, busy ? 1000 : 250));
+        await freshPage(status.build || status.version);
       }
     } catch {
       if (busy) show({ phase: 'reconnecting' });

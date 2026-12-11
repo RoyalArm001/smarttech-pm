@@ -214,6 +214,9 @@ export const UNIFIED_TABLES_DDL = [
     google_api_key VARCHAR(255) NOT NULL DEFAULT '',
     google_app_id VARCHAR(128) NOT NULL DEFAULT '',
     google_redirect_uri VARCHAR(512) NOT NULL DEFAULT '',
+    vapid_public_key VARCHAR(255) NOT NULL DEFAULT '',
+    vapid_private_key_enc TEXT NULL,
+    vapid_subject VARCHAR(255) NOT NULL DEFAULT '',
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
@@ -598,6 +601,8 @@ export const UNIFIED_TABLES_DDL = [
     body VARCHAR(1000) NOT NULL DEFAULT '',
     task_id BIGINT NULL DEFAULT NULL,
     project_id BIGINT NULL DEFAULT NULL,
+    discussion_id BIGINT NULL DEFAULT NULL,
+    target_url VARCHAR(255) NOT NULL DEFAULT '',
     actor_user_id BIGINT NULL DEFAULT NULL,
     read_at DATETIME NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -606,6 +611,24 @@ export const UNIFIED_TABLES_DDL = [
     CONSTRAINT fk_notif_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
     CONSTRAINT fk_notif_proj FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
     CONSTRAINT fk_notif_actor FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    endpoint_hash CHAR(64) NOT NULL UNIQUE,
+    endpoint VARCHAR(1024) NOT NULL,
+    p256dh VARCHAR(255) NOT NULL,
+    auth_enc TEXT NOT NULL,
+    user_agent VARCHAR(255) NOT NULL DEFAULT '',
+    app_version VARCHAR(32) NOT NULL DEFAULT '',
+    fail_count INT NOT NULL DEFAULT 0,
+    last_error VARCHAR(255) NOT NULL DEFAULT '',
+    last_success_at DATETIME NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_push_sub_user (user_id),
+    CONSTRAINT fk_push_sub_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
   `CREATE TABLE IF NOT EXISTS user_preferences (
@@ -781,8 +804,8 @@ function execUnifiedDdl(db, ddl) {
     db.raw.query(ddl);
   } catch (err) {
     const isFkErrno = err?.errno === 1005 || err?.errno === 150 || /Foreign key constraint is incorrectly formed|errno:\s*150/i.test(String(err?.message || ''));
-    if (isFkErrno && /CREATE TABLE IF NOT EXISTS (?:task_checklist_items|external_file_links)/i.test(ddl)) {
-      const noFkDdl = ddl.replace(/,\s*CONSTRAINT\s+fk_(?:tci|efl)_[a-z0-9_]+\s+FOREIGN KEY[^)\n]*\([^)]+\)\s+REFERENCES\s+[^)\n]+(?:\([^)]+\))?(?:\s+ON DELETE\s+[A-Z ]+)?/gi, '');
+    if (isFkErrno && /CREATE TABLE IF NOT EXISTS (?:task_checklist_items|external_file_links|push_subscriptions)/i.test(ddl)) {
+      const noFkDdl = ddl.replace(/,\s*CONSTRAINT\s+fk_(?:tci|efl|push_sub)_[a-z0-9_]+\s+FOREIGN KEY[^)\n]*\([^)]+\)\s+REFERENCES\s+[^)\n]+(?:\([^)]+\))?(?:\s+ON DELETE\s+[A-Z ]+)?/gi, '');
       db.raw.query(noFkDdl);
       return;
     }
@@ -864,6 +887,11 @@ export function upgradeMysqlSchema(db) {
   ensureColumn(db, 'system_settings', 'google_api_key', "VARCHAR(255) NOT NULL DEFAULT ''");
   ensureColumn(db, 'system_settings', 'google_app_id', "VARCHAR(128) NOT NULL DEFAULT ''");
   ensureColumn(db, 'system_settings', 'google_redirect_uri', "VARCHAR(512) NOT NULL DEFAULT ''");
+  ensureColumn(db, 'system_settings', 'vapid_public_key', "VARCHAR(255) NOT NULL DEFAULT ''");
+  ensureColumn(db, 'system_settings', 'vapid_private_key_enc', 'TEXT NULL');
+  ensureColumn(db, 'system_settings', 'vapid_subject', "VARCHAR(255) NOT NULL DEFAULT ''");
+  ensureColumn(db, 'notifications', 'discussion_id', 'BIGINT NULL DEFAULT NULL');
+  ensureColumn(db, 'notifications', 'target_url', "VARCHAR(255) NOT NULL DEFAULT ''");
   ensureColumn(db, 'schema_migrations', 'checksum', "VARCHAR(64) NOT NULL DEFAULT ''");
 
   // Guard InnoDB row-size limits on upgrades from pre-v1.5.5 schemas where approval_note might be VARCHAR(1000)
@@ -938,7 +966,7 @@ export function initializeMysqlSchema(db, dbName = '') {
 
     try {
       db.run(
-        "UPDATE system_settings SET mysql_schema_version = ? WHERE id = 1 AND mysql_schema_version <> '' AND mysql_schema_version < ?",
+        "UPDATE system_settings SET mysql_schema_version = ? WHERE id = 1 AND (mysql_schema_version IS NULL OR mysql_schema_version = '' OR mysql_schema_version < ?)",
         MYSQL_SCHEMA_VERSION,
         MYSQL_SCHEMA_VERSION
       );
@@ -953,6 +981,55 @@ export function initializeMysqlSchema(db, dbName = '') {
     };
   } finally {
     try { db.get("SELECT RELEASE_LOCK('smarttech_pm_init') AS r"); } catch { /* ignore */ }
+  }
+}
+
+/**
+ * Automatically recognizes an already-initialized MySQL/MariaDB database on startup and ensures
+ * `system_settings` row id=1 reflects permanent MySQL-only locked state without ever overwriting
+ * existing timestamps, encrypted credentials, integration configs, or user records.
+ */
+export function syncSystemSettingsFromLiveConfig(db, cfg, initRes = null) {
+  if (!db || db.isSetupMemory || (typeof db.isConnected === 'function' && !db.isConnected()) || cfg.setupMode) return false;
+  const mc = cfg.mysqlConfig || {};
+  if (!mc.database || !mc.user) return false;
+  const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const serverVersion = initRes?.serverVersion || db.serverVersion || db.raw?.serverVersion || '';
+  const schemaVersion = initRes?.schemaVersion || MYSQL_SCHEMA_VERSION;
+  try {
+    db.run(
+      `INSERT INTO system_settings (
+         id, db_mode, mysql_host, mysql_port, mysql_database, mysql_user,
+         mysql_ssl_ca, mysql_server_version, mysql_initialized_at, mysql_schema_version,
+         setup_completed_at, setup_locked, updated_at
+       ) VALUES (1, 'mysql_only', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+       ON DUPLICATE KEY UPDATE
+         db_mode = 'mysql_only',
+         mysql_host = VALUES(mysql_host),
+         mysql_port = VALUES(mysql_port),
+         mysql_database = VALUES(mysql_database),
+         mysql_user = VALUES(mysql_user),
+         mysql_ssl_ca = VALUES(mysql_ssl_ca),
+         mysql_server_version = CASE WHEN VALUES(mysql_server_version) <> '' THEN VALUES(mysql_server_version) ELSE mysql_server_version END,
+         mysql_initialized_at = COALESCE(mysql_initialized_at, VALUES(mysql_initialized_at)),
+         mysql_schema_version = CASE WHEN mysql_schema_version IS NULL OR mysql_schema_version = '' OR mysql_schema_version < VALUES(mysql_schema_version) THEN VALUES(mysql_schema_version) ELSE mysql_schema_version END,
+         setup_completed_at = COALESCE(setup_completed_at, VALUES(setup_completed_at)),
+         setup_locked = 1,
+         updated_at = VALUES(updated_at)`,
+      mc.host || '127.0.0.1',
+      Number(mc.port || 3306),
+      mc.database,
+      mc.user,
+      mc.caFile || '',
+      serverVersion,
+      nowSql,
+      schemaVersion,
+      nowSql,
+      nowSql
+    );
+    return true;
+  } catch {
+    return false;
   }
 }
 

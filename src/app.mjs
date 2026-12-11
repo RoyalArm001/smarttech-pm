@@ -7,8 +7,9 @@ import { hashPasswordSync } from './crypto.mjs';
 import { createRequestHandler } from './http.mjs';
 import { hydrateCentralGoogleConfig } from './integrations-google.mjs';
 import { cleanupExpiredIntegrationStates } from './integrations-store.mjs';
+import { ensureVapidKeys } from './web-push.mjs';
 import { createLiveMysqlDb, MYSQL_UNAVAILABLE_CODES } from './mysql-db.mjs';
-import { initializeMysqlSchema } from './mysql-schema.mjs';
+import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION, syncSystemSettingsFromLiveConfig } from './mysql-schema.mjs';
 import { createRoutes } from './routes.mjs';
 import { createPreDbSetupHandle, ensureSetupToken } from './setup.mjs';
 import { runStorageCleanup } from './storage.mjs';
@@ -139,10 +140,14 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
     let bootstrapped = false;
     return createLiveMysqlDb(activeCfg, {
       ensureSchemaFn: mdb => {
-        initializeMysqlSchema(mdb, activeCfg.mysqlConfig?.database || '');
-        if (!activeCfg.setupMode && !bootstrapped) {
-          bootstrapInitialData(mdb, activeCfg);
-          bootstrapped = true;
+        const initRes = initializeMysqlSchema(mdb, activeCfg.mysqlConfig?.database || '');
+        if (!activeCfg.setupMode) {
+          syncSystemSettingsFromLiveConfig(mdb, activeCfg, initRes);
+          activeCfg.setupLocked = true;
+          if (!bootstrapped) {
+            bootstrapInitialData(mdb, activeCfg);
+            bootstrapped = true;
+          }
         }
       },
     });
@@ -158,6 +163,7 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
     try {
       currentDb.connect({ initializeSchema: true });
       hydrateCentralGoogleConfig(currentDb, cfg);
+      ensureVapidKeys(currentDb, cfg);
     } catch (err) {
       if (!MYSQL_UNAVAILABLE_CODES.has(err?.code) && err?.code !== 'DATABASE_UNAVAILABLE') {
         currentDb.close();
@@ -198,12 +204,23 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
     cfg.setupMode = false;
     cfg.setupLocked = true;
     hydrateCentralGoogleConfig(currentDb, cfg);
+    ensureVapidKeys(currentDb, cfg);
     try { prev.close(); } catch { /* ignore */ }
     return dbProxy;
   }
 
   let cleanupTimer = null;
+  let startupBackupTimer = null;
   if (!cfg.isTest) {
+    // On cPanel/Passenger where workers recycle when idle, check the 7-day weekly backup schedule shortly after boot.
+    startupBackupTimer = setTimeout(() => {
+      try {
+        if (cfg.setupMode || !currentDb.isConnected()) return;
+        ensureWeeklyBackup(dbProxy, cfg);
+      } catch { /* non-fatal when DB temporarily unavailable */ }
+    }, 15_000);
+    startupBackupTimer.unref();
+
     cleanupTimer = setInterval(() => {
       try {
         if (cfg.setupMode || !currentDb.isConnected()) return;
@@ -226,10 +243,11 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
     handler,
     server,
     get migrationStatus() {
+      const ver = Number(MYSQL_SCHEMA_VERSION) || 13;
       return {
         engine: 'mysql',
-        currentVersion: currentDb.isSetupMemory ? 0 : 12,
-        appliedCount: currentDb.isSetupMemory ? 0 : 12,
+        currentVersion: currentDb.isSetupMemory ? 0 : ver,
+        appliedCount: currentDb.isSetupMemory ? 0 : ver,
       };
     },
     start(port = cfg.port, host = cfg.host) {
@@ -242,6 +260,7 @@ export function createApp(env = process.env, { allowSetupMode = false } = {}) {
       });
     },
     stop() {
+      if (startupBackupTimer) clearTimeout(startupBackupTimer);
       if (cleanupTimer) clearInterval(cleanupTimer);
       return new Promise(resolve => {
         server.close(() => {

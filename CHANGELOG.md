@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.7.1 — 2026-12-11
+
+- **PWA Web Push Notifications & Automatic Version Updates (`src/web-push.mjs`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/routes.mjs`, `src/discussion-routes.mjs`, `src/http.mjs`, `scripts/build.mjs`, `public/sw.js`, `public/manifest.webmanifest`, `public/maintenance.js`, `public/app.js`):**
+  - Implemented zero-dependency RFC 8291 (`aes128gcm`) + RFC 8292 (VAPID ES256) Web Push delivery with persistent encrypted VAPID keys in MySQL `system_settings`, per-device `push_subscriptions` storage, SSRF protection, automatic expired-endpoint pruning, and `/api/v1/push/*` endpoints.
+  - Wired Web Push delivery across task assignments, updates, approvals, comments, RBAC-verified task `@mentions`, and project suggestions/discussions with deterministic deduplication tags, PNG notification icons, preference checks, and `#task/<id>` & `#project/<id>/discussions/<discussionId>` deep linking.
+  - Synchronized PWA version across `manifest.webmanifest`, byte-stamped `/sw.js`, `<meta name="app-version">` / `<meta name="app-build">`, `/api/v1/health`, and `scripts/build.mjs`; fixed Service Worker `fetch` navigation handling, safe outdated-cache cleanup, automatic update detection (including legacy pre-meta installed PWAs), and preservation of sessions, preferences, and push subscriptions across updates.
+- **Global Responsive Layout & Mobile Nextcloud Chat (`public/app.css`, `public/app.js`, `public/integrations.js`, `public/index.html`):**
+  - Replaced hardcoded Chat `calc(100dvh - ...)` heights with a unified flex-column layout and CSS custom-property spacing tokens across all pages, eliminating footer overlap, double scrollbars, compact-mode mobile dock collisions, centered-mode alignment mismatches, and horizontal overflow.
+  - Added Nextcloud Talk **Chat** directly to the mobile bottom navigation dock with live unread counters across dock, mobile drawer, and desktop sidebar (`syncUnreadSummary`).
+  - Implemented dedicated two-view mobile Chat (conversation list `#chat` and selected thread `#chat/<roomToken>` with sticky `← Чаты` back button and browser/hardware Back support) plus `visualViewport` virtual keyboard handling so the message composer stays accessible while typing.
+- **Permanent System Configuration Dashboard (`src/config.mjs`, `src/mysql-schema.mjs`, `src/app.mjs`, `src/setup.mjs`, `src/routes.mjs`, `public/app.js`):**
+  - Replaced the default editable setup/migration form with a read-only **System Status Dashboard** (MySQL connection, initialization status, schema version, locked configuration status, encryption status, backup status, and application version) with password-free connection testing and an exclusive Super Admin **Edit Configuration** mode requiring password confirmation only when applying changes.
+  - Removed legacy SQLite → MySQL migration prompts and `smarttech.db` checkboxes from normal administration after MySQL cutover, automatically recognized initialized MySQL databases on startup without reactivating Setup Mode, and restricted legacy SQLite import strictly to authorized recovery operations.
+- **Redesigned Security Dashboard & Backup Retention View (`src/backup.mjs`, `src/app.mjs`, `src/routes.mjs`, `public/app.js`, `public/app.css`, `public/i18n.js`):**
+  - Displayed only the latest 4 successful and verified weekly encrypted SQLite backups by default with last/next 7-day schedule status and expandable **Backup History** for older, pre-update, and recovery backups; ensured replacement-first 4-week rolling retention and post-startup weekly schedule checks.
+  - Replaced the 40-row raw audit dump on the Security overview with a focused **Security Incidents** panel (failed logins, lockouts, suspicious auth, MFA failures, unauthorized access, critical errors, or clean **No security issues detected.** state) plus a **Detailed Audit Logs** view (`#security/audit`) with search, category/severity/status filters, and pagination while preserving all audit records.
+  - Complete RU/EN/AM translations across all updated views.
+
 ## 1.7.0 — 2026-12-11
 
 - **Project Suggestions & Discussions (`src/discussion-routes.mjs`, `src/mysql-schema.mjs`, `migrations/013_project_discussions.sql`, `src/sqlite-backup.mjs`, `src/storage.mjs`, `public/app.js`):**

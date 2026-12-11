@@ -114,7 +114,8 @@ export function inspectEnvReadiness(env = process.env, sharedDir = null) {
     else if (isPlaceholderValue(trimmed)) placeholderKeys.push(name);
     else if (!tryParseKeyMaterial(trimmed, name).key) invalidKeys.push(name);
   }
-  if (isPlaceholderValue(env.ADMIN_PASSWORD)) placeholderKeys.push('ADMIN_PASSWORD');
+  const isLocked = env.SETUP_LOCKED === '1';
+  if (!isLocked && isPlaceholderValue(env.ADMIN_PASSWORD)) placeholderKeys.push('ADMIN_PASSWORD');
   if (isPlaceholderValue(env.DB_PASSWORD)) placeholderKeys.push('DB_PASSWORD');
   const dbType = 'mysql';
   for (const k of ['DB_HOST', 'DB_NAME', 'DB_USER']) {
@@ -296,7 +297,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
   const isProduction = nodeEnv === 'production';
   const isTest = nodeEnv === 'test';
 
-  if (isProduction && !allowSetupMode && env.ADMIN_PASSWORD && PLACEHOLDER_RE.test(env.ADMIN_PASSWORD)) {
+  if (isProduction && !allowSetupMode && env.SETUP_LOCKED !== '1' && env.ADMIN_PASSWORD && PLACEHOLDER_RE.test(env.ADMIN_PASSWORD)) {
     throw new Error('ADMIN_PASSWORD contains a placeholder');
   }
   const dataRoot = env.SMARTTECH_DATA_DIR
@@ -366,7 +367,14 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
       || !String(env.DB_NAME || '').trim()
       || !String(env.DB_USER || '').trim()
       || !mysqlPwPresent;
-    if (!readiness.hasEnvFile || !dataKey || !authSecret || !backupKey || readiness.placeholderKeys.length > 0 || keysCollision || (env.SETUP_LOCKED !== '1' && missingDbConfig)) {
+    const lockedAndComplete = env.SETUP_LOCKED === '1'
+      && readiness.hasEnvFile
+      && hasValidDataKey
+      && hasValidAuthSecret
+      && hasValidBackupKey
+      && !keysCollision
+      && !missingDbConfig;
+    if (!lockedAndComplete && (!readiness.hasEnvFile || !dataKey || !authSecret || !backupKey || readiness.placeholderKeys.length > 0 || keysCollision || missingDbConfig)) {
       setupMode = true;
       authSecret = hasValidAuthSecret && !keysCollision ? authSecret : loadOrCreateSetupSessionKey(dataRoot);
       dataKey = dataKey || crypto.randomBytes(32);
@@ -562,6 +570,15 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     simulatedDiskStats,
     smtp: loadSmtpConfig(env),
     integrations: loadIntegrationsConfig(env, { nodeEnv, appOrigin }),
+    webPush: (() => {
+      const wp = {
+        publicKey: isPlaceholderValue(env.VAPID_PUBLIC_KEY) ? '' : String(env.VAPID_PUBLIC_KEY || '').trim(),
+        subject: String(env.VAPID_SUBJECT || '').trim(),
+      };
+      const priv = isPlaceholderValue(env.VAPID_PRIVATE_KEY) ? '' : String(env.VAPID_PRIVATE_KEY || '').trim();
+      Object.defineProperty(wp, 'privateKey', { value: priv, enumerable: false });
+      return wp;
+    })(),
     backupRetentionDaily: Math.max(4, Number(env.BACKUP_RETENTION_DAILY) || 28),
     backupRetentionWeeklyDays: Math.max(28, Number(env.BACKUP_RETENTION_WEEKLY_DAYS) || 28),
     backupRetentionWeeklyCount: Math.max(4, Number(env.BACKUP_RETENTION_WEEKLY_COUNT) || 4),

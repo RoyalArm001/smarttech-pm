@@ -268,15 +268,35 @@ export function serveStaticFile(cfg, req, res, url) {
   }
 
   let buf = fs.readFileSync(resolvedReal);
-  if (path.extname(resolvedReal) === '.html' && cfg.webBuildId) {
+  const ext = path.extname(resolvedReal).toLowerCase();
+  const baseName = path.basename(resolvedReal).toLowerCase();
+  const appVer = cfg.appVersion || version;
+  const extraHeaders = {};
+
+  if (ext === '.html' && cfg.webBuildId) {
     const html = buf.toString('utf8')
-      .replace('</head>', `<meta name="app-build" content="${cfg.webBuildId}"></head>`)
-      .replace(/((?:src|href)="\/[^"?]+\.(?:js|css))"/g, `$1?v=${cfg.webBuildId}"`);
+      .replace('</head>', `<meta name="app-version" content="${appVer}"><meta name="app-build" content="${cfg.webBuildId}"></head>`)
+      .replace(/((?:src|href)="\/[^"?]+\.(?:js|css|webmanifest))"/g, `$1?v=${cfg.webBuildId}"`);
     buf = Buffer.from(html);
+  } else if (baseName === 'sw.js') {
+    const swSrc = buf.toString('utf8')
+      .replace(/const APP_VERSION = '[^']*';/, `const APP_VERSION = '${appVer}';`)
+      .replace(/const APP_BUILD = '[^']*';/, `const APP_BUILD = '${cfg.webBuildId || 'dev'}';`);
+    buf = Buffer.from(swSrc);
+    extraHeaders['Service-Worker-Allowed'] = '/';
+  } else if (baseName === 'manifest.webmanifest') {
+    try {
+      const m = JSON.parse(buf.toString('utf8'));
+      m.version = appVer;
+      m.version_name = `v${appVer}`;
+      buf = Buffer.from(JSON.stringify(m, null, 2) + '\n');
+    } catch { /* serve verbatim if malformed */ }
   }
   res.writeHead(200, {
-    'Content-Type': MIME[path.extname(resolvedReal).toLowerCase()] || 'application/octet-stream',
-    'Cache-Control': 'no-store, max-age=0',
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+    Pragma: 'no-cache',
+    ...extraHeaders,
   });
   res.end(req.method === 'HEAD' ? undefined : buf);
 }
@@ -285,10 +305,11 @@ export const RAW_RESPONSE = Symbol('raw');
 
 export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
-  for (const name of ['index.html', 'app.js', 'integrations.js', 'app.css', 'i18n.js', 'maintenance.js', 'sw.js']) {
+  for (const name of ['index.html', 'app.js', 'integrations.js', 'info.js', 'app.css', 'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest', 'logo.svg']) {
     const file = path.join(cfg.publicDir, name);
     if (fs.existsSync(file)) buildHash.update(fs.readFileSync(file));
   }
+  cfg.appVersion = version;
   cfg.webBuildId = buildHash.digest('hex').slice(0, 24);
   const shared = cfg.deploymentRoot ? (cfg.sharedDir || path.join(cfg.deploymentRoot, 'shared')) : null;
   const globalLimiter = new BoundedRateLimiter(60_000, 300);
@@ -457,7 +478,7 @@ export function createRequestHandler({ db, cfg, routes }) {
       } else {
         const setupStaticAllow = new Set([
           '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/matrix.js',
-          '/qr.js', '/integrations.js', '/maintenance.js', '/logo.svg', '/manifest.webmanifest', '/favicon.ico',
+          '/qr.js', '/integrations.js', '/info.js', '/maintenance.js', '/sw.js', '/logo.svg', '/manifest.webmanifest', '/favicon.ico',
         ]);
         if (cfg.setupMode && !setupStaticAllow.has(url.pathname)) {
           res.writeHead(302, { Location: '/setup' });

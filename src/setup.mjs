@@ -80,12 +80,14 @@ export function clearSetupArtifacts(cfg) {
 
 export function hasEncryptedRecords(db) {
   if (!db || db.engine === 'setup_memory') {
-    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0 };
+    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0, documents: 0, files: 0 };
   }
   try {
     let profiles = 0;
     let mfaUsers = 0;
     let integrations = 0;
+    let documents = 0;
+    let files = 0;
     const hasTable = name => Boolean(
       db.get('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', name)
     );
@@ -109,9 +111,15 @@ export function hasEncryptedRecords(db) {
         db.get("SELECT COUNT(*) AS n FROM user_integrations WHERE access_secret_enc LIKE 'enc:v1:%' OR refresh_secret_enc LIKE 'enc:v1:%'")?.n || 0
       );
     }
-    return { any: profiles + mfaUsers + integrations > 0, profiles, mfaUsers, integrations };
+    if (hasTable('documents')) {
+      documents = Number(db.get('SELECT COUNT(*) AS n FROM documents')?.n || 0);
+    }
+    if (hasTable('files')) {
+      files = Number(db.get('SELECT COUNT(*) AS n FROM files WHERE deleted_at IS NULL')?.n || 0);
+    }
+    return { any: profiles + mfaUsers + integrations > 0, profiles, mfaUsers, integrations, documents, files };
   } catch {
-    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0 };
+    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0, documents: 0, files: 0 };
   }
 }
 
@@ -572,6 +580,13 @@ export async function applySetupConfiguration(
     );
   }
 
+  if (!cfg.setupMode && (payload.migrateToMysql || payload.sqlitePath)) {
+    throw new HttpError(
+      400,
+      'Система уже работает на MySQL. Для восстановления из резервной копии используйте раздел «Безопасность» или инструмент восстановления.'
+    );
+  }
+
   const rawType = String(payload.dbType || 'mysql').trim().toLowerCase();
   if (rawType === 'sqlite' || rawType === 'sqlite_only' || payload.activateDualDb) {
     throw new HttpError(400, 'Dual Database и SQLite в качестве рабочей БД отключены; поддерживается только MySQL/MariaDB.');
@@ -695,8 +710,8 @@ export async function applySetupConfiguration(
       confirmNewKeys: Boolean(payload.confirmNewKeysOnEncryptedDb),
     });
 
-    // Optional explicit legacy SQLite migration (never touches SQLite unless explicitly requested)
-    if (payload.migrateToMysql || payload.sqlitePath) {
+    // Optional legacy SQLite migration is permitted ONLY during initial unconfigured Setup Mode.
+    if (cfg.setupMode && (payload.migrateToMysql || payload.sqlitePath)) {
       const sqlSrc = payload.sqlitePath ? path.resolve(String(payload.sqlitePath)) : cfg.dbPath;
       if (!sqlSrc || !fs.existsSync(sqlSrc)) {
         throw new HttpError(404, `Файл SQLite для миграции не найден: ${sqlSrc}`);

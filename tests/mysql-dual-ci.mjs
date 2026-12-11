@@ -181,9 +181,22 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   assert.equal(dryMig.status, 200, dryMig.text);
   assert.equal(dryMig.json.dryRun, true);
 
-  const applyMig = await reqJson(url, '/api/v1/setup/migrate-sqlite', {
+  // Post-setup SQLite import requires explicit Super Admin recovery confirmation + password
+  const blockedMig = await reqJson(url, '/api/v1/setup/migrate-sqlite', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
     body: { sqlitePath: legacyDbPath, dryRun: false, conflictMode: 'skip' },
+  });
+  assert.equal(blockedMig.status, 400);
+
+  const applyMig = await reqJson(url, '/api/v1/setup/migrate-sqlite', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: {
+      sqlitePath: legacyDbPath,
+      dryRun: false,
+      conflictMode: 'skip',
+      confirmRecovery: true,
+      currentPassword: 'RealMysql#CI2026!',
+    },
   });
   assert.equal(applyMig.status, 200, applyMig.text);
   assert.equal(applyMig.json.ok, true);

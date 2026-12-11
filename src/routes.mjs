@@ -9,6 +9,13 @@ import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import {
+  deletePushSubscription,
+  ensureVapidKeys,
+  getUserPushSubscriptionCount,
+  sendWebPushBatch,
+  upsertPushSubscription,
+} from './web-push.mjs';
+import {
   attachDeviceCookie,
   attachWebAuthCookies,
   clearLoginProtection,
@@ -57,6 +64,7 @@ import {
 } from './files.mjs';
 import { MYSQL_UNAVAILABLE_CODES } from './mysql-db.mjs';
 import { migrateSqliteToMysql } from './mysql-migrate.mjs';
+import { MYSQL_SCHEMA_VERSION } from './mysql-schema.mjs';
 import { RAW_RESPONSE } from './http.mjs';
 import {
   accessibleProjectIds,
@@ -325,6 +333,7 @@ export function createRoutes(db, cfg, opts = {}) {
         dbEngine: 'mysql',
         dbConnected: false,
         version: meta.version,
+        build: cfg.webBuildId || '',
         instance: cfg.releaseInstance,
         time: new Date().toISOString(),
       };
@@ -342,6 +351,7 @@ export function createRoutes(db, cfg, opts = {}) {
         dbConnected: true,
         dbVersion: db.serverVersion || '',
         version: meta.version,
+        build: cfg.webBuildId || '',
         instance: cfg.releaseInstance,
         time: new Date().toISOString(),
       };
@@ -359,6 +369,7 @@ export function createRoutes(db, cfg, opts = {}) {
         dbEngine: 'mysql',
         dbConnected: false,
         version: meta.version,
+        build: cfg.webBuildId || '',
         instance: cfg.releaseInstance,
         time: new Date().toISOString(),
       };
@@ -395,17 +406,30 @@ export function createRoutes(db, cfg, opts = {}) {
       try { lastMigrationSummary = JSON.parse(s.last_migration_summary); } catch { /* ignore */ }
     }
 
+    const dbHost = s?.mysql_host || cfg.mysqlConfig?.host || 'localhost';
+    const dbPort = Number(s?.mysql_port || cfg.mysqlConfig?.port || 3306);
+    const dbName = s?.mysql_database || cfg.mysqlConfig?.database || '';
+    const dbUser = s?.mysql_user || cfg.mysqlConfig?.user || '';
+    const dbSslCaFile = s?.mysql_ssl_ca || cfg.mysqlConfig?.caFile || '';
+
     const dbSummary = {
       engine: 'mysql',
       mode: 'mysql_only',
       configured: Boolean(!cfg.setupMode || (cfg.mysqlConfig?.database && cfg.mysqlConfig?.user)),
       connected: Boolean(!db.isSetupMemory && db.isConnected()),
       initialized: Boolean(s?.mysql_initialized_at || (!cfg.setupMode && hasUsers)),
-      schemaVersion: s?.mysql_schema_version || (!db.isSetupMemory ? '013' : ''),
+      initializedAt: s?.mysql_initialized_at || null,
+      schemaVersion: s?.mysql_schema_version || (!db.isSetupMemory ? MYSQL_SCHEMA_VERSION : ''),
+      targetSchemaVersion: MYSQL_SCHEMA_VERSION,
       serverVersion: s?.mysql_server_version || db.serverVersion || '',
+      host: dbHost,
+      port: dbPort,
+      database: dbName,
+      user: dbUser,
       hasEncryptedPassword: Boolean(s?.mysql_password_enc),
       lastMigratedAt: s?.last_migrated_at || null,
       setupLocked: Boolean(cfg.setupLocked || s?.setup_locked),
+      setupCompletedAt: s?.setup_completed_at || null,
       lastMigrationSummary,
     };
 
@@ -420,32 +444,81 @@ export function createRoutes(db, cfg, opts = {}) {
       };
     }
 
-    const enc = db.isSetupMemory ? { any: false } : hasEncryptedRecords(db);
-    const legacySqlite = legacySqliteCandidatePath(cfg);
+    const enc = db.isSetupMemory ? { any: false, profiles: 0, mfaUsers: 0, integrations: 0, documents: 0, files: 0 } : hasEncryptedRecords(db);
+    // Presence of smarttech.db on disk is NEVER treated as pending migration once MySQL is configured and locked.
+    const legacySqlite = cfg.setupMode ? legacySqliteCandidatePath(cfg) : null;
+    const hasValidDataKey = Boolean(cfg.setupDetails?.hasValidDataKey || (!cfg.setupMode && cfg.dataKey));
+    const hasValidAuthSecret = Boolean(cfg.setupDetails?.hasValidAuthSecret || (!cfg.setupMode && cfg.authSecret));
+    const hasValidBackupKey = Boolean(cfg.setupDetails?.hasValidBackupKey || (!cfg.setupMode && cfg.backupKey));
+    const appMeta = readAppVersionInfo();
+
+    let backupSummary = {
+      format: 'sqlite_enc_v1',
+      totalCount: 0,
+      verifiedCount: 0,
+      latestAt: null,
+      latestKind: null,
+      latestVerified: null,
+      latestSizeBytes: 0,
+      weeklyScheduleActive: true,
+      weeklyDue: true,
+      weeklyCount: 0,
+    };
+    if (includeDefaults) {
+      try {
+        const files = listBackupFiles(cfg);
+        const verified = files.filter(b => b.verified !== false);
+        const latest = files[0] || null;
+        const weekly = shouldCreateWeeklyBackup(cfg);
+        backupSummary = {
+          format: 'sqlite_enc_v1',
+          totalCount: files.length,
+          verifiedCount: verified.length,
+          latestAt: latest?.createdAt || null,
+          latestKind: latest?.kind || null,
+          latestVerified: latest ? latest.verified !== false : null,
+          latestSizeBytes: Number(latest?.sizeBytes || 0),
+          weeklyScheduleActive: true,
+          weeklyDue: Boolean(weekly.needed),
+          weeklyCount: Number(weekly.latestCount || 0),
+        };
+      } catch { /* non-fatal backup directory inspection */ }
+    }
+
     return {
       setupMode: Boolean(cfg.setupMode),
       setupLocked: dbSummary.setupLocked,
+      configurationLocked: Boolean(dbSummary.setupLocked && !cfg.setupMode),
+      appVersion: appMeta.version,
       hasUsers,
       hasEnvFile: cfg.setupDetails?.hasEnvFile ?? true,
       existingEncryptedData: enc.any,
       encryptedSummary: enc,
+      encryption: {
+        configured: Boolean(hasValidDataKey && hasValidAuthSecret && hasValidBackupKey),
+        dataKey: hasValidDataKey,
+        authSecret: hasValidAuthSecret,
+        backupKey: hasValidBackupKey,
+        encryptedRecords: enc,
+      },
+      backup: backupSummary,
       missingKeys: cfg.setupDetails?.missingKeys || [],
       placeholderKeys: cfg.setupDetails?.placeholderKeys || [],
       invalidKeys: cfg.setupDetails?.invalidKeys || [],
-      hasValidDataKey: Boolean(cfg.setupDetails?.hasValidDataKey),
-      hasValidAuthSecret: Boolean(cfg.setupDetails?.hasValidAuthSecret),
-      hasValidBackupKey: Boolean(cfg.setupDetails?.hasValidBackupKey),
+      hasValidDataKey,
+      hasValidAuthSecret,
+      hasValidBackupKey,
       dbEngine: 'mysql',
       database: dbSummary,
       ...(includeDefaults ? {
         defaults: {
           appUrl: cfg.appOrigin || 'https://bebest.am',
           dbType: 'mysql',
-          dbHost: s?.mysql_host || cfg.mysqlConfig?.host || 'localhost',
-          dbPort: Number(s?.mysql_port || cfg.mysqlConfig?.port || 3306),
-          dbName: s?.mysql_database || cfg.mysqlConfig?.database || '',
-          dbUser: s?.mysql_user || cfg.mysqlConfig?.user || '',
-          dbSslCaFile: s?.mysql_ssl_ca || cfg.mysqlConfig?.caFile || '',
+          dbHost,
+          dbPort,
+          dbName,
+          dbUser,
+          dbSslCaFile,
           adminEmail: cfg.adminEmail || 'admin@bebest.am',
         },
         legacySqliteAvailable: Boolean(legacySqlite),
@@ -598,13 +671,43 @@ export function createRoutes(db, cfg, opts = {}) {
     };
   });
 
-  route('POST', '/api/setup/migrate-sqlite', { roles: ['super_admin'], allowDuringSetup: true }, ({ user, body, ip, userAgent }) => {
+  route('POST', '/api/setup/migrate-sqlite', { roles: ['super_admin'], allowDuringSetup: true }, async ({ user, body, ip, userAgent }) => {
     if (db.isSetupMemory || !db.isConnected()) {
       throw new HttpError(400, 'Сначала сохраните и активируйте подключение к MySQL/MariaDB');
     }
-    const clean = pickAllowed(body || {}, ['sqlitePath', 'dryRun', 'conflictMode']);
+    const clean = pickAllowed(body || {}, ['sqlitePath', 'dryRun', 'conflictMode', 'confirmRecovery', 'currentPassword']);
     const conflictMode = oneOf(clean.conflictMode, ['fail', 'skip', 'overwrite'], 'fail', 'Режим конфликтов');
     const dryRun = clean.dryRun !== false;
+    if (!cfg.setupMode && !dryRun) {
+      if (clean.confirmRecovery !== true) {
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: 'migration.sqlite_recovery_denied',
+          targetType: 'system',
+          status: 'denied',
+          ipAddress: ip,
+          userAgent,
+          details: { reason: 'missing_recovery_confirmation' },
+        });
+        throw new HttpError(400, 'Импорт из SQLite после настройки разрешён только как операция восстановления (confirmRecovery).');
+      }
+      const userRow = db.get('SELECT password_hash FROM users WHERE id = ?', user.id);
+      const pwValid = await verifyPassword(String(clean.currentPassword || ''), userRow?.password_hash || '');
+      if (!pwValid?.valid) {
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: 'migration.sqlite_recovery_denied',
+          targetType: 'system',
+          status: 'denied',
+          ipAddress: ip,
+          userAgent,
+          details: { reason: 'invalid_current_password' },
+        });
+        throw new HttpError(403, 'Для операции восстановления требуется действующий пароль главного администратора');
+      }
+    }
     let sourcePath = legacySqliteCandidatePath(cfg);
     if (clean.sqlitePath) {
       const requested = path.resolve(str(clean.sqlitePath, 'Путь к SQLite файлу', { max: 512 }));
@@ -1588,7 +1691,41 @@ export function createRoutes(db, cfg, opts = {}) {
     return getNotifPrefs(userId);
   }
 
-  function sendTaskNotifications({ recipientIds = [], type = 'task_assigned', title, body = '', taskId = null, projectId = null, actorUserId = null }) {
+  function resolveNotificationTargetUrl({ url = '', taskId = null, projectId = null, discussionId = null, type = '' }) {
+    const clean = String(url || '').trim();
+    if (clean && /^\/#[a-z0-9/_-]+$/i.test(clean)) return clean;
+    if (taskId) return `/#task/${Number(taskId)}`;
+    if (projectId && discussionId) return `/#project/${Number(projectId)}/discussions/${Number(discussionId)}`;
+    if (projectId && (String(type).startsWith('discussion_') || type === 'suggestion_status')) {
+      return `/#project/${Number(projectId)}/discussions`;
+    }
+    if (projectId) return `/#project/${Number(projectId)}`;
+    return '/#board';
+  }
+
+  function extractMentionedUserIdsForTask(task, text, actorUserId) {
+    if (!text || !text.includes('@')) return [];
+    const candidates = workDb.all('SELECT id, name, email, access FROM users WHERE active = 1');
+    const lowerText = String(text).toLowerCase();
+    const matched = [];
+    for (const u of candidates) {
+      if (u.id === actorUserId) continue;
+      const email = String(u.email || '').trim().toLowerCase();
+      const emailLocal = email.split('@')[0];
+      const fullName = String(u.name || '').trim().toLowerCase();
+      const firstName = fullName.split(/\s+/)[0] || '';
+      const hit = (email && lowerText.includes(`@${email}`))
+        || (emailLocal && emailLocal.length >= 3 && new RegExp(`@${emailLocal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}._-])`, 'iu').test(lowerText))
+        || (fullName && fullName.length >= 3 && lowerText.includes(`@${fullName}`))
+        || (firstName && firstName.length >= 3 && new RegExp(`@${firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu').test(lowerText));
+      if (hit && canViewTask(workDb, u, task)) {
+        matched.push(u.id);
+      }
+    }
+    return matched;
+  }
+
+  function sendTaskNotifications({ recipientIds = [], type = 'task_assigned', title, body = '', taskId = null, projectId = null, discussionId = null, url = '', actorUserId = null }) {
     const ids = [...new Set(recipientIds.map(Number).filter(id => Number.isInteger(id) && id > 0 && id !== actorUserId))];
     if (!ids.length) return;
     try {
@@ -1602,33 +1739,64 @@ export function createRoutes(db, cfg, opts = {}) {
         ...ids
       );
       const nowSql = utcNowSql();
-      const pushBatch = [];
+      const targetUrl = resolveNotificationTargetUrl({ url, taskId, projectId, discussionId, type });
+      const cleanTitle = String(title || '').slice(0, 190);
+      const cleanBody = String(body || '').slice(0, 1000);
+      const expoBatch = [];
+      const webPushBatch = [];
       for (const r of rows) {
         const isEnabled = r.enabled === null || r.enabled === undefined ? true : Boolean(r.enabled);
         const typeAllowed = type === 'task_assigned'
           ? (r.notifyAssigned === null || r.notifyAssigned === undefined ? true : Boolean(r.notifyAssigned))
           : (r.notifyUpdated === null || r.notifyUpdated === undefined ? true : Boolean(r.notifyUpdated));
         if (!isEnabled || !typeAllowed) continue;
-        workDb.run(
-          `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, actor_user_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          r.id, type, String(title || '').slice(0, 190), String(body || '').slice(0, 1000), taskId, projectId, actorUserId, nowSql
-        );
+        let notifId = null;
+        try {
+          const ins = workDb.run(
+            `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, discussion_id, target_url, actor_user_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            r.id, type, cleanTitle, cleanBody, taskId, projectId, discussionId, targetUrl, actorUserId, nowSql
+          );
+          notifId = Number(ins.lastInsertRowid || 0) || null;
+        } catch (insErr) {
+          if (!isMissingSchemaError(insErr)) throw insErr;
+          const ins = workDb.run(
+            `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, actor_user_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            r.id, type, cleanTitle, cleanBody, taskId, projectId, actorUserId, nowSql
+          );
+          notifId = Number(ins.lastInsertRowid || 0) || null;
+        }
+        webPushBatch.push({
+          userId: r.id,
+          notificationId: notifId,
+          type,
+          title: cleanTitle,
+          body: cleanBody,
+          tag: notifId ? `smarttech-notif-${notifId}` : `smarttech-${type}-${taskId || projectId || 'ev'}`,
+          url: targetUrl,
+          taskId,
+          projectId,
+          discussionId,
+        });
         if (!cfg.isTest && r.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(r.mobilePushToken)) {
-          pushBatch.push({
+          expoBatch.push({
             to: r.mobilePushToken,
             sound: 'default',
-            title: String(title || '').slice(0, 120),
-            body: String(body || '').slice(0, 240),
-            data: { taskId, projectId, type },
+            title: cleanTitle.slice(0, 120),
+            body: cleanBody.slice(0, 240),
+            data: { notificationId: notifId, taskId, projectId, discussionId, type, url: targetUrl },
           });
         }
       }
-      if (pushBatch.length && typeof fetch === 'function') {
+      if (webPushBatch.length) {
+        sendWebPushBatch(workDb, cfg, webPushBatch).catch(() => {});
+      }
+      if (expoBatch.length && typeof fetch === 'function') {
         fetch('https://exp.host/--/api/v2/push/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(pushBatch),
+          body: JSON.stringify(expoBatch),
           signal: AbortSignal.timeout(5000),
         }).catch(() => {});
       }
@@ -2100,7 +2268,7 @@ export function createRoutes(db, cfg, opts = {}) {
     if (notifyIds.length && notifTitle) {
       sendTaskNotifications({
         recipientIds: notifyIds,
-        type: 'task_updated',
+        type: 'task_approval',
         title: notifTitle,
         body: notifBody,
         taskId: cur.id,
@@ -2185,8 +2353,23 @@ export function createRoutes(db, cfg, opts = {}) {
     const clean = pickAllowed(body, ['body']);
     const text = str(clean.body, 'Комментарий', { required: true, max: 5000 });
     const r = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
+    const mentionedIds = extractMentionedUserIdsForTask(task, text, user.id);
+    if (mentionedIds.length) {
+      sendTaskNotifications({
+        recipientIds: mentionedIds,
+        type: 'task_mention',
+        title: `Вас упомянули в задаче: ${task.title}`,
+        body: `${user.name}: ${text.slice(0, 140)}`,
+        taskId: task.id,
+        projectId: task.projectId,
+        actorUserId: user.id,
+      });
+    }
+    const mentionedSet = new Set(mentionedIds);
+    const commentRecipients = [task.assigneeId, ...(task.coassignees || []), ...(task.watchers || []), task.createdBy, task.managerId, task.directorId]
+      .filter(id => id && !mentionedSet.has(Number(id)));
     sendTaskNotifications({
-      recipientIds: [task.assigneeId, ...(task.coassignees || []), ...(task.watchers || []), task.createdBy],
+      recipientIds: commentRecipients,
       type: 'task_comment',
       title: `Новый комментарий: ${task.title}`,
       body: `${user.name}: ${text.slice(0, 140)}`,
@@ -2211,20 +2394,118 @@ export function createRoutes(db, cfg, opts = {}) {
       args.push(afterId);
     }
     if (unreadOnly) where.push('n.read_at IS NULL');
-    const notifications = workDb.all(
-      `SELECT n.id, n.type, n.title, n.body, n.task_id AS taskId, n.project_id AS projectId,
-              n.actor_user_id AS actorUserId, n.read_at AS readAt, n.created_at AS createdAt
-       FROM notifications n
-       WHERE ${where.join(' AND ')}
-       ORDER BY n.id DESC LIMIT ${limit}`,
-      ...args
-    );
+    let notifications;
+    try {
+      notifications = workDb.all(
+        `SELECT n.id, n.type, n.title, n.body, n.task_id AS taskId, n.project_id AS projectId,
+                n.discussion_id AS discussionId, n.target_url AS targetUrl,
+                n.actor_user_id AS actorUserId, n.read_at AS readAt, n.created_at AS createdAt
+         FROM notifications n
+         WHERE ${where.join(' AND ')}
+         ORDER BY n.id DESC LIMIT ${limit}`,
+        ...args
+      );
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      notifications = workDb.all(
+        `SELECT n.id, n.type, n.title, n.body, n.task_id AS taskId, n.project_id AS projectId,
+                n.actor_user_id AS actorUserId, n.read_at AS readAt, n.created_at AS createdAt
+         FROM notifications n
+         WHERE ${where.join(' AND ')}
+         ORDER BY n.id DESC LIMIT ${limit}`,
+        ...args
+      );
+    }
     const unreadCount = workDb.get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL', user.id)?.n || 0;
     return {
       notifications,
       unreadCount,
       preferences: getNotifPrefs(user.id),
+      pushSubscriptionsCount: getUserPushSubscriptionCount(workDb, user.id),
     };
+  });
+
+  /* ==================== PWA Web Push (VAPID + Subscriptions) ==================== */
+
+  route('GET', '/api/push/vapid-public-key', {}, () => {
+    const vapid = ensureVapidKeys(db, cfg);
+    return {
+      enabled: Boolean(vapid?.configured),
+      publicKey: vapid?.publicKey || '',
+    };
+  });
+
+  route('GET', '/api/push/subscriptions', {}, ({ user }) => {
+    const vapid = ensureVapidKeys(db, cfg);
+    const count = getUserPushSubscriptionCount(workDb, user.id);
+    return {
+      enabled: Boolean(vapid?.configured),
+      publicKey: vapid?.publicKey || '',
+      count,
+      active: count > 0,
+    };
+  });
+
+  route('POST', '/api/push/subscribe', { maxBodyBytes: 16 * 1024 }, ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['endpoint', 'keys', 'appVersion']);
+    const vapid = ensureVapidKeys(db, cfg);
+    if (!vapid?.configured) {
+      throw new HttpError(503, 'Web Push VAPID недоступен');
+    }
+    const saved = upsertPushSubscription(workDb, cfg, {
+      userId: user.id,
+      endpoint: body?.endpoint,
+      keys: body?.keys,
+      userAgent,
+      appVersion: body?.appVersion || readAppVersionInfo().version,
+    });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'push.subscribe',
+      targetType: 'push_subscription',
+      targetId: saved.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true, id: saved.id, count: saved.count };
+  });
+
+  route('POST', '/api/push/unsubscribe', { maxBodyBytes: 8 * 1024 }, ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['endpoint', 'all']);
+    const count = deletePushSubscription(workDb, user.id, {
+      endpoint: body?.endpoint || '',
+      all: Boolean(body?.all),
+    });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'push.unsubscribe',
+      targetType: 'push_subscription',
+      targetId: user.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true, count };
+  });
+
+  route('POST', '/api/push/test', { maxBodyBytes: 4 * 1024 }, async ({ user }) => {
+    const count = getUserPushSubscriptionCount(workDb, user.id);
+    if (!count) {
+      throw new HttpError(409, 'Подписка на push-уведомления для этого устройства ещё не активна');
+    }
+    const res = await sendWebPushBatch(workDb, cfg, [{
+      userId: user.id,
+      notificationId: null,
+      type: 'push_test',
+      title: 'Smart Tech PM',
+      body: 'Push-уведомления на этом устройстве работают корректно.',
+      tag: `smarttech-push-test-${user.id}`,
+      url: '/#settings/notifications',
+    }]);
+    return { ok: res.delivered > 0, ...res };
   });
 
   route('PUT', '/api/notifications/preferences', {}, ({ user, body }) => {
@@ -3054,17 +3335,313 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   /* ==================== Audit Logs, Backups & System Status ==================== */
+  const CRITICAL_SUSPICIOUS_ACTIONS = new Set([
+    'auth.refresh_reuse_detected',
+    'auth.suspicious_activity',
+  ]);
+  const MFA_FAILURE_ACTIONS = new Set([
+    'auth.mfa_failed',
+    'auth.mfa_confirm_failed',
+    'auth.mfa_disable_denied',
+    'auth.mfa_setup_denied',
+  ]);
+  const UNAUTHORIZED_ACTIONS = new Set([
+    'rbac.denied',
+    'auth.session_revoke_idor_denied',
+    'comment.read_idor_denied',
+    'discussion.access_denied',
+    'discussion.status_denied',
+    'employee.pii_read_idor_denied',
+    'file.download_denied',
+    'project.update_denied',
+    'task_checklist.read_idor_denied',
+    'user.credentials_change_denied',
+    'user.update_denied',
+    'backup.restore_denied',
+    'system.db_config_change_denied',
+    'system.setup_bootstrap_denied',
+    'migration.sqlite_recovery_denied',
+  ]);
+
+  function classifyAuditIncident(row) {
+    const action = String(row.action || '');
+    const status = String(row.status || '').toLowerCase();
+    if (CRITICAL_SUSPICIOUS_ACTIONS.has(action)) {
+      return { isIncident: true, category: 'suspicious_auth', severity: 'critical', incidentType: 'Подозрительная активность аутентификации' };
+    }
+    if (action === 'auth.login_blocked') {
+      return { isIncident: true, category: 'account_lockout', severity: 'high', incidentType: 'Блокировка учётной записи' };
+    }
+    if (action === 'auth.login_failed') {
+      return { isIncident: true, category: 'login_failed', severity: 'medium', incidentType: 'Неудачная попытка входа' };
+    }
+    if (MFA_FAILURE_ACTIONS.has(action)) {
+      return { isIncident: true, category: 'mfa_failure', severity: 'high', incidentType: 'Ошибка проверки 2FA' };
+    }
+    if (UNAUTHORIZED_ACTIONS.has(action) || action.endsWith('_denied') || action.endsWith('.denied')) {
+      return { isIncident: true, category: 'unauthorized_access', severity: 'high', incidentType: 'Попытка несанкционированного доступа' };
+    }
+    if (status === 'failure' || status === 'error' || status === 'denied') {
+      const critical = action.startsWith('backup.') || action.startsWith('system.') || action.startsWith('migration.');
+      return {
+        isIncident: true,
+        category: 'security_error',
+        severity: critical ? 'critical' : 'high',
+        incidentType: critical ? 'Критическая ошибка безопасности' : 'Ошибка безопасности',
+      };
+    }
+    return { isIncident: false, category: 'routine', severity: 'info', incidentType: '' };
+  }
+
+  function enrichAuditRow(row, userNameMap) {
+    const cls = classifyAuditIncident(row);
+    let parsedDetails = null;
+    if (row.detailsJson) {
+      try { parsedDetails = JSON.parse(row.detailsJson); } catch { parsedDetails = null; }
+    }
+    const actorName = row.actorUserId
+      ? (userNameMap.get(Number(row.actorUserId)) || `ID ${row.actorUserId}`)
+      : (parsedDetails?.email || (row.targetType === 'user' && row.targetId ? (userNameMap.get(Number(row.targetId)) || String(row.targetId)) : ''));
+    return {
+      ...row,
+      actorName: actorName || '',
+      isIncident: cls.isIncident,
+      category: cls.category,
+      severity: cls.severity,
+      incidentType: cls.incidentType,
+      details: parsedDetails,
+    };
+  }
+
+  function buildBackupGroups() {
+    const allFiles = listBackupFiles(cfg).map(({ fileName, backupId, kind, createdAt, schemaVersion, sizeBytes, sha256, verified }) => ({
+      fileName,
+      backupId,
+      kind,
+      createdAt,
+      schemaVersion,
+      sizeBytes,
+      sha256,
+      verified: verified !== false,
+    }));
+    const retentionKeep = Math.max(4, Number(cfg.backupRetentionWeeklyCount || 4));
+    const verifiedWeekly = allFiles.filter(b => (b.kind === 'weekly' || b.kind === 'daily') && b.verified);
+    const featuredWeekly = verifiedWeekly.slice(0, retentionKeep);
+    const featuredIds = new Set(featuredWeekly.map(b => b.backupId));
+    const historyFiles = allFiles.filter(b => !featuredIds.has(b.backupId));
+    const latestVerified = allFiles.find(b => b.verified) || null;
+    const weeklySchedule = shouldCreateWeeklyBackup(cfg);
+    return {
+      allFiles,
+      featuredWeekly,
+      historyFiles,
+      totalCount: allFiles.length,
+      verifiedCount: allFiles.filter(b => b.verified).length,
+      lastSuccessfulAt: latestVerified?.createdAt || null,
+      lastSuccessfulKind: latestVerified?.kind || null,
+      weeklySchedule,
+      retentionPolicy: {
+        weeklyDays: cfg.backupRetentionWeeklyDays || 28,
+        weeklyKeepCount: retentionKeep,
+        preUpdateKeepCount: cfg.backupRetentionPreUpdate || 4,
+      },
+    };
+  }
+
   route('GET', '/api/admin/audit-logs', {}, ({ user, url }) => {
     if (!isAdminOrAbove(user) && !hasPermission(user, 'security_view')) {
       throw new HttpError(403, 'Недостаточно прав для просмотра журнала аудита');
     }
-    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
-    return db.all(
+    const paginated = url.searchParams.get('paginated') === '1'
+      || url.searchParams.has('page')
+      || url.searchParams.has('q')
+      || url.searchParams.has('status')
+      || url.searchParams.has('severity')
+      || url.searchParams.has('category')
+      || url.searchParams.has('incidentsOnly');
+
+    if (!paginated) {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
+      return db.all(
+        `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
+                target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
+         FROM audit_logs ORDER BY id DESC LIMIT ?`,
+        limit
+      );
+    }
+
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const statusFilter = String(url.searchParams.get('status') || '').trim().toLowerCase();
+    const severityFilter = String(url.searchParams.get('severity') || '').trim().toLowerCase();
+    const categoryFilter = String(url.searchParams.get('category') || '').trim().toLowerCase();
+    const incidentsOnly = url.searchParams.get('incidentsOnly') === '1';
+    const pageSize = Math.min(100, Math.max(5, Number(url.searchParams.get('pageSize')) || 25));
+    const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
+
+    const userNameMap = new Map(
+      db.all('SELECT id, name, email FROM users').map(u => [Number(u.id), u.name || u.email || `ID ${u.id}`])
+    );
+
+    const where = [];
+    const params = [];
+    if (statusFilter && ['success', 'denied', 'failure', 'error'].includes(statusFilter)) {
+      where.push('status = ?');
+      params.push(statusFilter);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const hasClientFilter = Boolean(q || severityFilter || categoryFilter || incidentsOnly);
+
+    if (!hasClientFilter) {
+      const total = Number(db.get(`SELECT COUNT(*) AS n FROM audit_logs ${whereSql}`, ...params)?.n || 0);
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const safePage = Math.min(page, totalPages);
+      const offset = (safePage - 1) * pageSize;
+      const rows = db.all(
+        `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
+                target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
+         FROM audit_logs ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`,
+        ...params, pageSize, offset
+      ).map(r => enrichAuditRow(r, userNameMap));
+      return { items: rows, total, page: safePage, pageSize, totalPages };
+    }
+
+    // Bounded window scan for filtered search across up to 2,000 most recent audit rows
+    const rows = db.all(
       `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
               target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
-       FROM audit_logs ORDER BY id DESC LIMIT ?`,
-      limit
+       FROM audit_logs ${whereSql} ORDER BY id DESC LIMIT 2000`,
+      ...params
+    ).map(r => enrichAuditRow(r, userNameMap));
+
+    const filtered = rows.filter(r => {
+      if (incidentsOnly && !r.isIncident) return false;
+      if (severityFilter && r.severity !== severityFilter) return false;
+      if (categoryFilter && r.category !== categoryFilter) return false;
+      if (q) {
+        const hay = `${r.action} ${r.incidentType} ${r.actorName} ${r.actorRole || ''} ${r.ipAddress || ''} ${r.targetType || ''} ${r.targetId || ''} ${r.status || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const total = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const safePage = Math.min(page, totalPages);
+    const start = (safePage - 1) * pageSize;
+    return {
+      items: filtered.slice(start, start + pageSize),
+      total,
+      page: safePage,
+      pageSize,
+      totalPages,
+    };
+  });
+
+  route('GET', '/api/admin/security/overview', {}, ({ user }) => {
+    if (!isAdminOrAbove(user) && !hasPermission(user, 'security_view')) {
+      throw new HttpError(403, 'Недостаточно прав для просмотра панели безопасности');
+    }
+    const userRows = db.all('SELECT id, name, email, access, active, mfa_enabled AS mfaEnabled FROM users');
+    const userNameMap = new Map(userRows.map(u => [Number(u.id), u.name || u.email || `ID ${u.id}`]));
+    const activeUsers = userRows.filter(u => Number(u.active) === 1);
+    const privilegedActive = activeUsers.filter(u => ['super_admin', 'admin'].includes(u.access));
+    const mfaEnabledUsers = activeUsers.filter(u => Number(u.mfaEnabled) === 1).length;
+    const privilegedWithoutMfa = privilegedActive.filter(u => Number(u.mfaEnabled) !== 1).length;
+
+    const nowMs = Date.now();
+    let activeLockouts = 0;
+    let activeSessions = 0;
+    try {
+      activeLockouts = Number(db.get('SELECT COUNT(*) AS n FROM login_rate_limits WHERE blocked_until IS NOT NULL AND blocked_until > ?', nowMs)?.n || 0);
+    } catch { activeLockouts = 0; }
+    try {
+      activeSessions = Number(db.get('SELECT COUNT(*) AS n FROM sessions WHERE revoked_at IS NULL AND expires_at > ?', nowMs)?.n || 0);
+    } catch { activeSessions = 0; }
+
+    const totalAuditRecords = Number(db.get('SELECT COUNT(*) AS n FROM audit_logs')?.n || 0);
+    const recentRaw = db.all(
+      `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
+              target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
+       FROM audit_logs ORDER BY id DESC LIMIT 400`
     );
+    const allIncidents = recentRaw
+      .map(r => enrichAuditRow(r, userNameMap))
+      .filter(r => r.isIncident);
+
+    const dayAgo = nowMs - 86_400_000;
+    const weekAgo = nowMs - 7 * 86_400_000;
+    const parseTs = ts => Date.parse(String(ts || '').includes('T') ? ts : String(ts || '').replace(' ', 'T') + 'Z') || 0;
+    const recent7d = allIncidents.filter(i => parseTs(i.ts) >= weekAgo);
+    const recent24h = allIncidents.filter(i => parseTs(i.ts) >= dayAgo);
+
+    const incidentCounts = {
+      totalRecent: allIncidents.length,
+      last24Hours: recent24h.length,
+      last7Days: recent7d.length,
+      critical: recent7d.filter(i => i.severity === 'critical').length,
+      high: recent7d.filter(i => i.severity === 'high').length,
+      medium: recent7d.filter(i => i.severity === 'medium').length,
+    };
+
+    const backupGroups = buildBackupGroups();
+
+    let status = 'healthy';
+    if (incidentCounts.critical > 0 || (cfg.isProduction && privilegedWithoutMfa > 0)) {
+      status = 'critical';
+    } else if (incidentCounts.high > 0 || activeLockouts > 0 || privilegedWithoutMfa > 0 || backupGroups.weeklySchedule.due) {
+      status = 'attention';
+    }
+
+    let system = null;
+    if (user.access === 'super_admin') {
+      const migrations = db.all('SELECT version, name, applied_at AS appliedAt FROM schema_migrations ORDER BY version');
+      let dbConnected = false;
+      let dbVersion = db.serverVersion || '';
+      try {
+        dbConnected = Boolean(db.get('SELECT 1 AS ok')?.ok === 1);
+        if (!dbVersion) dbVersion = db.get('SELECT VERSION() AS v')?.v || '';
+      } catch { dbConnected = false; }
+      system = {
+        nodeVersion: process.version,
+        storageIsolatedFromAppRoot: !isSubpath(cfg.sharedDir || cfg.dataRoot, cfg.appRoot),
+        cookieSecure: cfg.cookieSecure,
+        trustProxy: cfg.trustProxy,
+        httpsRedirect: cfg.httpsRedirect,
+        smtpConfigured: isMailConfigured(cfg),
+        dbEngine: 'mysql',
+        dbConnected,
+        dbVersion,
+        schemaVersion: MYSQL_SCHEMA_VERSION,
+        migrationsCount: migrations.length,
+      };
+    }
+
+    return {
+      status,
+      incidents: allIncidents.slice(0, 15),
+      incidentCounts,
+      totalAuditRecords,
+      mfa: {
+        requireMfaForPrivileged: cfg.requireMfaForPrivileged,
+        totalActiveUsers: activeUsers.length,
+        mfaEnabledUsers,
+        privilegedTotal: privilegedActive.length,
+        privilegedWithoutMfa,
+        activeLockouts,
+        activeSessions,
+      },
+      backups: {
+        featuredWeekly: backupGroups.featuredWeekly,
+        historyFiles: backupGroups.historyFiles,
+        totalCount: backupGroups.totalCount,
+        verifiedCount: backupGroups.verifiedCount,
+        lastSuccessfulAt: backupGroups.lastSuccessfulAt,
+        lastSuccessfulKind: backupGroups.lastSuccessfulKind,
+        weeklySchedule: backupGroups.weeklySchedule,
+        retentionPolicy: backupGroups.retentionPolicy,
+      },
+      system,
+    };
   });
 
   route('GET', '/api/admin/backups', {}, ({ user }) => {
@@ -3078,19 +3655,16 @@ export function createRoutes(db, cfg, opts = {}) {
               verified_at AS verifiedAt, notes
        FROM backup_history ORDER BY id DESC LIMIT 50`
     );
-    const files = listBackupFiles(cfg).map(({ fileName, backupId, kind, createdAt, schemaVersion, sizeBytes, sha256 }) => ({
-      fileName, backupId, kind, createdAt, schemaVersion, sizeBytes, sha256,
-    }));
+    const groups = buildBackupGroups();
     return {
       history,
-      files,
+      files: groups.allFiles,
+      featuredWeekly: groups.featuredWeekly,
+      historyFiles: groups.historyFiles,
+      lastSuccessfulAt: groups.lastSuccessfulAt,
       backupFormat: 'sqlite_encrypted',
-      weeklySchedule: shouldCreateWeeklyBackup(cfg),
-      retentionPolicy: {
-        weeklyDays: cfg.backupRetentionWeeklyDays || 28,
-        weeklyKeepCount: cfg.backupRetentionWeeklyCount || 4,
-        preUpdateKeepCount: cfg.backupRetentionPreUpdate || 4,
-      },
+      weeklySchedule: groups.weeklySchedule,
+      retentionPolicy: groups.retentionPolicy,
     };
   });
 

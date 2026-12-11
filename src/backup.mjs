@@ -159,7 +159,6 @@ export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = nu
       kind,
       format: 'sqlite_enc_v1',
       filePath: finalEnc,
-      filePath: finalEnc,
       metaPath,
       sha256: encSha,
       plainSha256: plainSha,
@@ -322,15 +321,31 @@ export function listBackupFiles(cfg) {
 export function shouldCreateWeeklyBackup(cfg, nowMs = Date.now()) {
   const weekly = listBackupFiles(cfg).filter(b => (b.kind === 'weekly' || b.kind === 'daily') && b.verified !== false);
   if (!weekly.length) {
-    return { needed: true, lastBackupAt: null, ageDays: null, latestCount: 0 };
+    return {
+      needed: true,
+      due: true,
+      lastBackupAt: null,
+      lastVerifiedAt: null,
+      nextScheduledAt: new Date(nowMs).toISOString(),
+      ageDays: null,
+      latestCount: 0,
+      intervalDays: 7,
+      retentionWeeks: 4,
+    };
   }
   const latest = weekly[0];
   const ageMs = Math.max(0, nowMs - latest.mtimeMs);
+  const due = ageMs >= WEEKLY_BACKUP_INTERVAL_MS;
   return {
-    needed: ageMs >= WEEKLY_BACKUP_INTERVAL_MS,
+    needed: due,
+    due,
     lastBackupAt: latest.createdAt,
+    lastVerifiedAt: latest.createdAt,
+    nextScheduledAt: new Date(latest.mtimeMs + WEEKLY_BACKUP_INTERVAL_MS).toISOString(),
     ageDays: Number((ageMs / 86_400_000).toFixed(2)),
     latestCount: weekly.length,
+    intervalDays: 7,
+    retentionWeeks: 4,
   };
 }
 

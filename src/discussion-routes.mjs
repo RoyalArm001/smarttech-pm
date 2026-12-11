@@ -252,6 +252,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       title: `Вас упомянули: ${title}`,
       body: `${user.name} · ${project.name}`,
       projectId: project.id,
+      discussionId: newId,
       actorUserId: user.id,
     });
     notify({
@@ -260,6 +261,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       title: `${kind === 'suggestion' ? 'Новое предложение' : 'Новое обсуждение'}: ${title}`,
       body: `${user.name} · ${project.name}`,
       projectId: project.id,
+      discussionId: newId,
       actorUserId: user.id,
     });
     return { ok: true, id: newId };
@@ -332,6 +334,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       title: `Вас упомянули: ${d.title}`,
       body: `${user.name}: ${text.slice(0, 140)}`,
       projectId: project.id,
+      discussionId: d.id,
       actorUserId: user.id,
     });
     notify({
@@ -340,6 +343,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       title: `Новый ответ: ${d.title}`,
       body: `${user.name}: ${text.slice(0, 140)}`,
       projectId: project.id,
+      discussionId: d.id,
       actorUserId: user.id,
     });
     return { ok: true, id: replyId };
@@ -378,6 +382,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       title: `${d.title}: ${statusLabel(clean.status)}`,
       body: note ? `${user.name}: ${note.slice(0, 140)}` : user.name,
       projectId: project.id,
+      discussionId: d.id,
       actorUserId: user.id,
     });
     return { ok: true, status: clean.status };
@@ -448,6 +453,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       body: user.name,
       taskId,
       projectId: project.id,
+      discussionId: d.id,
       actorUserId: user.id,
     });
     return { ok: true, taskId };
