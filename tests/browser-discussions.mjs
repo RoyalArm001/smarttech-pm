@@ -146,6 +146,7 @@ try {
     await open(page, `project/${pid}/discussions`);
     await page.locator('#discList .disc-item').first().waitFor();
     assert.ok(await overflow(page) <= 1, 'iphone list overflow');
+    assert.deepEqual(await page.$$eval('.proj-tabs button', els => els.filter(e => e.scrollWidth > e.clientWidth + 1).map(e => e.textContent)), [], 'project tabs are not clipped');
     assert.equal(await page.locator('.disc-stat.disc-stat b').first().innerText(), '1');
     await shot(page, 'iphone-discussion-list');
     await page.locator('#discList .disc-item').first().click();

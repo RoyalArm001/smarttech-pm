@@ -1859,6 +1859,7 @@ a.gd-chip-name:hover{text-decoration:underline;color:var(--accent)}
 .proj-tabs button{border:0;background:none;color:var(--muted);font:inherit;font-size:13.5px;font-weight:550;padding:9px 12px;border-bottom:2px solid transparent;margin-bottom:-1px;cursor:pointer;white-space:nowrap}
 .proj-tabs button:hover{color:var(--text)}
 .proj-tabs button.active{color:var(--accent);border-bottom-color:var(--accent)}
+@media (max-width:600px){.proj-tabs{gap:0}.proj-tabs button{flex:1 1 0;min-width:0;white-space:normal;text-align:center;line-height:1.25;padding:9px 6px}}
 
 .b-kind-sug{background:var(--accent-weak);color:var(--accent)}
 .b-kind-disc{background:#7c3aed1f;color:#7c3aed}
