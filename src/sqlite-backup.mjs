@@ -607,13 +607,13 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       mysql_port INTEGER NOT NULL DEFAULT 3306 CHECK (mysql_port BETWEEN 1 AND 65535),
       mysql_database TEXT NOT NULL DEFAULT '',
       mysql_user TEXT NOT NULL DEFAULT '',
-      mysql_password_enc TEXT NOT NULL DEFAULT '',
-      mysql_ssl_ca TEXT NOT NULL DEFAULT '',
+      mysql_password_enc TEXT DEFAULT '',
+      mysql_ssl_ca TEXT DEFAULT '',
       mysql_server_version TEXT NOT NULL DEFAULT '',
       mysql_initialized_at TEXT DEFAULT NULL,
       mysql_schema_version TEXT NOT NULL DEFAULT '',
       last_migrated_at TEXT DEFAULT NULL,
-      last_migration_summary TEXT NOT NULL DEFAULT '',
+      last_migration_summary TEXT DEFAULT '',
       setup_completed_at TEXT DEFAULT NULL,
       setup_locked INTEGER NOT NULL DEFAULT 0 CHECK (setup_locked IN (0, 1)),
       google_client_id TEXT NOT NULL DEFAULT '',
@@ -747,13 +747,22 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
         const rawRows = mysqlDb.all(`SELECT ${qCols} FROM ${mysqlIdentifier(spec.table)} ORDER BY ${orderBy}`);
         const rows = spec.sortRows ? spec.sortRows(rawRows) : rawRows;
 
+        const sqNotNullCols = new Set(
+          sdb.prepare(`PRAGMA table_info("${spec.table}")`).all().filter(c => c.notnull === 1).map(c => c.name)
+        );
         const sqColsSql = spec.cols.map(c => `"${c}"`).join(', ');
         const phSql = spec.cols.map(() => '?').join(', ');
         const insStmt = sdb.prepare(`INSERT OR REPLACE INTO "${spec.table}" (${sqColsSql}) VALUES (${phSql})`);
 
         for (const r of rows) {
           const vals = spec.cols.map(col => {
-            if (Object.hasOwn(r, col) && r[col] !== undefined) return sqliteValueForCell(r[col]);
+            if (Object.hasOwn(r, col) && r[col] !== undefined) {
+              const v = sqliteValueForCell(r[col]);
+              if (v === null && sqNotNullCols.has(col) && spec.defaults && spec.defaults[col] !== undefined && spec.defaults[col] !== null) {
+                return spec.defaults[col];
+              }
+              return v;
+            }
             if (spec.defaults && Object.hasOwn(spec.defaults, col)) return spec.defaults[col];
             return null;
           });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.2 — 2026-12-11
+
+- **MySQL → SQLite Encrypted Backup Fix (`src/sqlite-backup.mjs`):**
+  - Fixed `NOT NULL constraint failed: system_settings.mysql_password_enc` during encrypted SQLite recovery exports when `system_settings` row `id=1` is synchronized on startup or contains nullable MySQL `TEXT`/`MEDIUMTEXT` fields (`mysql_password_enc`, `mysql_ssl_ca`, `last_migration_summary`, `projects.description`, `tasks.description`, `tasks.approval_note`).
+  - Added automatic schema-default fallback for `NULL` MySQL cells targeting `NOT NULL` SQLite snapshot columns so backups stay lossless across all 42 tables.
+  - Includes all `1.7.1` features below (PWA Web Push & automatic updates, responsive layout & mobile Nextcloud Chat, Permanent System Configuration dashboard, and redesigned Security dashboard).
+
 ## 1.7.1 — 2026-12-11
 
 - **PWA Web Push Notifications & Automatic Version Updates (`src/web-push.mjs`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/routes.mjs`, `src/discussion-routes.mjs`, `src/http.mjs`, `scripts/build.mjs`, `public/sw.js`, `public/manifest.webmanifest`, `public/maintenance.js`, `public/app.js`):**
