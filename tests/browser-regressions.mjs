@@ -81,7 +81,8 @@ try {
     await page.waitForFunction(() => document.querySelector('#notifBellBtn')?.classList.contains('has-unread'));
     assert.equal(await page.locator('#notifBadge').innerText(), '1');
     // Scroll down -> header controls collapse into profile avatar with unread indicator & popover; scroll top -> restore.
-    await page.evaluate(() => { window.scrollTo(0, 260); window.dispatchEvent(new Event('scroll')); });
+    await page.setViewportSize({ width: 1366, height: 240 });
+    await page.evaluate(() => { window.scrollTo(0, document.documentElement.scrollHeight); window.dispatchEvent(new Event('scroll')); });
     await page.waitForFunction(() => document.querySelector('#preferences')?.classList.contains('is-scroll-collapsed'));
     assert.equal(await page.locator('#topProfileBtn').evaluate(el => el.classList.contains('has-unread')), true);
     assert.equal(await page.locator('#topProfileNotifDot').innerText(), '1');
@@ -90,6 +91,7 @@ try {
     assert.equal(await page.locator('#topProfilePopover .top-pop-notif-btn').isVisible(), true);
     await page.evaluate(() => { window.scrollTo(0, 0); window.dispatchEvent(new Event('scroll')); });
     await page.waitForFunction(() => !document.querySelector('#preferences')?.classList.contains('is-scroll-collapsed'));
+    await page.setViewportSize({ width: 1366, height: 768 });
     await page.locator('#quickNotifBtn').click();
     await page.waitForFunction(() => /запретил|blocked|արգել/i.test(document.querySelector('#toast').textContent));
     assert.equal(await page.locator('#toast').evaluate(el => el.classList.contains('err')), true, 'QA-06: shown as a warning');

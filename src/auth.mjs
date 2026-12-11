@@ -277,7 +277,7 @@ export function authenticateRequest(db, cfg, req) {
        WHERE s.id = ? AND s.user_id = ?`,
       claims.sid, claims.sub
     );
-    if (!row || row.revokedAt || row.exp < now || !row.active || row.accountStatus !== 'active') return null;
+    if (!row || row.revokedAt || row.exp < now || !row.active || (row.accountStatus ?? 'active') !== 'active') return null;
     db.run('UPDATE sessions SET last_used_at = ? WHERE id = ?', now, row.sid);
     const user = toAuthUser(row);
     return {
@@ -303,7 +303,7 @@ export function authenticateRequest(db, cfg, req) {
      WHERE s.token_hash = ?`,
     sha256Hex(sidCookie)
   );
-  if (!row || row.revokedAt || row.exp < now || !row.active || row.accountStatus !== 'active') return null;
+  if (!row || row.revokedAt || row.exp < now || !row.active || (row.accountStatus ?? 'active') !== 'active') return null;
 
   // Enforce idle session expiration
   if (now - row.lastUsedAt > cfg.sessionIdleHours * 3600_000) {

@@ -151,6 +151,8 @@ export function createPreDbSetupHandle(cfg) {
       password_hash: hashPasswordSync(cfg.adminPassword),
       access: 'super_admin',
       active: 1,
+      account_status: 'active',
+      activated_at: null,
       must_change_password: 0,
       mfa_enabled: 0,
       mfa_secret_enc: null,
@@ -188,6 +190,8 @@ export function createPreDbSetupHandle(cfg) {
         password_hash: passwordHash,
         access: 'super_admin',
         active: 1,
+        account_status: 'active',
+        activated_at: null,
         must_change_password: 0,
         mfa_enabled: 0,
         mfa_secret_enc: null,
@@ -203,10 +207,10 @@ export function createPreDbSetupHandle(cfg) {
       const s = String(sql).trim();
       if (/FROM users WHERE email = \?/i.test(s)) {
         const target = String(params[0] || '').trim().toLowerCase();
-        return state.admin && state.admin.email === target ? { ...state.admin } : undefined;
+        return state.admin && state.admin.email === target ? { account_status: 'active', ...state.admin } : undefined;
       }
       if (/FROM users WHERE id = \?/i.test(s)) {
-        return state.admin && Number(state.admin.id) === Number(params[0]) ? { ...state.admin } : undefined;
+        return state.admin && Number(state.admin.id) === Number(params[0]) ? { account_status: 'active', ...state.admin } : undefined;
       }
       if (/SELECT COUNT\(\*\) AS n FROM users/i.test(s)) {
         return { n: state.admin ? 1 : 0 };
@@ -229,6 +233,7 @@ export function createPreDbSetupHandle(cfg) {
           email: state.admin.email,
           access: state.admin.access,
           active: 1,
+          accountStatus: state.admin.account_status ?? 'active',
           mfaEnabled: 0,
           mustChangePassword: 0,
           permissionsJson: null,
@@ -249,6 +254,7 @@ export function createPreDbSetupHandle(cfg) {
           email: state.admin.email,
           access: state.admin.access,
           active: 1,
+          accountStatus: state.admin.account_status ?? 'active',
           mfaEnabled: 0,
           mustChangePassword: 0,
           permissionsJson: null,
