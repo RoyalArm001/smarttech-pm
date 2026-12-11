@@ -92,6 +92,16 @@
     try { sessionStorage.removeItem(NC_FLOW_STORAGE_KEY); } catch { /* ignore */ }
   }
 
+  function parseUtcTimestampMs(raw) {
+    if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+    const text = String(raw || '').trim();
+    if (!text) return NaN;
+    const norm = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(text)
+      ? text.replace(' ', 'T') + 'Z'
+      : text;
+    return Date.parse(norm);
+  }
+
   function loadNcFlowStorage() {
     try {
       const raw = sessionStorage.getItem(NC_FLOW_STORAGE_KEY);
@@ -101,7 +111,7 @@
         clearNcFlowStorage();
         return null;
       }
-      if (parsed.expiresAt && Date.parse(parsed.expiresAt) <= Date.now()) {
+      if (parsed.expiresAt && parseUtcTimestampMs(parsed.expiresAt) <= Date.now()) {
         clearNcFlowStorage();
         return null;
       }
@@ -218,7 +228,7 @@
 
   async function pollNcFlowOnce({ manual = false } = {}) {
     if (!ncFlow || ncFlowInFlight || !ctx?.getMe?.()) return;
-    if (ncFlow.expiresAt && Date.parse(ncFlow.expiresAt) <= Date.now()) {
+    if (ncFlow.expiresAt && parseUtcTimestampMs(ncFlow.expiresAt) <= Date.now()) {
       stopNcFlowPoll();
       closeNcAuthWindowAndFocus();
       clearNcFlowStorage();

@@ -103,17 +103,18 @@ try {
     page.once('dialog', d => d.accept());
     await page.locator('#btnAvatarRemove').click();
     await page.waitForFunction(() => !document.querySelector('.profile-head .avatar.has-photo'));
-    assert.equal(await page.locator('.profile-head .avatar').innerText(), 'ЕС');
+    assert.match(await page.locator('.profile-head .avatar img.avatar-svg').getAttribute('src') || '', /\/avatar-neutral\.svg$/);
+    assert.equal(await page.locator('#me .avatar.has-photo').count(), 0, 'sidebar/me avatar reverts after photo removal');
 
-    // Employee can edit first/last name and contact details; title/role remain read-only.
+    // Employee can edit first/last name, gender/language and contact details; title/role/employment status remain read-only.
     await page.locator('#profForm input[name=firstName]').fill('Анна');
     await page.locator('#profForm input[name=lastName]').fill('Смирнова');
     await page.locator('#profForm input[name=phone]').fill('+374 10 123456');
     await page.locator('#profForm button[type=submit]').click();
     await page.waitForFunction(() => document.querySelector('#profSaved')?.textContent.trim());
     assert.equal(await page.locator('.profile-head .who-main b').innerText(), 'Анна Смирнова');
-    assert.equal(await page.locator('.profile-head .avatar').innerText(), 'АС');
-    assert.equal(await page.locator('#profForm input[name=title], #profForm input[name=access], #profForm select').count(), 0);
+    assert.match(await page.locator('.profile-head .avatar img.avatar-svg').getAttribute('src') || '', /\/avatar-neutral\.svg$/);
+    assert.equal(await page.locator('#profForm input[name=title], #profForm input[name=access], #profForm select[name=access], #profForm select[name=employmentStatus]').count(), 0);
 
     // Security: 2FA is optional for an employee (turn on, no "mandatory" text), password change and sessions.
     await open(page, 'settings/security');

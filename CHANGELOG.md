@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.6 — 2026-12-11
+
+- **Browser UI & Timezone Fixes (`public/integrations.js`, `tests/browser-settings.mjs`):**
+  - Normalized SQL UTC timestamps (`YYYY-MM-DD HH:MM:SS`) in `parseUtcTimestampMs` inside `public/integrations.js` so Nextcloud Login Flow v2 no longer immediately expires in timezones east of UTC (such as `UTC+4` / `UTC+3`).
+  - Updated `tests/browser-settings.mjs` assertions to validate v1.7.5 gender-based local SVG default avatars (`/avatar-neutral.svg` restoration on photo removal) and read-only role/HR restrictions alongside profile gender/language selectors.
+- **CI Test Reliability (`tests/security-v132.test.mjs`):**
+  - Replaced a fixed `300ms` sleep after concurrent background password-reset emails with `waitFor(...)` polling before asserting the hourly rate limit stops the 4th request, eliminating CPU-contention flakes in parallel CI test runs.
+
 ## 1.7.5 — 2026-12-11
 
 - **Critical Production v1.7.0 Upgrade & Schema Compatibility Fix (`src/mysql-schema.mjs`, `src/web-push.mjs`, `src/integrations-google.mjs`):**

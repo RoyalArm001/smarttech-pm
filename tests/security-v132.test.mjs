@@ -615,7 +615,8 @@ test('Password recovery by e-mail: one-time hashed tokens, no enumeration, MFA k
     // Per-account hourly limit: the 4th request in an hour sends nothing (answer unchanged)
     const before = smtp.messages.length;
     for (let i = 0; i < 3; i++) await req(ctx.base, 'POST', '/api/auth/password-reset/request', { body: { email: 'e1@st.am' } });
-    await new Promise(r => setTimeout(r, 300));
+    await waitFor(() => smtp.messages.length - before >= 2);
+    await new Promise(r => setTimeout(r, 250));
     assert.equal(smtp.messages.length - before, 2);
 
     // Admin-initiated reset: delivered to the employee only, token never in the response
