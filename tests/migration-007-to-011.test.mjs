@@ -128,7 +128,7 @@ async function verifyUpgradeAndRollback(sourceDbPath, label) {
       // All original workspace/control data rows are 100% preserved (metadata tables advance by design)
       const afterCounts = tableCounts(beforeDb);
       for (const [tbl, cnt] of Object.entries(baselineCounts)) {
-        if (tbl === 'schema_migrations') assert.equal(afterCounts[tbl], cnt + 6, `${label}: 6 migrations recorded`);
+        if (tbl === 'schema_migrations') assert.equal(afterCounts[tbl], cnt + 7, `${label}: 7 migrations recorded`);
         else if (tbl === 'backup_history' || tbl === 'audit_logs') assert.ok(afterCounts[tbl] >= cnt, `${label}: ${tbl} preserved`);
         else assert.equal(afterCounts[tbl], cnt, `${label}: preserved row count for table ${tbl}`);
       }
