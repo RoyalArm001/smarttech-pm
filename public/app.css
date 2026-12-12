@@ -2576,6 +2576,8 @@ table .who-name,.col-emp .who-name,.emp-cell .who-name,#me .who-name,.chat-room-
   transition:background .14s ease,color .14s ease;
 }
 .emp-action-item:hover,.emp-action-item:focus-visible{background:var(--accent-weak);color:var(--accent);outline:none}
+.emp-action-item.danger{color:var(--bad)}
+.emp-action-item.danger:hover,.emp-action-item.danger:focus-visible{background:color-mix(in srgb,var(--bad) 9%,var(--panel));color:var(--bad)}
 .emp-action-divider{height:1px;background:var(--line);margin:3px 2px}
 .invite-lang-badge{
   display:inline-flex;

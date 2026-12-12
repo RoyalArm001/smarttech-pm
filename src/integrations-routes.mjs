@@ -98,7 +98,10 @@ function pipeUpstreamStream(res, up, { inline = false, cacheControl = 'no-store'
   const headers = {
     'Content-Type': up.contentType || 'application/octet-stream',
     'Content-Disposition': `${dispType}; ${sanitizeContentDispositionFilename(up.fileName)}`,
-    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'Content-Security-Policy': inline
+      ? "default-src 'none'; frame-ancestors 'self'"
+      : "default-src 'none'; sandbox",
+    'X-Frame-Options': inline ? 'SAMEORIGIN' : 'DENY',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': cacheControl,
   };

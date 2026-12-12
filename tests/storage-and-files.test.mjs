@@ -145,6 +145,15 @@ test('Storage Management: streaming encryption, dedup, quotas, concurrency, IDOR
     assert.equal(dl1.headers.get('content-security-policy'), "default-src 'none'; sandbox");
     assert.ok(Buffer.from(await dl1.arrayBuffer()).equals(pdf1));
 
+    const inline1 = await fetch(`${baseUrl}/api/v1/files/${up1.data.id}/download?inline=1`, {
+      headers: { Authorization: `Bearer ${tok1}` },
+    });
+    assert.equal(inline1.status, 200);
+    assert.ok(inline1.headers.get('content-disposition').startsWith('inline;'));
+    assert.equal(inline1.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'self'");
+    assert.equal(inline1.headers.get('x-frame-options'), 'SAMEORIGIN');
+    assert.ok(Buffer.from(await inline1.arrayBuffer()).equals(pdf1));
+
     // 3. Unauthorized download (IDOR) blocked + audited
     const unauthDl = await fetch(`${baseUrl}/api/v1/files/${up1.data.id}/download`, {
       headers: { Authorization: `Bearer ${tok2}` },

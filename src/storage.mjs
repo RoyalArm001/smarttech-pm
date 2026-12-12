@@ -936,11 +936,15 @@ export async function streamDecryptedFileDownload(db, cfg, user, fileId, res, { 
     const asciiFallback = file.originalName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
     const utf8Name = encodeURIComponent(file.originalName);
     const dispType = allowInline ? 'inline' : 'attachment';
+    const previewCsp = allowInline
+      ? "default-src 'none'; frame-ancestors 'self'"
+      : "default-src 'none'; sandbox";
     res.writeHead(200, {
       'Content-Type': file.mimeType,
       'Content-Length': file.sizeBytes,
       'Content-Disposition': `${dispType}; filename="${asciiFallback}"; filename*=UTF-8''${utf8Name}`,
-      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Security-Policy': previewCsp,
+      'X-Frame-Options': allowInline ? 'SAMEORIGIN' : 'DENY',
       'X-Content-Type-Options': 'nosniff',
       'Cache-Control': 'no-store',
     });

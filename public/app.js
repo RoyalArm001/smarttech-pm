@@ -4238,6 +4238,87 @@ function closeEmpActionMenu() {
   document.querySelectorAll('[data-act="emp-menu"][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
 }
 
+function canDeleteEmployee(targetUser) {
+  return Boolean(
+    isSuperAdmin()
+    && targetUser
+    && Number(targetUser.id) > 1
+    && Number(targetUser.id) !== Number(S.me?.id)
+    && targetUser.access !== 'super_admin'
+    && String(targetUser.accountStatus || 'active') !== 'deleted'
+  );
+}
+
+async function openDeleteEmployeeModal(targetUser) {
+  if (!canDeleteEmployee(targetUser)) return;
+  const tr = s => AppI18n.translate(s);
+  const openSafeDialog = window.SmartTechIntegrations?.openSafeDialog;
+  if (!openSafeDialog) return;
+
+  let summary;
+  try {
+    summary = await api('GET', `/api/users/${targetUser.id}/deletion-summary`);
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  if (!summary?.canDelete) {
+    toast(summary?.blockReason || tr('Удаление недоступно'), true);
+    return;
+  }
+
+  const responsibilities = summary.responsibilities || {};
+  const requiresReplacement = Boolean(responsibilities.requiresReplacement);
+  const replacements = Array.isArray(summary.eligibleReplacements) ? summary.eligibleReplacements : [];
+  const opened = openSafeDialog(`
+    <h3>${esc(tr('Удалить сотрудника'))}: ${esc(targetUser.name || targetUser.email || '')}</h3>
+    <div class="sub mb-8">${esc(tr('Удаление сотрудника необратимо. Аккаунт будет отключён, сессии отозваны, а история сохранена.'))}</div>
+    <div class="panel soft mb-12">
+      <div>${esc(tr('Незавершённые задачи'))}: <b>${Number(responsibilities.transferableTasks || 0)}</b></div>
+      <div>${esc(tr('Проекты'))}: <b>${Number(responsibilities.transferableProjects || 0)}</b></div>
+      <div class="sub">${esc(tr('Завершённые задачи, комментарии, файлы и история сохранятся.'))}</div>
+    </div>
+    ${requiresReplacement ? `
+      <label class="field"><span>${esc(tr('Выберите сотрудника для передачи'))}</span>
+        <select id="deleteEmployeeReplacement" ${replacements.length ? '' : 'disabled'}>
+          <option value="">${esc(tr('Выберите сотрудника для передачи'))}</option>
+          ${replacements.map(r => `<option value="${Number(r.id)}">${esc(r.name || r.email || '')}${r.title ? ` · ${esc(r.title)}` : ''}</option>`).join('')}
+        </select>
+      </label>
+      ${replacements.length ? '' : `<div class="sub danger-link">${esc(tr('Нет подходящего сотрудника для передачи.'))}</div>`}
+    ` : ''}
+    <div class="actions mt-12">
+      <button type="button" class="btn danger" id="deleteEmployeeConfirm" ${requiresReplacement && !replacements.length ? 'disabled' : ''}>🗑 ${esc(tr('Удалить сотрудника'))}</button>
+      <button type="button" class="btn" id="deleteEmployeeCancel">${esc(tr('Отмена'))}</button>
+    </div>`, { wide: true });
+  if (!opened) return;
+
+  opened.form.querySelector('#deleteEmployeeCancel').onclick = () => window.SmartTechIntegrations.closeDialog();
+  const confirmBtn = opened.form.querySelector('#deleteEmployeeConfirm');
+  confirmBtn.onclick = async () => {
+    const replacementSelect = opened.form.querySelector('#deleteEmployeeReplacement');
+    const replacementUserId = replacementSelect?.value ? Number(replacementSelect.value) : null;
+    if (requiresReplacement && !replacementUserId) {
+      toast(tr('Выберите сотрудника для передачи'), true);
+      return;
+    }
+    if (!window.confirm(tr('Подтвердить удаление сотрудника?'))) return;
+    confirmBtn.disabled = true;
+    try {
+      await api('DELETE', `/api/users/${targetUser.id}`, {
+        replacementUserId,
+        confirm: true,
+      });
+      window.SmartTechIntegrations.closeDialog();
+      await refresh();
+      toast(tr('Сотрудник удалён'));
+    } catch (err) {
+      toast(err.message, true);
+      confirmBtn.disabled = false;
+    }
+  };
+}
+
 function openEmpActionMenu(triggerBtn, targetUser) {
   if (!triggerBtn || !targetUser) return;
   const wasOpen = triggerBtn.getAttribute('aria-expanded') === 'true';
@@ -4251,6 +4332,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
   menu.setAttribute('role', 'menu');
   const tr = s => AppI18n.translate(s);
   const allowHr = isHr() && (isSuperAdmin() || targetUser.access !== 'super_admin');
+  const canDelete = canDeleteEmployee(targetUser);
   const canResend = canResendUserInvite(targetUser);
   menu.innerHTML = `
     ${canResend ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="resend">✉ <span>${esc(tr('Отправить приглашение повторно'))}</span></button>` : ''}
@@ -4260,6 +4342,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
     <div class="emp-action-divider" aria-hidden="true"></div>
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="edit">✏ <span>${esc(tr('Изменить'))}</span></button>
     ${allowHr ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="hr">🪪 <span>${esc(tr('HR-профиль'))}</span></button>` : ''}
+    ${canDelete ? `<div class="emp-action-divider" aria-hidden="true"></div><button type="button" class="emp-action-item danger" role="menuitem" data-em-act="delete">🗑 <span>${esc(tr('Удалить сотрудника'))}</span></button>` : ''}
   `;
   document.body.appendChild(menu);
 
@@ -4306,6 +4389,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
       else if (actName === 'history') openInviteEmailModal(targetUser, { initialTab: 'history' });
       else if (actName === 'edit') editUser(targetUser.id);
       else if (actName === 'hr') openHrProfile(targetUser.id);
+      else if (actName === 'delete') openDeleteEmployeeModal(targetUser);
     };
   });
 }
@@ -5719,7 +5803,7 @@ async function openTaskAttachmentPreview(item) {
   if (kind === 'image' && previewUrl) {
     bodyHtml = `<div class="ext-preview-stage"><img src="${esc(previewUrl)}" alt="${esc(item.name)}" class="ext-preview-img"></div>`;
   } else if (kind === 'pdf' && previewUrl) {
-    bodyHtml = `<div class="ext-preview-stage"><iframe src="${esc(previewUrl)}" title="${esc(item.name)}" sandbox="" class="ext-preview-frame"></iframe></div>`;
+    bodyHtml = `<div class="ext-preview-stage"><iframe src="${esc(previewUrl)}" title="${esc(item.name)}" referrerpolicy="no-referrer" allow="fullscreen" allowfullscreen class="ext-preview-frame"></iframe></div>`;
   } else if (kind === 'text') {
     bodyHtml = `<pre class="ext-preview-text" id="taskPrevText">${esc(AppI18n.translate('Загрузка…'))}</pre>`;
   }

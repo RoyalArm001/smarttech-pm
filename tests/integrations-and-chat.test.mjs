@@ -783,6 +783,10 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal(htmlPrev.headers.get('content-security-policy'), "default-src 'none'; sandbox");
     const pngPrev = await alice.client.req('GET', '/api/v1/integrations/nextcloud/files/content?path=/diagram.png&mode=preview');
     assert.ok(pngPrev.headers.get('content-disposition').startsWith('inline;'));
+    const pdfPrev = await alice.client.req('GET', '/api/v1/integrations/nextcloud/files/content?path=/SecretPlan.pdf&mode=preview');
+    assert.ok(pdfPrev.headers.get('content-disposition').startsWith('inline;'));
+    assert.equal(pdfPrev.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'self'");
+    assert.equal(pdfPrev.headers.get('x-frame-options'), 'SAMEORIGIN');
     assert.equal(fs.existsSync(path.join(dir, 'uploads')), false);
 
     // Bob cannot read Alice's Nextcloud file via SmartTech PM

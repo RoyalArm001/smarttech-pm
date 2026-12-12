@@ -503,7 +503,7 @@
     if (mime.startsWith('image/')) {
       bodyHtml = `<div class="ext-preview-stage"><img src="${esc(previewUrl)}" alt="${esc(title)}" class="ext-preview-img"></div>`;
     } else if (mime === 'application/pdf') {
-      bodyHtml = `<div class="ext-preview-stage"><iframe src="${esc(previewUrl)}" title="${esc(title)}" sandbox="" class="ext-preview-frame"></iframe></div>`;
+      bodyHtml = `<div class="ext-preview-stage"><iframe src="${esc(previewUrl)}" title="${esc(title)}" referrerpolicy="no-referrer" allow="fullscreen" allowfullscreen class="ext-preview-frame"></iframe></div>`;
     } else if (mime === 'text/plain') {
       bodyHtml = `<pre class="ext-preview-text" id="extPreviewText">${tr('Загрузка…')}</pre>`;
     }
@@ -540,7 +540,7 @@
     const safeWeb = internalDownload || safeExternalUrl(item.webUrl);
     const metaLine = [item.mimeType, item.sizeBytes ? fmtBytes(item.sizeBytes) : '', item.ownerName].filter(Boolean).join(' · ');
     const bodyHtml = safePreview
-      ? `<div class="ext-preview-stage"><iframe src="${esc(safePreview)}" title="${esc(item.name)}" referrerpolicy="no-referrer" allow="fullscreen" class="ext-preview-frame"></iframe></div>
+      ? `<div class="ext-preview-stage"><iframe src="${esc(safePreview)}" title="${esc(item.name)}" referrerpolicy="no-referrer" allow="fullscreen" allowfullscreen class="ext-preview-frame"></iframe></div>
          <div class="sub mt-8">${tr('Если браузер ограничивает встроенный предпросмотр Google, нажмите «Открыть у провайдера».')}</div>`
       : `<div class="empty">${tr('Встроенный предпросмотр недоступен для этого объекта. Откройте его напрямую в Google Drive.')}</div>`;
     const opened = openSafeDialog(`
