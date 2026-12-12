@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.9 — 2026-12-12
+
+- Restore direct internal PDF/image/text preview in SmartTech PM with same-origin preview headers, fullscreen viewing, and optional downloads while preserving global security protections.
+- Add the Super Admin-only Delete User action with confirmation, unfinished-task/project reassignment, safe soft deletion, session revocation, and protected primary/self deletion.
+- Correct migration-count assertions and keep `/api/state` query count constant after adding archived-user support.
+
 ## 1.7.8 — 2026-12-12
 
 - Duplicate an accessible task into an editable draft with independent approval and checklist state. Authorized copies retain selected attachments without fetching the same cloud bytes again.

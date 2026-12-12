@@ -1350,9 +1350,10 @@ export function createRoutes(db, cfg, opts = {}) {
                 COALESCE(u.invite_error, '') AS inviteError,
                 COALESCE(u.must_change_password, 0) AS mustChangePassword,
                 COALESCE(u.account_status, 'active') AS accountStatus,
-                u.activated_at AS activatedAt{X}
+                u.activated_at AS activatedAt,
+                u.deleted_at AS deletedAt{X}
          FROM users u{J}
-         WHERE u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') <> 'deleted'
+         WHERE 1=1
          ORDER BY u.active DESC, u.name`
       : allowTeam
         ? `SELECT u.id, u.name, u.title,
@@ -1373,11 +1374,13 @@ export function createRoutes(db, cfg, opts = {}) {
     const placeholders = sql => Array((sql.match(/\?/g) || []).length).fill(user.id);
     let rawUsers;
     let extras = true;
+    let includesArchived = false;
     try {
       const sql = userSql
         .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
         .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
       rawUsers = workDb.all(sql, ...placeholders(sql));
+      includesArchived = fullUsers;
     } catch {
       extras = false;
       const basicSql = fullUsers
@@ -1388,23 +1391,40 @@ export function createRoutes(db, cfg, opts = {}) {
       rawUsers = workDb.all(basicSql, ...placeholders(basicSql));
     }
     let archivedUsers = [];
-    try {
-      archivedUsers = workDb.all(
-        `SELECT u.id, u.name, u.title, u.access,
-                COALESCE(u.gender, 'unspecified') AS gender,
-                COALESCE(u.nationality, '') AS nationality,
-                COALESCE(u.account_status, 'deleted') AS accountStatus,
-                u.deleted_at AS deletedAt,
-                COALESCE(ua.version, 0) AS avatarVersion
-         FROM users u
-         LEFT JOIN user_avatars ua ON ua.user_id = u.id
-         WHERE u.deleted_at IS NOT NULL OR COALESCE(u.account_status, 'active') = 'deleted'
-         ORDER BY u.name`
-      ).map(u => ({ ...u, active: 0, avatarVersion: Number(u.avatarVersion || 0) }));
-    } catch { /* pre-015 schema fallback */ }
+    if (includesArchived) {
+      const archivedRows = rawUsers.filter(u => u.deletedAt || u.accountStatus === 'deleted');
+      rawUsers = rawUsers.filter(u => !u.deletedAt && u.accountStatus !== 'deleted');
+      archivedUsers = archivedRows.map(u => ({
+        id: u.id,
+        name: u.name,
+        title: u.title,
+        access: u.access,
+        gender: u.gender,
+        nationality: u.nationality,
+        accountStatus: u.accountStatus || 'deleted',
+        deletedAt: u.deletedAt || null,
+        active: 0,
+        avatarVersion: Number(u.avatar_version || 0),
+      }));
+    } else {
+      try {
+        archivedUsers = workDb.all(
+          `SELECT u.id, u.name, u.title, u.access,
+                  COALESCE(u.gender, 'unspecified') AS gender,
+                  COALESCE(u.nationality, '') AS nationality,
+                  COALESCE(u.account_status, 'deleted') AS accountStatus,
+                  u.deleted_at AS deletedAt,
+                  COALESCE(ua.version, 0) AS avatarVersion
+           FROM users u
+           LEFT JOIN user_avatars ua ON ua.user_id = u.id
+           WHERE u.deleted_at IS NOT NULL OR COALESCE(u.account_status, 'active') = 'deleted'
+           ORDER BY u.name`
+        ).map(u => ({ ...u, active: 0, avatarVersion: Number(u.avatarVersion || 0) }));
+      } catch { /* pre-015 schema fallback */ }
+    }
       const meRow = rawUsers.find(u => Number(u.id) === Number(user.id));
       const myPrefs = extras && meRow ? settings.prefsFromRow(meRow) : settings.readPrefsRow(user.id);
-      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, ...u }) => ({ ...u, avatarVersion: Number(av || 0) }));
+      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, deletedAt: _d, ...u }) => ({ ...u, avatarVersion: Number(av || 0) }));
       const users = rawUsers.map(u => (fullUsers
         ? {
             ...u,
