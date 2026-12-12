@@ -2001,15 +2001,34 @@ export function createRoutes(db, cfg, opts = {}) {
       rawLinks = workDb.all(
         `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
                 l.web_url, l.preview_url, l.attached_by, l.created_at,
+                l.internal_file_id,
+                lf.status AS internal_status,
+                lf.mime_type AS internal_mime_type,
+                lf.size_bytes AS internal_size_bytes,
                 COALESCE(u.name, '') AS attached_by_name
          FROM external_file_links l
          LEFT JOIN users u ON u.id = l.attached_by
+         LEFT JOIN files lf ON lf.id = l.internal_file_id
          WHERE l.target_type = 'task' AND l.task_id = ?
          ORDER BY l.id DESC`,
         taskId
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
+      try {
+        rawLinks = workDb.all(
+          `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+                  l.web_url, l.preview_url, l.attached_by, l.created_at,
+                  COALESCE(u.name, '') AS attached_by_name
+           FROM external_file_links l
+           LEFT JOIN users u ON u.id = l.attached_by
+           WHERE l.target_type = 'task' AND l.task_id = ?
+           ORDER BY l.id DESC`,
+          taskId
+        );
+      } catch (err2) {
+        if (!isMissingSchemaError(err2)) throw err2;
+      }
     }
 
     const platformIds = rawLinks
@@ -2035,6 +2054,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const nextcloud = [];
     const googleDrive = [];
     for (const l of rawLinks) {
+      if (l.internal_file_id && directIdSet.has(Number(l.internal_file_id))) continue;
       if (l.provider === 'platform') {
         const fid = Number(l.remote_file_id);
         const pf = platformFileMap.get(fid);
@@ -2056,6 +2076,7 @@ export function createRoutes(db, cfg, opts = {}) {
           createdAt: l.created_at,
         });
       } else if (l.provider === 'nextcloud') {
+        const intId = l.internal_file_id ? Number(l.internal_file_id) : null;
         nextcloud.push({
           id: Number(l.id),
           linkId: Number(l.id),
@@ -2064,16 +2085,22 @@ export function createRoutes(db, cfg, opts = {}) {
           fileId: l.remote_file_id,
           path: l.preview_url || '',
           name: l.file_name,
-          mimeType: l.mime_type || 'application/octet-stream',
-          sizeBytes: Number(l.size_bytes || 0),
+          mimeType: l.mime_type || l.internal_mime_type || 'application/octet-stream',
+          sizeBytes: Number(l.size_bytes || l.internal_size_bytes || 0),
           webUrl: l.web_url || '',
           previewUrl: l.preview_url || '',
           attachedBy: l.attached_by ? Number(l.attached_by) : null,
           attachedByName: l.attached_by_name || '',
           createdAt: l.created_at,
+          internalFileId: intId,
+          internalDownloadUrl: intId ? `/api/v1/files/${intId}/download` : '',
+          internalPreviewUrl: intId ? `/api/v1/files/${intId}/download?inline=1` : '',
+          internalMimeType: l.internal_mime_type || '',
+          internalAvailable: Boolean(intId && l.internal_status === 'active'),
           readOnly: true,
         });
       } else if (l.provider === 'google_drive') {
+        const intId = l.internal_file_id ? Number(l.internal_file_id) : null;
         googleDrive.push({
           id: Number(l.id),
           linkId: Number(l.id),
@@ -2081,13 +2108,18 @@ export function createRoutes(db, cfg, opts = {}) {
           source: 'google_drive',
           fileId: l.remote_file_id,
           name: l.file_name,
-          mimeType: l.mime_type || 'application/octet-stream',
-          sizeBytes: Number(l.size_bytes || 0),
+          mimeType: l.mime_type || l.internal_mime_type || 'application/octet-stream',
+          sizeBytes: Number(l.size_bytes || l.internal_size_bytes || 0),
           webUrl: l.web_url || '',
           previewUrl: l.preview_url || '',
           attachedBy: l.attached_by ? Number(l.attached_by) : null,
           attachedByName: l.attached_by_name || '',
           createdAt: l.created_at,
+          internalFileId: intId,
+          internalDownloadUrl: intId ? `/api/v1/files/${intId}/download` : '',
+          internalPreviewUrl: intId ? `/api/v1/files/${intId}/download?inline=1` : '',
+          internalMimeType: l.internal_mime_type || '',
+          internalAvailable: Boolean(intId && l.internal_status === 'active'),
           readOnly: true,
         });
       }
@@ -2135,7 +2167,7 @@ export function createRoutes(db, cfg, opts = {}) {
         fid
       );
       if (!f || f.status !== 'active') throw new HttpError(404, `Файл #${fid} не найден или находится в корзине`);
-      if (!canUserAccessFile(workDb, user, f)) {
+      if (Number(f.ownerId) !== user.id && !isAdminOrAbove(user)) {
         throw new HttpError(403, `Нет доступа к файлу «${f.originalName}»`);
       }
       files.push(f);
@@ -2154,19 +2186,37 @@ export function createRoutes(db, cfg, opts = {}) {
         task.id, String(f.id)
       );
       if (dup) continue;
-      workDb.run(
-        `INSERT INTO external_file_links (
-           provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-           target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-         ) VALUES ('platform', ?, ?, ?, ?, '', '', 'task', ?, ?, NULL, NULL, '', ?)`,
-        String(f.id),
-        String(f.originalName || 'file').slice(0, 255),
-        String(f.mimeType || 'application/octet-stream').slice(0, 120),
-        Number(f.sizeBytes || 0),
-        task.projectId,
-        task.id,
-        user.id
-      );
+      try {
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES ('platform', ?, ?, ?, ?, '', '', ?, 'task', ?, ?, NULL, NULL, '', ?)`,
+          String(f.id),
+          String(f.originalName || 'file').slice(0, 255),
+          String(f.mimeType || 'application/octet-stream').slice(0, 120),
+          Number(f.sizeBytes || 0),
+          f.id,
+          task.projectId,
+          task.id,
+          user.id
+        );
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES ('platform', ?, ?, ?, ?, '', '', 'task', ?, ?, NULL, NULL, '', ?)`,
+          String(f.id),
+          String(f.originalName || 'file').slice(0, 255),
+          String(f.mimeType || 'application/octet-stream').slice(0, 120),
+          Number(f.sizeBytes || 0),
+          task.projectId,
+          task.id,
+          user.id
+        );
+      }
       linked.push(f);
     }
     if (linked.length) {
@@ -2434,7 +2484,7 @@ export function createRoutes(db, cfg, opts = {}) {
     };
   });
 
-  route('POST', '/api/tasks', {}, ({ user, body, ip, userAgent }) => {
+  function createTask({ user, body, ip, userAgent }, sourceId = null, cloudLinks = []) {
     if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
     if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
     const allowed = [
@@ -2477,6 +2527,7 @@ export function createRoutes(db, cfg, opts = {}) {
     }
 
     const nowSql = utcNowSql();
+    let linkedPlatform;
     const id = workDb.tx(() => {
       let newId;
       try {
@@ -2510,18 +2561,33 @@ export function createRoutes(db, cfg, opts = {}) {
           newId, idx + 1, title, user.id, nowSql
         );
       }
+      for (const link of cloudLinks) {
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?, NULL, NULL, '', ?)`,
+          link.provider,
+          link.remote_file_id,
+          link.file_name,
+          link.mime_type || 'application/octet-stream',
+          Number(link.size_bytes || 0),
+          link.web_url || '',
+          link.preview_url || '',
+          link.internal_file_id ? Number(link.internal_file_id) : null,
+          t.projectId,
+          newId,
+          user.id
+        );
+      }
+      linkedPlatform = insertPlatformFileLinks(user, { id: newId, projectId: t.projectId }, platformFilesToLink, { ip, userAgent });
       return newId;
     });
-
-    let linkedPlatform = [];
-    if (platformFilesToLink.length) {
-      linkedPlatform = insertPlatformFileLinks(user, { id, projectId: t.projectId }, platformFilesToLink, { ip, userAgent });
-    }
 
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
-      action: 'task.created',
+      action: sourceId ? 'task.duplicated' : 'task.created',
       targetType: 'task',
       targetId: id,
       status: 'success',
@@ -2532,6 +2598,7 @@ export function createRoutes(db, cfg, opts = {}) {
         assigneeId: t.assigneeId,
         status: t.status,
         workflowType,
+        ...(sourceId ? { sourceTaskId: sourceId, copiedCloudCount: cloudLinks.length } : {}),
         attachedPlatformCount: linkedPlatform.length,
       },
     });
@@ -2577,6 +2644,103 @@ export function createRoutes(db, cfg, opts = {}) {
       });
     }
     return getTaskOrThrow(id);
+  }
+
+  route('POST', '/api/tasks', {}, ctx => createTask(ctx));
+
+  route('POST', '/api/tasks/:id/duplicate', {}, ({ user, params, body, ip, userAgent }) => {
+    if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
+    if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
+
+    const source = getTaskOrThrow(params.id);
+    if (!canViewTask(workDb, user, source)) {
+      throw new HttpError(403, 'Нет доступа к исходной задаче');
+    }
+
+    const allowed = [
+      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
+      'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId', 'checklist',
+      'existingFileIds', 'includeExternalLinkIds', 'copyAttachments', 'submitForApproval', 'deferAssignNotify',
+    ];
+    rejectUnknownFields(body || {}, allowed);
+    const clean = pickAllowed(body || {}, allowed);
+
+    const activeUserSet = new Set(
+      workDb.all("SELECT id FROM users WHERE active = 1 AND COALESCE(account_status, 'active') = 'active'")
+        .map(u => Number(u.id))
+    );
+    const keepActiveId = uid => (uid && activeUserSet.has(Number(uid)) ? Number(uid) : null);
+
+    // Duplication resets completion status: done/approved tasks start fresh as active tasks.
+    const requestedStatus = clean.status !== undefined && clean.status !== 'done'
+      ? oneOf(clean.status, ['todo', 'progress', 'review'], 'todo', 'Статус')
+      : 'todo';
+
+    const merged = {
+      projectId: clean.projectId !== undefined ? clean.projectId : source.projectId,
+      title: clean.title !== undefined ? clean.title : `${String(source.title || '').slice(0, 191).trim()} (Копия)`.trim(),
+      description: clean.description !== undefined ? clean.description : source.description,
+      status: requestedStatus,
+      priority: clean.priority !== undefined ? clean.priority : source.priority,
+      assigneeId: clean.assigneeId !== undefined ? clean.assigneeId : keepActiveId(source.assigneeId),
+      due: clean.due !== undefined ? clean.due : source.due,
+      estimate: clean.estimate !== undefined ? clean.estimate : source.estimate,
+      coassignees: clean.coassignees !== undefined
+        ? clean.coassignees
+        : (source.coassignees || []).filter(uid => activeUserSet.has(Number(uid))),
+      watchers: clean.watchers !== undefined
+        ? clean.watchers
+        : (source.watchers || []).filter(uid => activeUserSet.has(Number(uid))),
+      workflowType: clean.workflowType !== undefined ? clean.workflowType : (source.workflowType || 'task'),
+      managerId: clean.managerId !== undefined ? clean.managerId : keepActiveId(source.managerId),
+      directorId: clean.directorId !== undefined ? clean.directorId : keepActiveId(source.directorId),
+    };
+
+    const t = validateTaskFields(merged);
+    if (!isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
+      throw new HttpError(403, 'Нельзя создавать задачи в чужом проекте');
+    }
+
+    const copyAttachments = clean.copyAttachments !== false;
+    const sourceAtts = copyAttachments ? listTaskAttachments(source.id) : { directFiles: [], platformLinks: [], nextcloud: [], googleDrive: [] };
+
+    const fileIdsToLink = clean.existingFileIds !== undefined
+      ? clean.existingFileIds
+      : (copyAttachments
+          ? [...new Set([
+              ...sourceAtts.directFiles.map(f => f.fileId),
+              ...sourceAtts.platformLinks.map(f => f.fileId),
+            ])]
+          : []);
+
+    let externalLinksToCopy = [];
+    if (copyAttachments) {
+      const sourceCloudLinks = workDb.all(
+        `SELECT id, provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url, internal_file_id, attached_by
+         FROM external_file_links
+         WHERE target_type = 'task' AND task_id = ? AND provider IN ('google_drive', 'nextcloud')
+         ORDER BY id ASC`,
+        source.id
+      );
+      if (clean.includeExternalLinkIds !== undefined) {
+        if (!Array.isArray(clean.includeExternalLinkIds)) {
+          throw new HttpError(400, 'includeExternalLinkIds должен быть массивом');
+        }
+        const wanted = new Set(clean.includeExternalLinkIds.map(Number).filter(n => Number.isInteger(n) && n > 0));
+        externalLinksToCopy = sourceCloudLinks.filter(l => wanted.has(Number(l.id)));
+      } else {
+        externalLinksToCopy = sourceCloudLinks;
+      }
+    }
+
+    if (!isAdminOrAbove(user) && externalLinksToCopy.some(link => Number(link.attached_by) !== user.id)) {
+      throw new HttpError(403, 'Копировать вложение может его автор или администратор');
+    }
+    const checklist = clean.checklist ?? listTaskChecklist(source.id).map(item => item.title);
+    return createTask({ user, ip, userAgent, body: {
+      ...merged, checklist, existingFileIds: fileIdsToLink,
+      submitForApproval: clean.submitForApproval, deferAssignNotify: clean.deferAssignNotify,
+    } }, source.id, externalLinksToCopy);
   });
 
   route('POST', '/api/tasks/:id/notify-assigned', {}, ({ user, params }) => {
@@ -3424,32 +3588,54 @@ export function createRoutes(db, cfg, opts = {}) {
     let links = [];
     try {
       links = workDb.all(
-        `SELECT id, provider, remote_file_id AS fileId, file_name AS name, mime_type AS mimeType,
-                size_bytes AS sizeBytes, web_url AS webUrl, preview_url AS previewUrl,
-                comment_id AS commentId, attached_by AS attachedBy, created_at AS createdAt
-         FROM external_file_links
-         WHERE target_type = 'comment' AND task_id = ?
-         ORDER BY id ASC`,
+        `SELECT l.id, l.provider, l.remote_file_id AS fileId, l.file_name AS name, l.mime_type AS mimeType,
+                l.size_bytes AS sizeBytes, l.web_url AS webUrl, l.preview_url AS previewUrl,
+                l.internal_file_id AS internalFileId, l.comment_id AS commentId, l.attached_by AS attachedBy,
+                l.created_at AS createdAt,
+                lf.status AS internalStatus, lf.mime_type AS internalMimeType, lf.size_bytes AS internalSizeBytes
+         FROM external_file_links l
+         LEFT JOIN files lf ON lf.id = l.internal_file_id
+         WHERE l.target_type = 'comment' AND l.task_id = ?
+         ORDER BY l.id ASC`,
         params.id
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
+      try {
+        links = workDb.all(
+          `SELECT id, provider, remote_file_id AS fileId, file_name AS name, mime_type AS mimeType,
+                  size_bytes AS sizeBytes, web_url AS webUrl, preview_url AS previewUrl,
+                  comment_id AS commentId, attached_by AS attachedBy, created_at AS createdAt
+           FROM external_file_links
+           WHERE target_type = 'comment' AND task_id = ?
+           ORDER BY id ASC`,
+          params.id
+        );
+      } catch (err2) {
+        if (!isMissingSchemaError(err2)) throw err2;
+      }
     }
     const byComment = new Map();
     for (const l of links) {
       const cid = Number(l.commentId);
       if (!byComment.has(cid)) byComment.set(cid, []);
+      const intId = l.internalFileId ? Number(l.internalFileId) : (l.provider === 'platform' && /^\d+$/.test(String(l.fileId || '')) ? Number(l.fileId) : null);
       byComment.get(cid).push({
         id: Number(l.id),
         provider: l.provider || 'google_drive',
         fileId: l.fileId,
         name: l.name,
-        mimeType: l.mimeType || 'application/octet-stream',
-        sizeBytes: Number(l.sizeBytes || 0),
+        mimeType: l.mimeType || l.internalMimeType || 'application/octet-stream',
+        sizeBytes: Number(l.sizeBytes || l.internalSizeBytes || 0),
         webUrl: l.webUrl,
         previewUrl: l.previewUrl || '',
         attachedBy: l.attachedBy ? Number(l.attachedBy) : null,
         createdAt: l.createdAt,
+        internalFileId: intId,
+        internalDownloadUrl: intId ? `/api/v1/files/${intId}/download` : '',
+        internalPreviewUrl: intId ? `/api/v1/files/${intId}/download?inline=1` : '',
+        internalMimeType: l.internalMimeType || '',
+        internalAvailable: Boolean(intId && (l.internalStatus === 'active' || l.provider === 'platform')),
         readOnly: true,
       });
     }

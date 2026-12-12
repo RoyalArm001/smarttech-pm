@@ -472,17 +472,18 @@ function createMockGoogle() {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ files: visible, nextPageToken: '' }));
     }
-    const fm = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
+    const fm = /^\/drive\/v3\/files\/([^/]+)(\/export)?$/.exec(url.pathname);
     if (req.method === 'GET' && fm) {
-      if (url.searchParams.get('alt') === 'media') {
-        state.mediaDownloadCalls += 1;
-        res.writeHead(403);
-        return res.end();
-      }
       const found = files.find(f => f.id === decodeURIComponent(fm[1]));
       if (!found || !found.allowedUsers.has(who)) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ error: 'not_found' }));
+      }
+      if (url.searchParams.get('alt') === 'media' || fm[2]) {
+        state.mediaDownloadCalls++;
+        const bytes = fm[2] ? Buffer.from('%PDF-1.4 fixture') : Buffer.from('PK\x03\x04spreadsheet fixture');
+        res.writeHead(200, { 'Content-Type': fm[2] ? 'application/pdf' : found.mimeType, 'Content-Length': bytes.length });
+        return res.end(bytes);
       }
       const { allowedUsers, ...pub } = found;
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -850,7 +851,7 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal(gd.state.mutationCalls, 0, 'zero Google Drive write/permission mutations allowed');
     assert.equal(gd.state.mediaDownloadCalls, 0, 'zero server-side Google Drive media copying allowed');
 
-    // 4b. Central Super Admin Google OAuth/Picker config (persisted encrypted in MySQL), Shared Drives & reference-only attachments
+    // 4b. Central Super Admin Google OAuth/Picker config (persisted encrypted in MySQL), Shared Drives & stored attachments
     assert.equal((await alice.client.req('GET', '/api/v1/admin/integrations/google/config')).status, 403);
     const gAdminCfg = await admin.req('GET', '/api/v1/admin/integrations/google/config');
     assert.equal(gAdminCfg.status, 200);
@@ -873,7 +874,7 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal(sharedDrives.json.drives.length, 1);
     assert.equal(sharedDrives.json.drives[0].id, 'shared_drv_company');
 
-    // Attach Google Drive references to project, task, comment, and company documents (RBAC enforced, reference-only)
+    // Attach Google Drive references to project, task, comment, and company documents (RBAC enforced, internal copies)
     app.db.run("INSERT IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pRes.json.id, alice.id);
     const attProj = await alice.client.req('POST', '/api/v1/integrations/google/attachments', {
       fileId: 'gfile_budget_2026',
@@ -910,7 +911,36 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     assert.equal((await bob.client.req('DELETE', `/api/v1/integrations/google/attachments/${attProj.json.attachment.id}`)).status, 403);
     assert.equal((await alice.client.req('DELETE', `/api/v1/integrations/google/attachments/${attDoc.json.attachment.id}`)).status, 200);
     assert.equal(gd.state.mutationCalls, 0);
-    assert.equal(gd.state.mediaDownloadCalls, 0);
+    assert.equal(gd.state.mediaDownloadCalls, 4);
+    const local = await alice.client.req('GET', attTask.json.attachment.internalDownloadUrl);
+    assert.equal(local.status, 200);
+    assert.equal(local.text, '%PDF-1.4 fixture');
+    assert.equal((await bob.client.req('GET', attProj.json.attachment.internalDownloadUrl)).status, 403);
+    const ncCopy = await alice.client.req('POST', '/api/v1/integrations/nextcloud/attachments', {
+      path: '/SecretPlan.pdf', targetType: 'task', taskId: tRes.json.id,
+    });
+    assert.equal(ncCopy.status, 200, ncCopy.text);
+    assert.equal((await alice.client.req('GET', ncCopy.json.attachment.internalDownloadUrl)).text, '%PDF-1.4 alice-secret');
+    const repeated = await alice.client.req('POST', '/api/v1/integrations/nextcloud/attachments', {
+      path: '/SecretPlan.pdf', targetType: 'task', taskId: tRes.json.id,
+    });
+    assert.equal(repeated.json.attachment.internalFileId, ncCopy.json.attachment.internalFileId);
+    const finished = await admin.req('PUT', '/api/v1/tasks/' + tRes.json.id, { status: 'done' });
+    assert.equal(finished.status, 200, finished.text);
+    const cloned = await admin.req('POST', '/api/v1/tasks/' + tRes.json.id + '/duplicate', {
+      title: 'Edited copy', assigneeId: alice.id, checklist: ['Fresh item'],
+    });
+    assert.equal(cloned.status, 200, cloned.text);
+    assert.notEqual(cloned.json.id, tRes.json.id);
+    assert.equal(cloned.json.title, 'Edited copy');
+    assert.equal(cloned.json.assigneeId, alice.id);
+    assert.equal(cloned.json.status, 'todo');
+    assert.equal(cloned.json.approvalStage, 'none');
+    assert.equal(cloned.json.checklistDone, 0);
+    assert.equal(app.db.get('SELECT status FROM tasks WHERE id=?', tRes.json.id).status, 'done');
+    const clonedAtt = await admin.req('GET', '/api/v1/tasks/' + cloned.json.id + '/attachments');
+    assert.equal(clonedAtt.json.nextcloud[0].internalFileId, ncCopy.json.attachment.internalFileId);
+    assert.equal(clonedAtt.json.googleDrive[0].internalFileId, attTask.json.attachment.internalFileId);
 
     // 5. Zero idle background polling & Nextcloud outage does not interrupt main SmartTech PM app
     const beforeIdle = nc.state.requests;

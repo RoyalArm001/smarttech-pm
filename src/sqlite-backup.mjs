@@ -538,7 +538,7 @@ export const TABLE_SPECS = [
     cols: [
       'id', 'provider', 'remote_file_id', 'file_name', 'mime_type', 'size_bytes',
       'web_url', 'preview_url', 'target_type', 'project_id', 'task_id', 'comment_id',
-      'owner_user_id', 'doc_scope', 'attached_by', 'created_at',
+      'owner_user_id', 'doc_scope', 'attached_by', 'internal_file_id', 'created_at',
     ],
     defaults: {
       provider: 'google_drive',
@@ -551,6 +551,7 @@ export const TABLE_SPECS = [
       owner_user_id: null,
       doc_scope: '',
       attached_by: null,
+      internal_file_id: null,
     },
   },
   // v013: project suggestions & discussions.
@@ -695,6 +696,7 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
       doc_scope TEXT NOT NULL DEFAULT '',
       attached_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      internal_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     DROP TABLE IF EXISTS backup_history;
@@ -866,6 +868,6 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     sizeBytes: rawBuf.length,
     plainSha256,
     tableCounts,
-    sqliteSchemaVersion: 11,
+    sqliteSchemaVersion: Number(getMigrationFiles(migrationsDir).at(-1).version),
   };
 }

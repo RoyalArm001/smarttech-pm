@@ -125,7 +125,7 @@ let lastAdminView = 'admin';
 const adminViews = new Set(['admin', 'users', 'storage', 'security', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
 const boardFilter = {project:'', assignee:'', approval:'', q:''};
-const projFilter = {status:'', q:''};
+const projFilter = {status:'', priority:'', q:''};
 const archiveFilter = {q:'', employeeId:'', projectId:'', department:'', dateFrom:'', dateTo:'', page:1};
 
 AppI18n.localize(document.body);
@@ -2985,11 +2985,16 @@ function renderDashboard() {
 function renderProjects() {
   setHeader('Проекты', hasPerm('projects_manage') ? `<button class="btn primary" data-act="new-project">+ Проект</button>` : '');
   const q = projFilter.q.toLowerCase();
-  const list = S.projects.filter(p => (!projFilter.status || p.status === projFilter.status) && (!q || `${p.name} ${p.client}`.toLowerCase().includes(q)));
+  const list = S.projects.filter(p =>
+    (!projFilter.status || p.status === projFilter.status)
+    && (!projFilter.priority || p.priority === projFilter.priority)
+    && (!q || `${p.name} ${p.client}`.toLowerCase().includes(q))
+  );
   $('#view').innerHTML = `
     <div class="filters">
       <input id="pq" placeholder="Поиск по названию или клиенту" value="${esc(projFilter.q)}">
       <select id="ps"><option value="">Все статусы</option>${Object.entries(STATUS_P).map(([k, v]) => `<option value="${k}" ${projFilter.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      <select id="pp"><option value="">${esc(AppI18n.translate('Все приоритеты'))}</option>${Object.entries(PRIO).map(([k, v]) => `<option value="${k}" ${projFilter.priority === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
     </div>
     <div class="panel">${list.length ? `<table>
       <tr><th>Проект</th><th>Статус</th><th>Приоритет</th><th class="col-emp">Руководитель</th><th>Сроки</th><th>Бюджет</th><th>Задачи</th><th class="w-150">Прогресс</th><th></th></tr>
@@ -3011,6 +3016,7 @@ function renderProjects() {
     </table>` : '<div class="empty">Проекты не найдены</div>'}</div>`;
   bindSearch('#pq', v => projFilter.q = v, renderProjects);
   $('#ps').onchange = e => { projFilter.status = e.target.value; renderProjects(); };
+  $('#pp').onchange = e => { projFilter.priority = e.target.value; renderProjects(); };
 }
 
 /* ---------- Страница проекта ---------- */
@@ -5664,8 +5670,22 @@ function safeExtHref(raw) {
   } catch { return ''; }
 }
 
+function safeInternalFileHref(raw) {
+  const value = String(raw || '').trim();
+  return /^\/api\/v1\/files\/\d+\/download(?:\?inline=1)?$/.test(value) ? value : '';
+}
+
 async function openTaskAttachmentPreview(item) {
   if (!item) return;
+  if (item.internalFileId && item.internalAvailable) {
+    item = {
+      ...item,
+      source: 'direct',
+      fileId: Number(item.internalFileId),
+      previewUrl: item.internalPreviewUrl || '',
+      downloadUrl: item.internalDownloadUrl || '',
+    };
+  }
   if (item.source === 'google_drive' && window.SmartTechIntegrations?.openGooglePreviewModal) {
     window.SmartTechIntegrations.openGooglePreviewModal(item);
     return;
@@ -5692,7 +5712,7 @@ async function openTaskAttachmentPreview(item) {
       previewUrl = objectUrl;
     }
   } else if (item.fileId) {
-    previewUrl = `/api/v1/files/${Number(item.fileId)}/download?mode=preview`;
+    previewUrl = `/api/v1/files/${Number(item.fileId)}/download?inline=1`;
   }
 
   let bodyHtml = `<div class="empty">${esc(AppI18n.translate('Предпросмотр для этого формата недоступен. Вы можете скачать файл после сохранения или открыть его напрямую.'))}</div>`;
@@ -5841,35 +5861,115 @@ function formatActivityLine(ev) {
   };
 }
 
+async function duplicateTask(sourceTask) {
+  if (!sourceTask?.id) return;
+  if (!hasPerm('tasks_manage') || (S.me?.access === 'hr' && !S.me?.hasCustomPermissions)) {
+    toast('Нет права создавать задачи', true);
+    return;
+  }
+  try {
+    const [checklist, attachments] = await Promise.all([
+      api('GET', `/api/tasks/${sourceTask.id}/checklist`),
+      api('GET', `/api/tasks/${sourceTask.id}/attachments`),
+    ]);
+    $('#dlg')?.close();
+    editTask(undefined, {
+      duplicateSource: sourceTask,
+      duplicateChecklist: checklist?.items || [],
+      duplicateAttachments: attachments || {},
+    });
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 function editTask(id, preset = {}) {
+  const duplicateSource = preset.duplicateSource || null;
   const existingTask = id ? (S.tasks.find(x => x.id === id) || preset.archivedTask || null) : null;
-  if (!existingTask && !S.projects.length) { toast(isMgr() ? 'Сначала создайте проект' : 'Пока нет проектов', true); if (isMgr()) go('projects'); return; }
-  const t = existingTask;
+  if (!existingTask && !duplicateSource && !S.projects.length) { toast(isMgr() ? 'Сначала создайте проект' : 'Пока нет проектов', true); if (isMgr()) go('projects'); return; }
+  const t = duplicateSource ? null : existingTask;
+  const sourceTask = duplicateSource || t;
   if (id && !t) return;
   const author = t && (user(t.createdBy) || (t.creatorName ? { name: t.creatorName } : null));
   const curProject = view.startsWith('project/') ? view.split('/')[1] : '';
-  const draftChecklist = [];
+  const duplicateAttachments = preset.duplicateAttachments || {};
+  const draftChecklist = Array.isArray(preset.duplicateChecklist)
+    ? preset.duplicateChecklist.map(item => String(item?.title || item || '').trim()).filter(Boolean)
+    : [];
   const draftLocalFiles = [];
-  const draftPlatformFiles = [];
-  const draftNextcloudFiles = [];
-  const draftGoogleFiles = [];
-  const initType = t?.workflowType || preset.workflowType || 'task';
-  const defaultMgr = t?.managerId ?? (S.users.find(u => u.active && u.access === 'manager')?.id || '');
-  const defaultDir = t?.directorId ?? '';
-  const projectListForField = S.projects.some(p => p.id === t?.projectId)
+  const draftPlatformFiles = [
+    ...(duplicateAttachments.directFiles || []).map(f => ({
+      id: Number(f.fileId || f.id),
+      name: f.name || f.originalName || 'file',
+      mimeType: f.mimeType || 'application/octet-stream',
+      sizeBytes: Number(f.sizeBytes || 0),
+      source: 'platform',
+    })),
+    ...(duplicateAttachments.platformLinks || []).map(f => ({
+      id: Number(f.fileId || f.id),
+      name: f.name || f.originalName || 'file',
+      mimeType: f.mimeType || 'application/octet-stream',
+      sizeBytes: Number(f.sizeBytes || 0),
+      source: 'platform',
+    })),
+  ].filter(f => Number.isInteger(f.id) && f.id > 0);
+  const draftNextcloudFiles = (duplicateAttachments.nextcloud || []).map(f => ({
+    source: 'nextcloud',
+    provider: 'nextcloud',
+    linkId: f.linkId,
+    path: f.path || '',
+    fileId: f.fileId || '',
+    name: f.name || 'file',
+    mimeType: f.mimeType || 'application/octet-stream',
+    sizeBytes: Number(f.sizeBytes || 0),
+    webUrl: f.webUrl || '',
+    previewUrl: f.path || '',
+  })).filter(f => f.path);
+  const draftGoogleFiles = (duplicateAttachments.googleDrive || []).map(f => ({
+    source: 'google_drive',
+    provider: 'google_drive',
+    linkId: f.linkId,
+    fileId: f.fileId || f.id,
+    name: f.name || 'file',
+    mimeType: f.mimeType || 'application/octet-stream',
+    sizeBytes: Number(f.sizeBytes || 0),
+    webUrl: f.webUrl || '',
+    previewUrl: f.previewUrl || '',
+  })).filter(f => f.fileId);
+  const initType = sourceTask?.workflowType || preset.workflowType || 'task';
+  const defaultMgr = sourceTask?.managerId ?? (S.users.find(u => u.active && u.access === 'manager')?.id || '');
+  const defaultDir = sourceTask?.directorId ?? '';
+  const projectListForField = S.projects.some(p => p.id === sourceTask?.projectId)
     ? S.projects
-    : (t?.projectId ? [...S.projects, { id: t.projectId, name: t.projectName || `#${t.projectId}` }] : S.projects);
+    : (sourceTask?.projectId ? [...S.projects, { id: sourceTask.projectId, name: sourceTask.projectName || `#${sourceTask.projectId}` }] : S.projects);
   const canAttachFiles = S.me?.access !== 'hr' || Boolean(S.me?.hasCustomPermissions);
   const archivedNow = isArchivedTask(t);
   const canReopenNow = Boolean(t && (t.canReopen ?? canReopenTask(t)));
   const completedStamp = t ? (t.completedAt || t.directorApprovedAt || (t.status === 'done' ? t.updatedAt : '')) : '';
 
   openForm({
-    title: t
-      ? (canEditTask(t) ? `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача` : `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача (только просмотр)`)
-      : (initType === 'ticket' ? 'Новая заявка (тикет согласования)' : 'Новая задача'),
+    title: duplicateSource
+      ? AppI18n.translate('Дублировать задачу')
+      : (t
+        ? (canEditTask(t) ? `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача` : `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача (только просмотр)`)
+        : (initType === 'ticket' ? 'Новая заявка (тикет согласования)' : 'Новая задача')),
+    headerHtml: t && hasPerm('tasks_manage') ? `<div class="hdr-actions task-actions-menu"><button type="button" class="btn sm" id="btnDuplicateTask">⧉ ${esc(AppI18n.translate('Дублировать задачу'))}</button></div>` : '',
     readOnly: t ? !canEditTask(t) : false,
-    values: t || {
+    values: duplicateSource ? {
+      title: sourceTask.title,
+      projectId: sourceTask.projectId,
+      assigneeId: sourceTask.assigneeId,
+      workflowType: initType,
+      status: 'todo',
+      managerId: sourceTask.managerId || defaultMgr,
+      directorId: sourceTask.directorId || '',
+      priority: sourceTask.priority,
+      due: sourceTask.due || '',
+      estimate: sourceTask.estimate ?? '',
+      coassignees: sourceTask.coassignees || [],
+      watchers: sourceTask.watchers || [],
+      description: sourceTask.description || '',
+    } : (t || {
       projectId: preset.projectId || curProject || boardFilter.project || S.projects[0].id,
       assigneeId: boardFilter.assignee || S.me.id,
       workflowType: initType,
@@ -5877,20 +5977,20 @@ function editTask(id, preset = {}) {
       directorId: defaultDir,
       coassignees: [],
       watchers: [],
-    },
+    }),
     fields: [
       {name:'title', label:'Название', required:true, full:true},
       {name:'projectId', label:'Проект', type:'select', options:projectListForField.map(p => ({value:p.id, label:p.name}))},
       {name:'workflowType', label:'Режим задачи', type:'select', options:[{value:'task', label:'Обычная задача'}, {value:'ticket', label:'Заявка (согласование)'}], default:initType},
-      {name:'assigneeId', label:'Исполнитель (ответственный)', type:'select', options:userOpts(t?.assigneeId), userPreview:true},
+      {name:'assigneeId', label:'Исполнитель (ответственный)', type:'select', options:userOpts(sourceTask?.assigneeId), userPreview:true},
       {name:'status', label:'Статус', type:'select', options:opts(STATUS_T), default:'todo'},
-      {name:'managerId', label:'Проверяющий менеджер', type:'select', options:managerOpts(t?.managerId), userPreview:true},
-      {name:'directorId', label:'Утверждающий директор', type:'select', options:directorOpts(t?.directorId), userPreview:true},
+      {name:'managerId', label:'Проверяющий менеджер', type:'select', options:managerOpts(sourceTask?.managerId), userPreview:true},
+      {name:'directorId', label:'Утверждающий директор', type:'select', options:directorOpts(sourceTask?.directorId), userPreview:true},
       {name:'priority', label:'Приоритет', type:'select', options:opts(PRIO), default:'medium'},
       {name:'due', label:'Срок', type:'date'},
       {name:'estimate', label:'Оценка, ч', type:'number'},
-      {name:'coassignees', label:'Соисполнители — помогают и могут менять задачу', type:'multi', options:peopleOpts(t?.coassignees)},
-      {name:'watchers', label:'Наблюдатели — видят ход работы и комментируют', type:'multi', options:peopleOpts(t?.watchers)},
+      {name:'coassignees', label:'Соисполнители — помогают и могут менять задачу', type:'multi', options:peopleOpts(sourceTask?.coassignees)},
+      {name:'watchers', label:'Наблюдатели — видят ход работы и комментируют', type:'multi', options:peopleOpts(sourceTask?.watchers)},
       {name:'description', label:'Описание', type:'textarea', full:true},
     ],
     onSave: async d => {
@@ -5901,10 +6001,16 @@ function editTask(id, preset = {}) {
       if (draftChecklist.length) d.checklist = draftChecklist;
       if ($('#submitOnCreateChk')?.checked) d.submitForApproval = true;
       if (draftPlatformFiles.length) d.existingFileIds = draftPlatformFiles.map(f => f.id);
-      const hasDeferred = draftLocalFiles.length > 0 || draftNextcloudFiles.length > 0 || draftGoogleFiles.length > 0;
+      if (duplicateSource) {
+        d.existingFileIds = draftPlatformFiles.map(f => f.id);
+        d.includeExternalLinkIds = [...draftNextcloudFiles, ...draftGoogleFiles].map(f => f.linkId).filter(Boolean);
+        d.checklist = draftChecklist;
+      }
+      const newCloudFiles = [...draftNextcloudFiles, ...draftGoogleFiles].filter(f => !f.linkId);
+      const hasDeferred = draftLocalFiles.length > 0 || newCloudFiles.length > 0;
       if (hasDeferred) d.deferAssignNotify = true;
 
-      const created = await api('POST', '/api/tasks', d);
+      const created = await api('POST', duplicateSource ? `/api/tasks/${duplicateSource.id}/duplicate` : '/api/tasks', d);
       if (!hasDeferred || !created?.id) return created;
 
       const errors = [];
@@ -5928,7 +6034,7 @@ function editTask(id, preset = {}) {
             errors.push(`${entry.name}: ${err.message}`);
           }
         }
-        for (const ncFile of draftNextcloudFiles) {
+        for (const ncFile of draftNextcloudFiles.filter(f => !f.linkId)) {
           try {
             await api('POST', '/api/integrations/nextcloud/attachments', {
               path: ncFile.path,
@@ -5940,7 +6046,7 @@ function editTask(id, preset = {}) {
             errors.push(`${ncFile.name}: ${err.message}`);
           }
         }
-        for (const gdFile of draftGoogleFiles) {
+        for (const gdFile of draftGoogleFiles.filter(f => !f.linkId)) {
           try {
             await api('POST', '/api/integrations/google/attachments', {
               fileId: gdFile.fileId || gdFile.id,
@@ -6024,11 +6130,12 @@ function editTask(id, preset = {}) {
       <div class="cl-head"><h3>${esc(AppI18n.translate('Чек-лист (пункты проверки)'))}</h3><span id="draftClCnt" class="badge b-mute">0</span></div>
       <div id="draftClList" class="cl-list"></div>
       <div class="cl-add"><input id="draftClInp" placeholder="${esc(AppI18n.translate('Добавить пункт (напр. Согласовать смету)'))}"><button type="button" class="btn sm" id="draftClAdd">+ ${esc(AppI18n.translate('Пункт'))}</button></div>
-      <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${initType === 'ticket' ? 'checked' : ''}><span>${esc(AppI18n.translate('Сразу отправить менеджеру на проверку'))}</span></label>
+      <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${!duplicateSource && initType === 'ticket' ? 'checked' : ''}><span>${esc(AppI18n.translate('Сразу отправить менеджеру на проверку'))}</span></label>
       </div>`,
     afterOpen: t ? () => {
       let curTask = { ...t };
       let clItems = [];
+      $('#btnDuplicateTask')?.addEventListener('click', () => duplicateTask(t));
 
       const renderApprovalAndChecklist = () => {
         const st = curTask.approvalStage || 'none';
@@ -6232,13 +6339,16 @@ function editTask(id, preset = {}) {
           box.className = 'att-list mb-8';
           box.innerHTML = items.map((item, idx) => {
             const sl = srcLabel(item);
-            const canPreview = item.source === 'google_drive'
-              ? Boolean(item.previewUrl)
-              : (item.source === 'nextcloud' ? Boolean(item.path) : Boolean(detectPreviewKind(item.mimeType, item.name)));
-            const safeWeb = safeExtHref(item.webUrl);
+            const canPreview = item.internalAvailable
+              ? Boolean(item.internalPreviewUrl)
+              : (item.source === 'google_drive'
+                ? Boolean(item.previewUrl)
+                : (item.source === 'nextcloud' ? Boolean(item.path) : Boolean(detectPreviewKind(item.mimeType, item.name))));
+            const internalDownload = safeInternalFileHref(item.internalDownloadUrl);
+            const safeWeb = internalDownload || safeExtHref(item.webUrl);
             const canDetach = item.attachedBy === S.me?.id || item.ownerId === S.me?.id || canEditTask(curTask) || isAdmin();
             const meta = [item.sizeBytes ? fmtBytes(item.sizeBytes) : '', item.attachedByName || item.ownerName || ''].filter(Boolean).join(' · ');
-            const ncDlQs = item.source === 'nextcloud' && item.path
+            const ncDlQs = item.source === 'nextcloud' && item.path && !item.internalAvailable
               ? `/api/v1/integrations/nextcloud/files/content?${new URLSearchParams({ path: item.path, ...(item.fileId ? { fileId: String(item.fileId) } : {}), mode: 'download' }).toString()}`
               : '';
             return `<div class="att-row">
@@ -6609,6 +6719,8 @@ function editTask(id, preset = {}) {
       };
       $('#draftClAdd').onclick = addDraft;
       $('#draftClInp').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addDraft(); } });
+      renderDraftAttachments();
+      renderDraftCl();
     },
   });
 }

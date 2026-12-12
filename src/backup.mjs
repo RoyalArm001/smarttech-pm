@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { MYSQL_SCHEMA_VERSION } from './mysql-schema.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -50,14 +51,14 @@ export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = nu
   const metaPath = path.join(cfg.backupsDir, `${backupId}.meta.json`);
 
   let plainBuf = null;
-  let schemaVersion = 12;
+  let schemaVersion = Number(MYSQL_SCHEMA_VERSION);
   let tableCounts = null;
   const sourceEngine = db.engine === 'mysql' ? 'mysql' : 'sqlite';
 
   try {
     if (db.engine === 'mysql') {
       const snapRes = exportMysqlToSqliteSnapshot(db, tmpDb);
-      schemaVersion = 12;
+      schemaVersion = Number(MYSQL_SCHEMA_VERSION);
       tableCounts = snapRes.tableCounts;
     } else {
       // Explicit SQLite snapshot path (used by migration-007-to-011 pre-upgrade snapshots only)

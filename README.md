@@ -11,8 +11,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.7">
-    <img alt="Release" src="https://img.shields.io/badge/release-v1.7.7-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.8">
+    <img alt="Release" src="https://img.shields.io/badge/release-v1.7.8-2f81f7?style=for-the-badge">
   </a>
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
@@ -55,9 +55,9 @@
 
 | Параметр | Значение |
 |---|---|
-| Application version | **1.7.7** |
-| Published release | [v1.7.7](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.7) |
-| Database schema | **014** |
+| Application version | **1.7.8** |
+| Published release | [v1.7.8](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.8) |
+| Database schema | **016** |
 | API | `v1` |
 | Live database | **MySQL / MariaDB only** |
 | Recovery snapshot | SQLite, encrypted AES-256-GCM |
@@ -65,7 +65,7 @@
 | Mobile client | Expo, Android / iOS, mobile version **1.2.0** |
 | Production domain | [https://bebest.am](https://bebest.am) |
 
-> Опубликованный тег `v1.7.7` указывает на application commit `f7f6a4ad8ef9bcddab6ce777ae0235764b7703ff`. Documentation commits могут следовать за release без изменения application version.
+> Release source and CI are linked from the versioned GitHub release.
 
 ## Архитектура
 
@@ -97,6 +97,8 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - Projects, project members, statuses, priorities, budgets and deadlines.
 - Kanban board, task assignee/co-assignees/watchers and task filters.
 - Task checklists and two-stage employee/manager/director approval workflow.
+- The Expo task, project and file screens can open the mobile web workspace for duplication, filters and the device/cloud file picker. The browser uses its own sign-in session.
+- Editable task duplication with fresh completion, checklist and approval state. Project priority combines with status and search.
 - Comments, task attachments and employee `@mentions`.
 - Completed tasks archive with filters, history, attachment counts and authorized reopen.
 - Work logs and project/task activity.
@@ -151,7 +153,7 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 ### Nextcloud
 
 - Official Nextcloud Login Flow v2.
-- Nextcloud Files browse, preview and attachment linking.
+- Nextcloud Files browsing, preview and attachment import.
 - Nextcloud Talk rooms, message history, incremental sync, read status and file sharing.
 - SSRF protection and host allow-list.
 
@@ -160,7 +162,7 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - Central Super Admin OAuth configuration.
 - Read-only Google Drive file listing and preview.
 - Shared drives and `shared with me`.
-- Read-only attachment references for tasks, projects, comments and documents.
+- New cloud attachments are downloaded into encrypted internal storage. Existing reference-only attachments remain accessible. Supported Google Workspace documents are exported as PDF.
 
 ### SMTP
 

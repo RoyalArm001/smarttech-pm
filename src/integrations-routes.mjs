@@ -7,6 +7,7 @@ import {
   assertValidGoogleFileId,
   buildGoogleAuthUrl,
   createPkcePair,
+  downloadGoogleFile,
   ensureFreshGoogleConnection,
   exchangeGoogleCode,
   fetchGoogleUserInfo,
@@ -65,6 +66,7 @@ import {
   isAdminOrAbove,
   isMissingSchemaError,
 } from './rbac.mjs';
+import { handleStreamingUpload } from './storage.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
 function wrapSchemaGuard(fn) {
@@ -759,8 +761,61 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       attachedBy: row.attached_by ? Number(row.attached_by) : null,
       attachedByName: row.attached_by_name || '',
       createdAt: row.created_at,
+      internalFileId: row.internal_file_id ? Number(row.internal_file_id) : null,
+      internalDownloadUrl: row.internal_file_id ? `/api/v1/files/${Number(row.internal_file_id)}/download` : '',
+      internalPreviewUrl: row.internal_file_id ? `/api/v1/files/${Number(row.internal_file_id)}/download?inline=1` : '',
       readOnly: true,
     };
+  }
+
+  async function storeCloudAttachment({ user, provider, remoteId, targetType, projectId, taskId,
+    commentId, ownerUserId, docScope, webUrl, previewUrl, name, openDownload, ip, userAgent }) {
+    const match = [provider, remoteId, targetType, projectId, taskId, commentId, ownerUserId, docScope];
+    const findLink = (lock = false) => workDb.get(
+      `SELECT * FROM external_file_links WHERE provider = ? AND remote_file_id = ?
+       AND target_type = ? AND project_id <=> ? AND task_id <=> ? AND comment_id <=> ?
+       AND owner_user_id <=> ? AND doc_scope = ? AND (provider <> 'nextcloud' OR web_url = ?) LIMIT 1${lock ? ' FOR UPDATE' : ''}`, ...match, webUrl
+    );
+    const format = row => ({
+      ...formatExternalFileLink(row),
+      ...(provider === 'nextcloud' ? { path: row.preview_url } : {}),
+    });
+    const existing = findLink();
+    if (existing?.internal_file_id) return { attachment: format(existing), alreadyAttached: true };
+    const download = await openDownload();
+    let concurrent;
+    let storedLink;
+    try {
+      await handleStreamingUpload(workDb, cfg, download.stream, user, {
+        rawFilename: download.exportedPdf && !/\.pdf$/i.test(name) ? name + '.pdf' : name,
+        declaredBytes: Number(download.contentLength) || null,
+        ip, userAgent,
+        onStored(file) {
+          // A locking read in the file transaction serializes competing imports of this target.
+          const prior = findLink(true);
+          if (prior?.internal_file_id) {
+            concurrent = prior;
+            throw new Error('Attachment already stored');
+          }
+          if (prior) {
+            workDb.run('UPDATE external_file_links SET internal_file_id=?, file_name=?, mime_type=?, size_bytes=? WHERE id=?',
+              file.id, file.name, file.mimeType, file.sizeBytes, prior.id);
+          } else {
+            workDb.run(`INSERT INTO external_file_links (provider, remote_file_id, target_type, project_id, task_id,
+              comment_id, owner_user_id, doc_scope, web_url, preview_url, file_name, mime_type, size_bytes, internal_file_id, attached_by)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              ...match, webUrl, previewUrl, file.name, file.mimeType, file.sizeBytes, file.id, user.id);
+          }
+          storedLink = findLink(true);
+        },
+      });
+    } catch (err) {
+      if (concurrent) return { attachment: format(concurrent), alreadyAttached: true };
+      throw err;
+    } finally {
+      download.destroy?.();
+    }
+    return { attachment: format(storedLink), alreadyAttached: Boolean(existing), imported: true };
   }
 
   function canReadExternalLink(user, row) {
@@ -810,7 +865,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
     const rows = workDb.all(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -903,8 +958,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       }
     }
 
-    // Authoritative read-only check against the employee's connected Google Drive account.
-    // Never downloads bytes, never modifies files or sharing permissions.
+    // Authoritative read-only metadata check against the employee's connected Google Drive account,
+    // followed by automatic encrypted storage in SmartTech PM (`files` + `uploads/blobs/`).
     const meta = await withGoogleCall(user.id, conn => getGoogleFileMetadata(conn.accessSecret, cfg, fileId));
     const safeWebUrl = sanitizeGoogleWebUrl(meta.webUrl, cfg);
     if (!safeWebUrl) {
@@ -913,70 +968,18 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const safePreviewUrl = meta.previewUrl ? sanitizeGoogleWebUrl(meta.previewUrl, cfg) : '';
 
     // Avoid duplicate reference rows for the exact same file on the same target
-    const existing = workDb.get(
-      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
-              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
-              COALESCE(u.name, '') AS attached_by_name
-       FROM external_file_links l
-       LEFT JOIN users u ON u.id = l.attached_by
-       WHERE l.provider = 'google_drive'
-         AND l.remote_file_id = ?
-         AND l.target_type = ?
-         AND l.project_id <=> ?
-         AND l.task_id <=> ?
-         AND l.comment_id <=> ?
-         AND l.owner_user_id <=> ?
-         AND l.doc_scope = ?
-       LIMIT 1`,
-      meta.fileId,
-      targetType,
-      projectId,
-      taskId,
-      commentId,
-      ownerUserId,
-      docScope
-    );
-    if (existing) {
-      return { attachment: formatExternalFileLink(existing), alreadyAttached: true };
-    }
-
-    const r = workDb.run(
-      `INSERT INTO external_file_links (
-         provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-         target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-       ) VALUES ('google_drive', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      meta.fileId,
-      meta.name,
-      meta.mimeType || 'application/octet-stream',
-      Number(meta.sizeBytes || 0),
-      safeWebUrl,
-      safePreviewUrl,
-      targetType,
-      projectId,
-      taskId,
-      commentId,
-      ownerUserId,
-      docScope,
-      user.id
-    );
-    const createdId = Number(r.lastInsertRowid);
-    const createdRow = workDb.get(
-      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
-              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
-              COALESCE(u.name, '') AS attached_by_name
-       FROM external_file_links l
-       LEFT JOIN users u ON u.id = l.attached_by
-       WHERE l.id = ?`,
-      createdId
-    );
-    audit(user, 'integration.google_attach', targetType, String(commentId || taskId || projectId || ownerUserId || createdId), 'success', ip, userAgent, {
+    const result = await storeCloudAttachment({
+      provider: 'google_drive', user, targetType, projectId, taskId, commentId, ownerUserId, docScope, ip, userAgent,
+      remoteId: meta.fileId, name: meta.name, webUrl: safeWebUrl, previewUrl: safePreviewUrl,
+      openDownload: () => withGoogleCall(user.id, conn => downloadGoogleFile(conn.accessSecret, cfg, fileId, { mimeType: meta.mimeType })),
+    });
+    if (result.imported) audit(user, 'integration.google_attach', targetType, String(commentId || taskId || projectId || ownerUserId || result.attachment.id), 'success', ip, userAgent, {
       fileId: meta.fileId,
       fileName: meta.name,
       docScope,
+      internalFileId: result.attachment.internalFileId,
     });
-    return { attachment: formatExternalFileLink(createdRow), alreadyAttached: false };
+    return result;
   });
 
   route('DELETE', '/api/integrations/google/attachments/:id', {}, ({ user, params, ip, userAgent }) => {
@@ -1041,7 +1044,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
     const rows = workDb.all(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -1138,8 +1141,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       }
     }
 
-    // Authoritative read-only WebDAV stat against the employee's connected Nextcloud account.
-    // Never downloads/copies bytes and never creates public share links.
+    // Authoritative read-only WebDAV stat against the employee's connected Nextcloud account,
+    // followed by automatic encrypted storage in SmartTech PM (`files` + `uploads/blobs/`).
     const conn = requireNextcloudConn(user.id);
     const meta = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath));
     if (meta.isDir) {
@@ -1149,71 +1152,19 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const safeWebUrl = String(meta.webUrl || '').slice(0, 1000);
     const storedPath = String(meta.path || normPath).slice(0, 1000);
 
-    const existing = workDb.get(
-      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
-              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
-              COALESCE(u.name, '') AS attached_by_name
-       FROM external_file_links l
-       LEFT JOIN users u ON u.id = l.attached_by
-       WHERE l.provider = 'nextcloud'
-         AND l.remote_file_id = ?
-         AND l.target_type = ?
-         AND l.project_id <=> ?
-         AND l.task_id <=> ?
-         AND l.comment_id <=> ?
-         AND l.owner_user_id <=> ?
-         AND l.doc_scope = ?
-       LIMIT 1`,
-      remoteFileId,
-      targetType,
-      projectId,
-      taskId,
-      commentId,
-      ownerUserId,
-      docScope
-    );
-    if (existing) {
-      return { attachment: { ...formatExternalFileLink(existing), path: existing.preview_url || storedPath }, alreadyAttached: true };
-    }
-
-    const r = workDb.run(
-      `INSERT INTO external_file_links (
-         provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-         target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-       ) VALUES ('nextcloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      remoteFileId,
-      String(meta.name || storedPath.split('/').pop() || 'file').slice(0, 255),
-      String(meta.mimeType || 'application/octet-stream').slice(0, 120),
-      Number(meta.sizeBytes || 0),
-      safeWebUrl,
-      storedPath,
-      targetType,
-      projectId,
-      taskId,
-      commentId,
-      ownerUserId,
-      docScope,
-      user.id
-    );
-    const createdId = Number(r.lastInsertRowid);
-    const createdRow = workDb.get(
-      `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
-              l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
-              COALESCE(u.name, '') AS attached_by_name
-       FROM external_file_links l
-       LEFT JOIN users u ON u.id = l.attached_by
-       WHERE l.id = ?`,
-      createdId
-    );
-    audit(user, 'integration.nextcloud_attach', targetType, String(commentId || taskId || projectId || ownerUserId || createdId), 'success', ip, userAgent, {
+    const result = await storeCloudAttachment({
+      provider: 'nextcloud', user, targetType, projectId, taskId, commentId, ownerUserId, docScope, ip, userAgent,
+      remoteId: remoteFileId, name: meta.name, webUrl: safeWebUrl, previewUrl: storedPath,
+      openDownload: () => withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath: storedPath, mode: 'download', fileId: remoteFileId })),
+    });
+    if (result.imported) audit(user, 'integration.nextcloud_attach', targetType, String(commentId || taskId || projectId || ownerUserId || result.attachment.id), 'success', ip, userAgent, {
       fileId: remoteFileId,
-      fileName: createdRow.file_name,
+      fileName: result.attachment.name,
       path: storedPath,
       docScope,
+      internalFileId: result.attachment.internalFileId,
     });
-    return { attachment: { ...formatExternalFileLink(createdRow), path: createdRow.preview_url || storedPath }, alreadyAttached: false };
+    return result;
   });
 
   route('DELETE', '/api/integrations/nextcloud/attachments/:id', {}, ({ user, params, ip, userAgent }) => {

@@ -6,7 +6,8 @@ import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
 import { deriveSubkey, randomUuid, sha256Hex } from './crypto.mjs';
 import { applyRetentionPolicy, listBackupFiles } from './backup.mjs';
 import { utcNowSql, utcShiftSql, utcTodayStartSql } from './db.mjs';
-import { canAccessProject, canViewTask, isAdminOrAbove, isMissingSchemaError } from './rbac.mjs';
+import { canAccessDocument } from './files.mjs';
+import { canAccessProject, canViewTask, hasPermission, isAdminOrAbove, isMissingSchemaError } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 
 const STREAM_MAGIC = Buffer.from('STFS1', 'ascii'); // 5 bytes
@@ -501,6 +502,7 @@ export async function handleStreamingUpload(db, cfg, req, user, {
   taskId = null,
   projectId = null,
   declaredBytes = null,
+  onStored = null,
   ip = '',
   userAgent = '',
 }) {
@@ -701,8 +703,6 @@ export async function handleStreamingUpload(db, cfg, req, user, {
         db.run('UPDATE file_blobs SET ref_count = ref_count + 1 WHERE sha256 = ?', sha256);
         deduplicated = true;
       } else {
-        fs.renameSync(tmpPath, blobFullPath);
-        hardenFilePermissions(blobFullPath);
         if (existingBlob) {
           db.run('UPDATE file_blobs SET ref_count = ref_count + 1, encrypted_bytes = ? WHERE sha256 = ?', totalEncryptedBytes, sha256);
         } else {
@@ -719,11 +719,16 @@ export async function handleStreamingUpload(db, cfg, req, user, {
         fileUuid, user.id, folderId, taskId, resolvedProjectId, sha256, safeName, mimeType, ext, totalPlainBytes, expiresAt
       );
       fileId = Number(ins.lastInsertRowid);
+      onStored?.({ id: fileId, sizeBytes: totalPlainBytes, mimeType, name: safeName });
 
       db.run(
         "INSERT INTO file_transfer_logs (user_id, file_id, direction, bytes, status, ip_address) VALUES (?, ?, 'upload', ?, 'completed', ?)",
         user.id, fileId, totalPlainBytes, ip
       );
+      if (!deduplicated) {
+        fs.renameSync(tmpPath, blobFullPath);
+        hardenFilePermissions(blobFullPath);
+      }
     });
 
     if (deduplicated) {
@@ -779,6 +784,40 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
   if (share) {
     if (requireDownload && share.permission !== 'download') return false;
     return true;
+  }
+  try {
+    const internalLinks = db.all(
+      `SELECT target_type AS targetType, project_id AS projectId, task_id AS taskId,
+              comment_id AS commentId, owner_user_id AS ownerUserId, doc_scope AS docScope
+       FROM external_file_links
+       WHERE internal_file_id = ? AND provider IN ('nextcloud','google_drive')`,
+      file.id
+    );
+    for (const internalLink of internalLinks) {
+      if (internalLink.targetType === 'task' || internalLink.targetType === 'comment') {
+        const task = internalLink.taskId
+          ? db.get(
+              'SELECT id, project_id AS projectId, assignee_id AS assigneeId, created_by AS createdBy, manager_id AS managerId, director_id AS directorId FROM tasks WHERE id = ?',
+              internalLink.taskId
+            )
+          : null;
+        if (task && canViewTask(db, user, task)) return true;
+      } else if (internalLink.targetType === 'project') {
+        if (internalLink.projectId && canAccessProject(db, user, internalLink.projectId)) return true;
+      } else if (internalLink.targetType === 'document') {
+        if (internalLink.docScope === 'company' && hasPermission(user, 'files')) return true;
+        if (internalLink.docScope && internalLink.docScope !== 'company') {
+          if (canAccessDocument(db, user, {
+            scope: internalLink.docScope,
+            ownerUserId: internalLink.ownerUserId,
+            projectId: internalLink.projectId,
+            taskId: internalLink.taskId,
+          })) return true;
+        }
+      }
+    }
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
   }
   if (file.taskId) {
     const task = db.get(
