@@ -194,7 +194,7 @@ export function registerStorageRoutes(route, db, cfg) {
   fileRoute('GET', '/api/files/:id/download', {}, async ({ user, params, url, res, ip, userAgent }) => {
     const fileId = Number(params.id);
     if (!Number.isInteger(fileId) || fileId <= 0) throw new HttpError(400, 'Некорректный ID файла');
-    const inline = url.searchParams.get('mode') === 'preview';
+    const inline = url.searchParams.get('mode') === 'preview' || url.searchParams.get('inline') === '1';
     await streamDecryptedFileDownload(db, cfg, user, fileId, res, { ip, userAgent, inline });
     return RAW_RESPONSE;
   });
@@ -215,8 +215,8 @@ export function registerStorageRoutes(route, db, cfg) {
     if (!Number.isInteger(targetUserId) || targetUserId <= 0 || targetUserId === file.ownerId) {
       throw new HttpError(400, 'Некорректный получатель файла');
     }
-    const target = db.get('SELECT id, name, active FROM users WHERE id = ?', targetUserId);
-    if (!target || !target.active) throw new HttpError(404, 'Получатель не найден или отключён');
+    const target = db.get("SELECT id, name, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", targetUserId);
+    if (!target || !target.active || target.deleted_at || target.account_status === 'deleted') throw new HttpError(404, 'Получатель не найден или отключён');
 
     const permission = oneOf(clean.permission, ['view', 'download'], 'download', 'Права доступа');
     const expiresDays = clean.expiresDays !== undefined && clean.expiresDays !== null && clean.expiresDays !== ''
@@ -317,7 +317,7 @@ export function registerStorageRoutes(route, db, cfg) {
     const disk = evaluateAndRecordStorageAlerts(db, cfg, { autoCleanupOnCritical: false });
     const settings = getStorageSettings(db);
 
-    const users = db.all('SELECT id, name, email, access, active FROM users ORDER BY name');
+    const users = db.all("SELECT id, name, email, access, active FROM users WHERE deleted_at IS NULL AND COALESCE(account_status, 'active') <> 'deleted' ORDER BY name");
     const perUser = users.map(u => {
       const q = getEffectiveUserQuota(db, u.id);
       return {
@@ -463,8 +463,11 @@ export function registerStorageRoutes(route, db, cfg) {
   route('PUT', '/api/admin/storage/quotas/:userId', { roles: ['super_admin', 'admin'] }, ({ user, params, body, ip, userAgent }) => {
     const uid = Number(params.userId);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID пользователя');
-    const target = db.get('SELECT id, access FROM users WHERE id = ?', uid);
+    const target = db.get("SELECT id, access, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!target) throw new HttpError(404, 'Пользователь не найден');
+    if (target.deleted_at || target.account_status === 'deleted') {
+      throw new HttpError(409, 'Удалённую учётную запись нельзя изменить', 'USER_DELETED');
+    }
     if (target.access === 'super_admin' && user.access !== 'super_admin') {
       throw new HttpError(403, 'Только Super Admin может менять квоту Super Admin');
     }

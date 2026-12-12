@@ -6,7 +6,8 @@ import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
 import { deriveSubkey, randomUuid, sha256Hex } from './crypto.mjs';
 import { applyRetentionPolicy, listBackupFiles } from './backup.mjs';
 import { utcNowSql, utcShiftSql, utcTodayStartSql } from './db.mjs';
-import { canAccessProject, canViewTask, isAdminOrAbove, isMissingSchemaError } from './rbac.mjs';
+import { canAccessDocument } from './files.mjs';
+import { canAccessProject, canViewTask, hasPermission, isAdminOrAbove, isMissingSchemaError } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 
 const STREAM_MAGIC = Buffer.from('STFS1', 'ascii'); // 5 bytes
@@ -501,6 +502,7 @@ export async function handleStreamingUpload(db, cfg, req, user, {
   taskId = null,
   projectId = null,
   declaredBytes = null,
+  mimeTypeOverride = '',
   ip = '',
   userAgent = '',
 }) {
@@ -672,7 +674,7 @@ export async function handleStreamingUpload(db, cfg, req, user, {
     const storedName = `blobs/${sha256}.stfs`;
     const blobFullPath = path.join(blobsDir, `${sha256}.stfs`);
     const fileUuid = randomUuid();
-    const mimeType = MIME_MAP[ext] || 'application/octet-stream';
+    const mimeType = String(mimeTypeOverride || MIME_MAP[ext] || 'application/octet-stream').slice(0, 191);
     const expiresAt = quota.retentionDays > 0
       ? new Date(Date.now() + quota.retentionDays * 86_400_000).toISOString().slice(0, 19).replace('T', ' ')
       : null;
@@ -779,6 +781,41 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
   if (share) {
     if (requireDownload && share.permission !== 'download') return false;
     return true;
+  }
+  try {
+    const internalLinks = db.all(
+      `SELECT target_type AS targetType, project_id AS projectId, task_id AS taskId,
+              comment_id AS commentId, owner_user_id AS ownerUserId, doc_scope AS docScope
+       FROM external_file_links
+       WHERE internal_file_id = ?
+          OR (provider = 'platform' AND remote_file_id = ?)`,
+      file.id, String(file.id)
+    );
+    for (const internalLink of internalLinks) {
+      if (internalLink.targetType === 'task' || internalLink.targetType === 'comment') {
+        const task = internalLink.taskId
+          ? db.get(
+              'SELECT id, project_id AS projectId, assignee_id AS assigneeId, created_by AS createdBy, manager_id AS managerId, director_id AS directorId FROM tasks WHERE id = ?',
+              internalLink.taskId
+            )
+          : null;
+        if (task && canViewTask(db, user, task)) return true;
+      } else if (internalLink.targetType === 'project') {
+        if (internalLink.projectId && canAccessProject(db, user, internalLink.projectId)) return true;
+      } else if (internalLink.targetType === 'document') {
+        if (internalLink.docScope === 'company' && hasPermission(user, 'files')) return true;
+        if (internalLink.docScope && internalLink.docScope !== 'company') {
+          if (canAccessDocument(db, user, {
+            scope: internalLink.docScope,
+            ownerUserId: internalLink.ownerUserId,
+            projectId: internalLink.projectId,
+            taskId: internalLink.taskId,
+          })) return true;
+        }
+      }
+    }
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
   }
   if (file.taskId) {
     const task = db.get(

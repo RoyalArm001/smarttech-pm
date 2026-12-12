@@ -472,7 +472,16 @@ export function createRequestHandler({ db, cfg, routes }) {
           } else {
             body = await readJsonBody(req, matched.maxBodyBytes || 15 * 1024 * 1024);
           }
-        } else if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') {
+        } else if (
+          req.method === 'POST'
+          || req.method === 'PUT'
+          || req.method === 'PATCH'
+          || (req.method === 'DELETE' && (
+            String(req.headers['content-type'] || '').toLowerCase().includes('application/json')
+            || Number(req.headers['content-length'] || 0) > 0
+            || Boolean(req.headers['transfer-encoding'])
+          ))
+        ) {
           body = await readJsonBody(req, matched.maxBodyBytes || 512 * 1024);
         }
 

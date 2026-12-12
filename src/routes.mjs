@@ -44,6 +44,7 @@ import {
 import { isMailConfigured, getSmtpStatusSummary, sendMail, verifySmtpConnection } from './mail.mjs';
 import { normalizeGender, normalizeNationality, normalizePreferredLanguage, resolveWelcomeLanguage, toDisplayEmailLanguageCode } from './countries.mjs';
 import { generateTemporaryPassword, normalizeInviteStatus, renderTestSmtpEmail, renderWelcomeEmail, sendWelcomeEmail } from './welcome-email.mjs';
+import { displayUserEmail, getEmployeeDeletionSummary, isDeletedUser, softDeleteEmployee } from './user-deletion.mjs';
 import {
   applyRetentionPolicy,
   createEncryptedBackup,
@@ -1324,6 +1325,7 @@ export function createRoutes(db, cfg, opts = {}) {
       return {
         me: { ...user, superAdmin: user.access === 'super_admin', csrfToken: auth.csrfCookie || undefined },
         users: [],
+        archivedUsers: [],
         projects: [],
         tasks: [],
         workLogs: [],
@@ -1349,7 +1351,9 @@ export function createRoutes(db, cfg, opts = {}) {
                 COALESCE(u.must_change_password, 0) AS mustChangePassword,
                 COALESCE(u.account_status, 'active') AS accountStatus,
                 u.activated_at AS activatedAt{X}
-         FROM users u{J} ORDER BY u.active DESC, u.name`
+         FROM users u{J}
+         WHERE u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') <> 'deleted'
+         ORDER BY u.active DESC, u.name`
       : allowTeam
         ? `SELECT u.id, u.name, u.title,
                   CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email,
@@ -1357,12 +1361,15 @@ export function createRoutes(db, cfg, opts = {}) {
                   COALESCE(u.gender, 'unspecified') AS gender,
                   COALESCE(u.nationality, '') AS nationality,
                   CASE WHEN u.id = ? THEN COALESCE(u.preferred_language, '') ELSE NULL END AS preferredLanguage{X}
-           FROM users u{J} ORDER BY u.active DESC, u.name`
+           FROM users u{J}
+           WHERE u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') <> 'deleted'
+           ORDER BY u.active DESC, u.name`
         : `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
                   COALESCE(u.gender, 'unspecified') AS gender,
                   COALESCE(u.nationality, '') AS nationality,
                   COALESCE(u.preferred_language, '') AS preferredLanguage{X}
-           FROM users u{J} WHERE u.id = ?`;
+           FROM users u{J}
+           WHERE u.id = ? AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') <> 'deleted'`;
     const placeholders = sql => Array((sql.match(/\?/g) || []).length).fill(user.id);
     let rawUsers;
     let extras = true;
@@ -1380,6 +1387,21 @@ export function createRoutes(db, cfg, opts = {}) {
           : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u WHERE u.id = ?';
       rawUsers = workDb.all(basicSql, ...placeholders(basicSql));
     }
+    let archivedUsers = [];
+    try {
+      archivedUsers = workDb.all(
+        `SELECT u.id, u.name, u.title, u.access,
+                COALESCE(u.gender, 'unspecified') AS gender,
+                COALESCE(u.nationality, '') AS nationality,
+                COALESCE(u.account_status, 'deleted') AS accountStatus,
+                u.deleted_at AS deletedAt,
+                COALESCE(ua.version, 0) AS avatarVersion
+         FROM users u
+         LEFT JOIN user_avatars ua ON ua.user_id = u.id
+         WHERE u.deleted_at IS NOT NULL OR COALESCE(u.account_status, 'active') = 'deleted'
+         ORDER BY u.name`
+      ).map(u => ({ ...u, active: 0, avatarVersion: Number(u.avatarVersion || 0) }));
+    } catch { /* pre-015 schema fallback */ }
       const meRow = rawUsers.find(u => Number(u.id) === Number(user.id));
       const myPrefs = extras && meRow ? settings.prefsFromRow(meRow) : settings.readPrefsRow(user.id);
       rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, ...u }) => ({ ...u, avatarVersion: Number(av || 0) }));
@@ -1489,6 +1511,7 @@ export function createRoutes(db, cfg, opts = {}) {
           preferredLanguage: meRow?.preferredLanguage || '',
         },
         users,
+        archivedUsers,
         projects,
         tasks,
         workLogs,
@@ -1497,8 +1520,20 @@ export function createRoutes(db, cfg, opts = {}) {
       };
   });
 
+  function assertAssignableUsers(ids, fieldLabel, allowExisting = new Set()) {
+    const checkIds = [...new Set((Array.isArray(ids) ? ids : [ids]).map(Number).filter(id => Number.isInteger(id) && id > 0 && !allowExisting.has(id)))];
+    if (!checkIds.length) return;
+    const rows = workDb.all(
+      `SELECT id, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id IN (${inPlaceholders(checkIds)})`,
+      ...checkIds
+    );
+    if (rows.some(r => isDeletedUser(r))) {
+      throw new HttpError(400, `Поле «${fieldLabel}»: нельзя назначить удалённого сотрудника`, 'USER_DELETED');
+    }
+  }
+
   /* ==================== Projects ==================== */
-  function validateProjectFields(input) {
+  function validateProjectFields(input, allowExistingUsers = new Set()) {
     const p = {
       name: str(input.name, 'Название', { required: true }),
       client: str(input.client, 'Клиент'),
@@ -1510,6 +1545,7 @@ export function createRoutes(db, cfg, opts = {}) {
       ownerId: refId(workDb, input.ownerId, 'users', 'Руководитель'),
       budget: num(input.budget, 'Бюджет'),
     };
+    if (p.ownerId) assertAssignableUsers([p.ownerId], 'Руководитель', allowExistingUsers);
     if (p.start && p.deadline && p.deadline < p.start) {
       throw new HttpError(400, 'Дедлайн не может быть раньше даты начала');
     }
@@ -1528,6 +1564,7 @@ export function createRoutes(db, cfg, opts = {}) {
       ownerId: isAdminOrAbove(user) ? (clean.ownerId ?? user.id) : user.id,
     });
     const memberIds = idList(workDb, clean.memberIds, 'Участники проекта');
+    assertAssignableUsers(memberIds, 'Участники проекта');
 
     const dup = workDb.get(
       'SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(client)) = lower(trim(?))',
@@ -1601,7 +1638,7 @@ export function createRoutes(db, cfg, opts = {}) {
       ownerId: clean.ownerId !== undefined ? clean.ownerId : cur.ownerId,
       budget: clean.budget !== undefined ? clean.budget : cur.budget,
     };
-    const p = validateProjectFields(merged);
+    const p = validateProjectFields(merged, new Set(cur.ownerId ? [Number(cur.ownerId)] : []));
 
     const dup = workDb.get(
       'SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(client)) = lower(trim(?)) AND id <> ?',
@@ -1670,6 +1707,7 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!canEditProject(user, cur)) throw new HttpError(403, 'Недостаточно прав');
     const clean = pickAllowed(body, ['memberIds']);
     const memberIds = idList(workDb, clean.memberIds, 'Участники проекта');
+    assertAssignableUsers(memberIds, 'Участники проекта');
     workDb.tx(() => {
       workDb.run("DELETE FROM project_members WHERE project_id = ? AND role <> 'lead'", params.id);
       for (const uid of memberIds) {
@@ -1680,7 +1718,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   /* ==================== Tasks, Comments & Work Hours ==================== */
-  function validateTaskFields(input) {
+  function validateTaskFields(input, allowExistingUsers = new Set()) {
     const t = {
       projectId: refId(workDb, input.projectId, 'projects', 'Проект', true),
       title: str(input.title, 'Название', { required: true }),
@@ -1696,6 +1734,11 @@ export function createRoutes(db, cfg, opts = {}) {
       managerId: refId(workDb, input.managerId, 'users', 'Проверяющий менеджер'),
       directorId: refId(workDb, input.directorId, 'users', 'Утверждающий директор'),
     };
+    assertAssignableUsers(
+      [t.assigneeId, t.managerId, t.directorId, ...t.coassignees, ...t.watchers],
+      'Исполнитель / участники задачи',
+      allowExistingUsers
+    );
     t.coassignees = t.coassignees.filter(id => id !== t.assigneeId);
     t.watchers = t.watchers.filter(id => id !== t.assigneeId && !t.coassignees.includes(id));
     return t;
@@ -1840,7 +1883,7 @@ export function createRoutes(db, cfg, opts = {}) {
     );
     if ((!text || !text.includes('@')) && !explicitSet.size) return [];
     const candidates = workDb.all(
-      "SELECT id, name, email, access FROM users WHERE active = 1 AND COALESCE(account_status, 'active') = 'active'"
+      "SELECT id, name, email, access FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'"
     );
     const lowerText = String(text || '').toLowerCase();
     const matched = [];
@@ -1883,7 +1926,7 @@ export function createRoutes(db, cfg, opts = {}) {
                 np.mobile_push_token AS mobilePushToken
          FROM users u
          LEFT JOIN notification_preferences np ON np.user_id = u.id
-         WHERE u.active = 1 AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
+         WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
         ...ids
       );
       const nowSql = utcNowSql();
@@ -2001,15 +2044,34 @@ export function createRoutes(db, cfg, opts = {}) {
       rawLinks = workDb.all(
         `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
                 l.web_url, l.preview_url, l.attached_by, l.created_at,
+                l.internal_file_id,
+                lf.status AS internal_status,
+                lf.mime_type AS internal_mime_type,
+                lf.size_bytes AS internal_size_bytes,
                 COALESCE(u.name, '') AS attached_by_name
          FROM external_file_links l
          LEFT JOIN users u ON u.id = l.attached_by
+         LEFT JOIN files lf ON lf.id = l.internal_file_id
          WHERE l.target_type = 'task' AND l.task_id = ?
          ORDER BY l.id DESC`,
         taskId
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
+      try {
+        rawLinks = workDb.all(
+          `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+                  l.web_url, l.preview_url, l.attached_by, l.created_at,
+                  COALESCE(u.name, '') AS attached_by_name
+           FROM external_file_links l
+           LEFT JOIN users u ON u.id = l.attached_by
+           WHERE l.target_type = 'task' AND l.task_id = ?
+           ORDER BY l.id DESC`,
+          taskId
+        );
+      } catch (err2) {
+        if (!isMissingSchemaError(err2)) throw err2;
+      }
     }
 
     const platformIds = rawLinks
@@ -2035,6 +2097,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const nextcloud = [];
     const googleDrive = [];
     for (const l of rawLinks) {
+      if (l.internal_file_id && directIdSet.has(Number(l.internal_file_id))) continue;
       if (l.provider === 'platform') {
         const fid = Number(l.remote_file_id);
         const pf = platformFileMap.get(fid);
@@ -2056,6 +2119,7 @@ export function createRoutes(db, cfg, opts = {}) {
           createdAt: l.created_at,
         });
       } else if (l.provider === 'nextcloud') {
+        const intId = l.internal_file_id ? Number(l.internal_file_id) : null;
         nextcloud.push({
           id: Number(l.id),
           linkId: Number(l.id),
@@ -2064,16 +2128,22 @@ export function createRoutes(db, cfg, opts = {}) {
           fileId: l.remote_file_id,
           path: l.preview_url || '',
           name: l.file_name,
-          mimeType: l.mime_type || 'application/octet-stream',
-          sizeBytes: Number(l.size_bytes || 0),
+          mimeType: l.mime_type || l.internal_mime_type || 'application/octet-stream',
+          sizeBytes: Number(l.size_bytes || l.internal_size_bytes || 0),
           webUrl: l.web_url || '',
           previewUrl: l.preview_url || '',
           attachedBy: l.attached_by ? Number(l.attached_by) : null,
           attachedByName: l.attached_by_name || '',
           createdAt: l.created_at,
+          internalFileId: intId,
+          internalDownloadUrl: intId ? `/api/v1/files/${intId}/download` : '',
+          internalPreviewUrl: intId ? `/api/v1/files/${intId}/download?inline=1` : '',
+          internalMimeType: l.internal_mime_type || '',
+          internalAvailable: Boolean(intId && l.internal_status === 'active'),
           readOnly: true,
         });
       } else if (l.provider === 'google_drive') {
+        const intId = l.internal_file_id ? Number(l.internal_file_id) : null;
         googleDrive.push({
           id: Number(l.id),
           linkId: Number(l.id),
@@ -2081,13 +2151,18 @@ export function createRoutes(db, cfg, opts = {}) {
           source: 'google_drive',
           fileId: l.remote_file_id,
           name: l.file_name,
-          mimeType: l.mime_type || 'application/octet-stream',
-          sizeBytes: Number(l.size_bytes || 0),
+          mimeType: l.mime_type || l.internal_mime_type || 'application/octet-stream',
+          sizeBytes: Number(l.size_bytes || l.internal_size_bytes || 0),
           webUrl: l.web_url || '',
           previewUrl: l.preview_url || '',
           attachedBy: l.attached_by ? Number(l.attached_by) : null,
           attachedByName: l.attached_by_name || '',
           createdAt: l.created_at,
+          internalFileId: intId,
+          internalDownloadUrl: intId ? `/api/v1/files/${intId}/download` : '',
+          internalPreviewUrl: intId ? `/api/v1/files/${intId}/download?inline=1` : '',
+          internalMimeType: l.internal_mime_type || '',
+          internalAvailable: Boolean(intId && l.internal_status === 'active'),
           readOnly: true,
         });
       }
@@ -2154,19 +2229,37 @@ export function createRoutes(db, cfg, opts = {}) {
         task.id, String(f.id)
       );
       if (dup) continue;
-      workDb.run(
-        `INSERT INTO external_file_links (
-           provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-           target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-         ) VALUES ('platform', ?, ?, ?, ?, '', '', 'task', ?, ?, NULL, NULL, '', ?)`,
-        String(f.id),
-        String(f.originalName || 'file').slice(0, 255),
-        String(f.mimeType || 'application/octet-stream').slice(0, 120),
-        Number(f.sizeBytes || 0),
-        task.projectId,
-        task.id,
-        user.id
-      );
+      try {
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES ('platform', ?, ?, ?, ?, '', '', ?, 'task', ?, ?, NULL, NULL, '', ?)`,
+          String(f.id),
+          String(f.originalName || 'file').slice(0, 255),
+          String(f.mimeType || 'application/octet-stream').slice(0, 120),
+          Number(f.sizeBytes || 0),
+          f.id,
+          task.projectId,
+          task.id,
+          user.id
+        );
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES ('platform', ?, ?, ?, ?, '', '', 'task', ?, ?, NULL, NULL, '', ?)`,
+          String(f.id),
+          String(f.originalName || 'file').slice(0, 255),
+          String(f.mimeType || 'application/octet-stream').slice(0, 120),
+          Number(f.sizeBytes || 0),
+          task.projectId,
+          task.id,
+          user.id
+        );
+      }
       linked.push(f);
     }
     if (linked.length) {
@@ -2579,6 +2672,208 @@ export function createRoutes(db, cfg, opts = {}) {
     return getTaskOrThrow(id);
   });
 
+  route('POST', '/api/tasks/:id/duplicate', {}, ({ user, params, body, ip, userAgent }) => {
+    if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
+    if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
+
+    const source = getTaskOrThrow(params.id);
+    if (!canViewTask(workDb, user, source)) {
+      throw new HttpError(403, 'Нет доступа к исходной задаче');
+    }
+
+    const allowed = [
+      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
+      'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId', 'checklist',
+      'existingFileIds', 'includeExternalLinkIds', 'copyAttachments', 'submitForApproval', 'deferAssignNotify',
+    ];
+    rejectUnknownFields(body || {}, allowed);
+    const clean = pickAllowed(body || {}, allowed);
+
+    const activeUserSet = new Set(
+      workDb.all("SELECT id FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'")
+        .map(u => Number(u.id))
+    );
+    const keepActiveId = uid => (uid && activeUserSet.has(Number(uid)) ? Number(uid) : null);
+
+    // Duplication resets completion status: done/approved tasks start fresh as active tasks.
+    const requestedStatus = clean.status !== undefined && clean.status !== 'done'
+      ? oneOf(clean.status, ['todo', 'progress', 'review'], 'todo', 'Статус')
+      : 'todo';
+
+    const merged = {
+      projectId: clean.projectId !== undefined ? clean.projectId : source.projectId,
+      title: clean.title !== undefined ? clean.title : `${String(source.title || '').slice(0, 191).trim()} (Копия)`.trim(),
+      description: clean.description !== undefined ? clean.description : source.description,
+      status: requestedStatus,
+      priority: clean.priority !== undefined ? clean.priority : source.priority,
+      assigneeId: clean.assigneeId !== undefined ? clean.assigneeId : keepActiveId(source.assigneeId),
+      due: clean.due !== undefined ? clean.due : source.due,
+      estimate: clean.estimate !== undefined ? clean.estimate : source.estimate,
+      coassignees: clean.coassignees !== undefined
+        ? clean.coassignees
+        : (source.coassignees || []).filter(uid => activeUserSet.has(Number(uid))),
+      watchers: clean.watchers !== undefined
+        ? clean.watchers
+        : (source.watchers || []).filter(uid => activeUserSet.has(Number(uid))),
+      workflowType: clean.workflowType !== undefined ? clean.workflowType : (source.workflowType || 'task'),
+      managerId: clean.managerId !== undefined ? clean.managerId : keepActiveId(source.managerId),
+      directorId: clean.directorId !== undefined ? clean.directorId : keepActiveId(source.directorId),
+    };
+
+    const t = validateTaskFields(merged);
+    if (!isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
+      throw new HttpError(403, 'Нельзя создавать задачи в чужом проекте');
+    }
+
+    const copyAttachments = clean.copyAttachments !== false;
+    const sourceAtts = copyAttachments ? listTaskAttachments(source.id) : { directFiles: [], platformLinks: [], nextcloud: [], googleDrive: [] };
+
+    const fileIdsToLink = clean.existingFileIds !== undefined
+      ? clean.existingFileIds
+      : (copyAttachments
+          ? [...new Set([
+              ...sourceAtts.directFiles.map(f => f.fileId),
+              ...sourceAtts.platformLinks.map(f => f.fileId),
+            ])]
+          : []);
+    const platformFilesToLink = validatePlatformAttachmentFiles(user, fileIdsToLink);
+
+    let externalLinksToCopy = [];
+    if (copyAttachments) {
+      const sourceCloudLinks = workDb.all(
+        `SELECT id, provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url, internal_file_id
+         FROM external_file_links
+         WHERE target_type = 'task' AND task_id = ? AND provider IN ('google_drive', 'nextcloud')
+         ORDER BY id ASC`,
+        source.id
+      );
+      if (clean.includeExternalLinkIds !== undefined) {
+        if (!Array.isArray(clean.includeExternalLinkIds)) {
+          throw new HttpError(400, 'includeExternalLinkIds должен быть массивом');
+        }
+        const wanted = new Set(clean.includeExternalLinkIds.map(Number).filter(n => Number.isInteger(n) && n > 0));
+        externalLinksToCopy = sourceCloudLinks.filter(l => wanted.has(Number(l.id)));
+      } else {
+        externalLinksToCopy = sourceCloudLinks;
+      }
+    }
+
+    let initialChecklist = [];
+    if (clean.checklist !== undefined) {
+      if (!Array.isArray(clean.checklist) || clean.checklist.length > 50) {
+        throw new HttpError(400, 'Чек-лист должен содержать до 50 пунктов');
+      }
+      initialChecklist = clean.checklist
+        .map(item => (typeof item === 'string' ? item : item?.title))
+        .map(s => String(s || '').trim())
+        .filter(Boolean)
+        .map(s => str(s, 'Пункт чек-листа', { required: true, max: 500 }));
+    } else {
+      try {
+        initialChecklist = listTaskChecklist(source.id)
+          .map(item => String(item.title || '').trim())
+          .filter(Boolean)
+          .slice(0, 50);
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+      }
+    }
+
+    const deferAssignNotify = Boolean(clean.deferAssignNotify);
+    const submitForApproval = Boolean(clean.submitForApproval);
+    const workflowType = submitForApproval ? 'ticket' : t.workflowType;
+    const approvalStage = submitForApproval ? 'manager_review' : 'none';
+    const managerId = (submitForApproval || workflowType === 'ticket')
+      ? pickDefaultManagerId(t.projectId, t.managerId)
+      : t.managerId;
+    if (submitForApproval && !managerId) {
+      throw new HttpError(400, 'Выберите проверяющего менеджера для отправки заявки на согласование');
+    }
+    const directorId = t.directorId ? pickDefaultDirectorId(t.directorId) : null;
+    const nowSql = utcNowSql();
+
+    const newId = workDb.tx(() => {
+      const r = workDb.run(
+        `INSERT INTO tasks (
+           project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
+           workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
+        workflowType, approvalStage, managerId, directorId, initialChecklist.length, nowSql, nowSql
+      );
+      const insertedId = Number(r.lastInsertRowid);
+      saveTaskMembers(insertedId, t);
+      for (const [idx, title] of initialChecklist.entries()) {
+        workDb.run(
+          'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+          insertedId, idx + 1, title, user.id, nowSql
+        );
+      }
+      for (const link of externalLinksToCopy) {
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?, NULL, NULL, '', ?)`,
+          link.provider,
+          link.remote_file_id,
+          link.file_name,
+          link.mime_type || 'application/octet-stream',
+          Number(link.size_bytes || 0),
+          link.web_url || '',
+          link.preview_url || '',
+          link.internal_file_id ? Number(link.internal_file_id) : null,
+          t.projectId,
+          insertedId,
+          user.id
+        );
+      }
+      return insertedId;
+    });
+
+    let linkedPlatform = [];
+    if (platformFilesToLink.length) {
+      linkedPlatform = insertPlatformFileLinks(user, { id: newId, projectId: t.projectId }, platformFilesToLink, { ip, userAgent });
+    }
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'task.duplicated',
+      targetType: 'task',
+      targetId: newId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        sourceTaskId: source.id,
+        projectId: t.projectId,
+        assigneeId: t.assigneeId,
+        status: t.status,
+        copiedAttachments: linkedPlatform.length + externalLinksToCopy.length,
+        copiedChecklist: initialChecklist.length,
+      },
+    });
+
+    if (!deferAssignNotify) {
+      const proj = workDb.get('SELECT name FROM projects WHERE id = ?', t.projectId);
+      const totalAtt = linkedPlatform.length + externalLinksToCopy.length;
+      const attNames = [...linkedPlatform.map(f => f.originalName), ...externalLinksToCopy.map(l => l.file_name)];
+      const attSuffix = formatAttachmentNotifSuffix(attNames, totalAtt);
+      sendTaskNotifications({
+        recipientIds: [t.assigneeId, ...t.coassignees, ...t.watchers, ...(submitForApproval && managerId ? [managerId] : [])],
+        type: 'task_assigned',
+        title: submitForApproval ? `Заявка менеджеру: ${t.title}` : `Назначена задача: ${t.title}`,
+        body: `${proj?.name || ''} · ${user.name}${attSuffix}`.trim(),
+        taskId: newId,
+        projectId: t.projectId,
+        actorUserId: user.id,
+      });
+    }
+
+    return getTaskOrThrow(newId);
+  });
+
   route('POST', '/api/tasks/:id/notify-assigned', {}, ({ user, params }) => {
     const task = getTaskOrThrow(params.id);
     if (task.createdBy !== user.id && !canEditTask(workDb, user, task) && !isAdminOrAbove(user)) {
@@ -2914,7 +3209,12 @@ export function createRoutes(db, cfg, opts = {}) {
       managerId: clean.managerId !== undefined ? clean.managerId : cur.managerId,
       directorId: clean.directorId !== undefined ? clean.directorId : cur.directorId,
     };
-    const t = validateTaskFields(merged);
+    const allowExistingTaskUsers = new Set(
+      [cur.assigneeId, cur.managerId, cur.directorId, ...(cur.coassignees || []), ...(cur.watchers || [])]
+        .map(Number)
+        .filter(id => Number.isInteger(id) && id > 0)
+    );
+    const t = validateTaskFields(merged, allowExistingTaskUsers);
     if (t.directorId) pickDefaultDirectorId(t.directorId);
     if (t.projectId !== cur.projectId && !isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
       throw new HttpError(403, 'Нельзя переносить задачу в недоступный проект');
@@ -3326,7 +3626,7 @@ export function createRoutes(db, cfg, opts = {}) {
               COALESCE(ua.version, 0) AS avatarVersion
        FROM users u
        LEFT JOIN user_avatars ua ON ua.user_id = u.id
-       WHERE u.active = 1 AND COALESCE(u.account_status, 'active') = 'active'
+       WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
        ORDER BY u.name`
     );
     return allUsers
@@ -3424,32 +3724,54 @@ export function createRoutes(db, cfg, opts = {}) {
     let links = [];
     try {
       links = workDb.all(
-        `SELECT id, provider, remote_file_id AS fileId, file_name AS name, mime_type AS mimeType,
-                size_bytes AS sizeBytes, web_url AS webUrl, preview_url AS previewUrl,
-                comment_id AS commentId, attached_by AS attachedBy, created_at AS createdAt
-         FROM external_file_links
-         WHERE target_type = 'comment' AND task_id = ?
-         ORDER BY id ASC`,
+        `SELECT l.id, l.provider, l.remote_file_id AS fileId, l.file_name AS name, l.mime_type AS mimeType,
+                l.size_bytes AS sizeBytes, l.web_url AS webUrl, l.preview_url AS previewUrl,
+                l.internal_file_id AS internalFileId, l.comment_id AS commentId, l.attached_by AS attachedBy,
+                l.created_at AS createdAt,
+                lf.status AS internalStatus, lf.mime_type AS internalMimeType, lf.size_bytes AS internalSizeBytes
+         FROM external_file_links l
+         LEFT JOIN files lf ON lf.id = l.internal_file_id
+         WHERE l.target_type = 'comment' AND l.task_id = ?
+         ORDER BY l.id ASC`,
         params.id
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
+      try {
+        links = workDb.all(
+          `SELECT id, provider, remote_file_id AS fileId, file_name AS name, mime_type AS mimeType,
+                  size_bytes AS sizeBytes, web_url AS webUrl, preview_url AS previewUrl,
+                  comment_id AS commentId, attached_by AS attachedBy, created_at AS createdAt
+           FROM external_file_links
+           WHERE target_type = 'comment' AND task_id = ?
+           ORDER BY id ASC`,
+          params.id
+        );
+      } catch (err2) {
+        if (!isMissingSchemaError(err2)) throw err2;
+      }
     }
     const byComment = new Map();
     for (const l of links) {
       const cid = Number(l.commentId);
       if (!byComment.has(cid)) byComment.set(cid, []);
+      const intId = l.internalFileId ? Number(l.internalFileId) : (l.provider === 'platform' && /^\d+$/.test(String(l.fileId || '')) ? Number(l.fileId) : null);
       byComment.get(cid).push({
         id: Number(l.id),
         provider: l.provider || 'google_drive',
         fileId: l.fileId,
         name: l.name,
-        mimeType: l.mimeType || 'application/octet-stream',
-        sizeBytes: Number(l.sizeBytes || 0),
+        mimeType: l.mimeType || l.internalMimeType || 'application/octet-stream',
+        sizeBytes: Number(l.sizeBytes || l.internalSizeBytes || 0),
         webUrl: l.webUrl,
         previewUrl: l.previewUrl || '',
         attachedBy: l.attachedBy ? Number(l.attachedBy) : null,
         createdAt: l.createdAt,
+        internalFileId: intId,
+        internalDownloadUrl: intId ? `/api/v1/files/${intId}/download` : '',
+        internalPreviewUrl: intId ? `/api/v1/files/${intId}/download?inline=1` : '',
+        internalMimeType: l.internalMimeType || '',
+        internalAvailable: Boolean(intId && (l.internalStatus === 'active' || l.provider === 'platform')),
         readOnly: true,
       });
     }
@@ -3465,17 +3787,20 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!canViewTask(workDb, user, task)) {
       throw new HttpError(403, 'Нет доступа к комментированию этой задачи');
     }
-    rejectUnknownFields(body || {}, ['body', 'mentionIds']);
-    const clean = pickAllowed(body || {}, ['body', 'mentionIds']);
+    rejectUnknownFields(body || {}, ['body', 'mentionIds', 'fileIds']);
+    const clean = pickAllowed(body || {}, ['body', 'mentionIds', 'fileIds']);
     const text = str(clean.body, 'Комментарий', { required: true, max: 5000 });
     const rawMentionIds = parseMentionIdsField(clean.mentionIds, 20);
+    const commentFiles = clean.fileIds !== undefined ? validatePlatformAttachmentFiles(user, clean.fileIds) : [];
+    if (commentFiles.length > 10) throw new HttpError(400, 'Можно прикрепить не более 10 файлов к комментарию');
     if (rawMentionIds.length) {
       const candidateRows = workDb.all(
-        `SELECT id, access, active, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id IN (${inPlaceholders(rawMentionIds)})`,
+        `SELECT id, access, active, deleted_at, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id IN (${inPlaceholders(rawMentionIds)})`,
         ...rawMentionIds
       );
       const validExplicit = candidateRows.filter(u =>
         Number(u.active) === 1
+        && !u.deleted_at
         && u.accountStatus === 'active'
         && canViewTask(workDb, { id: u.id, access: u.access }, task)
       );
@@ -3493,6 +3818,28 @@ export function createRoutes(db, cfg, opts = {}) {
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
       r = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
+    }
+    const commentId = Number(r.lastInsertRowid);
+    for (const f of commentFiles) {
+      try {
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES ('platform', ?, ?, ?, ?, '', '', ?, 'comment', ?, ?, ?, NULL, '', ?)`,
+          String(f.id),
+          String(f.originalName || 'file').slice(0, 255),
+          String(f.mimeType || 'application/octet-stream').slice(0, 120),
+          Number(f.sizeBytes || 0),
+          f.id,
+          task.projectId,
+          task.id,
+          commentId,
+          user.id
+        );
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+      }
     }
     if (mentionedIds.length) {
       sendTaskNotifications({
@@ -3839,7 +4186,7 @@ export function createRoutes(db, cfg, opts = {}) {
 
   /* ==================== Users & RBAC Management ==================== */
   const activeSuperAdmins = exceptId =>
-    db.get("SELECT COUNT(*) AS n FROM users WHERE access='super_admin' AND active=1 AND id<>?", exceptId).n;
+    db.get("SELECT COUNT(*) AS n FROM users WHERE access='super_admin' AND active=1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') <> 'deleted' AND id<>?", exceptId).n;
 
   function deny(actor, action, target, ip, userAgent) {
     db.appendAuditLog({
@@ -4032,7 +4379,7 @@ export function createRoutes(db, cfg, opts = {}) {
       nationality,
       preferredLanguage,
     };
-    if (db.get('SELECT id FROM users WHERE email = ?', u.email)) {
+    if (db.get("SELECT id FROM users WHERE email = ? AND deleted_at IS NULL", u.email)) {
       throw new HttpError(409, 'Сотрудник с таким email уже есть');
     }
     const pendingSentinel = `!pending:${randomToken(24)}`;
@@ -4104,11 +4451,12 @@ export function createRoutes(db, cfg, opts = {}) {
     const clean = pickAllowed(body || {}, ['language']);
     const target = db.get(
       `SELECT id, name, email, access, active, must_change_password, nationality, preferred_language,
-              invite_status, invite_lang, COALESCE(account_status, 'active') AS account_status
+              invite_status, invite_lang, deleted_at, COALESCE(account_status, 'active') AS account_status
        FROM users WHERE id = ?`,
       uid
     );
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или повторно активировать', 'USER_DELETED');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
     if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
     if (target.account_status !== 'pending_activation') {
@@ -4322,11 +4670,12 @@ export function createRoutes(db, cfg, opts = {}) {
     const clean = pickAllowed(body || {}, ['language', 'resetPassword']);
     const target = db.get(
       `SELECT id, name, email, access, active, must_change_password, nationality, preferred_language,
-              invite_status, invite_lang, COALESCE(account_status, 'active') AS account_status
+              invite_status, invite_lang, deleted_at, COALESCE(account_status, 'active') AS account_status
        FROM users WHERE id = ?`,
       uid
     );
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или повторно активировать', 'USER_DELETED');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
     if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
     if (target.account_status !== 'pending_activation') {
@@ -4371,10 +4720,24 @@ export function createRoutes(db, cfg, opts = {}) {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
     const cur = db.get(
-      'SELECT id, name, title, email, access, active, permissions_json, gender, nationality, preferred_language FROM users WHERE id = ?',
+      "SELECT id, name, title, email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
       uid
     );
     if (!cur) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(cur)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'user.reactivation_blocked',
+        targetType: 'user',
+        targetId: uid,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { reason: 'user_deleted' },
+      });
+      throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или повторно активировать', 'USER_DELETED');
+    }
 
     const allowed = ['name', 'title', 'email', 'access', 'active', 'password', 'permissions', 'gender', 'nationality', 'preferredLanguage'];
     rejectUnknownFields(body, allowed);
@@ -4518,8 +4881,9 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users/:id/unlock', { roles: ['super_admin', 'admin', 'hr'] }, ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const target = db.get('SELECT id, access, email FROM users WHERE id = ?', uid);
+    const target = db.get("SELECT id, access, email, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или разблокировать', 'USER_DELETED');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.unlock_denied', target, ip, userAgent);
     clearLoginProtection(db, target.email);
     db.appendAuditLog({
@@ -4538,8 +4902,9 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users/:id/revoke-sessions', { roles: ['super_admin', 'admin'] }, ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const target = db.get('SELECT id, access FROM users WHERE id = ?', uid);
+    const target = db.get("SELECT id, access, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(target)) throw new HttpError(409, 'Удалённая учётная запись уже не имеет активных сессий', 'USER_DELETED');
     if (!canActorRevokeSessions(user, target)) throw deny(user, 'user.revoke_sessions_denied', target, ip, userAgent);
     const r = db.run(
       "UPDATE sessions SET revoked_at = ?, revoked_reason = 'admin_revoked' WHERE user_id = ? AND revoked_at IS NULL",
@@ -4563,8 +4928,9 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users/:id/password-reset', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const target = db.get("SELECT id, name, email, access, active, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
+    const target = db.get("SELECT id, name, email, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или сбросить пароль', 'USER_DELETED');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.password_reset_denied', target, ip, userAgent);
     const res = await sendAdminPasswordReset(db, cfg, { target, actorUser: user, ip, userAgent });
     return { ok: true, delivered: res.delivered, expiresAt: res.expiresAt };
@@ -4574,11 +4940,50 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users/:id/mfa-reset', { roles: ['super_admin', 'admin'] }, ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const target = db.get('SELECT id, access FROM users WHERE id = ?', uid);
+    const target = db.get("SELECT id, access, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить', 'USER_DELETED');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.mfa_reset_denied', target, ip, userAgent);
     resetUserMfa(db, user, uid, ip, userAgent);
     return { ok: true, mfaEnabled: false, reenrollmentRequired: needsMfaEnrollment(cfg, { access: target.access, mfa_enabled: 0 }) };
+  });
+
+  route('GET', '/api/users/:id/deletion-summary', { roles: ['super_admin'] }, ({ user, params }) => {
+    return getEmployeeDeletionSummary(db, cfg, params.id, user);
+  });
+
+  route('DELETE', '/api/users/:id', { roles: ['super_admin'] }, ({ user, params, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['replacementUserId', 'confirm']);
+    const clean = pickAllowed(body || {}, ['replacementUserId', 'confirm']);
+    const res = softDeleteEmployee(db, cfg, {
+      actorUser: user,
+      targetId: params.id,
+      replacementUserId: clean.replacementUserId ?? null,
+      confirm: clean.confirm === true,
+      ip,
+      userAgent,
+    });
+    if (res.replacementUserId && (res.transferredTasks > 0 || res.transferredProjects > 0)) {
+      const title = res.transferredTasks > 0 && res.transferredProjects > 0
+        ? 'Вам переданы задачи и проекты'
+        : (res.transferredTasks > 0 ? 'Вам переданы активные задачи' : 'Вам передано руководство проектами');
+      const parts = [];
+      if (res.transferredTasks > 0) parts.push(`задач: ${res.transferredTasks}`);
+      if (res.transferredProjects > 0) parts.push(`проектов: ${res.transferredProjects}`);
+      sendTaskNotifications({
+        recipientIds: [res.replacementUserId],
+        type: 'task_assigned',
+        title,
+        body: `После удаления сотрудника ${res.deletedUserName} вам переданы активные назначения (${parts.join(', ')}).`,
+        taskId: res.firstTransferredTaskId || null,
+        projectId: res.firstTransferredProjectId || null,
+        url: res.firstTransferredTaskId
+          ? `/#task/${res.firstTransferredTaskId}`
+          : (res.firstTransferredProjectId ? `/#project/${res.firstTransferredProjectId}` : '/#board'),
+        actorUserId: user.id,
+      });
+    }
+    return res;
   });
 
   /* ==================== Employee Personal & HR Profiles (Encrypted PII in Workspace DB) ==================== */
@@ -4591,6 +4996,7 @@ export function createRoutes(db, cfg, opts = {}) {
               ep.phone_enc, ep.address_enc, ep.national_id_enc, ep.emergency_contact_enc,
               ep.salary_enc, ep.hr_notes_enc, ep.updated_at
        FROM users u LEFT JOIN employee_profiles ep ON ep.user_id = u.id
+       WHERE u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') <> 'deleted'
        ORDER BY u.active DESC, u.name`
     );
     return rows.map(r => formatEmployeeProfile(r, r, user));
@@ -4707,7 +5113,7 @@ export function createRoutes(db, cfg, opts = {}) {
       throw new HttpError(403, 'Запрещён доступ к личным данным другого сотрудника');
     }
     const u = workDb.get(
-      'SELECT id, name, title, email, access, active, gender, nationality, preferred_language, invite_status, invite_lang, invite_sent_at, invite_error, must_change_password FROM users WHERE id = ?',
+      "SELECT id, name, title, email, original_email, access, active, gender, nationality, preferred_language, invite_status, invite_lang, invite_sent_at, invite_error, must_change_password, deleted_at, deleted_by, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
       uid
     );
     if (!u) throw new HttpError(404, 'Сотрудник не найден');
@@ -4722,14 +5128,20 @@ export function createRoutes(db, cfg, opts = {}) {
       ipAddress: ip,
       userAgent,
     });
-    return formatEmployeeProfile(u, ep, user);
+    return {
+      ...formatEmployeeProfile({ ...u, email: displayUserEmail(u) }, ep, user),
+      accountStatus: u.account_status || 'active',
+      deletedAt: u.deleted_at || null,
+      deletedBy: u.deleted_by || null,
+    };
   });
 
   route('PUT', '/api/employees/:id', { roles: ['super_admin', 'hr'] }, ({ user, params, body, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
-    const u = workDb.get('SELECT id, name, title, email, access, active FROM users WHERE id = ?', uid);
+    const u = workDb.get("SELECT id, name, title, email, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!u) throw new HttpError(404, 'Сотрудник не найден');
+    if (isDeletedUser(u)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить', 'USER_DELETED');
     if (!canEditEmployeeHrFields(user)) throw new HttpError(403, 'Только HR или Super Admin могут менять HR-профиль');
     if (u.access === 'super_admin' && user.access !== 'super_admin') {
       throw new HttpError(403, 'HR не может редактировать профиль Super Admin');
@@ -5434,7 +5846,7 @@ export function createRoutes(db, cfg, opts = {}) {
       dbPort: Number(sysRow?.mysql_port || cfg.mysqlConfig?.port || 3306),
       dbName: sysRow?.mysql_database || cfg.mysqlConfig?.database || '',
       dbUser: sysRow?.mysql_user || cfg.mysqlConfig?.user || '',
-      schemaVersion: sysRow?.mysql_schema_version || '013',
+      schemaVersion: sysRow?.mysql_schema_version || MYSQL_SCHEMA_VERSION,
       setupLocked: Boolean(cfg.setupLocked || sysRow?.setup_locked),
       lastMigratedAt: sysRow?.last_migrated_at || null,
       dbQuickCheck: dbConnected ? 'ok' : 'error',

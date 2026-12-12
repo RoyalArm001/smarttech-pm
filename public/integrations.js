@@ -56,6 +56,11 @@
     } catch {
       return '';
     }
+
+    function safeInternalFileUrl(raw) {
+      const value = String(raw || '').trim();
+      return /^\/api\/v1\/files\/\d+\/download(?:\?inline=1)?$/.test(value) ? value : '';
+    }
   }
 
   function safeGooglePreviewUrl(raw) {
@@ -524,8 +529,10 @@
 
   function openGooglePreviewModal(item) {
     const { esc, tr, fmtBytes } = ctx;
-    const safePreview = safeGooglePreviewUrl(item.previewUrl);
-    const safeWeb = safeExternalUrl(item.webUrl);
+    const internalPreview = safeInternalFileUrl(item.internalPreviewUrl);
+    const safePreview = internalPreview || safeGooglePreviewUrl(item.previewUrl);
+    const internalDownload = safeInternalFileUrl(item.internalDownloadUrl);
+    const safeWeb = internalDownload || safeExternalUrl(item.webUrl);
     const metaLine = [item.mimeType, item.sizeBytes ? fmtBytes(item.sizeBytes) : '', item.ownerName].filter(Boolean).join(' · ');
     const bodyHtml = safePreview
       ? `<div class="ext-preview-stage"><iframe src="${esc(safePreview)}" title="${esc(item.name)}" referrerpolicy="no-referrer" allow="fullscreen" class="ext-preview-frame"></iframe></div>
@@ -536,7 +543,7 @@
       <div class="sub mb-8">${esc(metaLine)}</div>
       ${bodyHtml}
       <div class="actions mt-12">
-        ${safeWeb ? `<a class="btn sm primary" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${tr('Открыть у провайдера')}</a>` : ''}
+        ${safeWeb ? `<a class="btn sm primary" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${tr(internalDownload ? 'Скачать из Smart Tech' : 'Открыть у провайдера')}</a>` : ''}
         <button type="button" class="btn sm" id="gdPrevShare">${tr('В Talk')}</button>
         <button type="button" class="btn sm" id="gdPrevClose">${tr('Закрыть')}</button>
       </div>`, { wide: true });
@@ -764,11 +771,17 @@
         if (commentId) payload.commentId = Number(commentId);
         if (ownerUserId) payload.ownerUserId = Number(ownerUserId);
         if (docScope) payload.docScope = docScope;
+        openSafeDialog(`
+          <h3>${tr('Сохранение файла')}</h3>
+          <div class="upload-bar"><progress class="pbar"></progress><span>${tr('Скачивание и сохранение файла в Smart Tech…')}</span></div>
+        `);
         try {
           const res = await ctx.api('POST', '/api/integrations/google/attachments', payload);
-          ctx.toast(res.alreadyAttached ? 'Ссылка Google Drive уже прикреплена' : 'Файл Google Drive прикреплён');
+          closeDialog();
+          ctx.toast(res.alreadyAttached ? 'Файл уже сохранён в Smart Tech PM' : 'Файл сохранён в Smart Tech PM');
           if (onAttached) await onAttached(res.attachment);
         } catch (err) {
+          closeDialog();
           ctx.toast(err.message, true);
         }
       },
@@ -846,11 +859,17 @@
         if (commentId) payload.commentId = Number(commentId);
         if (ownerUserId) payload.ownerUserId = Number(ownerUserId);
         if (docScope) payload.docScope = docScope;
+        openSafeDialog(`
+          <h3>${tr('Сохранение файла')}</h3>
+          <div class="upload-bar"><progress class="pbar"></progress><span>${tr('Скачивание и сохранение файла в Smart Tech…')}</span></div>
+        `);
         try {
           const res = await ctx.api('POST', '/api/integrations/nextcloud/attachments', payload);
-          ctx.toast(res.alreadyAttached ? 'Файл Nextcloud уже прикреплён' : 'Файл Nextcloud прикреплён');
+          closeDialog();
+          ctx.toast(res.alreadyAttached ? 'Файл уже сохранён в Smart Tech PM' : 'Файл сохранён в Smart Tech PM');
           if (onAttached) await onAttached(res.attachment);
         } catch (err) {
+          closeDialog();
           ctx.toast(err.message, true);
         }
       },
@@ -868,8 +887,8 @@
     const { esc, tr, fmtBytes } = ctx;
     if (!Array.isArray(attachments) || !attachments.length) return '';
     return attachments.map((att, idx) => {
-      const safeWeb = safeExternalUrl(att.webUrl);
-      const safePrev = safeGooglePreviewUrl(att.previewUrl);
+      const safeWeb = safeInternalFileUrl(att.internalDownloadUrl) || safeExternalUrl(att.webUrl);
+      const safePrev = safeInternalFileUrl(att.internalPreviewUrl) || safeGooglePreviewUrl(att.previewUrl);
       const typeLabel = googleDriveFileBadge(att.mimeType);
       const canDel = typeof canDeleteFn === 'function' ? Boolean(canDeleteFn(att)) : false;
       const meta = [
@@ -919,8 +938,8 @@
     const { esc, tr } = ctx;
     if (!Array.isArray(attachments) || !attachments.length) return '';
     return `<div class="gd-chips">${attachments.map((att, idx) => {
-      const safeWeb = safeExternalUrl(att.webUrl);
-      const safePrev = safeGooglePreviewUrl(att.previewUrl);
+      const safeWeb = safeInternalFileUrl(att.internalDownloadUrl) || safeExternalUrl(att.webUrl);
+      const safePrev = safeInternalFileUrl(att.internalPreviewUrl) || safeGooglePreviewUrl(att.previewUrl);
       const typeLabel = googleDriveFileBadge(att.mimeType);
       const canDel = draft || (typeof canDeleteFn === 'function' && Boolean(canDeleteFn(att)));
       return `<span class="gd-chip">
@@ -1715,9 +1734,9 @@
         }
         const footNote = provider === 'nextcloud'
           ? (opts.mode === 'attach'
-              ? 'Прикрепляется ссылка на файл Nextcloud без дублирования на сервере Smart Tech.'
+              ? 'Файл скачивается и сохраняется в хранилище Smart Tech; исходный файл Nextcloud не изменяется.'
               : 'Файл отправляется через Nextcloud Talk без дублирования на сервере Smart Tech.')
-          : 'Прикрепляется прямая ссылка Google Drive без копирования и изменения прав доступа.';
+          : 'Файл скачивается и сохраняется в хранилище Smart Tech; исходный файл Google Drive не изменяется.';
         const modeBar = provider === 'google_drive' ? `
           <div class="filters tabs mb-8">
             <button type="button" class="btn sm ${curMode === 'my_drive' ? 'primary' : ''}" data-pk-mode="my_drive">${tr('Мой диск')}</button>

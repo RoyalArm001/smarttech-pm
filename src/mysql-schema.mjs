@@ -1,6 +1,6 @@
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '014';
+export const MYSQL_SCHEMA_VERSION = '016';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -89,8 +89,13 @@ export const UNIFIED_TABLES_DDL = [
     invite_error VARCHAR(255) NOT NULL DEFAULT '',
     account_status VARCHAR(24) NOT NULL DEFAULT 'active',
     activated_at DATETIME NULL DEFAULT NULL,
+    deleted_at DATETIME NULL DEFAULT NULL,
+    deleted_by BIGINT NULL DEFAULT NULL,
+    original_email VARCHAR(191) NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_users_deleted_at (deleted_at),
+    KEY idx_users_account_status (account_status)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -688,6 +693,7 @@ export const UNIFIED_TABLES_DDL = [
     owner_user_id BIGINT NULL DEFAULT NULL,
     doc_scope VARCHAR(32) NOT NULL DEFAULT '',
     attached_by BIGINT NULL DEFAULT NULL,
+    internal_file_id BIGINT NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_efl_target (target_type, doc_scope),
     KEY idx_efl_project (project_id),
@@ -695,11 +701,13 @@ export const UNIFIED_TABLES_DDL = [
     KEY idx_efl_comment (comment_id),
     KEY idx_efl_owner (owner_user_id),
     KEY idx_efl_attached_by (attached_by),
+    KEY idx_efl_internal_file (internal_file_id),
     CONSTRAINT fk_efl_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
     CONSTRAINT fk_efl_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
     CONSTRAINT fk_efl_comment FOREIGN KEY (comment_id) REFERENCES comments(id) ON DELETE CASCADE,
     CONSTRAINT fk_efl_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
-    CONSTRAINT fk_efl_attached_by FOREIGN KEY (attached_by) REFERENCES users(id) ON DELETE SET NULL
+    CONSTRAINT fk_efl_attached_by FOREIGN KEY (attached_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_efl_internal_file FOREIGN KEY (internal_file_id) REFERENCES files(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
   // v013: project suggestions & discussions (additive). Status history lives in project_discussion_events.
@@ -785,6 +793,8 @@ const SCHEMA_LEDGER = [
   ['012', '012_unified_mysql_exclusive.sql'],
   ['013', '013_project_discussions.sql'],
   ['014', '014_activation_and_mentions.sql'],
+  ['015', '015_user_soft_delete.sql'],
+  ['016', '016_internal_attachment_storage.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -973,10 +983,15 @@ export function upgradeMysqlSchema(db) {
     ['invite_error', "VARCHAR(255) NOT NULL DEFAULT ''"],
     ['account_status', "VARCHAR(24) NOT NULL DEFAULT 'active'"],
     ['activated_at', 'DATETIME NULL DEFAULT NULL'],
+    ['deleted_at', 'DATETIME NULL DEFAULT NULL'],
+    ['deleted_by', 'BIGINT NULL DEFAULT NULL'],
+    ['original_email', 'VARCHAR(191) NULL DEFAULT NULL'],
   ];
   for (const [col, def] of userAdditions) {
     if (ensureColumn(db, 'users', col, def)) changed = true;
   }
+  ensureIndex(db, 'users', 'idx_users_deleted_at', 'deleted_at');
+  ensureIndex(db, 'users', 'idx_users_account_status', 'account_status');
   if (ensureColumn(db, 'comments', 'mentions_json', 'MEDIUMTEXT NULL')) changed = true;
 
   const taskAdditions = [
@@ -1005,6 +1020,8 @@ export function upgradeMysqlSchema(db) {
   ensureColumn(db, 'notifications', 'discussion_id', 'BIGINT NULL DEFAULT NULL');
   ensureColumn(db, 'notifications', 'target_url', "VARCHAR(255) NOT NULL DEFAULT ''");
   ensureColumn(db, 'schema_migrations', 'checksum', "VARCHAR(64) NOT NULL DEFAULT ''");
+  ensureColumn(db, 'external_file_links', 'internal_file_id', 'BIGINT NULL DEFAULT NULL');
+  ensureIndex(db, 'external_file_links', 'idx_efl_internal_file', 'internal_file_id');
 
   // Guard InnoDB row-size limits on upgrades from pre-v1.5.5 schemas where approval_note might be VARCHAR(1000)
   if (mysqlColumnExists(db, 'tasks', 'approval_note')) {

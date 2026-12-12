@@ -7,6 +7,7 @@ import {
   assertValidGoogleFileId,
   buildGoogleAuthUrl,
   createPkcePair,
+  downloadGoogleFile,
   ensureFreshGoogleConnection,
   exchangeGoogleCode,
   fetchGoogleUserInfo,
@@ -65,6 +66,7 @@ import {
   isAdminOrAbove,
   isMissingSchemaError,
 } from './rbac.mjs';
+import { handleStreamingUpload } from './storage.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
 function wrapSchemaGuard(fn) {
@@ -540,8 +542,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       // Top-level cross-site Google redirect may withhold SameSite=Strict `sid`; verify short-lived HttpOnly SameSite=Lax bind cookie.
       flow = consumeGoogleFlowByBindCookie(db, cfg, { token: stateToken, bindToken });
       if (flow) {
-        const u = db.get('SELECT id, access, active FROM users WHERE id = ?', flow.userId);
-        if (!u || !u.active) flow = null;
+        const u = db.get("SELECT id, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", flow.userId);
+        if (!u || !u.active || u.deleted_at || u.account_status !== 'active') flow = null;
         else targetUser = u;
       }
     } else {
@@ -759,8 +761,42 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       attachedBy: row.attached_by ? Number(row.attached_by) : null,
       attachedByName: row.attached_by_name || '',
       createdAt: row.created_at,
+      internalFileId: row.internal_file_id ? Number(row.internal_file_id) : null,
+      internalDownloadUrl: row.internal_file_id ? `/api/v1/files/${Number(row.internal_file_id)}/download` : '',
+      internalPreviewUrl: row.internal_file_id ? `/api/v1/files/${Number(row.internal_file_id)}/download?inline=1` : '',
       readOnly: true,
     };
+  }
+
+  async function importExternalFileToStorage({
+    user,
+    stream,
+    destroy,
+    rawFilename,
+    declaredBytes,
+    mimeType,
+    taskId,
+    projectId,
+    ip,
+    userAgent,
+  }) {
+    try {
+      const uploaded = await handleStreamingUpload(workDb, cfg, stream, user, {
+        rawFilename: String(rawFilename || 'file').trim() || 'file',
+        taskId,
+        projectId,
+        declaredBytes,
+        mimeTypeOverride: mimeType,
+        ip,
+        userAgent,
+      });
+      if (!uploaded?.id || !uploaded?.sha256) {
+        throw new HttpError(500, 'Внутреннее сохранение файла не подтверждено');
+      }
+      return uploaded;
+    } finally {
+      try { destroy?.(); } catch { /* stream already closed */ }
+    }
   }
 
   function canReadExternalLink(user, row) {
@@ -810,7 +846,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
     const rows = workDb.all(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -844,7 +880,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       if (!taskId) throw new HttpError(400, 'Укажите ID задачи');
       const task = loadTaskForAttachmentRbac(taskId);
       if (!task) throw new HttpError(404, 'Задача не найдена');
-      if (!canViewTask(workDb, user, task) || user.access === 'hr') {
+      if (!canViewTask(workDb, user, task) || (user.access === 'hr' && !user.hasCustomPermissions)) {
         throw new HttpError(403, 'Нет прав прикреплять файлы к этой задаче');
       }
       projectId = Number(task.projectId);
@@ -855,7 +891,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       if (!projectId) throw new HttpError(400, 'Укажите ID проекта');
       const proj = workDb.get('SELECT id FROM projects WHERE id = ?', projectId);
       if (!proj) throw new HttpError(404, 'Проект не найден');
-      if (!canAccessProject(workDb, user, projectId) || user.access === 'hr') {
+      if (!canAccessProject(workDb, user, projectId) || (user.access === 'hr' && !user.hasCustomPermissions)) {
         throw new HttpError(403, 'Нет прав прикреплять файлы к этому проекту');
       }
       taskId = null;
@@ -903,8 +939,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       }
     }
 
-    // Authoritative read-only check against the employee's connected Google Drive account.
-    // Never downloads bytes, never modifies files or sharing permissions.
+    // Authoritative read-only metadata check against the employee's connected Google Drive account,
+    // followed by automatic encrypted storage in SmartTech PM (`files` + `uploads/blobs/`).
     const meta = await withGoogleCall(user.id, conn => getGoogleFileMetadata(conn.accessSecret, cfg, fileId));
     const safeWebUrl = sanitizeGoogleWebUrl(meta.webUrl, cfg);
     if (!safeWebUrl) {
@@ -915,7 +951,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     // Avoid duplicate reference rows for the exact same file on the same target
     const existing = workDb.get(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -937,21 +973,59 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       ownerUserId,
       docScope
     );
-    if (existing) {
+    let importedFile = null;
+    if (existing?.internal_file_id) {
       return { attachment: formatExternalFileLink(existing), alreadyAttached: true };
+    }
+    const download = await withGoogleCall(user.id, conn =>
+      downloadGoogleFile(conn.accessSecret, cfg, fileId, { mimeType: meta.mimeType })
+    );
+    const rawFilename = download.exportedPdf
+      ? (/\.pdf$/i.test(meta.name) ? meta.name : `${meta.name}.pdf`)
+      : meta.name;
+    importedFile = await importExternalFileToStorage({
+      user,
+      stream: download.stream,
+      destroy: download.destroy,
+      rawFilename,
+      declaredBytes: Number(download.contentLength || meta.sizeBytes || 0) || null,
+      mimeType: download.contentType,
+      taskId,
+      projectId,
+      ip,
+      userAgent,
+    });
+    const storedSizeBytes = Number(meta.sizeBytes || importedFile.sizeBytes || 0);
+    if (existing) {
+      workDb.run(
+        'UPDATE external_file_links SET internal_file_id = ?, size_bytes = CASE WHEN size_bytes <= 0 THEN ? ELSE size_bytes END WHERE id = ?',
+        importedFile.id, storedSizeBytes, existing.id
+      );
+      const updated = workDb.get(
+        `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+                l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
+                l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+                COALESCE(u.name, '') AS attached_by_name
+         FROM external_file_links l
+         LEFT JOIN users u ON u.id = l.attached_by
+         WHERE l.id = ?`,
+        existing.id
+      );
+      return { attachment: formatExternalFileLink(updated), alreadyAttached: true, imported: true };
     }
 
     const r = workDb.run(
       `INSERT INTO external_file_links (
          provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-         target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-       ) VALUES ('google_drive', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+       ) VALUES ('google_drive', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       meta.fileId,
       meta.name,
       meta.mimeType || 'application/octet-stream',
-      Number(meta.sizeBytes || 0),
+      storedSizeBytes,
       safeWebUrl,
       safePreviewUrl,
+      importedFile.id,
       targetType,
       projectId,
       taskId,
@@ -963,7 +1037,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const createdId = Number(r.lastInsertRowid);
     const createdRow = workDb.get(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -975,6 +1049,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       fileId: meta.fileId,
       fileName: meta.name,
       docScope,
+      internalFileId: importedFile.id,
+      sha256: importedFile.sha256,
+      deduplicated: importedFile.deduplicated,
     });
     return { attachment: formatExternalFileLink(createdRow), alreadyAttached: false };
   });
@@ -1041,7 +1118,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
     const rows = workDb.all(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -1079,7 +1156,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       if (!taskId) throw new HttpError(400, 'Укажите ID задачи');
       const task = loadTaskForAttachmentRbac(taskId);
       if (!task) throw new HttpError(404, 'Задача не найдена');
-      if (!canViewTask(workDb, user, task) || user.access === 'hr') {
+      if (!canViewTask(workDb, user, task) || (user.access === 'hr' && !user.hasCustomPermissions)) {
         throw new HttpError(403, 'Нет прав прикреплять файлы к этой задаче');
       }
       projectId = Number(task.projectId);
@@ -1090,7 +1167,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       if (!projectId) throw new HttpError(400, 'Укажите ID проекта');
       const proj = workDb.get('SELECT id FROM projects WHERE id = ?', projectId);
       if (!proj) throw new HttpError(404, 'Проект не найден');
-      if (!canAccessProject(workDb, user, projectId) || user.access === 'hr') {
+      if (!canAccessProject(workDb, user, projectId) || (user.access === 'hr' && !user.hasCustomPermissions)) {
         throw new HttpError(403, 'Нет прав прикреплять файлы к этому проекту');
       }
       taskId = null;
@@ -1138,8 +1215,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       }
     }
 
-    // Authoritative read-only WebDAV stat against the employee's connected Nextcloud account.
-    // Never downloads/copies bytes and never creates public share links.
+    // Authoritative read-only WebDAV stat against the employee's connected Nextcloud account,
+    // followed by automatic encrypted storage in SmartTech PM (`files` + `uploads/blobs/`).
     const conn = requireNextcloudConn(user.id);
     const meta = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath));
     if (meta.isDir) {
@@ -1151,7 +1228,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
     const existing = workDb.get(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -1173,21 +1250,64 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       ownerUserId,
       docScope
     );
-    if (existing) {
+    let importedFile = null;
+    if (existing?.internal_file_id) {
       return { attachment: { ...formatExternalFileLink(existing), path: existing.preview_url || storedPath }, alreadyAttached: true };
+    }
+    const download = await withNextcloudGuard(user.id, () =>
+      openNextcloudFileStream(conn, cfg, {
+        filePath: storedPath,
+        mode: 'download',
+        fileId: remoteFileId,
+      })
+    );
+    importedFile = await importExternalFileToStorage({
+      user,
+      stream: download.stream,
+      destroy: download.destroy,
+      rawFilename: String(meta.name || storedPath.split('/').pop() || 'file').slice(0, 255),
+      declaredBytes: Number(download.contentLength || meta.sizeBytes || 0) || null,
+      mimeType: download.contentType,
+      taskId,
+      projectId,
+      ip,
+      userAgent,
+    });
+    const storedSizeBytes = Number(meta.sizeBytes || importedFile.sizeBytes || 0);
+    if (existing) {
+      workDb.run(
+        'UPDATE external_file_links SET internal_file_id = ?, size_bytes = CASE WHEN size_bytes <= 0 THEN ? ELSE size_bytes END WHERE id = ?',
+        importedFile.id, storedSizeBytes, existing.id
+      );
+      const updated = workDb.get(
+        `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
+                l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
+                l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
+                COALESCE(u.name, '') AS attached_by_name
+         FROM external_file_links l
+         LEFT JOIN users u ON u.id = l.attached_by
+         WHERE l.id = ?`,
+        existing.id
+      );
+      return {
+        attachment: { ...formatExternalFileLink(updated), path: updated.preview_url || storedPath },
+        alreadyAttached: true,
+        imported: true,
+      };
     }
 
     const r = workDb.run(
       `INSERT INTO external_file_links (
          provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-         target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-       ) VALUES ('nextcloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+       ) VALUES ('nextcloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       remoteFileId,
       String(meta.name || storedPath.split('/').pop() || 'file').slice(0, 255),
       String(meta.mimeType || 'application/octet-stream').slice(0, 120),
-      Number(meta.sizeBytes || 0),
+      storedSizeBytes,
       safeWebUrl,
       storedPath,
+      importedFile.id,
       targetType,
       projectId,
       taskId,
@@ -1199,7 +1319,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const createdId = Number(r.lastInsertRowid);
     const createdRow = workDb.get(
       `SELECT l.id, l.provider, l.remote_file_id, l.file_name, l.mime_type, l.size_bytes,
-              l.web_url, l.preview_url, l.target_type, l.project_id, l.task_id, l.comment_id,
+              l.web_url, l.preview_url, l.internal_file_id, l.target_type, l.project_id, l.task_id, l.comment_id,
               l.owner_user_id, l.doc_scope, l.attached_by, l.created_at,
               COALESCE(u.name, '') AS attached_by_name
        FROM external_file_links l
@@ -1212,6 +1332,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       fileName: createdRow.file_name,
       path: storedPath,
       docScope,
+      internalFileId: importedFile.id,
+      sha256: importedFile.sha256,
+      deduplicated: importedFile.deduplicated,
     });
     return { attachment: { ...formatExternalFileLink(createdRow), path: createdRow.preview_url || storedPath }, alreadyAttached: false };
   });
@@ -1296,7 +1419,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       }
       let colleagues = [];
       try {
-        const activeRows = workDb.all('SELECT id, name, title FROM users WHERE active = 1 AND id != ? ORDER BY name', user.id);
+        const activeRows = workDb.all("SELECT id, name, title FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active' AND id != ? ORDER BY name", user.id);
         const sameServerIds = new Set(
           findConnectedNextcloudAccountsForUsers(db, ncConn.baseUrl, activeRows.map(u => u.id)).map(r => r.userId)
         );

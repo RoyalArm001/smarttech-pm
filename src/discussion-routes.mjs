@@ -108,11 +108,12 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
   function validateMentions(projectId, ids) {
     if (!ids.length) return [];
     const rows = workDb.all(
-      `SELECT id, access, active, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id IN (${ph(ids)})`,
+      `SELECT id, access, active, deleted_at, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id IN (${ph(ids)})`,
       ...ids
     );
     const ok = rows.filter(u =>
       Number(u.active) === 1
+      && !u.deleted_at
       && u.accountStatus === 'active'
       && canAccessProject(workDb, { id: u.id, access: u.access }, projectId)
     );
@@ -126,7 +127,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     const lowerText = String(text || '').toLowerCase();
     if (!lowerText.includes('@')) return [...out];
     const rows = workDb.all(
-      "SELECT id, name, access FROM users WHERE active = 1 AND COALESCE(account_status, 'active') = 'active'"
+      "SELECT id, name, access FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'"
     );
     for (const u of rows) {
       if (u.id === actorUserId || out.has(u.id)) continue;

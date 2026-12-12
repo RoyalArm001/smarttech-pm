@@ -272,12 +272,13 @@ export function authenticateRequest(db, cfg, req) {
               s.mfa_restricted AS mfaRestricted,
               u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
               u.must_change_password AS mustChangePassword, u.permissions_json AS permissionsJson,
-              COALESCE(u.account_status, 'active') AS accountStatus
+              COALESCE(u.account_status, 'active') AS accountStatus,
+              u.deleted_at AS deletedAt
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.id = ? AND s.user_id = ?`,
       claims.sid, claims.sub
     );
-    if (!row || row.revokedAt || row.exp < now || !row.active || (row.accountStatus ?? 'active') !== 'active') return null;
+    if (!row || row.revokedAt || row.exp < now || !row.active || row.deletedAt || (row.accountStatus ?? 'active') !== 'active') return null;
     db.run('UPDATE sessions SET last_used_at = ? WHERE id = ?', now, row.sid);
     const user = toAuthUser(row);
     return {
@@ -298,12 +299,13 @@ export function authenticateRequest(db, cfg, req) {
             s.mfa_restricted AS mfaRestricted,
             u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
             u.must_change_password AS mustChangePassword, u.permissions_json AS permissionsJson,
-            COALESCE(u.account_status, 'active') AS accountStatus
+            COALESCE(u.account_status, 'active') AS accountStatus,
+            u.deleted_at AS deletedAt
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.token_hash = ?`,
     sha256Hex(sidCookie)
   );
-  if (!row || row.revokedAt || row.exp < now || !row.active || (row.accountStatus ?? 'active') !== 'active') return null;
+  if (!row || row.revokedAt || row.exp < now || !row.active || row.deletedAt || (row.accountStatus ?? 'active') !== 'active') return null;
 
   // Enforce idle session expiration
   if (now - row.lastUsedAt > cfg.sessionIdleHours * 3600_000) {
@@ -426,7 +428,7 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
 
   const user = db.get(
     `SELECT id, name, title, email, password_hash, access, active, must_change_password, mfa_enabled, permissions_json,
-            COALESCE(account_status, 'active') AS account_status
+            COALESCE(account_status, 'active') AS account_status, deleted_at
      FROM users WHERE email = ?`,
     normEmail
   );
@@ -453,12 +455,13 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
     );
   }
 
-  const isPendingHash = Boolean(user && String(user.password_hash || '').startsWith('!pending:'));
-  const verifyRes = (user && !isPendingHash)
+  const isDeletedAccount = Boolean(user && (user.deleted_at || String(user.account_status || 'active') === 'deleted'));
+  const isNonLoginHash = Boolean(user && (/^!(?:pending|deleted):/.test(String(user.password_hash || ''))));
+  const verifyRes = (user && !isNonLoginHash && !isDeletedAccount)
     ? await verifyPassword(pw, user.password_hash)
     : (await verifyPassword(pw, DUMMY_PASSWORD_HASH), { valid: false, needsRehash: false });
 
-  if (user && user.active && String(user.account_status || 'active') === 'pending_activation') {
+  if (user && user.active && !isDeletedAccount && String(user.account_status || 'active') === 'pending_activation') {
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
@@ -477,7 +480,13 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
     );
   }
 
-  if (!user || !verifyRes.valid || !user.active) {
+  if (!user || !verifyRes.valid || !user.active || isDeletedAccount) {
+    let deletedAuditUser = isDeletedAccount ? user : null;
+    if (!user && !db.isSetupMemory) {
+      try {
+        deletedAuditUser = db.get('SELECT id, access FROM users WHERE original_email = ? AND deleted_at IS NOT NULL ORDER BY id DESC LIMIT 1', normEmail) || null;
+      } catch { /* pre-015 fallback */ }
+    }
     const ipFails = bumpBucket(db, ipKey, RATE_WINDOW_MS, now);
     if (ipFails >= MAX_IP_FAILS) blockBucket(db, ipKey, now + IP_BLOCK_MS);
     const pairFails = bumpBucket(db, pairKey, RATE_WINDOW_MS, now);
@@ -489,18 +498,18 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
     }
     if (!trusted) {
       const acctFails = bumpBucket(db, acctKey, ACCOUNT_WINDOW_MS, now);
-      if (user && acctFails === ACCOUNT_ATTACK_THRESHOLD) reportSuspiciousActivity(db, cfg, user, ip, userAgent);
+      if (user && !isDeletedAccount && acctFails === ACCOUNT_ATTACK_THRESHOLD) reportSuspiciousActivity(db, cfg, user, ip, userAgent);
     }
     db.appendAuditLog({
-      actorUserId: user?.id || null,
-      actorRole: user?.access || null,
+      actorUserId: user?.id || deletedAuditUser?.id || null,
+      actorRole: user?.access || deletedAuditUser?.access || null,
       action: 'auth.login_failed',
       targetType: 'user',
-      targetId: user?.id ?? normEmail,
+      targetId: user?.id ?? deletedAuditUser?.id ?? normEmail,
       status: 'failure',
       ipAddress: ip,
       userAgent,
-      details: { active: user ? Boolean(user.active) : false, trustedDevice: trusted },
+      details: { active: user ? Boolean(user.active) : false, deleted: Boolean(deletedAuditUser), trustedDevice: trusted },
     });
     throw new HttpError(401, 'Неверный email или пароль');
   }
@@ -604,13 +613,13 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
   const ch = db.get(
     `SELECT c.challenge_id, c.user_id, c.client_type, c.attempts, c.expires_at, c.consumed_at,
             u.id, u.name, u.email, u.access, u.active, u.mfa_enabled, u.mfa_secret_enc, u.must_change_password, u.permissions_json,
-            COALESCE(u.account_status, 'active') AS account_status
+            COALESCE(u.account_status, 'active') AS account_status, u.deleted_at
      FROM mfa_challenges c JOIN users u ON u.id = c.user_id
      WHERE c.challenge_id = ?`,
     String(challengeId || '')
   );
   const now = Date.now();
-  if (!ch || ch.consumed_at || ch.expires_at < now || !ch.active || !ch.mfa_enabled || ch.account_status !== 'active') {
+  if (!ch || ch.consumed_at || ch.expires_at < now || !ch.active || !ch.mfa_enabled || ch.deleted_at || ch.account_status !== 'active') {
     throw new HttpError(401, 'Код подтверждения истёк или недействителен');
   }
   if (ch.attempts >= 5) {
@@ -853,12 +862,12 @@ export function rotateRefreshToken(db, cfg, rawRefreshToken, ip = '', userAgent 
 
   const sess = db.get(
     `SELECT s.id, s.token_family, s.user_id, s.client_type, s.refresh_expires_at, s.revoked_at, s.mfa_restricted,
-            u.access, u.active, u.mfa_enabled, COALESCE(u.account_status, 'active') AS account_status
+            u.access, u.active, u.mfa_enabled, COALESCE(u.account_status, 'active') AS account_status, u.deleted_at
      FROM sessions s JOIN users u ON u.id = s.user_id
      WHERE s.refresh_token_hash = ?`,
     hash
   );
-  if (!sess || sess.revoked_at || !sess.active || sess.account_status !== 'active' || !sess.refresh_expires_at || sess.refresh_expires_at < now) {
+  if (!sess || sess.revoked_at || !sess.active || sess.deleted_at || sess.account_status !== 'active' || !sess.refresh_expires_at || sess.refresh_expires_at < now) {
     throw new HttpError(401, 'Refresh-токен истёк или отозван');
   }
   if (sess.mfa_restricted || needsMfaEnrollment(cfg, sess)) {
@@ -932,12 +941,12 @@ export function requestPasswordResetByEmail(db, cfg, { email, ip = '', userAgent
   const normEmail = String(email || '').trim().toLowerCase().slice(0, 254);
   const ipOk = withinHourlyLimit(db, `resetip:${ip || 'unknown'}`, RESET_PER_IP_PER_HOUR);
   const acctOk = withinHourlyLimit(db, `reset:${normEmail || 'empty'}`, RESET_PER_ACCOUNT_PER_HOUR);
-  const user = db.get("SELECT id, name, email, active, COALESCE(account_status, 'active') AS account_status FROM users WHERE email = ?", normEmail);
-  if (!ipOk || !acctOk || !user || !user.active || user.account_status !== 'active') {
+  const user = db.get("SELECT id, name, email, active, COALESCE(account_status, 'active') AS account_status, deleted_at FROM users WHERE email = ?", normEmail);
+  if (!ipOk || !acctOk || !user || !user.active || user.deleted_at || user.account_status !== 'active') {
     db.appendAuditLog({
       action: 'auth.password_reset_requested', targetType: 'user', targetId: user?.id ?? normEmail,
       status: 'denied', ipAddress: ip, userAgent,
-      details: { reason: !ipOk || !acctOk ? 'rate_limited' : (user?.account_status === 'pending_activation' ? 'pending_activation' : 'unknown_or_inactive') },
+      details: { reason: !ipOk || !acctOk ? 'rate_limited' : (user?.deleted_at || user?.account_status === 'deleted' ? 'account_deleted' : (user?.account_status === 'pending_activation' ? 'pending_activation' : 'unknown_or_inactive')) },
     });
     return;
   }
@@ -959,6 +968,9 @@ export function requestPasswordResetByEmail(db, cfg, { email, ip = '', userAgent
 export async function sendAdminPasswordReset(db, cfg, { target, actorUser, ip = '', userAgent = '' }) {
   if (!isMailConfigured(cfg)) {
     throw new HttpError(503, 'Отправка писем не настроена (SMTP). Настройте SMTP_* в shared/.env.', 'SMTP_NOT_CONFIGURED');
+  }
+  if (target.deleted_at || String(target.account_status || 'active') === 'deleted') {
+    throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или сбросить пароль', 'USER_DELETED');
   }
   if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
   if (String(target.account_status || 'active') === 'pending_activation') {
@@ -986,12 +998,13 @@ export async function consumePasswordResetToken(db, { token, newPassword, ip = '
   const hash = sha256Hex(String(token || ''));
   const now = Date.now();
   const row = db.get(
-    `SELECT pr.id, pr.user_id, pr.expires_at, pr.used_at, u.email, u.active
+    `SELECT pr.id, pr.user_id, pr.expires_at, pr.used_at, u.email, u.active,
+            COALESCE(u.account_status, 'active') AS account_status, u.deleted_at
      FROM password_resets pr JOIN users u ON u.id = pr.user_id
      WHERE pr.token_hash = ?`,
     hash
   );
-  if (!row || row.used_at || row.expires_at < now || !row.active) {
+  if (!row || row.used_at || row.expires_at < now || !row.active || row.deleted_at || row.account_status !== 'active') {
     throw new HttpError(400, 'Ссылка или токен сброса пароля недействительны или истекли');
   }
   const validPw = validatePassword(newPassword, 'Новый пароль', { emailHint: row.email });
@@ -1079,7 +1092,7 @@ export function inspectActivationToken(db, cfg, rawToken) {
   const row = db.get(
     `SELECT aa.id, aa.user_id, aa.expires_at, aa.used_at, aa.revoked_at,
             u.name, u.email, u.access, u.active, u.mfa_enabled,
-            COALESCE(u.account_status, 'active') AS account_status
+            COALESCE(u.account_status, 'active') AS account_status, u.deleted_at
      FROM account_activations aa
      JOIN users u ON u.id = aa.user_id
      WHERE aa.token_hash = ?`,
@@ -1087,6 +1100,9 @@ export function inspectActivationToken(db, cfg, rawToken) {
   );
   if (!row) {
     throw new HttpError(400, 'Ссылка активации недействительна или не найдена', 'ACTIVATION_TOKEN_INVALID');
+  }
+  if (row.deleted_at || row.account_status === 'deleted') {
+    throw new HttpError(403, 'Учётная запись удалена', 'ACCOUNT_DELETED');
   }
   if (row.used_at || row.account_status === 'active') {
     throw new HttpError(400, 'Эта ссылка активации уже была использована или учётная запись уже активна', 'ACTIVATION_TOKEN_USED');

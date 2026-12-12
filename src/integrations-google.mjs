@@ -660,3 +660,36 @@ export async function getGoogleFileMetadata(accessToken, cfg, fileId) {
   if (!json?.id) throw new HttpError(404, 'Файл не найден в Google Drive', 'REMOTE_ACCESS_REQUIRED');
   return normalizeGoogleFile(json, cfg);
 }
+
+/**
+ * Opens an authenticated Google Drive file stream for internal SmartTech PM storage.
+ * Google Workspace documents are exported as PDF; ordinary binary files use alt=media.
+ */
+export async function downloadGoogleFile(accessToken, cfg, fileId, { mimeType = '' } = {}) {
+  const cleanId = assertValidGoogleFileId(fileId);
+  const isWorkspace = String(mimeType || '').startsWith('application/vnd.google-apps.');
+  const url = isWorkspace
+    ? `${cfg.integrations.google.apiBaseUrl}/drive/v3/files/${encodeURIComponent(cleanId)}/export?mimeType=application%2Fpdf`
+    : `${cfg.integrations.google.apiBaseUrl}/drive/v3/files/${encodeURIComponent(cleanId)}?alt=media&supportsAllDrives=true`;
+  const res = await safeOutboundRequest(url, cfg, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: isWorkspace ? 'application/pdf' : 'application/octet-stream',
+    },
+    allowedHosts: allowedGoogleApiHosts(cfg),
+    stream: true,
+    timeoutMs: 60_000,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    res.destroy();
+    throw mapGoogleError(res.status, res.retryAfterSec, 'Не удалось скачать файл из Google Drive');
+  }
+  return {
+    stream: res.stream,
+    destroy: res.destroy,
+    contentType: String(res.headers['content-type'] || (isWorkspace ? 'application/pdf' : 'application/octet-stream')).split(';')[0].trim().toLowerCase(),
+    contentLength: res.headers['content-length'] || null,
+    exportedPdf: isWorkspace,
+  };
+}

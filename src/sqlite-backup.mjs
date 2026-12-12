@@ -18,7 +18,7 @@ export const TABLE_SPECS = [
     pk: ['id'],
     autoInc: true,
     uniqueKeys: [['email']],
-    datetimeCols: new Set(['password_changed_at', 'invite_sent_at', 'activated_at', 'created_at', 'updated_at']),
+    datetimeCols: new Set(['password_changed_at', 'invite_sent_at', 'activated_at', 'deleted_at', 'created_at', 'updated_at']),
     cols: [
       'id', 'name', 'title', 'email', 'password_hash', 'access', 'active',
       'failed_login_attempts', 'locked_until', 'must_change_password', 'password_changed_at',
@@ -26,7 +26,7 @@ export const TABLE_SPECS = [
       'mfa_last_used_step', 'permissions_json',
       'gender', 'nationality', 'preferred_language',
       'invite_status', 'invite_lang', 'invite_sent_at', 'invite_error',
-      'account_status', 'activated_at',
+      'account_status', 'activated_at', 'deleted_at', 'deleted_by', 'original_email',
       'created_at', 'updated_at',
     ],
     defaults: {
@@ -52,6 +52,9 @@ export const TABLE_SPECS = [
       invite_error: '',
       account_status: 'active',
       activated_at: null,
+      deleted_at: null,
+      deleted_by: null,
+      original_email: null,
     },
   },
   {
@@ -538,7 +541,7 @@ export const TABLE_SPECS = [
     cols: [
       'id', 'provider', 'remote_file_id', 'file_name', 'mime_type', 'size_bytes',
       'web_url', 'preview_url', 'target_type', 'project_id', 'task_id', 'comment_id',
-      'owner_user_id', 'doc_scope', 'attached_by', 'created_at',
+      'owner_user_id', 'doc_scope', 'attached_by', 'internal_file_id', 'created_at',
     ],
     defaults: {
       provider: 'google_drive',
@@ -551,6 +554,7 @@ export const TABLE_SPECS = [
       owner_user_id: null,
       doc_scope: '',
       attached_by: null,
+      internal_file_id: null,
     },
   },
   // v013: project suggestions & discussions.
@@ -695,6 +699,7 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
       doc_scope TEXT NOT NULL DEFAULT '',
       attached_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      internal_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     DROP TABLE IF EXISTS backup_history;
