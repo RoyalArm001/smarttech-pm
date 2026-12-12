@@ -1361,9 +1361,11 @@ export function createRoutes(db, cfg, opts = {}) {
                   u.access, u.active,
                   COALESCE(u.gender, 'unspecified') AS gender,
                   COALESCE(u.nationality, '') AS nationality,
-                  CASE WHEN u.id = ? THEN COALESCE(u.preferred_language, '') ELSE NULL END AS preferredLanguage{X}
+                  CASE WHEN u.id = ? THEN COALESCE(u.preferred_language, '') ELSE NULL END AS preferredLanguage,
+                  COALESCE(u.account_status, 'active') AS accountStatus,
+                  u.deleted_at AS deletedAt{X}
            FROM users u{J}
-           WHERE u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') <> 'deleted'
+           WHERE 1=1
            ORDER BY u.active DESC, u.name`
         : `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
                   COALESCE(u.gender, 'unspecified') AS gender,
@@ -1380,7 +1382,7 @@ export function createRoutes(db, cfg, opts = {}) {
         .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
         .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
       rawUsers = workDb.all(sql, ...placeholders(sql));
-      includesArchived = fullUsers;
+      includesArchived = fullUsers || allowTeam;
     } catch {
       extras = false;
       const basicSql = fullUsers
