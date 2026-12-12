@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Claude Code by Anthropic</title>
+  <style>
+    .terminal { fill: #24292f; }
+    @media (prefers-color-scheme: dark) { .terminal { fill: #f0f6fc; } }
+  </style>
+  <rect width="64" height="64" rx="14" fill="#f4ede7"/>
+  <g fill="#d97757" transform="translate(32 24)">
+    <rect x="-2" y="-15" width="4" height="30" rx="2"/>
+    <rect x="-2" y="-15" width="4" height="30" rx="2" transform="rotate(45)"/>
+    <rect x="-2" y="-15" width="4" height="30" rx="2" transform="rotate(90)"/>
+    <rect x="-2" y="-15" width="4" height="30" rx="2" transform="rotate(135)"/>
+  </g>
+  <path class="terminal" d="M17 43l7 5-7 5v-4l4-1-4-1v-4zm10 8h13v3H27z"/>
+</svg>

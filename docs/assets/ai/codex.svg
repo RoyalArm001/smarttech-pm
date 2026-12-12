@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Codex by OpenAI</title>
+  <style>
+    .mark { fill: #24292f; }
+    @media (prefers-color-scheme: dark) { .mark { fill: #f0f6fc; } }
+  </style>
+  <rect width="64" height="64" rx="14" fill="#e9eef5"/>
+  <path class="mark" d="M32 8a24 24 0 1 0 0 48 24 24 0 0 0 0-48zm0 7c4.4 0 8.5 1.8 11.4 4.7l-5.2 5.2a10.4 10.4 0 0 0-12.4 0l-5.2-5.2A16.9 16.9 0 0 1 32 15zm-17 17c0-4.4 1.8-8.5 4.7-11.4l5.2 5.2a10.4 10.4 0 0 0 0 12.4l-5.2 5.2A16.9 16.9 0 0 1 15 32zm17 17a16.9 16.9 0 0 1-11.4-4.7l5.2-5.2a10.4 10.4 0 0 0 12.4 0l5.2 5.2A16.9 16.9 0 0 1 32 49zm17-17a16.9 16.9 0 0 1-4.7 11.4l-5.2-5.2a10.4 10.4 0 0 0 0-12.4l5.2-5.2A16.9 16.9 0 0 1 49 32z"/>
+</svg>

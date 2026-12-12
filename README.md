@@ -1,108 +1,377 @@
-# Smart Tech — система управления проектами
+# Smart Tech PM
 
-Веб-приложение для команды: проекты, задачи на канбан-доске, комментарии, файлы, сотрудники с ролями доступа, HR-профили.
-Сервер написан на Node.js **без внешних runtime-зависимостей**, данные хранятся в SQLite (`node:sqlite`). Есть мобильный клиент (Expo, Android/iOS) в `mobile/`.
+<p align="center">
+  <a href="https://bebest.am">
+    <img src="public/logo.svg" alt="Smart Tech PM" width="96" height="96">
+  </a>
+</p>
 
-Текущая версия: **1.4.5** (домен production: `https://bebest.am`, см. [CHANGELOG](CHANGELOG.md) и [аудит безопасности](docs/security/SECURITY_AUDIT_v1.3.2.md)).
-Production: выделенный HTTPS-домен `https://bebest.am`, cPanel + Passenger, постоянный каталог данных вне кода. [Установка на cPanel](docs/deployment/CPANEL_INSTALLATION.md) · [Обновления и откат](docs/deployment/DEPLOYMENT.md) · [Безопасность API](docs/security/API_SECURITY.md) · [Хранилище](docs/deployment/STORAGE_MANAGEMENT.md)
+<p align="center">
+  <strong>Корпоративная система управления проектами, задачами, сотрудниками и файлами</strong>
+</p>
 
-## Требования
+<p align="center">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.7">
+    <img alt="Release" src="https://img.shields.io/badge/release-v1.7.7-2f81f7?style=for-the-badge">
+  </a>
+  <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
+    <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
+  </a>
+  <img alt="Database" src="https://img.shields.io/badge/database-MySQL%20%2F%20MariaDB-4479A1?style=for-the-badge">
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=for-the-badge&logo=node.js&logoColor=white">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Web%20%7C%20PWA%20%7C%20Android%20%7C%20iOS-8250df?style=for-the-badge">
+</p>
 
-- **Node.js 22.13 или новее** (проверено на 22.13.0, 22.23.5 и 24). Нужен встроенный модуль `node:sqlite`.
-- npm (идёт вместе с Node.js). Внешних пакетов сервер не использует: `npm ci` ничего не скачивает для сервера, а только проверяет, что `package-lock.json` соответствует `package.json`. Используйте именно `npm ci`, а не `npm install`, — так CI и сервер собираются одинаково.
-- Для мобильного клиента — зависимости из `mobile/package-lock.json` (`npm ci --prefix mobile`).
+<p align="center">
+  <a href="https://bebest.am">BeBest.am</a> ·
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases">GitHub Releases</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="docs/AI-PROMPTS.md">AI development history</a>
+</p>
 
-## Сборка и проверка
+---
+
+## Содержание
+
+- [Текущая версия](#текущая-версия)
+- [Архитектура](#архитектура)
+- [Основные возможности](#основные-возможности)
+- [Безопасность и контроль доступа](#безопасность-и-контроль-доступа)
+- [Интеграции](#интеграции)
+- [PWA, мобильные приложения и интерфейсы](#pwa-мобильные-приложения-и-интерфейсы)
+- [Системные требования](#системные-требования)
+- [Быстрый старт](#быстрый-старт)
+- [Конфигурация](#конфигурация)
+- [База данных, резервные копии и восстановление](#база-данных-резервные-копии-и-восстановление)
+- [Обновления и откат](#обновления-и-откат)
+- [Структура проекта](#структура-проекта)
+- [Документация](#документация)
+- [AI-Assisted Development](#ai-assisted-development)
+- [Авторы и вклад](#авторы-и-вклад)
+
+---
+
+## Текущая версия
+
+| Параметр | Значение |
+|---|---|
+| Application version | **1.7.7** |
+| Published release | [v1.7.7](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.7) |
+| Database schema | **014** |
+| API | `v1` |
+| Live database | **MySQL / MariaDB only** |
+| Recovery snapshot | SQLite, encrypted AES-256-GCM |
+| Server runtime | Node.js **22.13+** |
+| Mobile client | Expo, Android / iOS, mobile version **1.2.0** |
+| Production domain | [https://bebest.am](https://bebest.am) |
+
+> Опубликованный тег `v1.7.7` указывает на application commit `f7f6a4ad8ef9bcddab6ce777ae0235764b7703ff`. Documentation commits могут следовать за release без изменения application version.
+
+## Архитектура
+
+Smart Tech PM — серверное Node.js-приложение с веб-клиентом и отдельным Expo-мобильным клиентом.
+
+- **Live application database:** MySQL / MariaDB. Все рабочие данные, авторизация, MFA, RBAC, проекты, задачи, файлы, интеграции, настройки, уведомления и audit log находятся в единой live-базе.
+- **SQLite:** используется только для создания encrypted recovery snapshots и восстановления MySQL/MariaDB. SQLite не является live-базой приложения.
+- **Server:** Node.js 22.13+, zero-dependency server runtime, HTTP API v1, cookie sessions + CSRF для Web и Bearer access/refresh tokens для Mobile.
+- **Web client:** SPA в `public/`, PWA manifest, Service Worker, responsive desktop/mobile UI.
+- **Mobile client:** Expo в `mobile/`, Android/iOS.
+- **Hosting:** cPanel, CloudLinux Node.js Selector, Apache / Phusion Passenger.
+- **Updates:** verified GitHub Releases, SHA-256 asset verification, pre-update backup, schema compatibility checks, health check and automatic rollback.
+
+## Основные возможности
+
+### Сотрудники и аккаунты
+
+- Регистрация сотрудника без ручного пароля.
+- Одноразовая ссылка активации на 24 часа с SHA-256 hash token.
+- Pending activation status и блокировка входа до активации.
+- Structured invitation email preview, history and resend для Super Admin / Admin / HR.
+- Armenian, Russian and English welcome emails.
+- Gender, nationality and preferred language fields.
+- Gender-based local SVG avatars and uploaded profile photos.
+- Employee profiles, HR fields, roles, custom permissions and account status.
+
+### Проекты и задачи
+
+- Projects, project members, statuses, priorities, budgets and deadlines.
+- Kanban board, task assignee/co-assignees/watchers and task filters.
+- Task checklists and two-stage employee/manager/director approval workflow.
+- Comments, task attachments and employee `@mentions`.
+- Completed tasks archive with filters, history, attachment counts and authorized reopen.
+- Work logs and project/task activity.
+- Project suggestions and discussions with replies, mentions, attachments, status history and conversion to task.
+
+### Файлы и хранение
+
+- Encrypted file storage with streaming upload/download.
+- SHA-256 blob deduplication and safe reference counting.
+- Per-user and global quotas, allowed file types and transfer limits.
+- Folders, sharing, trash and storage dashboard.
+- Task, comment, project and document attachment links.
+
+### Уведомления
+
+- In-app notification centre and unread counters.
+- Browser notifications and Web Push (VAPID, RFC 8291 / RFC 8292).
+- Task assignment, update, approval, comment, mention and discussion notifications.
+- Notification deep links to tasks and discussions.
+- Notification preferences and per-device push subscriptions.
+
+### Обновления и администрирование
+
+- Super Admin system status dashboard.
+- Permanent Setup Lock after database configuration.
+- GitHub Release / Git update checks.
+- Verified release SHA-256 and schema compatibility.
+- Pre-update encrypted backup.
+- Health check and automatic rollback.
+- Security overview, incident view and detailed audit log.
+- Backup history and retention view.
+
+## Безопасность и контроль доступа
+
+- Role hierarchy: **Super Admin > Admin > HR > Manager > Employee**.
+- Server-side RBAC and anti-IDOR checks.
+- Custom per-user permissions without full admin escalation.
+- Argon2id password hashes on Node.js 24+ and hardened scrypt2 on Node.js 22.
+- TOTP MFA, recovery codes and trusted devices.
+- Mandatory MFA for privileged roles in production.
+- Restricted 15-minute MFA enrollment sessions.
+- Rotating refresh tokens, CSRF protection and session revocation.
+- Password reset by SMTP with hashed one-time links.
+- AES-256-GCM encryption for PII, integrations and backups.
+- Tamper-evident audit log hash chain.
+- Trusted proxy and host header validation.
+- HTTPS redirect, CSP and secure cookie settings.
+- Setup Lock and protected `shared/.env`.
+
+## Интеграции
+
+### Nextcloud
+
+- Official Nextcloud Login Flow v2.
+- Nextcloud Files browse, preview and attachment linking.
+- Nextcloud Talk rooms, message history, incremental sync, read status and file sharing.
+- SSRF protection and host allow-list.
+
+### Google Drive
+
+- Central Super Admin OAuth configuration.
+- Read-only Google Drive file listing and preview.
+- Shared drives and `shared with me`.
+- Read-only attachment references for tasks, projects, comments and documents.
+
+### SMTP
+
+- TLS 465 / STARTTLS 587 / local MTA modes.
+- Certificate verification and configurable CA file.
+- Localized welcome, activation and password reset emails.
+- SMTP status and test-email controls.
+
+## PWA, мобильные приложения и интерфейсы
+
+- Installable PWA with PNG and maskable icons.
+- Automatic Service Worker update detection and safe cache replacement.
+- Android and iOS mobile client.
+- Desktop sidebar and mobile bottom navigation.
+- Responsive tables, cards, Kanban and dialogs.
+- Light/dark themes and system theme support.
+- Armenian, Russian and English interface translations.
+- Help Center, contextual help, privacy, terms, copyright and security information.
+
+## Системные требования
+
+### Server
+
+- Node.js **22.13 or newer**.
+- npm, matching `package-lock.json`.
+- MySQL / MariaDB live database.
+- cPanel/Passenger hosting is supported by the deployment scripts.
+- HTTPS origin for production.
+- `shared/.env` outside the application code directory.
+
+### CI evidence
+
+The current CI workflow verifies:
+
+- Node.js `22.13.0`
+- Node.js `22.23.5`
+- Node.js `22`
+- Node.js `24`
+- Browser/Playwright
+- Hosting / Passenger
+- Mobile build
+- MySQL staging
+- Release publish
+
+MySQL 8.4 is used by CI. MariaDB 10.11 compatibility is a supported target, but a separate MariaDB 10.11 runtime is not independently verified by the current CI workflow.
+
+## Быстрый старт
+
+Для production или staging сначала configure `shared/.env` and MySQL/MariaDB.
 
 ```bash
-npm ci
+npm ci --ignore-scripts
 npm run build
-npm test
-npm ci --prefix mobile
-npm --prefix mobile run build
-```
-
-> На Windows сборка мобильного клиента требует короткого пути к проекту (меньше 260 символов до `mobile/node_modules/hermes-compiler/.../hermesc.exe`), иначе Expo не может запустить компилятор Hermes.
-
-## Локальный запуск
-
-Из корня репозитория:
-
-```bash
 node server.mjs
 ```
 
-При первом запуске создаётся Super Admin. Email задаётся `ADMIN_EMAIL`, пароль — `ADMIN_PASSWORD` (если не задан, генерируется и один раз выводится в консоль). Смените его после входа и удалите `ADMIN_PASSWORD` из окружения.
+Для setup wizard:
 
-Откройте http://localhost:3000. Демо-данные: `node server.mjs --demo` (только для ознакомления, не для рабочей базы).
+```bash
+SMARTTECH_ALLOW_SETUP=1 node server.mjs
+```
 
-> Если русский текст в консоли Windows отображается неправильно, выполните перед запуском `chcp 65001`.
+The setup wizard creates/updates `shared/.env`, validates database credentials, initializes schema and persists Setup Lock.
 
-## Возможности
+## Конфигурация
 
-- **Вход по email и паролю** (хеш Argon2id на Node.js 24+, усиленный scrypt на Node.js 22), двухфакторная аутентификация (TOTP + резервные коды), список активных сессий и выход со всех устройств.
-- **Обязательная 2FA** для Super Admin и Admin в production (HR, менеджеры и сотрудники включают 2FA добровольно в «Настройках»; включённая 2FA продолжает действовать): без 2FA выдаётся только ограниченная 15-минутная сессия, в которой можно лишь настроить 2FA.
-- **Восстановление пароля по email** (SMTP с проверкой TLS-сертификата, одноразовая ссылка на 30 минут). Если SMTP не настроен, интерфейс прямо сообщает об этом.
-- **Обзор**: сводка по проектам, ближайшие сроки, просроченные задачи, загрузка сотрудников.
-- **Проекты и задачи**: статусы, приоритеты, сроки, бюджет, исполнитель, соисполнители, наблюдатели, комментарии, канбан-доска.
-- **Файлы**: зашифрованное хранилище документов, квоты, панель хранилища.
-- **Команда и HR**: сотрудники, роли, зашифрованные HR-профили и документы.
-- **Зашифрованные резервные копии** (AES-256-GCM) с проверкой и восстановлением.
-- **Обновления через интерфейс** (Super Admin) с проверкой подписи релиза, резервной копией перед миграцией и откатом.
+Primary variables:
 
-## Роли
-
-Иерархия: **Super Admin > Admin > HR > Manager > Employee**. Все проверки выполняются на сервере.
-
-| Действие | Employee | Manager | HR | Admin | Super Admin |
-|---|:-:|:-:|:-:|:-:|:-:|
-| Свои проекты и задачи, комментарии | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Все проекты и задачи | — | — | — | ✅ | ✅ |
-| Создание и изменение проектов | — | свои | — | ✅ | ✅ |
-| Управление сотрудниками | — | — | Manager, Employee | HR, Manager, Employee | все роли |
-| Сброс пароля / 2FA, смена email, разблокировка | — | — | ниже по рангу | ниже по рангу | ниже по рангу |
-| Резервные копии, хранилище, журнал безопасности | — | — | — | ✅ | ✅ |
-| Обновления системы | — | — | — | — | ✅ |
-
-Нельзя повысить себя или управлять учётной записью своего или более высокого уровня. Последнего активного Super Admin нельзя понизить или отключить.
-
-## Настройки
-
-Полный список переменных с пояснениями — в [`.env.example`](.env.example). Основные:
-
-| Переменная | Назначение |
+| Variable | Purpose |
 |---|---|
-| `NODE_ENV=production` | Production-режим: обязательные ключи, HTTPS, обязательная 2FA для привилегированных ролей |
-| `APP_URL`, `API_URL`, `CORS_ORIGINS` | Публичный адрес (`https://bebest.am`), API (`https://bebest.am/api/v1`) и разрешённый Origin |
-| `DATA_ENCRYPTION_KEY`, `AUTH_TOKEN_SECRET`, `BACKUP_ENCRYPTION_KEY` | Три разных ключа по 64 hex-символа |
-| `SMARTTECH_DATA_DIR` / `DB_PATH` | Каталог данных и база — вне каталога с кодом |
-| `TRUST_PROXY`, `TRUSTED_PROXIES` | Доверять `X-Forwarded-*` только от указанных прокси (литеральные IP) |
-| `ALLOWED_HOSTS`, `HTTPS_REDIRECT` | Дополнительные имена хоста; редирект на HTTPS |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Отправка писем для восстановления пароля |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Первый Super Admin (только для пустой базы) |
+| `APP_URL` | Dedicated HTTPS origin |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Live MySQL/MariaDB connection |
+| `DATA_ENCRYPTION_KEY` | PII and integration encryption |
+| `AUTH_TOKEN_SECRET` | JWT and CSRF signing |
+| `BACKUP_ENCRYPTION_KEY` | Encrypted recovery snapshots |
+| `SMTP_*` | Welcome, activation and password reset email |
+| `VAPID_*` | Web Push |
+| `TRUST_PROXY`, `TRUSTED_PROXIES` | Trusted reverse proxies |
+| `ALLOWED_HOSTS`, `HTTPS_REDIRECT` | Host and HTTPS protection |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Initial Super Admin for an empty database |
 
-Секреты хранятся только в `shared/.env` на сервере (`chmod 600`) и никогда не попадают в Git.
+Full list and comments: [`.env.example`](.env.example).
 
-## Резервные копии
+Secrets must stay in `shared/.env` with restricted permissions and must never be committed.
 
-- Super Admin / Admin: кнопка «⬇ Зашифр. резервная копия» скачивает зашифрованную копию.
-- CLI: `npm run backup`, проверка — `npm run backup:verify`, восстановление — `npm run restore` (подробно в [BACKUP_RECOVERY.md](docs/deployment/BACKUP_RECOVERY.md)).
-- Перед каждой миграцией схемы автоматически создаётся зашифрованная копия.
+## База данных, резервные копии и восстановление
 
-## Структура
+- MySQL/MariaDB is the only live application database.
+- SQLite is used only inside encrypted recovery backups.
+- Schema migrations are additive and non-destructive.
+- Existing records and encryption keys are preserved across upgrades.
+- Database schema is automatically upgraded at startup.
+- Weekly encrypted backups are verified and retained.
+- Pre-update backup is created before a release update.
+- Restore creates a pre-restore safety backup.
+- Backup format: gzip-compressed SQLite snapshot + AES-256-GCM envelope.
+- Integrity checks include SQLite `integrity_check`, `foreign_key_check` and SHA-256.
 
+Commands:
+
+```bash
+npm run backup
+npm run backup:weekly
+npm run backup:verify
+npm run restore
 ```
-server.mjs        — точка входа (в т.ч. для Passenger)
-src/              — HTTP, маршруты API, аутентификация, RBAC, БД, почта, шифрование
-lib/              — обновления, релизы, откат
-migrations/       — SQL-миграции (только вперёд, с контрольными суммами)
-public/           — веб-клиент
-docs/             — документация по развёртыванию (docs/deployment/) и безопасности (docs/security/)
-mobile/           — мобильный клиент (Expo)
-scripts/          — сборка, резервные копии, развёртывание на cPanel
-tests/            — автотесты (node --test)
+
+Details: [Backup and Recovery](docs/deployment/BACKUP_RECOVERY.md).
+
+## Обновления и откат
+
+The deployment worker:
+
+1. Checks the latest stable GitHub Release.
+2. Verifies release SHA-256 and required manifest.
+3. Checks schema compatibility.
+4. Creates a verified pre-update backup.
+5. Stages and builds the release.
+6. Runs migrations.
+7. Activates the release.
+8. Checks `/api/v1/health` and the web UI.
+9. Restores the previous verified release if activation or health check fails.
+
+Deployment docs:
+
+- [cPanel installation](docs/deployment/CPANEL_INSTALLATION.md)
+- [Deployment and rollback](docs/deployment/DEPLOYMENT.md)
+- [Production recovery](docs/deployment/PRODUCTION_RECOVERY.md)
+- [Deployment report](docs/deployment/DEPLOYMENT_REPORT.md)
+
+## Структура проекта
+
+```text
+app.js              — Passenger / cPanel bootstrap
+server.mjs          — Node.js entry point
+src/                — HTTP, routes, auth, RBAC, MySQL, backup, mail, integrations
+lib/                — release verification, deployment, rollback and operations
+migrations/         — additive SQL migration files
+public/             — web SPA, PWA, translations and assets
+mobile/             — Expo Android/iOS client
+scripts/            — build, backup, migration, cPanel and recovery commands
+docs/               — deployment, security, QA and AI development history
+tests/              — server, browser and staging tests
 ```
 
-## API
+## Документация
 
-REST API v1: `/api/v1/…` (старые пути `/api/…` продолжают работать). Веб-клиент использует cookie-сессию + CSRF-токен, мобильный — Bearer access token и ротацию refresh token. Список маршрутов и правила доступа — в [API_SECURITY.md](docs/security/API_SECURITY.md).
+- [CHANGELOG.md](CHANGELOG.md)
+- [AI-PROMPTS.md](docs/AI-PROMPTS.md)
+- [cPanel installation](docs/deployment/CPANEL_INSTALLATION.md)
+- [Deployment and rollback](docs/deployment/DEPLOYMENT.md)
+- [Backup and recovery](docs/deployment/BACKUP_RECOVERY.md)
+- [Storage management](docs/deployment/STORAGE_MANAGEMENT.md)
+- [API security](docs/security/API_SECURITY.md)
+- [Security audit](docs/security/SECURITY_AUDIT_v1.3.2.md)
+- [Security contract](docs/security/SECURITY_CONTRACT.md)
+
+## AI-Assisted Development
+
+The repository uses AI-assisted development where it is documented by Git history or repository documents. AI tools assist human contributors; they do not replace review, testing or human authorship.
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <a href="https://docs.anthropic.com/en/docs/claude-code/overview">
+        <img src="docs/assets/ai/claude-code.svg" alt="Claude Code" width="64" height="64"><br>
+        <strong>Claude Code</strong><br>
+        <sub>Anthropic</sub>
+      </a>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://gemini.google.com/">
+        <img src="docs/assets/ai/gemini.svg" alt="Gemini" width="64" height="64"><br>
+        <strong>Gemini</strong><br>
+        <sub>Google</sub>
+      </a>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://openai.com/codex/">
+        <img src="docs/assets/ai/codex.svg" alt="Codex" width="64" height="64"><br>
+        <strong>Codex</strong><br>
+        <sub>OpenAI</sub>
+      </a>
+    </td>
+    <td align="center" width="25%">
+      <a href="https://github.com/features/copilot">
+        <img src="docs/assets/ai/github-copilot.svg" alt="GitHub Copilot" width="64" height="64"><br>
+        <strong>GitHub Copilot</strong><br>
+        <sub>GitHub</sub>
+      </a>
+    </td>
+  </tr>
+</table>
+
+### Documented contributions
+
+- **Claude Code, Gemini (Antigravity) and Codex:** the `v1.7.7` commit message explicitly records co-development by these tools. The repository does not assign individual feature ownership to each tool.
+- **Codex:** repository security documents also describe Codex deployment/mobile integration work in the v1.1.0–v1.2.0 period.
+- **GitHub Copilot:** used for repository review and documentation preparation in the current documentation update. Repository history does not establish prior Copilot commit authorship.
+- **Human authors:** commit authorship remains with the human Git commit authors recorded in Git history. AI assistance is not presented as replacement for human authorship.
+
+The detailed, evidence-based history is in [docs/AI-PROMPTS.md](docs/AI-PROMPTS.md).
+
+## Авторы и вклад
+
+Human authors and contributors are preserved from Git history and repository documents. The repository owner is [RoyalArm001](https://github.com/RoyalArm001). Git history records human commits by `ditaknet-sudo` and `vanush111`, among others.
+
+For a new AI-assisted contribution:
+
+1. Preserve the original requirement or prompt where it is safe to publish.
+2. Record the exact commit SHA and release/tag.
+3. Distinguish completed, partial, pending and unverified work.
+4. Never infer AI authorship from a commit author or a tool name alone.
+5. Keep secrets, credentials and production identifiers out of documentation.

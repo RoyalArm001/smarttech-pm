@@ -1,0 +1,279 @@
+# AI-Assisted Development — Prompts and Implementation History
+
+This document records development requirements and implementation results supported by repository history. It does not claim that every feature was authored by an AI tool.
+
+## Status legend
+
+- ✅ **Completed:** repository source and/or changelog support the implementation.
+- 🟡 **Partially implemented:** the feature exists, but an identified gap remains.
+- ⏳ **Pending:** a requirement is documented but not implemented in the published release.
+- ❓ **Unverified:** source evidence exists, but runtime or external-system verification is unavailable.
+
+## Evidence rules
+
+1. Git commit messages and commit authorship are evidence of a commit, not evidence of an individual AI tool's authorship.
+2. A commit body that explicitly names an AI tool is recorded as tool attribution.
+3. If an original prompt is unavailable, the requirement is marked as a **reconstructed summary**.
+4. Confidential data, real credentials, tokens, private keys and production secrets are never published.
+5. Published requirements are compared with `origin/main`, the latest tag and `CHANGELOG.md`.
+
+## Current release status
+
+Current published release: [v1.7.7](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.7)
+
+Latest application commit on `main`: [`f7f6a4ad8ef9bcddab6ce777ae0235764b7703ff`](https://github.com/RoyalArm001/smarttech-pm/commit/f7f6a4ad8ef9bcddab6ce777ae0235764b7703ff)
+
+Application version: `1.7.7`
+Database schema: `014`
+
+| Requirement | Status | Repository evidence |
+|---|---|---|
+| Passwordless employee activation | ✅ | `v1.7.7` commit and `src/auth.mjs` / `src/routes.mjs` |
+| Invitation preview, history and resend | ✅ | `v1.7.7` commit and welcome-email routes |
+| Employee mentions | ✅ | `v1.7.7` commit and comment/discussion routes |
+| Task attachments and completed archive | ✅ | `v1.7.5` commit and task routes |
+| Project suggestions and discussions | ✅ | `v1.7.0` commit and `src/discussion-routes.mjs` |
+| Nextcloud Talk and Files | ✅ | `v1.5.6`, `v1.6.2` and integration routes |
+| Google Drive read-only integration | ✅ | `v1.5.6`, `v1.6.2` and integration routes |
+| PWA automatic updates and push | ✅ | `v1.7.1` commit and PWA/Service Worker files |
+| Desktop/mobile responsive navigation | ✅ | `v1.7.7`, `v1.7.1`, `v1.4.9` |
+| Armenian/Russian/English UI | ✅ | `v1.4.3`, `v1.7.7` and `public/i18n.js` |
+| Delete User / soft deletion / reassignment | ⏳ | Not implemented in published `v1.7.7`; no published delete-user endpoint |
+| MariaDB 10.11 runtime verification | ❓ | Source targets MariaDB, but current CI uses MySQL 8.4 |
+| Direct release asset verification | ❓ | CI publish evidence exists; direct independent asset download was unavailable during the audit |
+
+## Version history
+
+The table below combines changelog entries, commit subjects and repository documents. Entries marked **Reconstructed** are summaries, not original prompts.
+
+| Version / date | Requirement or work | Result | AI/tool evidence |
+|---|---|---|---|
+| **v1.7.7** — 2026-12-11 | Header notifications, scroll-collapse controls, mobile notification indicator, email activation links, invitation manager, employee mentions, fixed nationalities and alignment fixes | ✅ Completed | Commit body explicitly says “Co-developed with Gemini (Antigravity) / Codex / Claude Code” |
+| **v1.7.6** — 2026-12-11 | Browser settings, Nextcloud UTC expiry, SMTP test reliability | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.7.5** — 2026-12-11 | MySQL strict-mode 1364 fix, task archive/attachments, welcome emails and avatars | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.7.4** — 2026-12-11 | Setup Mode encrypted-record detection and VAPID boot guard | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.7.3** — 2026-12-11 | Byte-identical `dist/public` release verification | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.7.2** — 2026-12-11 | MySQL-to-SQLite nullable TEXT backup fix | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.7.1** — 2026-12-11 | PWA Web Push, automatic updates, responsive layout, mobile chat, permanent configuration and security dashboard | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.7.0** — 2026-12-11 | Project suggestions/discussions, Help Center, legal and security pages | ✅ Completed | Commit author is human; no AI tool attribution in commit body |
+| **v1.6.2** — 2026-12-11 | Enterprise mobile menu, central Google Drive Picker, Nextcloud Login Flow v2 | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.6.1** — 2026-12-10 | Node 22/24 password hash CI compatibility | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.6.0** — 2026-12-10 | Single live MySQL/MariaDB database and encrypted SQLite recovery backups | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.5.6** — 2026-12-10 | Nextcloud Talk/Files, read-only Google Drive, logo and responsive UI | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.5.5** — 2026-12-10 | MariaDB 009→010 upgrade and login-state resilience | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.5.3** — 2026-12-10 | Ticketing, checklists and two-stage approval pipeline | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.5.0** — 2026-12-10 | Personal settings, profile photos and voluntary 2FA | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.4.9** — 2026-12-10 | Mobile/desktop UI audit fixes and PWA install | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.4.7** — 2026-12-09 | Independent QA findings QA-01…QA-17 | ✅ Completed | Original QA prompt is preserved in `docs/qa/CLAUDE_QA_PROMPT.txt`; AI tool identity is not independently verified |
+| **v1.4.6** — 2026-12-09 | Separate Workspace/Admin navigation and responsive fixes | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.4.4** — 2026-12-09 | Automatic update offers, mobile install and task notifications | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.4.3** — 2026-12-09 | EN/AM/RU UI, Matrix login, themes and file transfer | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.4.1** — 2026-12-09 | cPanel auto-update, Git visibility, self-recovery and 2FA QR | ✅ Completed | Commit subject only; AI tool not documented |
+| **v1.3.2** — 2026-12-08 | MFA, RBAC, lockout, trusted proxy, password recovery and security hardening | ✅ Completed | Security documents describe Codex coordination; no individual commit attribution is inferred |
+| **v1.2.0** — 2026-12-08 | cPanel/Passenger deployment and mobile integration merged with security/database hardening | ✅ Completed | Security documents describe Codex deployment/mobile work |
+| **v1.1.0** — 2026-12-08 | cPanel Passenger startup, release management and mobile API | ✅ Completed | Security documents describe Codex deployment/mobile work |
+| **v1.0.0** — 2026-12-08 | Initial projects, tasks, employees, roles, comments and backups | ✅ Completed | Original prompt unavailable; reconstructed summary |
+
+## Detailed development records
+
+### v1.7.7 — notification, activation and mention workflow
+
+**Original prompt:** unavailable as a full prompt.
+**Reconstructed requirement:** implement secure employee activation links, invitation management, employee mentions, nationality selection and responsive notification UI.
+
+**Completed functionality**
+
+- Header notification bell and 99+ unread counter.
+- Scroll-collapse controls and mobile sheet notification indicator.
+- 24-hour single-use hashed activation link.
+- Invitation preview/view/resend/history in AM/RU/EN.
+- `@mention` autocomplete and clickable mention tags.
+- Eight fixed nationality options and local SVG flags.
+- Employee column alignment fixes.
+
+**Evidence**
+
+- Commit: [`eb59d5d6edd04dbdaab039360f54445aff176543`](https://github.com/RoyalArm001/smarttech-pm/commit/eb59d5d6edd04dbdaab039360f54445aff176543)
+- Release: [v1.7.7](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.7)
+- Commit body: “Tools: Co-developed with Gemini (Antigravity) / Codex / Claude Code”
+
+**Caution:** the commit body records co-development, but it does not assign individual features to each AI tool.
+
+### v1.7.5 — upgrade fix and employee onboarding
+
+**Original prompt:** unavailable.
+**Reconstructed requirement:** fix strict MySQL upgrade error 1364, add task attachments/archive and localized employee welcome emails.
+
+**Completed functionality**
+
+- Strict-mode `system_settings` reconciliation.
+- Task attachment staging and completed archive.
+- Armenian/Russian/English welcome email templates.
+- Gender, nationality and preferred-language fields.
+- Default SVG avatars.
+
+**Evidence**
+
+- Commit: [`cb0afe41ea87a678e7969c18874122fe84184d48`](https://github.com/RoyalArm001/smarttech-pm/commit/cb0afe41ea87a678e7969c18874122fe84184d48)
+- Changelog: [v1.7.5](../CHANGELOG.md#v175--2026-12-11)
+
+### v1.7.1 — PWA, push, responsive UI and security dashboard
+
+**Original prompt:** unavailable.
+**Reconstructed requirement:** implement PWA push notifications, automatic updates, mobile chat and permanent system configuration.
+
+**Completed functionality**
+
+- RFC 8291 / RFC 8292 Web Push.
+- PWA version/build synchronization.
+- Automatic Service Worker update detection.
+- Mobile Nextcloud Talk chat.
+- Permanent System Status dashboard.
+- Redesigned security dashboard.
+
+**Evidence**
+
+- Commit: [`439c022097e1402dc7063435ce0bbc4e16a106bc`](https://github.com/RoyalArm001/smarttech-pm/commit/439c022097e1402dc7063435ce0bbc4e16a106bc)
+- Changelog: [v1.7.1](../CHANGELOG.md#v171--2026-12-11)
+
+### v1.7.0 — suggestions, discussions, Help Center and legal pages
+
+**Original prompt:** unavailable.
+**Reconstructed requirement:** add project suggestions/discussions, Help Center and legal/security information.
+
+**Completed functionality**
+
+- Suggestion statuses and conversion to task.
+- Discussion replies, mentions and attachments.
+- Append-only discussion event history.
+- Searchable role-aware Help Center.
+- Privacy, terms, copyright and security information.
+
+**Evidence**
+
+- Commit: [`f528273f280ce3bf3ec629d7b264c506fca43b66`](https://github.com/RoyalArm001/smarttech-pm/commit/f528273f280ce3bf3ec629d7b264c506fca43b66)
+- Changelog: [v1.7.0](../CHANGELOG.md#v170--2026-12-11)
+
+### v1.6.0 — MySQL/MariaDB-only live architecture
+
+**Original prompt:** unavailable.
+**Reconstructed requirement:** replace dual live databases with one MySQL/MariaDB live database and retain SQLite only for recovery backups.
+
+**Completed functionality**
+
+- Unified live application state in MySQL/MariaDB.
+- Permanent Setup Lock.
+- Fail-closed database outage behavior.
+- SQLite-only encrypted recovery snapshots.
+- Weekly backup retention and restore safety.
+
+**Evidence**
+
+- Commit: [`d0f9c764606b2061e92d92780e0bafd42b432532`](https://github.com/RoyalArm001/smarttech-pm/commit/d0f9c764606b2061e92d92780e0bafd42b432532)
+- Changelog: [v1.6.0](../CHANGELOG.md#v160--2026-12-10)
+
+### v1.4.7 — independent QA audit and fixes
+
+**Original prompt:** available and preserved below.
+
+**Completed functionality**
+
+- QA-01…QA-17 fixes described in the changelog.
+- HR authorization, session race, notifications, PWA install semantics, time filters and deployment/Git fixes.
+
+**Evidence**
+
+- Commit: [`4dd365b019cc8e8b2129745906e5805f34b0a8f2`](https://github.com/RoyalArm001/smarttech-pm/commit/4dd365b019cc8e8b2129745906e5805f34b0a8f2)
+- Original prompt: [`docs/qa/CLAUDE_QA_PROMPT.txt`](qa/CLAUDE_QA_PROMPT.txt)
+
+### v1.3.2 — security hardening
+
+**Original prompt:** unavailable.
+**Reconstructed requirement:** implement MFA, strict RBAC, lockout protection, trusted proxy handling and password recovery.
+
+**Completed functionality**
+
+- Mandatory MFA for privileged roles.
+- Strict hierarchy and peer protection.
+- Login rate limits and trusted-device behavior.
+- Password recovery via SMTP.
+- Security audit and API protections.
+
+**Evidence**
+
+- Commit: [`29c50eb6c75f12f74023b066c8cad6b10c963610`](https://github.com/RoyalArm001/smarttech-pm/commit/29c50eb6c75f12f74023b066c8cad6b10c963610)
+- Changelog: [v1.3.2](../CHANGELOG.md#v132--2026-12-08-security-hardening)
+- Security contract: [SECURITY_CONTRACT.md](security/SECURITY_CONTRACT.md)
+
+## Available original prompt
+
+The following sanitized extract is preserved from [`docs/qa/CLAUDE_QA_PROMPT.txt`](qa/CLAUDE_QA_PROMPT.txt). The full original prompt remains in that file. Confidential values are absent; production URLs and public repository links remain because they are not secrets.
+
+<details>
+<summary>Original QA prompt — v1.4.6 independent audit</summary>
+
+```text
+SmartTech PM — независимый QA-аудит после v1.4.6
+
+Ты — Senior QA Engineer и независимый reviewer. Проверь реальный код и поведение SmartTech PM, найди воспроизводимые баги, регрессии, недостающую функциональность и пробелы в тестировании. Не считай утверждения предыдущего разработчика доказательством. Ответ пользователю дай на армянском языке; технические идентификаторы оставь как в коде.
+
+Репозиторий: https://github.com/RoyalArm001/smarttech-pm
+Версия для проверки: tag v1.4.6; сравнение изменений: v1.4.5...v1.4.6.
+
+Ограничения:
+- Аудит и тестирование выполняй на временных данных в изолированном окружении.
+- Не выполняй production deployment, push, создание release, изменение production ENV, ключей, БД, пользователей, расписаний обновления или разрешений.
+- Не печатай секреты, реальные пароли, токены и персональные данные.
+- Если доступ/окружение отсутствует, укажи «не проверено».
+
+Обязательная матрица:
+A. Меню и роли: RBAC, индивидуальные разрешения, прямые URL/API-запросы, reload/deep link, Back/Forward, logout/login.
+B. PC/адаптивность: desktop, tablet, phone, масштаб, RU/EN/AM, светлая/тёмная тема, keyboard и accessibility.
+C. Async/сеть: медленные успешные и ошибочные ответы, 401/403/409/500/503, stale responses и logout.
+D. Основные сценарии: проекты, задачи, участники, статусы, комментарии, фильтры, work logs, файлы и квоты.
+E. Установка/уведомления: PWA, APK link, notification permissions, polling, фон и закрытый браузер.
+F. Setup/DB: placeholder env, valid env, encrypted data, setup token, active.json, valid/corrupted release, MySQL/MariaDB.
+G. Безопасность/deployment: RBAC/IDOR, MFA/CSRF/session lifecycle, XSS, secret disclosure, SHA-256, backup/restore/rollback.
+
+Формат результата:
+1. Проверенный SHA, окружение, выполненные команды и готовность.
+2. Таблица проблем P0/P1/P2/P3 с доказательством, риском и исправлением.
+3. Недостающие функции, неполное покрытие и проверки без доступа.
+4. Что прошло, что не проверено и блокеры.
+5. Приоритетный план исправлений.
+```
+
+</details>
+
+## Future prompt format
+
+Use this structure for future AI-assisted work:
+
+```markdown
+### <version or task>
+
+- Date:
+- Human owner:
+- AI tool:
+- Original prompt link or `unavailable`:
+- Requirement:
+- Scope:
+- Restrictions:
+- Completed:
+- Partial:
+- Pending:
+- Unverified:
+- Commit SHA:
+- Release/tag:
+- Tests/evidence:
+- Confidential-data review:
+```
+
+## Attribution policy
+
+- **Claude Code — Anthropic:** repository history explicitly names Claude Code in the `v1.7.7` commit body.
+- **Gemini — Google:** repository history explicitly names Gemini (Antigravity) in the `v1.7.7` commit body.
+- **Codex — OpenAI:** repository history and security documents describe Codex integration work.
+- **GitHub Copilot — GitHub:** used for the current repository review/documentation update; no prior commit authorship is claimed.
+
+No AI tool is presented as the human commit author. Human commit identities remain those recorded in Git history.
