@@ -56,11 +56,11 @@
     } catch {
       return '';
     }
+  }
 
-    function safeInternalFileUrl(raw) {
-      const value = String(raw || '').trim();
-      return /^\/api\/v1\/files\/\d+\/download(?:\?inline=1)?$/.test(value) ? value : '';
-    }
+  function safeInternalFileUrl(raw) {
+    const value = String(raw || '').trim();
+    return /^\/api\/v1\/files\/\d+\/download(?:\?inline=1)?$/.test(value) ? value : '';
   }
 
   function safeGooglePreviewUrl(raw) {
