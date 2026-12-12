@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.8 — 2026-12-12
+
+- Duplicate an accessible task into an editable draft with independent approval and checklist state. Authorized copies retain selected attachments without fetching the same cloud bytes again.
+- Combine project priority, status and text search on desktop and mobile web.
+- Import Google Drive and Nextcloud attachments through the quota-checked encrypted upload path. Add a nullable internal file reference (schema 016). Existing external references remain readable.
+
 ## 1.7.7 — 2026-12-11
 
 - **Header Notifications, Scroll-Collapsing Controls & Mobile Menu Indicator (`public/index.html`, `public/app.js`, `public/app.css`, `public/i18n.js`):**

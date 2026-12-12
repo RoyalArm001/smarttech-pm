@@ -19,15 +19,14 @@ This document records development requirements and implementation results suppor
 
 ## Current release status
 
-Current published release: [v1.7.7](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.7)
+Current published release: [v1.7.8](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.8)
 
-Latest application commit on `main`: [`f7f6a4ad8ef9bcddab6ce777ae0235764b7703ff`](https://github.com/RoyalArm001/smarttech-pm/commit/f7f6a4ad8ef9bcddab6ce777ae0235764b7703ff)
-
-Application version: `1.7.7`
-Database schema: `014`
+Application version: `1.7.8`
+Database schema: `016`
 
 | Requirement | Status | Repository evidence |
 |---|---|---|
+| Editable task duplication, combined project filters, physical cloud imports | ✅ | Focused release v1.7.8. Existing local implementation reviewed and corrected with Codex. Hardware and live-provider acceptance remains unverified. |
 | Passwordless employee activation | ✅ | `v1.7.7` commit and `src/auth.mjs` / `src/routes.mjs` |
 | Invitation preview, history and resend | ✅ | `v1.7.7` commit and welcome-email routes |
 | Employee mentions | ✅ | `v1.7.7` commit and comment/discussion routes |

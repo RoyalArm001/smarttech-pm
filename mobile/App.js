@@ -326,6 +326,11 @@ export default function App() {
                   />
                 ))}
               </View>
+              {['Задачи', 'Проекты', 'Файлы'].includes(tab) && button(
+                ({ hy: 'Բացել վեբ տարբերակում', en: 'Open in web app', ru: 'Открыть в веб-приложении' })[data.me.preferredLanguage] || 'Открыть в веб-приложении',
+                () => Linking.openURL(session.origin + '/#' + ({ 'Задачи': 'board', 'Проекты': 'projects', 'Файлы': 'files' })[tab]),
+                'web-workspace'
+              )}
               {tab === 'Задачи' && data.tasks.map(t => {
                 const editable = ['super_admin', 'admin', 'manager'].includes(data.me.access)
                   || t.assigneeId === data.me.id

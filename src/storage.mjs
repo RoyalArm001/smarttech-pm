@@ -502,6 +502,7 @@ export async function handleStreamingUpload(db, cfg, req, user, {
   taskId = null,
   projectId = null,
   declaredBytes = null,
+  onStored = null,
   mimeTypeOverride = '',
   ip = '',
   userAgent = '',
@@ -703,8 +704,6 @@ export async function handleStreamingUpload(db, cfg, req, user, {
         db.run('UPDATE file_blobs SET ref_count = ref_count + 1 WHERE sha256 = ?', sha256);
         deduplicated = true;
       } else {
-        fs.renameSync(tmpPath, blobFullPath);
-        hardenFilePermissions(blobFullPath);
         if (existingBlob) {
           db.run('UPDATE file_blobs SET ref_count = ref_count + 1, encrypted_bytes = ? WHERE sha256 = ?', totalEncryptedBytes, sha256);
         } else {
@@ -721,11 +720,16 @@ export async function handleStreamingUpload(db, cfg, req, user, {
         fileUuid, user.id, folderId, taskId, resolvedProjectId, sha256, safeName, mimeType, ext, totalPlainBytes, expiresAt
       );
       fileId = Number(ins.lastInsertRowid);
+      onStored?.({ id: fileId, sizeBytes: totalPlainBytes, mimeType, name: safeName });
 
       db.run(
         "INSERT INTO file_transfer_logs (user_id, file_id, direction, bytes, status, ip_address) VALUES (?, ?, 'upload', ?, 'completed', ?)",
         user.id, fileId, totalPlainBytes, ip
       );
+      if (!deduplicated) {
+        fs.renameSync(tmpPath, blobFullPath);
+        hardenFilePermissions(blobFullPath);
+      }
     });
 
     if (deduplicated) {
@@ -787,7 +791,7 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
       `SELECT target_type AS targetType, project_id AS projectId, task_id AS taskId,
               comment_id AS commentId, owner_user_id AS ownerUserId, doc_scope AS docScope
        FROM external_file_links
-       WHERE internal_file_id = ?
+       WHERE (internal_file_id = ? AND provider IN ('nextcloud','google_drive'))
           OR (provider = 'platform' AND remote_file_id = ?)`,
       file.id, String(file.id)
     );

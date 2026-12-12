@@ -2210,7 +2210,7 @@ export function createRoutes(db, cfg, opts = {}) {
         fid
       );
       if (!f || f.status !== 'active') throw new HttpError(404, `Файл #${fid} не найден или находится в корзине`);
-      if (!canUserAccessFile(workDb, user, f)) {
+      if (Number(f.ownerId) !== user.id && !isAdminOrAbove(user)) {
         throw new HttpError(403, `Нет доступа к файлу «${f.originalName}»`);
       }
       files.push(f);
@@ -2527,7 +2527,7 @@ export function createRoutes(db, cfg, opts = {}) {
     };
   });
 
-  route('POST', '/api/tasks', {}, ({ user, body, ip, userAgent }) => {
+  function createTask({ user, body, ip, userAgent }, sourceId = null, cloudLinks = []) {
     if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
     if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
     const allowed = [
@@ -2570,6 +2570,7 @@ export function createRoutes(db, cfg, opts = {}) {
     }
 
     const nowSql = utcNowSql();
+    let linkedPlatform;
     const id = workDb.tx(() => {
       let newId;
       try {
@@ -2603,18 +2604,33 @@ export function createRoutes(db, cfg, opts = {}) {
           newId, idx + 1, title, user.id, nowSql
         );
       }
+      for (const link of cloudLinks) {
+        workDb.run(
+          `INSERT INTO external_file_links (
+             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?, NULL, NULL, '', ?)`,
+          link.provider,
+          link.remote_file_id,
+          link.file_name,
+          link.mime_type || 'application/octet-stream',
+          Number(link.size_bytes || 0),
+          link.web_url || '',
+          link.preview_url || '',
+          link.internal_file_id ? Number(link.internal_file_id) : null,
+          t.projectId,
+          newId,
+          user.id
+        );
+      }
+      linkedPlatform = insertPlatformFileLinks(user, { id: newId, projectId: t.projectId }, platformFilesToLink, { ip, userAgent });
       return newId;
     });
-
-    let linkedPlatform = [];
-    if (platformFilesToLink.length) {
-      linkedPlatform = insertPlatformFileLinks(user, { id, projectId: t.projectId }, platformFilesToLink, { ip, userAgent });
-    }
 
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,
-      action: 'task.created',
+      action: sourceId ? 'task.duplicated' : 'task.created',
       targetType: 'task',
       targetId: id,
       status: 'success',
@@ -2625,6 +2641,7 @@ export function createRoutes(db, cfg, opts = {}) {
         assigneeId: t.assigneeId,
         status: t.status,
         workflowType,
+        ...(sourceId ? { sourceTaskId: sourceId, copiedCloudCount: cloudLinks.length } : {}),
         attachedPlatformCount: linkedPlatform.length,
       },
     });
@@ -2670,6 +2687,103 @@ export function createRoutes(db, cfg, opts = {}) {
       });
     }
     return getTaskOrThrow(id);
+  }
+
+  route('POST', '/api/tasks', {}, ctx => createTask(ctx));
+
+  route('POST', '/api/tasks/:id/duplicate', {}, ({ user, params, body, ip, userAgent }) => {
+    if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
+    if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
+
+    const source = getTaskOrThrow(params.id);
+    if (!canViewTask(workDb, user, source)) {
+      throw new HttpError(403, 'Нет доступа к исходной задаче');
+    }
+
+    const allowed = [
+      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
+      'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId', 'checklist',
+      'existingFileIds', 'includeExternalLinkIds', 'copyAttachments', 'submitForApproval', 'deferAssignNotify',
+    ];
+    rejectUnknownFields(body || {}, allowed);
+    const clean = pickAllowed(body || {}, allowed);
+
+    const activeUserSet = new Set(
+      workDb.all("SELECT id FROM users WHERE active = 1 AND COALESCE(account_status, 'active') = 'active'")
+        .map(u => Number(u.id))
+    );
+    const keepActiveId = uid => (uid && activeUserSet.has(Number(uid)) ? Number(uid) : null);
+
+    // Duplication resets completion status: done/approved tasks start fresh as active tasks.
+    const requestedStatus = clean.status !== undefined && clean.status !== 'done'
+      ? oneOf(clean.status, ['todo', 'progress', 'review'], 'todo', 'Статус')
+      : 'todo';
+
+    const merged = {
+      projectId: clean.projectId !== undefined ? clean.projectId : source.projectId,
+      title: clean.title !== undefined ? clean.title : `${String(source.title || '').slice(0, 191).trim()} (Копия)`.trim(),
+      description: clean.description !== undefined ? clean.description : source.description,
+      status: requestedStatus,
+      priority: clean.priority !== undefined ? clean.priority : source.priority,
+      assigneeId: clean.assigneeId !== undefined ? clean.assigneeId : keepActiveId(source.assigneeId),
+      due: clean.due !== undefined ? clean.due : source.due,
+      estimate: clean.estimate !== undefined ? clean.estimate : source.estimate,
+      coassignees: clean.coassignees !== undefined
+        ? clean.coassignees
+        : (source.coassignees || []).filter(uid => activeUserSet.has(Number(uid))),
+      watchers: clean.watchers !== undefined
+        ? clean.watchers
+        : (source.watchers || []).filter(uid => activeUserSet.has(Number(uid))),
+      workflowType: clean.workflowType !== undefined ? clean.workflowType : (source.workflowType || 'task'),
+      managerId: clean.managerId !== undefined ? clean.managerId : keepActiveId(source.managerId),
+      directorId: clean.directorId !== undefined ? clean.directorId : keepActiveId(source.directorId),
+    };
+
+    const t = validateTaskFields(merged);
+    if (!isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
+      throw new HttpError(403, 'Нельзя создавать задачи в чужом проекте');
+    }
+
+    const copyAttachments = clean.copyAttachments !== false;
+    const sourceAtts = copyAttachments ? listTaskAttachments(source.id) : { directFiles: [], platformLinks: [], nextcloud: [], googleDrive: [] };
+
+    const fileIdsToLink = clean.existingFileIds !== undefined
+      ? clean.existingFileIds
+      : (copyAttachments
+          ? [...new Set([
+              ...sourceAtts.directFiles.map(f => f.fileId),
+              ...sourceAtts.platformLinks.map(f => f.fileId),
+            ])]
+          : []);
+
+    let externalLinksToCopy = [];
+    if (copyAttachments) {
+      const sourceCloudLinks = workDb.all(
+        `SELECT id, provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url, internal_file_id, attached_by
+         FROM external_file_links
+         WHERE target_type = 'task' AND task_id = ? AND provider IN ('google_drive', 'nextcloud')
+         ORDER BY id ASC`,
+        source.id
+      );
+      if (clean.includeExternalLinkIds !== undefined) {
+        if (!Array.isArray(clean.includeExternalLinkIds)) {
+          throw new HttpError(400, 'includeExternalLinkIds должен быть массивом');
+        }
+        const wanted = new Set(clean.includeExternalLinkIds.map(Number).filter(n => Number.isInteger(n) && n > 0));
+        externalLinksToCopy = sourceCloudLinks.filter(l => wanted.has(Number(l.id)));
+      } else {
+        externalLinksToCopy = sourceCloudLinks;
+      }
+    }
+
+    if (!isAdminOrAbove(user) && externalLinksToCopy.some(link => Number(link.attached_by) !== user.id)) {
+      throw new HttpError(403, 'Копировать вложение может его автор или администратор');
+    }
+    const checklist = clean.checklist ?? listTaskChecklist(source.id).map(item => item.title);
+    return createTask({ user, ip, userAgent, body: {
+      ...merged, checklist, existingFileIds: fileIdsToLink,
+      submitForApproval: clean.submitForApproval, deferAssignNotify: clean.deferAssignNotify,
+    } }, source.id, externalLinksToCopy);
   });
 
   route('POST', '/api/tasks/:id/duplicate', {}, ({ user, params, body, ip, userAgent }) => {

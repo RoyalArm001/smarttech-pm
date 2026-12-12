@@ -871,6 +871,6 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     sizeBytes: rawBuf.length,
     plainSha256,
     tableCounts,
-    sqliteSchemaVersion: 11,
+    sqliteSchemaVersion: Number(getMigrationFiles(migrationsDir).at(-1).version),
   };
 }

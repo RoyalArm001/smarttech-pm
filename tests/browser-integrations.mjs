@@ -400,6 +400,22 @@ try {
     await page.locator('#loginPassword').fill(password);
     await page.locator('#loginForm button[type=submit]').click();
     await page.locator('#app').waitFor({ state: 'visible' });
+    await page.evaluate(() => { location.hash = 'projects'; });
+    await page.locator('#pq').fill('Main');
+    await page.locator('#ps').selectOption('active');
+    await page.locator('#pp').selectOption('low');
+    assert.equal(await page.locator('#view').getByText('Main Ops', { exact: true }).count(), 0);
+    await page.locator('#pp').selectOption('high');
+    await page.locator('#view').getByText('Main Ops', { exact: true }).first().waitFor();
+    assert.equal(await page.locator('#pq').inputValue(), 'Main');
+    assert.equal(await page.locator('#ps').inputValue(), 'active');
+    await page.evaluate(() => { location.hash = 'board'; });
+    await page.locator('#view').getByText('Existing Task', { exact: true }).first().click();
+    await page.locator('#btnDuplicateTask').click();
+    await page.locator('#draftClList').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('#dlgForm [name=title]').inputValue(), 'Existing Task');
+    await page.locator('#dlgForm [name=title]').fill('Editable draft');
+    await page.locator('#fCancel').click();
 
     // Disconnected chat gate: no local messaging input shown
     await page.locator('#workspaceNav [data-view=chat]').click();
@@ -487,6 +503,22 @@ try {
     await page.locator('#loginPassword').fill(password);
     await page.locator('#loginForm button[type=submit]').click();
     await page.locator('#app').waitFor({ state: 'visible' });
+    await page.evaluate(() => { location.hash = 'projects'; });
+    await page.locator('#pq').fill('Main');
+    await page.locator('#ps').selectOption('active');
+    await page.locator('#pp').selectOption('low');
+    assert.equal(await page.locator('#view').getByText('Main Ops', { exact: true }).count(), 0);
+    await page.locator('#pp').selectOption('high');
+    await page.locator('#view').getByText('Main Ops', { exact: true }).first().waitFor();
+    assert.equal(await page.locator('#pq').inputValue(), 'Main');
+    assert.equal(await page.locator('#ps').inputValue(), 'active');
+    await page.evaluate(() => { location.hash = 'board'; });
+    await page.locator('#view').getByText('Existing Task', { exact: true }).first().click();
+    await page.locator('#btnDuplicateTask').click();
+    await page.locator('#draftClList').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('#dlgForm [name=title]').inputValue(), 'Existing Task');
+    await page.locator('#dlgForm [name=title]').fill('Editable draft');
+    await page.locator('#fCancel').click();
 
     const checkNoOverflow = async label => {
       const ov = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

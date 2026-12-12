@@ -63,6 +63,11 @@
     }
   }
 
+  function safeInternalFileUrl(raw) {
+    const value = String(raw || '').trim();
+    return /^\/api\/v1\/files\/\d+\/download(?:\?inline=1)?$/.test(value) ? value : '';
+  }
+
   function safeGooglePreviewUrl(raw) {
     const href = safeExternalUrl(raw);
     if (!href) return '';
@@ -1736,7 +1741,7 @@
           ? (opts.mode === 'attach'
               ? 'Файл скачивается и сохраняется в хранилище Smart Tech; исходный файл Nextcloud не изменяется.'
               : 'Файл отправляется через Nextcloud Talk без дублирования на сервере Smart Tech.')
-          : 'Файл скачивается и сохраняется в хранилище Smart Tech; исходный файл Google Drive не изменяется.';
+          : (opts.mode === 'attach' ? 'Файл скачивается и сохраняется в хранилище Smart Tech; исходный файл Google Drive не изменяется.' : 'Прикрепляется прямая ссылка Google Drive без копирования и изменения прав доступа.');
         const modeBar = provider === 'google_drive' ? `
           <div class="filters tabs mb-8">
             <button type="button" class="btn sm ${curMode === 'my_drive' ? 'primary' : ''}" data-pk-mode="my_drive">${tr('Мой диск')}</button>

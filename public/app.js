@@ -5863,7 +5863,7 @@ function formatActivityLine(ev) {
 
 async function duplicateTask(sourceTask) {
   if (!sourceTask?.id) return;
-  if (!hasPermission(S.me, 'tasks_manage') || (S.me?.access === 'hr' && !S.me?.hasCustomPermissions)) {
+  if (!hasPerm('tasks_manage') || (S.me?.access === 'hr' && !S.me?.hasCustomPermissions)) {
     toast('Нет права создавать задачи', true);
     return;
   }
@@ -5916,6 +5916,7 @@ function editTask(id, preset = {}) {
   const draftNextcloudFiles = (duplicateAttachments.nextcloud || []).map(f => ({
     source: 'nextcloud',
     provider: 'nextcloud',
+    linkId: f.linkId,
     path: f.path || '',
     fileId: f.fileId || '',
     name: f.name || 'file',
@@ -5927,6 +5928,7 @@ function editTask(id, preset = {}) {
   const draftGoogleFiles = (duplicateAttachments.googleDrive || []).map(f => ({
     source: 'google_drive',
     provider: 'google_drive',
+    linkId: f.linkId,
     fileId: f.fileId || f.id,
     name: f.name || 'file',
     mimeType: f.mimeType || 'application/octet-stream',
@@ -5934,7 +5936,7 @@ function editTask(id, preset = {}) {
     webUrl: f.webUrl || '',
     previewUrl: f.previewUrl || '',
   })).filter(f => f.fileId);
-  const initType = duplicateSource ? 'task' : (sourceTask?.workflowType || preset.workflowType || 'task');
+  const initType = sourceTask?.workflowType || preset.workflowType || 'task';
   const defaultMgr = sourceTask?.managerId ?? (S.users.find(u => u.active && u.access === 'manager')?.id || '');
   const defaultDir = sourceTask?.directorId ?? '';
   const projectListForField = S.projects.some(p => p.id === sourceTask?.projectId)
@@ -5951,13 +5953,13 @@ function editTask(id, preset = {}) {
       : (t
         ? (canEditTask(t) ? `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача` : `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача (только просмотр)`)
         : (initType === 'ticket' ? 'Новая заявка (тикет согласования)' : 'Новая задача')),
-    headerHtml: t && hasPermission(S.me, 'tasks_manage') ? `<div class="hdr-actions task-actions-menu"><button type="button" class="btn sm" id="btnDuplicateTask">⧉ ${esc(AppI18n.translate('Дублировать задачу'))}</button></div>` : '',
+    headerHtml: t && hasPerm('tasks_manage') ? `<div class="hdr-actions task-actions-menu"><button type="button" class="btn sm" id="btnDuplicateTask">⧉ ${esc(AppI18n.translate('Дублировать задачу'))}</button></div>` : '',
     readOnly: t ? !canEditTask(t) : false,
     values: duplicateSource ? {
       title: sourceTask.title,
       projectId: sourceTask.projectId,
       assigneeId: sourceTask.assigneeId,
-      workflowType: 'task',
+      workflowType: initType,
       status: 'todo',
       managerId: sourceTask.managerId || defaultMgr,
       directorId: sourceTask.directorId || '',
@@ -5999,10 +6001,16 @@ function editTask(id, preset = {}) {
       if (draftChecklist.length) d.checklist = draftChecklist;
       if ($('#submitOnCreateChk')?.checked) d.submitForApproval = true;
       if (draftPlatformFiles.length) d.existingFileIds = draftPlatformFiles.map(f => f.id);
-      const hasDeferred = draftLocalFiles.length > 0 || draftNextcloudFiles.length > 0 || draftGoogleFiles.length > 0;
+      if (duplicateSource) {
+        d.existingFileIds = draftPlatformFiles.map(f => f.id);
+        d.includeExternalLinkIds = [...draftNextcloudFiles, ...draftGoogleFiles].map(f => f.linkId).filter(Boolean);
+        d.checklist = draftChecklist;
+      }
+      const newCloudFiles = [...draftNextcloudFiles, ...draftGoogleFiles].filter(f => !f.linkId);
+      const hasDeferred = draftLocalFiles.length > 0 || newCloudFiles.length > 0;
       if (hasDeferred) d.deferAssignNotify = true;
 
-      const created = await api('POST', '/api/tasks', d);
+      const created = await api('POST', duplicateSource ? `/api/tasks/${duplicateSource.id}/duplicate` : '/api/tasks', d);
       if (!hasDeferred || !created?.id) return created;
 
       const errors = [];
@@ -6026,7 +6034,7 @@ function editTask(id, preset = {}) {
             errors.push(`${entry.name}: ${err.message}`);
           }
         }
-        for (const ncFile of draftNextcloudFiles) {
+        for (const ncFile of draftNextcloudFiles.filter(f => !f.linkId)) {
           try {
             await api('POST', '/api/integrations/nextcloud/attachments', {
               path: ncFile.path,
@@ -6038,7 +6046,7 @@ function editTask(id, preset = {}) {
             errors.push(`${ncFile.name}: ${err.message}`);
           }
         }
-        for (const gdFile of draftGoogleFiles) {
+        for (const gdFile of draftGoogleFiles.filter(f => !f.linkId)) {
           try {
             await api('POST', '/api/integrations/google/attachments', {
               fileId: gdFile.fileId || gdFile.id,
@@ -6122,7 +6130,7 @@ function editTask(id, preset = {}) {
       <div class="cl-head"><h3>${esc(AppI18n.translate('Чек-лист (пункты проверки)'))}</h3><span id="draftClCnt" class="badge b-mute">0</span></div>
       <div id="draftClList" class="cl-list"></div>
       <div class="cl-add"><input id="draftClInp" placeholder="${esc(AppI18n.translate('Добавить пункт (напр. Согласовать смету)'))}"><button type="button" class="btn sm" id="draftClAdd">+ ${esc(AppI18n.translate('Пункт'))}</button></div>
-      <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${initType === 'ticket' ? 'checked' : ''}><span>${esc(AppI18n.translate('Сразу отправить менеджеру на проверку'))}</span></label>
+      <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${!duplicateSource && initType === 'ticket' ? 'checked' : ''}><span>${esc(AppI18n.translate('Сразу отправить менеджеру на проверку'))}</span></label>
       </div>`,
     afterOpen: t ? () => {
       let curTask = { ...t };
