@@ -78,9 +78,16 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
 
   let release = fixture('1.6.0');
   let failNext = false;
+  let interruptNextDownload = false;
   const services = {
     latest: async () => ({ version: release.version, digest: release.digest, published: '2026-01-01', notes: 'Test fixture', asset: 42 }),
-    download: async () => release.bytes,
+    download: async () => {
+      if (interruptNextDownload) {
+        interruptNextDownload = false;
+        throw new Error('Interrupted download');
+      }
+      return release.bytes;
+    },
     health: async (ctxArg, id) => {
       await server?.stop();
       server = await start(path.join(dir, 'app.js'), {});
@@ -172,6 +179,26 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   release = { ...bad, digest: 'sha256:' + '0'.repeat(64) };
   await runWorker(ctx, services, 'check');
   await assert.rejects(runWorker(ctx, services, 'install'), /SHA-256 mismatch/);
+  assert.equal(pointer().current, original);
+
+  release = fixture('1.7.2');
+  await runWorker(ctx, services, 'check');
+  interruptNextDownload = true;
+  await assert.rejects(runWorker(ctx, services, 'install'), /Interrupted download/);
+  assert.equal(pointer().current, original);
+
+  const missing = fixture('1.7.3');
+  const missingBundle = JSON.parse(missing.bytes);
+  delete missingBundle.files['src/app.mjs'];
+  const missingBytes = Buffer.from(JSON.stringify(missingBundle));
+  release = {
+    ...missing,
+    bytes: missingBytes,
+    digest: 'sha256:' + createHash('sha256').update(missingBytes).digest('hex'),
+  };
+  await runWorker(ctx, services, 'check');
+  await assert.rejects(runWorker(ctx, services, 'install'), /Incomplete release/);
+  assert.equal(pointer().current, original);
 
   const id = enqueue(db, 'install', '1');
   db.prepare("UPDATE jobs SET state='running',prior=? WHERE id=?").run(JSON.stringify(pointer()), id);
@@ -376,6 +403,8 @@ test('verifyInstalled and inspect accept valid legacy v1.3.x installed releases 
       fs.writeFileSync(distDst, buf);
     }
   }
+  fs.mkdirSync(path.join(relDir, 'node_modules', 'generated-dependency'), { recursive: true });
+  fs.writeFileSync(path.join(relDir, 'node_modules', 'generated-dependency', 'index.js'), 'module.exports = {};');
   const ops = openOperations(ctx.shared);
   try {
     const meta = await verifyInstalled(ctx, oldId, {

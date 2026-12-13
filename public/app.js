@@ -817,7 +817,7 @@ async function checkPwaSwUpdate({ force = false, forceCheck = false, forceReload
     await performPwaReload(availablePwaRelease.build || availablePwaRelease.version, { force: true });
   }
   if (bypassThrottle) window.SmartTechMaintenance?.check?.();
-  return Boolean(availablePwaRelease || (health && isReleaseNewer(health.build, health.version).changed));
+  return Boolean(availablePwaRelease || (health && isReleaseNewer(health.revision, health.version).changed));
 }
 
 async function handleNotificationNavigation(data) {
@@ -1029,7 +1029,7 @@ function showLogin() {
   if ($('#setupBanner')) {
     if (setupStatus?.setupMode && setupStatus?.hasUsers) {
       const pending = [...(setupStatus.placeholderKeys || []), ...(setupStatus.missingKeys || []), ...(setupStatus.invalidKeys || [])];
-      $('#setupBanner').innerHTML = `<b>Setup Mode:</b> файл <code>shared/.env</code> требует настройки (${esc(pending.join(', ') || 'отсутствует')}). Войдите с учётной записью Super Admin (или нажмите «Сброс доступа по Setup Token» ниже).`;
+      $('#setupBanner').innerHTML = `<b>Setup Mode:</b> файл <code>server configuration</code> требует настройки (${esc(pending.join(', ') || 'отсутствует')}). Войдите с учётной записью Super Admin (или нажмите «Сброс доступа по Setup Token» ниже).`;
       $('#setupBanner').hidden = false;
     } else {
       $('#setupBanner').hidden = true;
@@ -1074,7 +1074,7 @@ $('#loginForm').addEventListener('submit', async e => {
       pendingChallengeId = res.challengeId;
       if ($('#mfaStepLabel')) {
         $('#mfaStepLabel').textContent = res.setupMfaRecovery
-          ? 'Код 2FA (или Setup Token из shared/.setup-token, если ключ шифрования утерян)'
+          ? 'Код 2FA (или Setup Token из Setup Token, если ключ шифрования утерян)'
           : 'Код 2FA (TOTP или резервный код)';
       }
       $('#mfaStep').hidden = false;
@@ -2623,7 +2623,7 @@ async function renderSetup({ editing = false } = {}) {
             <div class="sec-panel-head">
               <div>
                 <h2>${tr('Почтовый сервер (SMTP)')}</h2>
-                <p class="sub">${tr('Параметры считываются из shared/.env без хранения секретов в базе данных')}</p>
+                <p class="sub">${tr('Параметры считываются из server configuration без хранения секретов в базе данных')}</p>
               </div>
               ${smtpReady ? badge(AppI18n.translate('Настроен и готов'), 'b-ok') : badge(AppI18n.translate(smtp.configured ? 'Не завершена настройка' : 'Не настроен'), 'b-warn')}
             </div>
@@ -3124,10 +3124,13 @@ let helpQuery = '';
 async function loadAppVersion(force = false, { forceReload = false } = {}) {
   if (appVersionLabel && !force) return null;
   try {
-    const r = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin' });
+    const readiness = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin' });
+    if (!readiness.ok || !(await readiness.json()).ok) return null;
+    const r = await fetch('/api/v1/client-version', { cache: 'no-store', credentials: 'same-origin' });
     if (r.ok) {
       const h = await r.json();
-      if (!h?.ok || !['healthy', 'setup_required'].includes(h.status)) return null;
+      if (!h?.revision || !h.version) return null;
+      h.build = h.revision;
       if (!INITIAL_APP_VERSION && h.version) appVersionLabel = String(h.version);
       if (isReleaseNewer(h.build, h.version).changed) {
         schedulePwaReload(String(h.build || ''), String(h.version || ''), { force: forceReload });
@@ -4335,6 +4338,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
   const canDelete = canDeleteEmployee(targetUser);
   const canResend = canResendUserInvite(targetUser);
   menu.innerHTML = `
+    ${canDelete ? `<div class="emp-action-divider" aria-hidden="true"></div><button type="button" class="emp-action-item danger" role="menuitem" data-em-act="delete">🗑 <span>${esc(tr('Удалить сотрудника'))}</span></button>` : ''}
     ${canResend ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="resend">✉ <span>${esc(tr('Отправить приглашение повторно'))}</span></button>` : ''}
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="manage">${canResend ? `⚙ <span>${esc(tr('Предпросмотр и отправка'))}</span>` : `✉ <span>${esc(tr('Управление письмами'))}</span>`}</button>
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="view">👁 <span>${esc(tr('Посмотреть письмо'))}</span></button>
@@ -4342,7 +4346,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
     <div class="emp-action-divider" aria-hidden="true"></div>
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="edit">✏ <span>${esc(tr('Изменить'))}</span></button>
     ${allowHr ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="hr">🪪 <span>${esc(tr('HR-профиль'))}</span></button>` : ''}
-    ${canDelete ? `<div class="emp-action-divider" aria-hidden="true"></div><button type="button" class="emp-action-item danger" role="menuitem" data-em-act="delete">🗑 <span>${esc(tr('Удалить сотрудника'))}</span></button>` : ''}
+
   `;
   document.body.appendChild(menu);
 
@@ -4366,7 +4370,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
       triggerBtn.focus();
     }
   };
-  const onScrollOrResize = () => closeEmpActionMenu();
+  const onScrollOrResize = event => { if (!(event.target instanceof Node) || !menu.contains(event.target)) closeEmpActionMenu(); };
   const cleanup = () => {
     document.removeEventListener('click', onOutside, true);
     document.removeEventListener('keydown', onKey, true);
@@ -5786,64 +5790,12 @@ async function openTaskAttachmentPreview(item) {
     });
     return;
   }
-  if (!window.SmartTechIntegrations?.openSafeDialog) return;
-  const kind = detectPreviewKind(item.mimeType, item.name);
-  let objectUrl = '';
-  let previewUrl = '';
-  if (item.source === 'local' && item.file instanceof File) {
-    if (kind === 'image' || kind === 'pdf') {
-      objectUrl = URL.createObjectURL(item.file);
-      previewUrl = objectUrl;
-    }
-  } else if (item.fileId) {
-    previewUrl = `/api/v1/files/${Number(item.fileId)}/download?inline=1`;
-  }
-
-  let bodyHtml = `<div class="empty">${esc(AppI18n.translate('Предпросмотр для этого формата недоступен. Вы можете скачать файл после сохранения или открыть его напрямую.'))}</div>`;
-  if (kind === 'image' && previewUrl) {
-    bodyHtml = `<div class="ext-preview-stage"><img src="${esc(previewUrl)}" alt="${esc(item.name)}" class="ext-preview-img"></div>`;
-  } else if (kind === 'pdf' && previewUrl) {
-    bodyHtml = `<div class="ext-preview-stage"><iframe src="${esc(previewUrl)}" title="${esc(item.name)}" referrerpolicy="no-referrer" allow="fullscreen" allowfullscreen class="ext-preview-frame"></iframe></div>`;
-  } else if (kind === 'text') {
-    bodyHtml = `<pre class="ext-preview-text" id="taskPrevText">${esc(AppI18n.translate('Загрузка…'))}</pre>`;
-  }
-
-  const metaLine = [item.mimeType || '', item.sizeBytes ? fmtBytes(item.sizeBytes) : '', item.ownerName || item.attachedByName || ''].filter(Boolean).join(' · ');
-  const opened = window.SmartTechIntegrations.openSafeDialog(`
-    <h3>${esc(item.name)}</h3>
-    <div class="sub mb-8">${esc(metaLine)}</div>
-    ${bodyHtml}
-    <div class="actions mt-12">
-      ${item.fileId ? `<button type="button" class="btn sm primary" id="taskPrevDl">${esc(AppI18n.translate('Скачать'))}</button>` : ''}
-      <button type="button" class="btn sm" id="taskPrevClose">${esc(AppI18n.translate('Закрыть'))}</button>
-    </div>`, { wide: true });
-  if (!opened) {
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
-    return;
-  }
-  const cleanup = () => { if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = ''; } };
-  const prevOnClose = opened.dlg.onclose;
-  opened.dlg.onclose = () => { cleanup(); prevOnClose?.(); };
-  opened.form.querySelector('#taskPrevClose').onclick = () => window.SmartTechIntegrations.closeDialog();
-  const dlBtn = opened.form.querySelector('#taskPrevDl');
-  if (dlBtn) dlBtn.onclick = () => downloadSharedFile(Number(item.fileId));
-
-  if (kind === 'text') {
-    const pre = opened.form.querySelector('#taskPrevText');
-    try {
-      if (item.source === 'local' && item.file instanceof File) {
-        const txt = (await item.file.text()).slice(0, 65536);
-        if (pre) pre.textContent = txt || AppI18n.translate('(Пустой файл)');
-      } else if (previewUrl) {
-        const res = await fetch(previewUrl, { credentials: 'same-origin' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const txt = (await res.text()).slice(0, 65536);
-        if (pre) pre.textContent = txt || AppI18n.translate('(Пустой файл)');
-      }
-    } catch (err) {
-      if (pre) pre.textContent = err.message;
-    }
-  }
+  return window.SmartTechFilePreview.open({
+    name: item.name, mimeType: item.mimeType,
+    file: item.source === 'local' ? item.file : null,
+    url: item.fileId ? `/api/v1/files/${Number(item.fileId)}/download?inline=1` : '',
+    download: item.fileId ? () => downloadSharedFile(Number(item.fileId)) : null,
+  });
 }
 
 async function openPlatformFilePickerModal({ excludeIds = [], onPick } = {}) {

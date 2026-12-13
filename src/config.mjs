@@ -163,7 +163,7 @@ export function isPlaceholderValue(value) {
   return PLACEHOLDER_RE.test(String(value || '').trim());
 }
 
-function parseKeyMaterial(raw, name) {
+export function parseKeyMaterial(raw, name) {
   const s = String(raw || '').trim();
   if (!s) return null;
   if (PLACEHOLDER_RE.test(s)) throw new Error(name + ' contains a placeholder; restore the original secret');
@@ -426,6 +426,18 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
 
   const sharedDirResolved = env.SHARED_DIR ? path.resolve(env.SHARED_DIR) : null;
   const readiness = inspectEnvReadiness(env, sharedDirResolved);
+  const setupLockFile = sharedDirResolved && path.join(sharedDirResolved, '.setup-locked');
+  const permanentlyLocked = env.SETUP_LOCKED === '1' || Boolean(env.SETUP_COMPLETED)
+    || Boolean(setupLockFile && fs.existsSync(setupLockFile));
+  if (isProduction && permanentlyLocked) {
+    if (setupLockFile) {
+      ensurePrivateDir(sharedDirResolved);
+      try { fs.writeFileSync(setupLockFile, 'configured\n', { flag: 'wx', mode: 0o600 }); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    if (readiness.needsSetup) throw new Error('SETUP_LOCKED: restore the existing configuration using authorized recovery');
+  }
+
 
   let dataKey = allowSetupMode
     ? tryParseKeyMaterial(env.DATA_ENCRYPTION_KEY || env.SESSION_SECRET, 'DATA_ENCRYPTION_KEY').key
@@ -466,6 +478,9 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
       && hasValidBackupKey
       && !keysCollision
       && !missingDbConfig;
+    if (permanentlyLocked && (keysCollision || missingDbConfig || !dataKey || !authSecret || !backupKey)) {
+      throw new Error('SETUP_LOCKED: restore the existing configuration using authorized recovery');
+    }
     if (!lockedAndComplete && (!readiness.hasEnvFile || !dataKey || !authSecret || !backupKey || readiness.placeholderKeys.length > 0 || keysCollision || missingDbConfig)) {
       setupMode = true;
       authSecret = hasValidAuthSecret && !keysCollision ? authSecret : loadOrCreateSetupSessionKey(dataRoot);

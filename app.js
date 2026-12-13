@@ -166,7 +166,20 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
     }
   }
 
+  const lockFile = path.join(shared, '.setup-locked');
+  const retainedData = ['backups', 'uploads', 'documents'].some(name => {
+    const dir = path.join(shared, name);
+    return fs.existsSync(dir) && fs.readdirSync(dir).some(entry => !entry.startsWith('.'));
+  });
+  const locked = config.SETUP_LOCKED === '1' || Boolean(config.SETUP_COMPLETED) || fs.existsSync(lockFile);
+  if (locked) {
+    try { fs.writeFileSync(lockFile, 'configured\n', { flag: 'wx', mode: 0o600 }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
   const setupNeeded = detectSetupNeeded(envExists, config);
+  if (setupNeeded && (locked || (!envExists && retainedData))) {
+    throw new Error('SETUP_LOCKED: restore the existing configuration using authorized recovery');
+  }
 
   Object.assign(process.env, {
     NODE_ENV: 'production',

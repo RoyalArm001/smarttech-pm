@@ -85,10 +85,13 @@
   }
 
   async function verifyReleaseReady(expectedBuild = '') {
-    const health = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(5000) });
+    const readiness = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(5000) });
+    if (!readiness.ok || !(await readiness.json()).ok) return null;
+    const health = await fetch('/api/v1/client-version', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(5000) });
     if (!health.ok) return null;
     const result = await health.json();
-    if (!result?.ok || !['healthy', 'setup_required'].includes(result.status)) return null;
+    if (!result?.revision || !result.version) return null;
+    result.build = result.revision;
     if (expectedBuild && result.build && String(result.build) !== String(expectedBuild)) return null;
     return result;
   }
@@ -144,8 +147,9 @@
     progress.value = Number(status.progress) || 0;
     progress.setAttribute('aria-label', tr('Ход обновления'));
     const phase = status.phase || 'preparing';
-    const seconds = Math.max(0, Number(status.remainingSeconds) || 0);
-    detail.textContent = seconds ? `${tr('Пауза около минуты. Осталось секунд:')} ${seconds}` : tr('Пожалуйста, подождите. Проверяем завершение обновления.');
+    const progressValue = Math.max(0, Math.min(100, Number(status.progress) || 0));
+    detail.textContent = `${tr(phases[phase] || phases.preparing)} · ${progressValue}%`;
+    progress.setAttribute('aria-valuetext', `${progressValue}%`);
     const eventId = `${status.id || ''}:${phase}`;
     if (eventId !== lastEvent) {
       lastEvent = eventId;
@@ -167,23 +171,7 @@
       if ('serviceWorker' in navigator) {
         const registration = await navigator.serviceWorker.getRegistration();
         if (registration) {
-          await Promise.race([registration.update().catch(() => {}), new Promise(resolve => setTimeout(resolve, 3500))]);
-          if (registration.installing) {
-            await new Promise(resolve => {
-              const worker = registration.installing;
-              if (!worker || worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') {
-                resolve();
-                return;
-              }
-              const timer = setTimeout(resolve, 3500);
-              worker.addEventListener('statechange', () => {
-                if (worker.state === 'installed' || worker.state === 'activated' || worker.state === 'redundant') {
-                  clearTimeout(timer);
-                  resolve();
-                }
-              });
-            });
-          }
+          registration.update().catch(() => {});
           await waitForSwActivation(registration, 2500);
           try { navigator.serviceWorker.controller?.postMessage({ type: 'PURGE_OLD_CACHES' }); } catch { /* ignore */ }
         }
@@ -226,7 +214,6 @@
         const health = await verifyReleaseReady(targetBuild);
         if (!health) throw new Error('Application not ready');
         show({ ...status, phase: status.state === 'failed' ? 'failed' : 'ready', progress: 100 });
-        await new Promise(resolve => setTimeout(resolve, 1000));
         await freshPage(targetKey, { force: true });
       } else if (buildChanged || versionChanged || legacyNoMeta) {
         const health = await verifyReleaseReady(targetBuild);

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { admitRequest, readMaintenance } from '../lib/maintenance.mjs';
 import { version } from '../lib/operations.mjs';
 import { authenticateRequest, verifyCookieCsrf } from './auth.mjs';
@@ -18,7 +18,7 @@ const MIME = {
   '.apk': 'application/vnd.android.package-archive',
 };
 
-const SENSITIVE_PREFIXES = ['/data', '/backups', '/logs', '/uploads', '/src', '/migrations', '/scripts', '/tests', '/deploy'];
+const SENSITIVE_PREFIXES = ['/data', '/backups', '/logs', '/uploads', '/documents', '/src', '/lib', '/migrations', '/scripts', '/tests', '/deploy', '/shared', '/releases', '/node_modules', '/docs'];
 
 /**
  * The direct TCP peer is a trusted reverse proxy only when TRUST_PROXY=1 and its address is listed in
@@ -249,6 +249,13 @@ export function serveStaticFile(cfg, req, res, url) {
     throw new HttpError(403, 'Доступ запрещён');
   }
 
+  const name = path.posix.basename(lower);
+  if (!Object.hasOwn(MIME, path.posix.extname(name))
+      || /(?:\.(?:env|git|db|sqlite3?|sql|log|key|pem|p12|pfx|enc|bak|backup|old|orig|save|swp|map))(?:\.|$)|~$/.test(name)
+      || /^(?:package(?:-lock)?|config|credentials|secrets|active|version)(?:\.|$)/.test(name)) {
+    throw new HttpError(403, 'Доступ запрещён');
+  }
+
   const publicReal = fs.realpathSync(cfg.publicDir);
   const candidate = path.resolve(publicReal, '.' + p);
   if (!candidate.startsWith(publicReal + path.sep)) {
@@ -315,6 +322,7 @@ export const RAW_RESPONSE = Symbol('raw');
 export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
   for (const name of [
+    'file-preview.js', 'pdfjs.js', 'pdfjs-worker.js',
     'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
     'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
     'logo.svg', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
@@ -324,7 +332,8 @@ export function createRequestHandler({ db, cfg, routes }) {
     if (fs.existsSync(file)) buildHash.update(fs.readFileSync(file));
   }
   cfg.appVersion = version;
-  cfg.webBuildId = buildHash.digest('hex').slice(0, 24);
+  // Stable across workers, changes with public assets, and does not disclose the source/build digest.
+  cfg.webBuildId = createHmac('sha256', cfg.authSecret).update('public-assets-v1:' + buildHash.digest('hex')).digest('hex').slice(0, 24);
   const shared = cfg.deploymentRoot ? (cfg.sharedDir || path.join(cfg.deploymentRoot, 'shared')) : null;
   const globalLimiter = new BoundedRateLimiter(60_000, 300);
   const maintenanceLimiter = new BoundedRateLimiter(60_000, 6000);
@@ -384,7 +393,7 @@ export function createRequestHandler({ db, cfg, routes }) {
           return sendJson(res, 200, { ...status, ready, version, build: cfg.webBuildId });
         }
         globalLimiter.check(`g:${ip}`);
-        if (shared && url.pathname !== '/api/health') {
+        if (shared && !['/api/health', '/api/internal/health', '/api/admin/health', '/api/client-version'].includes(url.pathname)) {
           const admission = admitRequest(shared);
           if (admission.status.active) {
             res.setHeader('Retry-After', '2');
@@ -392,7 +401,7 @@ export function createRequestHandler({ db, cfg, routes }) {
           }
           releaseRequest = admission.release;
         }
-        if (url.pathname.startsWith('/api/login') || url.pathname.startsWith('/api/mobile/login') || url.pathname.startsWith('/api/auth/')) {
+        if (url.pathname.startsWith('/api/login') || url.pathname.startsWith('/api/mobile/login') || url.pathname.startsWith('/api/auth/') || url.pathname.startsWith('/api/setup/')) {
           sensitiveLimiter.check(`s:${ip}`);
         }
 
@@ -400,7 +409,7 @@ export function createRequestHandler({ db, cfg, routes }) {
         if (!matched) throw new HttpError(404, 'Не найдено');
 
         if (cfg.setupMode && !matched.allowDuringSetup) {
-          throw new HttpError(503, 'Системе требуется первичная настройка (.env и MySQL/MariaDB) через /setup', 'SETUP_REQUIRED');
+          throw new HttpError(503, 'Система временно недоступна. Обратитесь к администратору.', 'SETUP_REQUIRED');
         }
 
         const matchGroups = url.pathname.match(matched.re)?.groups || {};
@@ -410,7 +419,7 @@ export function createRequestHandler({ db, cfg, routes }) {
 
         let authCtx = null;
         try {
-          authCtx = authenticateRequest(db, cfg, req);
+          authCtx = matched.skipAuth ? null : authenticateRequest(db, cfg, req);
         } catch (authErr) {
           if (authErr instanceof HttpError) throw authErr;
           if (['MYSQL_UNAVAILABLE', 'DATABASE_UNAVAILABLE', 'ECONNREFUSED', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST'].includes(authErr?.code)) {
@@ -511,6 +520,10 @@ export function createRequestHandler({ db, cfg, routes }) {
         if (cfg.setupMode && !setupStaticAllow.has(url.pathname)) {
           res.writeHead(302, { Location: '/setup' });
           return res.end();
+        }
+        if (['/setup', '/setup/'].includes(url.pathname) && (!cfg.setupMode || cfg.setupLocked)) {
+          const auth = authenticateRequest(db, cfg, req);
+          if (!auth || auth.restricted || auth.user.access !== 'super_admin') throw new HttpError(404, 'Не найдено');
         }
         serveStaticFile(cfg, req, res, url);
       }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.8.1 — 2026-12-13
+
+- **Safe update and zero unnecessary delay (`lib/deployment.mjs`, `lib/recovery.mjs`, `lib/maintenance.mjs`, `public/maintenance.js`):**
+  - Download update bundles into an isolated staging directory, verify SHA-256 metadata and exact required files, install dependencies/build in staging, and activate only after complete validation.
+  - Keep the current working release operational during preparation, reject missing/corrupted/incompatible files atomically, and preserve automatic rollback and the last verified working release.
+  - Reject Setup Mode as a production health result; require database connectivity, application readiness and correct version identity before completion.
+  - Remove the mandatory one-minute hold and artificial completion delay; show real phase/progress and reload immediately after readiness verification.
+- **Update, health and setup hardening (`app.js`, `lib/autoupdate.mjs`, `lib/health-protocol.mjs`, `src/health.mjs`, `src/http.mjs`, `src/routes.mjs`, `src/setup.mjs`, `src/auth.mjs`, `src/config.mjs`):**
+  - Add authenticated internal health probes, explicit setup/readiness separation, startup recovery and safer configuration/bootstrap handling.
+  - Preserve existing data, `.env`, encryption keys, attachments and database state across update/restart/rollback paths.
+- **Preview and PWA reliability (`public/file-preview.js`, `public/pdfjs.js`, `public/pdfjs-worker.js`, `public/app.js`, `public/sw.js`, `public/index.html`, `public/app.css`, `public/integrations.js`):**
+  - Add same-origin internal image/text/PDF preview with PDF.js controls, preserve download fallback, and improve PWA/update asset handling.
+- **Regression coverage and audit reporting (`tests/deployment.test.mjs`, `tests/maintenance.test.mjs`, `tests/external-security.test.mjs`, `tests/browser-file-preview.mjs`, `docs/audit/WORK-REPORT.md`):**
+  - Cover corrupt/missing/interrupted updates, exact release verification, immediate maintenance completion, setup-mode health rejection and preview/security behavior.
+
 ## 1.7.9 — 2026-12-12
 
 - Restore direct internal PDF/image/text preview in SmartTech PM with same-origin preview headers, fullscreen viewing, and optional downloads while preserving global security protections.

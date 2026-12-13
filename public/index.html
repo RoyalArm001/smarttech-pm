@@ -146,8 +146,8 @@
         <small>Первичная настройка администратора</small>
       </div>
     </div>
-    <div class="alert-banner alert-warn">Файл <code>shared/.env</code> ещё не настроен. Введите одноразовый Setup Token из <code>shared/.setup-token</code> и создайте Super Admin для перехода к настройке БД.</div>
-    <label>Setup Token (из shared/.setup-token)
+    <div class="alert-banner alert-warn">Файл <code>server configuration</code> ещё не настроен. Введите одноразовый Setup Token из <code>Setup Token</code> и создайте Super Admin для перехода к настройке БД.</div>
+    <label>Setup Token (из Setup Token)
       <input type="text" name="setupToken" autocomplete="off" placeholder="Одноразовый токен сервера" required>
     </label>
     <label>Имя администратора
@@ -169,9 +169,9 @@
         <small>Вход в настройку по Setup Token</small>
       </div>
     </div>
-    <div class="alert-banner alert-warn">Введите одноразовый Setup Token из файла <code>shared/.setup-token</code> на сервере, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть настройку системы и MySQL.</div>
-    <label>Setup Token (из shared/.setup-token)
-      <input type="text" name="setupToken" autocomplete="off" placeholder="Скопируйте из shared/.setup-token" required>
+    <div class="alert-banner alert-warn">Введите одноразовый Setup Token из файла <code>Setup Token</code> на сервере, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть настройку системы и MySQL.</div>
+    <label>Setup Token (из Setup Token)
+      <input type="text" name="setupToken" autocomplete="off" placeholder="Скопируйте из Setup Token" required>
     </label>
     <label>Email Super Admin (оставьте или уточните)
       <input type="email" name="email" id="recoverEmailInput" autocomplete="username" placeholder="admin@bebest.am">
@@ -278,6 +278,7 @@
 <dialog id="dlg"><form id="dlgForm" novalidate></form></dialog>
 <div id="toast" role="status"></div>
 <script src="/maintenance.js"></script>
+<script src="/file-preview.js"></script>
 <script src="/integrations.js"></script>
 <script src="/info.js"></script>
 <script src="/app.js"></script>

@@ -1,3 +1,5 @@
+import { healthDiagnostics } from './health.mjs';
+import { verifyHealthProbe } from '../lib/health-protocol.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -63,6 +65,7 @@ import {
   recoverSuperAdminAccess,
   testDatabaseConnection,
   verifySetupToken,
+  consumeSetupToken,
 } from './setup.mjs';
 import {
   canAccessDocument,
@@ -343,67 +346,24 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   /* ==================== Health, Setup & Auth ==================== */
-  route('GET', '/api/health', { public: true, allowDuringSetup: true }, ({ res }) => {
-    const meta = readAppVersionInfo();
-    if (cfg.setupMode) {
-      return {
-        ok: true,
-        status: 'setup_required',
-        setupMode: true,
-        setupLocked: Boolean(cfg.setupLocked),
-        dbEngine: 'mysql',
-        dbConnected: false,
-        version: meta.version,
-        build: cfg.webBuildId || '',
-        instance: cfg.releaseInstance,
-        time: new Date().toISOString(),
-      };
-    }
-    try {
-      const ping = db.get('SELECT 1 AS healthy');
-      const healthy = Boolean(ping?.healthy === 1);
-      if (!healthy) throw new HttpError(503, 'База данных MySQL/MariaDB не отвечает', 'DATABASE_UNAVAILABLE');
-      return {
-        ok: true,
-        status: 'healthy',
-        setupMode: false,
-        setupLocked: Boolean(cfg.setupLocked),
-        dbEngine: 'mysql',
-        dbConnected: true,
-        dbVersion: db.serverVersion || '',
-        version: meta.version,
-        build: cfg.webBuildId || '',
-        instance: cfg.releaseInstance,
-        time: new Date().toISOString(),
-      };
-    } catch (err) {
-      if (err?.code !== 'DATABASE_UNAVAILABLE' && !MYSQL_UNAVAILABLE_CODES.has(err?.code) && db.isConnected()) {
-        throw err;
-      }
-      const payload = {
-        ok: false,
-        error: 'DATABASE_UNAVAILABLE',
-        message: 'База данных MySQL/MariaDB временно недоступна',
-        detail: err?.message || 'Connection failed',
-        status: 'database_unavailable',
-        setupMode: false,
-        dbEngine: 'mysql',
-        dbConnected: false,
-        version: meta.version,
-        build: cfg.webBuildId || '',
-        instance: cfg.releaseInstance,
-        time: new Date().toISOString(),
-      };
-      const bodyBuf = Buffer.from(JSON.stringify(payload), 'utf8');
-      res.writeHead(503, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Content-Length': bodyBuf.length,
-        'Cache-Control': 'no-store',
-      });
-      res.end(bodyBuf);
-      return RAW_RESPONSE;
-    }
+  const writeHealth = (res, details, privateResponse = false) => {
+    const payload = privateResponse ? details : { ok: details.ok, status: details.ok ? 'healthy' : 'unavailable' };
+    res.writeHead(details.ok ? 200 : 503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(payload));
+    return RAW_RESPONSE;
+  };
+  route('GET', '/api/health', { public: true, skipAuth: true, allowDuringSetup: true }, ({ res }) =>
+    writeHealth(res, healthDiagnostics(db, cfg)));
+  route('GET', '/api/internal/health', { public: true, skipAuth: true, allowDuringSetup: true }, ({ req, res, url }) => {
+    if (!verifyHealthProbe(cfg.authSecret, req, url)) throw new HttpError(401, 'Authentication required');
+    return writeHealth(res, healthDiagnostics(db, cfg), true);
   });
+  route('GET', '/api/admin/health', { roles: ['super_admin', 'admin'], allowDuringSetup: true }, ({ res }) =>
+    writeHealth(res, healthDiagnostics(db, cfg), true));
+  // Only public UI version and an opaque asset revision, never infrastructure diagnostics.
+  route('GET', '/api/client-version', { public: true, skipAuth: true, allowDuringSetup: true }, () => ({
+    version: cfg.appVersion, revision: cfg.webBuildId,
+  }));
 
   function setupStatusPayload({ includeDefaults = true } = {}) {
     const hasUsers = db.isSetupMemory
@@ -548,10 +508,14 @@ export function createRoutes(db, cfg, opts = {}) {
     };
   }
 
-  route('GET', '/api/setup/status', { public: true, allowDuringSetup: true }, () => setupStatusPayload({ includeDefaults: Boolean(cfg.setupMode) }));
+  route('GET', '/api/setup/status', { public: true, skipAuth: true, allowDuringSetup: true }, () => {
+    if (!cfg.setupMode || cfg.setupLocked) return { setupMode: false };
+    const hasUsers = db.isSetupMemory ? Boolean(db.getSeededAdmin()) : Boolean(db.get('SELECT COUNT(*) AS n FROM users')?.n);
+    return { setupMode: true, hasUsers };
+  });
 
   route('POST', '/api/setup/bootstrap', { public: true, allowDuringSetup: true }, async ({ res, body, ip, userAgent }) => {
-    if (!cfg.setupMode) throw new HttpError(403, 'Сервер уже настроен', 'SETUP_LOCKED');
+    if (!cfg.setupMode || cfg.setupLocked) throw new HttpError(403, 'Сервер уже настроен', 'SETUP_LOCKED');
     const clean = pickAllowed(body, ['setupToken', 'name', 'email', 'password']);
     const hasUsers = db.isSetupMemory
       ? Boolean(db.getSeededAdmin())
@@ -559,11 +523,12 @@ export function createRoutes(db, cfg, opts = {}) {
     if (hasUsers) throw new HttpError(409, 'Администратор уже существует; выполните вход или сброс по Setup Token');
     if (!verifySetupToken(cfg, clean.setupToken)) {
       db.appendAuditLog({ action: 'system.setup_bootstrap_denied', status: 'denied', ipAddress: ip, userAgent });
-      throw new HttpError(403, 'Неверный Setup Token. Проверьте файл shared/.setup-token на сервере.');
+      throw new HttpError(403, 'Неверный или просроченный код настройки.');
     }
     const name = str(clean.name || 'Супер Администратор', 'Имя', { required: true, max: 120 });
     const email = emailStr(clean.email);
     const pw = validatePassword(clean.password, 'Пароль', { emailHint: email });
+    if (!consumeSetupToken(cfg, clean.setupToken)) throw new HttpError(403, 'Неверный или просроченный код настройки.');
     const pwHash = await hashPassword(pw);
     let createdUser;
     if (db.isSetupMemory) {

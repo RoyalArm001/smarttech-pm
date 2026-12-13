@@ -210,3 +210,32 @@ Read this report and existing repository worklogs. Inspect current branch, HEAD,
 - The owner explicitly authorized publishing these reports and AI accountability instructions. This authorization does not authorize application fixes, tags, releases, deployments or manual CI dispatch.
 - Work log: [Codex documentation publication](worklogs/codex-2026-12-13-documentation.md).
 - Baseline percentages and all 50 criterion states remain unchanged; no candidate readiness is claimed.
+
+## 8. 2026-12-13 — safe update and zero unnecessary delay
+
+- Status: `FIXED_UNVERIFIED` for the requested local update-flow scope. The source changes are complete, but the MySQL-backed end-to-end update test could not run in the current environment because no isolated MySQL/MariaDB server is available.
+- Worker/workspace: Copilot CLI (`copilot-safe-update`), `E:\AppS\smarttech-pm\smarttech-pm-server`, branch `main`. The repository root has no `HEAD`/base commit and all project directories were already untracked; no commit, push, release or deployment was performed.
+- Modified application files:
+  - `lib/maintenance.mjs`: completed update jobs no longer create a one-minute hold; public status is active only while queued/running.
+  - `public/maintenance.js`: removed the artificial countdown and one-second completion delay; displays real phase/progress percentages and reloads after readiness verification.
+  - `lib/deployment.mjs`: downloads into an isolated temporary directory, validates the SHA-256 bundle there, verifies the staged release files after dependency install/build, and distinguishes initial Setup Mode provisioning from production health.
+  - `lib/recovery.mjs`: allows signed source-file verification to ignore generated `node_modules` dependencies while continuing to reject modified or missing source files.
+  - `tests/maintenance.test.mjs`: updates the maintenance-status regression for immediate completion.
+  - `tests/deployment.test.mjs`: adds interrupted-download and missing-file update failure cases alongside existing successful update, corrupt digest, startup failure and rollback coverage.
+- Test results:
+  - `node --check lib/deployment.mjs`, `node --check lib/maintenance.mjs`, `node --check lib/recovery.mjs`, `node --check public/maintenance.js`: passed.
+  - `node --test tests/maintenance.test.mjs`: 2 passed, 1 failed because the test's isolated MySQL server was unavailable (`MYSQL_UNAVAILABLE`). The changed immediate-completion test passed.
+  - `node --test --test-name-pattern='maintenance closes immediately' tests/maintenance.test.mjs`: 1 passed.
+  - `node --test --test-name-pattern='rejects malformed deployment packages' tests/deployment.test.mjs`: 1 passed.
+  - `node --test --test-name-pattern='verifyInstalled and inspect' tests/deployment.test.mjs`: 1 passed, including generated `node_modules` tolerance with exact source-file verification.
+  - Full `node --test tests/deployment.test.mjs`: 4 passed, 1 failed before assertions because isolated MySQL/MariaDB was unavailable (`MYSQL_UNAVAILABLE`), 1 skipped on Windows (`dispatch.sh` Linux-only).
+  - Full MySQL-backed deployment/update test was not executable in this environment; the failure was infrastructure-only, not an application assertion failure.
+- Safety and compatibility:
+  - Current release remains active while the downloaded asset is staged and inspected. A new release directory is written only after bundle validation; dependency installation/build and exact source-file verification happen before activation.
+  - Production activation rejects Setup Mode. Initial deployment may explicitly accept provisioning-only health, but it does not write a verified-production healthy mirror.
+  - Existing database backup, migration compatibility, pointer restore, automatic rollback and `.env`/attachment/user-data preservation paths remain in use.
+- Remaining risks:
+  - Full successful-update, interrupted-download, missing-file, startup-failure and automatic-rollback execution requires an authorized isolated MySQL/MariaDB server.
+  - Browser/PWA reload timing needs a real installed-PWA check because the server-ready path was tested by source inspection and unit tests, not a physical browser/device.
+  - No external deployment or production credentials were used.
+- Publication: no commit, push, merge, tag, release, deployment or CI dispatch.

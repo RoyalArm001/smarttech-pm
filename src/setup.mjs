@@ -29,6 +29,7 @@ import { initializeMysqlSchema } from './mysql-schema.mjs';
 import { HttpError, emailStr, str } from './validation.mjs';
 
 const SETUP_TOKEN_PREFIX = 'st2_';
+export const SETUP_TOKEN_TTL_MS = 60 * 60 * 1000;
 
 export function setupTokenPath(cfg) {
   const dir = cfg.sharedDir || cfg.dataRoot;
@@ -41,12 +42,12 @@ function setupStatePath(cfg) {
 }
 
 export function ensureSetupToken(cfg) {
-  if (cfg.setupMode === false) return null;
+  if (!cfg.setupMode || cfg.setupLocked) return null;
   const p = setupTokenPath(cfg);
   ensurePrivateDir(path.dirname(p));
   if (fs.existsSync(p)) {
     const cur = fs.readFileSync(p, 'utf8').trim();
-    if (cur.startsWith(SETUP_TOKEN_PREFIX) && cur.length >= 24) {
+    if (verifySetupToken(cfg, cur)) {
       hardenFilePermissions(p);
       return cur;
     }
@@ -58,16 +59,40 @@ export function ensureSetupToken(cfg) {
 }
 
 export function verifySetupToken(cfg, presented) {
+  if (!cfg.setupMode || cfg.setupLocked) return false;
   const raw = String(presented || '').trim();
   if (!raw.startsWith(SETUP_TOKEN_PREFIX) || raw.length < 24) return false;
   const p = setupTokenPath(cfg);
   if (!fs.existsSync(p)) return false;
-  const expected = fs.readFileSync(p, 'utf8').trim();
+  let expected;
+  try {
+    const age = Date.now() - fs.statSync(p).mtimeMs;
+    if (age < -1000 || age >= SETUP_TOKEN_TTL_MS) return false;
+    expected = fs.readFileSync(p, 'utf8').trim();
+  } catch { return false; }
   if (!expected.startsWith(SETUP_TOKEN_PREFIX)) return false;
   const a = Buffer.from(raw, 'utf8');
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+// File ownership serializes token use across Passenger workers. A crashed claim fails closed.
+export function consumeSetupToken(cfg, presented) {
+  const tokenFile = setupTokenPath(cfg), claimFile = tokenFile + '.claim';
+  let claim;
+  try {
+    claim = fs.openSync(claimFile, 'wx', 0o600);
+    if (!verifySetupToken(cfg, presented)) return false;
+    fs.unlinkSync(tokenFile);
+    return true;
+  } catch { return false; }
+  finally {
+    if (claim !== undefined) {
+      fs.closeSync(claim);
+      fs.unlinkSync(claimFile);
+    }
+  }
 }
 
 export function clearSetupArtifacts(cfg) {
@@ -360,14 +385,15 @@ export function createPreDbSetupHandle(cfg) {
 }
 
 export async function recoverSuperAdminAccess(db, cfg, { setupToken, email, newPassword, ip = '', userAgent = '' }) {
-  if (!cfg.setupMode) {
+  if (!cfg.setupMode || cfg.setupLocked) {
     throw new HttpError(403, 'Восстановление через Setup Token доступно только в активном Setup Mode', 'SETUP_LOCKED');
   }
   if (!verifySetupToken(cfg, setupToken)) {
-    throw new HttpError(403, 'Неверный Setup Token из shared/.setup-token');
+    throw new HttpError(403, 'Неверный или просроченный код настройки.');
   }
   const cleanPw = str(newPassword, 'Новый пароль', { required: true, min: 10, max: 128 });
   const normEmail = email ? emailStr(email) : '';
+  if (!consumeSetupToken(cfg, setupToken)) throw new HttpError(403, 'Неверный или просроченный код настройки.');
 
   if (db.isSetupMemory) {
     const existing = db.getSeededAdmin();
@@ -838,6 +864,7 @@ export async function applySetupConfiguration(
     fs.renameSync(tmpEnvPath, envPath);
     hardenFilePermissions(envPath);
 
+    fs.writeFileSync(path.join(cfg.sharedDir || cfg.dataRoot, '.setup-locked'), 'configured\n', { mode: 0o600 });
     clearSetupArtifacts(cfg);
 
     let restartScheduled = false;

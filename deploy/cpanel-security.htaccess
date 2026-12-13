@@ -11,11 +11,11 @@
   RewriteRule "(^|/)\." - [F,L]
 
   # Block internal application & storage directories
-  RewriteRule "^(data|demo-data|backups|logs|uploads|src|scripts|migrations|tests|deploy)/" - [F,L]
+  RewriteRule "^(data|demo-data|backups|logs|uploads|documents|shared|releases|node_modules|lib|src|scripts|migrations|tests|deploy)/" - [F,L]
 </IfModule>
 
 # Block sensitive file extensions even if placed anywhere inside webroot
-<FilesMatch "\.(db|db-shm|db-wal|sqlite|sqlite3|sql|env|enc|key|lock|log|bak|mjs|json|md)$">
+<FilesMatch "\.(db|db-shm|db-wal|sqlite|sqlite3|sql|env|enc|key|lock|log|bak|backup|old|orig|save|swp|map|pem|p12|pfx|mjs|json|md)(?:[.-].*)?$">
   <IfModule mod_authz_core.c>
     Require all denied
   </IfModule>

@@ -2546,6 +2546,9 @@ table .who-name,.col-emp .who-name,.emp-cell .who-name,#me .who-name,.chat-room-
 /* Compact Employee Table Actions Menu & Structured Invitation Email Manager */
 .emp-menu-btn{min-width:32px;padding:4px 8px;font-weight:700;letter-spacing:.06em;line-height:1.1}
 .emp-action-menu{
+  max-height:calc(100dvh - 16px);
+  overflow-y:auto;
+  overscroll-behavior:contain;
   position:fixed;
   z-index:1200;
   min-width:220px;
@@ -2755,3 +2758,12 @@ dialog.mention-card-dlg{width:min(380px,94vw);padding:0;border-radius:16px}
   .iem-creds-row{grid-template-columns:1fr;gap:2px}
   .mention-menu{max-height:190px}
 }
+
+.file-preview-dialog{width:min(1100px,96vw);max-width:96vw;max-height:94dvh;padding:16px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px}
+.file-preview-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.file-preview-content{overflow:auto;max-height:70dvh;min-height:220px;margin-top:12px;background:var(--panel-alt)}
+.file-preview-content canvas{display:block;margin:auto}
+.file-preview-content img{display:block;max-width:none;margin:auto}
+.file-preview-content pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}
+.file-preview-expanded{width:98vw;max-width:98vw;height:96dvh;max-height:96dvh}
+.file-preview-expanded .file-preview-content{max-height:80dvh}

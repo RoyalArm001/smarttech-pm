@@ -1,0 +1,103 @@
+/* Internal previews render bytes, never an embedded browser PDF/plugin or document script. */
+(() => {
+  let currentClose = null;
+  const tr = s => window.AppI18n?.translate(s) || s;
+  const safeUrl = value => {
+    const u = new URL(value, location.origin);
+    if (u.origin !== location.origin || !u.pathname.startsWith('/api/')) throw new Error('Invalid preview address');
+    return u.href;
+  };
+  async function open({ name = '', mimeType = '', url = '', file = null, download = null }) {
+    currentClose?.();
+    const dialog = document.createElement('dialog');
+    dialog.className = 'file-preview-dialog';
+    const title = document.createElement('h3'); title.textContent = name;
+    const toolbar = document.createElement('div'); toolbar.className = 'file-preview-toolbar';
+    const stage = document.createElement('div'); stage.className = 'file-preview-content';
+    const status = document.createElement('p'); status.setAttribute('role', 'status');
+    dialog.append(title, toolbar, status, stage); document.body.append(dialog);
+    const controller = new AbortController();
+    let closed = false, task, pdf, page = 1, scale = 1, rendering = null, revision = 0;
+    const button = (label, fn) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm';
+      b.textContent = tr(label); b.setAttribute('aria-label', tr(label)); b.onclick = fn; toolbar.append(b); return b;
+    };
+    const label = document.createElement('span');
+    const previous = button('←', () => { if (page > 1) { page--; render(); } });
+    toolbar.append(label);
+    const next = button('→', () => { if (pdf && page < pdf.numPages) { page++; render(); } });
+    button('−', () => { scale = Math.max(.25, scale / 1.25); render(); });
+    button('+', () => { scale = Math.min(4, scale * 1.25); render(); });
+    button('⛶', async () => {
+      // CSS expansion is also available on devices without the Fullscreen API.
+      dialog.classList.toggle('file-preview-expanded');
+      try { if (document.fullscreenElement) await document.exitFullscreen(); else await dialog.requestFullscreen?.(); } catch { /* expanded dialog remains usable */ }
+    });
+    if (download) button('Скачать', () => { if (typeof download === 'function') download(); else { const a=document.createElement('a'); a.href=safeUrl(download); a.download=''; a.click(); } });
+    button('Закрыть', () => dialog.close());
+    const cleanup = () => {
+      if (closed) return; closed = true; controller.abort(); rendering?.cancel();
+      task?.destroy()?.catch(() => {}); dialog.remove();
+      if (currentClose === close) currentClose = null;
+    };
+    const close = () => { if (dialog.open) dialog.close(); cleanup(); };
+    currentClose = close;
+    dialog.addEventListener('close', cleanup, {once:true});
+    dialog.showModal();
+    status.textContent = tr('Загрузка…');
+    let image = null;
+    async function render() {
+      const id = ++revision;
+      previous.disabled = !pdf || page <= 1; next.disabled = !pdf || page >= pdf.numPages;
+      if (image) { image.width = Math.round(image.naturalWidth * scale); return; }
+      const text = stage.querySelector('pre');
+      if (text) { text.style.fontSize = `${scale}em`; return; }
+      if (!pdf || closed) return;
+      try {
+        rendering?.cancel();
+        const p = await pdf.getPage(page);
+        if (closed || id !== revision) return;
+        const base = p.getViewport({scale:1});
+        const fit = Math.min(1, Math.max(240, stage.clientWidth - 24) / base.width);
+        const viewport = p.getViewport({scale:scale * fit});
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+        canvas.setAttribute('aria-label', `${page} / ${pdf.numPages}`);
+        stage.replaceChildren(canvas); label.textContent = `${page} / ${pdf.numPages}`;
+        rendering = p.render({canvasContext:canvas.getContext('2d'),viewport});
+        await rendering.promise;
+        if (!closed && id === revision) status.textContent = '';
+      } catch (e) { if (!closed && e.name !== 'RenderingCancelledException') status.textContent = e.message; }
+    }
+    try {
+      let blob = file;
+      if (!blob) {
+        const response = await fetch(safeUrl(url), {credentials:'same-origin',redirect:'error',cache:'no-store',signal:controller.signal});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        blob = await response.blob();
+      }
+      if (closed) return;
+      const mime = (blob.type || mimeType).toLowerCase();
+      if (mime === 'application/pdf' || /\.pdf$/i.test(name)) {
+        const lib = await import('/pdfjs.js');
+        if (closed) return;
+        lib.GlobalWorkerOptions.workerSrc = '/pdfjs-worker.js';
+        task = lib.getDocument({data:new Uint8Array(await blob.arrayBuffer()),isEvalSupported:false,disableFontFace:true,isOffscreenCanvasSupported:false,useSystemFonts:true});
+        task.onPassword = () => { status.textContent = tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.'); task.destroy().catch(()=>{}); };
+        pdf = await task.promise; await render();
+      } else if (/^image\/(png|jpeg|gif|webp|bmp|avif)$/.test(mime)) {
+        image = document.createElement('img'); image.alt = name;
+        // data: images are already allowed by the existing CSP; no blob: relaxation.
+        const reader = new FileReader();
+        reader.onload = () => { if (!closed) { image.src = reader.result; stage.replaceChildren(image); status.textContent=''; } };
+        reader.onerror = () => { status.textContent = tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.'); };
+        reader.readAsDataURL(blob);
+      } else if (/^text\//.test(mime) || mime === 'application/json' || /\.(txt|csv|json|md|log)$/i.test(name)) {
+        const pre = document.createElement('pre'); pre.textContent = await blob.slice(0,65536).text();
+        if (!closed) { stage.replaceChildren(pre); status.textContent=''; }
+      } else status.textContent = tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.');
+      previous.disabled = !pdf || page <= 1; next.disabled = !pdf || page >= pdf.numPages;
+    } catch (e) { if (!closed) status.textContent = e.message; }
+  }
+  window.SmartTechFilePreview = { open };
+})();

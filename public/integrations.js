@@ -496,45 +496,13 @@
   }
 
   async function openNextcloudPreviewModal({ title, previewUrl, downloadUrl, webUrl, mimeType }) {
-    const { esc, tr } = ctx;
-    const safeWeb = safeExternalUrl(webUrl);
-    const mime = String(mimeType || '').toLowerCase();
-    let bodyHtml = `<div class="empty">${tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.')}</div>`;
-    if (mime.startsWith('image/')) {
-      bodyHtml = `<div class="ext-preview-stage"><img src="${esc(previewUrl)}" alt="${esc(title)}" class="ext-preview-img"></div>`;
-    } else if (mime === 'application/pdf') {
-      bodyHtml = `<div class="ext-preview-stage"><iframe src="${esc(previewUrl)}" title="${esc(title)}" referrerpolicy="no-referrer" allow="fullscreen" allowfullscreen class="ext-preview-frame"></iframe></div>`;
-    } else if (mime === 'text/plain') {
-      bodyHtml = `<pre class="ext-preview-text" id="extPreviewText">${tr('Загрузка…')}</pre>`;
-    }
-    const opened = openSafeDialog(`
-      <h3>${esc(title)}</h3>
-      <div class="sub mb-8">${esc(mimeType || '')}</div>
-      ${bodyHtml}
-      <div class="actions mt-12">
-        ${safeWeb ? `<a class="btn sm" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${tr('Открыть у провайдера')}</a>` : ''}
-        ${downloadUrl ? `<a class="btn sm primary" href="${esc(downloadUrl)}">${tr('Скачать')}</a>` : ''}
-        <button type="button" class="btn sm" id="extPrevClose">${tr('Закрыть')}</button>
-      </div>`, { wide: true });
-    if (!opened) return;
-    opened.form.querySelector('#extPrevClose').onclick = closeDialog;
-    if (mime === 'text/plain') {
-      try {
-        const res = await fetch(previewUrl, { credentials: 'same-origin' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const text = (await res.text()).slice(0, 65536);
-        const pre = opened.form.querySelector('#extPreviewText');
-        if (pre) pre.textContent = text;
-      } catch (err) {
-        const pre = opened.form.querySelector('#extPreviewText');
-        if (pre) pre.textContent = err.message;
-      }
-    }
+    return window.SmartTechFilePreview.open({ name: title, mimeType, url: previewUrl, download: downloadUrl });
   }
 
   function openGooglePreviewModal(item) {
     const { esc, tr, fmtBytes } = ctx;
     const internalPreview = safeInternalFileUrl(item.internalPreviewUrl);
+    if (internalPreview) return window.SmartTechFilePreview.open({ name: item.name, mimeType: item.mimeType, url: internalPreview, download: safeInternalFileUrl(item.internalDownloadUrl) });
     const safePreview = internalPreview || safeGooglePreviewUrl(item.previewUrl);
     const internalDownload = safeInternalFileUrl(item.internalDownloadUrl);
     const safeWeb = internalDownload || safeExternalUrl(item.webUrl);

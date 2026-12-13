@@ -17,7 +17,7 @@ import {
   verifyPassword,
 } from './crypto.mjs';
 import { isMailConfigured, sendMail } from './mail.mjs';
-import { verifySetupToken } from './setup.mjs';
+import { consumeSetupToken } from './setup.mjs';
 import { resolveUserPermissions } from './rbac.mjs';
 import { HttpError, validatePassword } from './validation.mjs';
 
@@ -629,7 +629,7 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
 
   let verified = false;
   let method = 'totp';
-  if (cfg.setupMode && !cfg.setupDetails?.hasValidDataKey && verifySetupToken(cfg, code || recoveryCode)) {
+  if (cfg.setupMode && !cfg.setupDetails?.hasValidDataKey && consumeSetupToken(cfg, code || recoveryCode)) {
     verified = true;
     method = 'setup_token';
   } else if (code) {
@@ -637,7 +637,7 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
       const secret = decryptField(ch.mfa_secret_enc, mfaSubkey(cfg), `user:${ch.user_id}`);
       verified = consumeTotp(db, ch.user_id, secret, String(code));
     } catch {
-      if (cfg.setupMode) throw new HttpError(401, 'DATA_ENCRYPTION_KEY отсутствует/повреждён: введите одноразовый Setup Token из shared/.setup-token');
+      if (cfg.setupMode) throw new HttpError(401, 'Проверка 2FA недоступна. Используйте разрешённый одноразовый код восстановления.');
       throw new HttpError(500, 'Ошибка расшифровки 2FA');
     }
   } else if (recoveryCode) {

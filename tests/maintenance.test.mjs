@@ -10,14 +10,14 @@ import { createApp } from '../src/app.mjs';
 import { openOperations, enqueue } from '../lib/operations.mjs';
 import { maintenanceStatus, admitRequest, drainRequests } from '../lib/maintenance.mjs';
 
-test('maintenance holds for one minute, waits for running jobs, and exposes no raw logs', () => {
+test('maintenance closes immediately after completion, waits for running jobs, and exposes no raw logs', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-maint-state-'));
   const db = openOperations(dir);
   try {
     assert.equal(maintenanceStatus(db).active, false);
     const id = enqueue(db, 'install', 'private actor');
     db.prepare("UPDATE jobs SET created='2026-12-10 12:00:00',state='done',finished='2026-12-10 12:00:10',step='secret /private/path' WHERE id=?").run(id);
-    assert.equal(maintenanceStatus(db, Date.parse('2026-12-10T12:00:30Z')).active, true);
+    assert.equal(maintenanceStatus(db, Date.parse('2026-12-10T12:00:30Z')).active, false);
     assert.equal(maintenanceStatus(db, Date.parse('2026-12-10T12:01:01Z')).active, false);
     db.prepare("UPDATE jobs SET state='running',progress=72 WHERE id=?").run(id);
     const running = maintenanceStatus(db, Date.parse('2026-12-10T14:00:00Z'));

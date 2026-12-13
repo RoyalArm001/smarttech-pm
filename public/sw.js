@@ -8,6 +8,9 @@ const IS_STAMPED = Boolean(APP_BUILD && APP_BUILD !== '__APP_BUILD__' && APP_BUI
 const CACHE_PREFIX = 'smarttech-pm-shell-';
 const CURRENT_CACHE = `${CACHE_PREFIX}${APP_VERSION}-${APP_BUILD}`;
 const CRITICAL_SHELL_ASSETS = [
+  '/file-preview.js',
+  '/pdfjs.js',
+  '/pdfjs-worker.js',
   '/app.css',
   '/i18n.js',
   '/countries-flags.js',
@@ -20,7 +23,7 @@ const CRITICAL_SHELL_ASSETS = [
   '/manifest.webmanifest',
   '/logo.svg',
 ];
-const SHELL_ASSET_RE = /^\/(index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$/;
+const SHELL_ASSET_RE = /^\/(file-preview\.js|pdfjs\.js|pdfjs-worker\.js|index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$/;
 
 function isAppCacheName(name) {
   return /^(smarttech|smart-tech|workbox|pwa-shell)/i.test(String(name || ''));
@@ -43,13 +46,15 @@ function isValidAssetResponse(pathname, response) {
 }
 
 async function verifyAndPrecacheRelease() {
-  const healthRes = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin' });
+  const readiness = await fetch('/api/v1/health', { cache: 'no-store', credentials: 'same-origin' });
+  if (!readiness.ok || !(await readiness.json()).ok) throw new Error('Server is not ready');
+  const healthRes = await fetch('/api/v1/client-version', { cache: 'no-store', credentials: 'same-origin' });
   if (!healthRes.ok) throw new Error('Health endpoint unavailable during SW install');
   const health = await healthRes.json();
-  if (!health?.ok || !['healthy', 'setup_required'].includes(health.status)) {
+  if (!health?.revision || !health.version) {
     throw new Error('Server release is not ready');
   }
-  if (IS_STAMPED && health.build && String(health.build) !== APP_BUILD) {
+  if (IS_STAMPED && health.revision && String(health.revision) !== APP_BUILD) {
     throw new Error('Release build mismatch during deployment');
   }
 
