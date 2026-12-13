@@ -2,6 +2,14 @@
 
 This document records development requirements and implementation results supported by repository history. It does not claim that every feature was authored by an AI tool.
 
+## Mandatory accountability for every AI worker
+
+All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, modified files, tests and their results, incomplete/unverified work, blockers and publication status. Maintain a per-worker log when edits are authorized; read-only work must remain read-only. User-facing reports are in Armenian unless otherwise requested. Existing AI credits and historical records below remain preserved.
+
+- [Shared audit and remediation register](audit/WORK-REPORT.md): issue IDs, original 50 criteria, coordination rules and reporting templates. Phase prompts do not authorize work outside the user's current request.
+- [Original v1.7.9 audit, 2026-12-13](audit/SmartTech-PM-Audit-2026-12-13.hy.md): preserved findings and verification limits for commit `f9df20467afd997c154e278ea896881df7b09776`.
+- [Worker logs](audit/worklogs/): actual work and evidence. The release-status table below is an earlier historical snapshot; consult the dated audit and current source before making current-status claims.
+
 ## Status legend
 
 - ✅ **Completed:** repository source and/or changelog support the implementation.
