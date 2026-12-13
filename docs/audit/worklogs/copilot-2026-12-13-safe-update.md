@@ -49,3 +49,30 @@ Append-only individual work log. Local development only.
   - Run the MySQL-backed deployment test in an isolated environment, then run the maintenance test with the same environment.
   - Confirm browser/PWA reload behavior with an installed build.
   - The requested local source changes are present, but they remain `FIXED_UNVERIFIED` until those checks pass.
+
+## 2026-12-13T18:19:43+04:00 | copilot-safe-update | v1.8.1-push
+
+- Status / prior status: `PUSHED` / `FIXED_UNVERIFIED`.
+- Workspace / branch / base:
+  - Workspace: `E:\AppS\smarttech-pm\smarttech-pm-server`.
+  - Branch: `main`.
+  - Base commit: `cba9aaca06ca0c8cfeaae7231f5225457587b2b3`.
+  - Published commit: `1764ff6` (`feat: publish SmartTech PM 1.8.1`).
+- User authorization:
+  - The user explicitly authorized creating a 1.8.1 commit and pushing it to origin/main.
+- Changes included:
+  - Version metadata changed from 1.7.9 to 1.8.1 in `package.json`, `package-lock.json` and `version.json`.
+  - Added a 1.8.1 changelog entry describing safe staged updates, immediate readiness reload, setup-aware health checks, startup recovery, PWA/file-preview hardening and regression coverage.
+  - Included the full current model changes staged in the working tree, preserving existing developer changes.
+- Validation before push:
+  - `npm run build`: passed (`Backend checked and production web assets built`).
+  - Targeted deployment tests: 2 passed.
+  - Immediate maintenance test: 1 passed.
+  - External health/security tests: 6 passed.
+  - Full MySQL-backed deployment/maintenance tests remain blocked by unavailable isolated MySQL/MariaDB (`MYSQL_UNAVAILABLE`).
+- Publication:
+  - `git push origin main` succeeded: `cba9aac..1764ff6 main -> main`.
+  - Remote: `https://github.com/RoyalArm001/smarttech-pm.git`.
+  - No tag, release, deployment or CI dispatch was created.
+- Remaining risk:
+  - Full MySQL-backed update/rollback and installed-PWA browser checks remain unverified in this environment.
