@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { installation, loadSharedEnv, readValidPointer, runWorker, switchTo } from '../lib/deployment.mjs';
+import { installation, loadSharedEnv, readValidPointer, runWorker, syncRuntimeBootstrap } from '../lib/deployment.mjs';
 import { runAutoUpdateCron } from '../lib/autoupdate.mjs';
 import { evaluateHealthResponse, healthProbeRequest } from '../lib/health-protocol.mjs';
 import { openOperations, save, saveAutoUpdateSettings, statusOf } from '../lib/operations.mjs';
@@ -166,7 +166,8 @@ try {
   seedDb.close();
 }
 
-switchTo(ctx, { current: v179Id, previous: null });
+syncRuntimeBootstrap(v179Dir, ctx);
+fs.writeFileSync(ctx.pointer, JSON.stringify({ current: v179Id, previous: null }), { mode: 0o600 });
 restartPassenger();
 const v179Health = await probePassengerHealth(ctx, v179Id, '1.7.9');
 assert.equal(v179Health.data.version, '1.7.9');
