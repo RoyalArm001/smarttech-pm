@@ -1,3 +1,4 @@
+import { diagnosticHealth } from './diagnostic-health.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -435,10 +436,15 @@ test('Single-MySQL recovery, encrypted MySQL password storage & fail-closed 503 
 
   const hDown = await reqJson(url2, '/api/v1/health', { headers: hdr });
   assert.equal(hDown.status, 503, 'Unavailable MySQL must return fail-closed HTTP 503 instead of HTTP 200 empty SQLite fallback');
-  assert.equal(hDown.json.ok, false);
-  assert.equal(hDown.json.error, 'DATABASE_UNAVAILABLE');
-  assert.equal(hDown.json.dbEngine, 'mysql');
-  assert.equal(hDown.json.dbConnected, false);
+  assert.deepEqual(hDown.json, { ok: false, status: 'unavailable' });
+
+  const diagRes = await diagnosticHealth(url2, app.cfg, hdr);
+  const diagDown = await diagRes.json();
+  assert.equal(diagRes.status, 503);
+  assert.equal(diagDown.ok, false);
+  assert.equal(diagDown.error, 'DATABASE_UNAVAILABLE');
+  assert.equal(diagDown.dbEngine, 'mysql');
+  assert.equal(diagDown.dbConnected, false);
 
   const wsLogin = await reqJson(url2, '/api/v1/login', {
     method: 'POST', headers: hdr,

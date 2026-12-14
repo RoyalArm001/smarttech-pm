@@ -18,7 +18,10 @@ function report(level,title,details) {
   console.log(level+' '+title+' — '+details);
 }
 async function check(title,fn,remedy,level='FAIL') {
-  try { report('PASS',title,await fn()); } catch {report(level,title,remedy);}
+  try { report('PASS',title,await fn()); } catch (err) {
+    const lockedPrefix = /\bSETUP_LOCKED\b/.test(String(err?.message || '')) ? 'SETUP_LOCKED — ' : '';
+    report(level,title,lockedPrefix+remedy);
+  }
 }
 const readEnv=p=>parseEnv(fs.readFileSync(p,'utf8'));
 const readJson=p=>JSON.parse(fs.readFileSync(p,'utf8'));
@@ -43,8 +46,8 @@ if (!fs.existsSync(envPath)) {
     config=readEnv(envPath);
     const readiness=inspectEnvReadiness(config,shared);
     if(readiness.needsSetup) {
-      setupModeDetected=true;
       cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared},{allowSetupMode:true});
+      setupModeDetected=true;
       const details=[...readiness.placeholderKeys,...readiness.missingKeys,...readiness.invalidKeys].filter(k=>/^[A-Z_0-9]+$/.test(k)).join(', ');
       report('WARN','Setup Mode (Pending MySQL or keys)',details || 'configuration incomplete — open /setup after deploy');
       return 'Setup Mode active ('+(details || 'incomplete .env')+')';
