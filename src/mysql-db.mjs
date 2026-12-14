@@ -197,8 +197,8 @@ export class MysqlDatabase {
       Atomics.notify(this.flag, 0);
     });
     this.worker.on('exit', code => {
-      if (!this.closed && code !== 0 && !this.workerError) {
-        this.workerError = new Error(`MySQL worker exited (${code})`);
+      if (!this.closed && !this.workerError) {
+        this.workerError = new Error(`MySQL worker exited unexpectedly (${code})`);
       }
       Atomics.store(this.flag, 0, 1);
       Atomics.notify(this.flag, 0);
@@ -231,17 +231,30 @@ export class MysqlDatabase {
     const finalSql = params.length ? bindMysqlParams(sql, params) : sql;
     Atomics.store(this.flag, 0, 0);
     this.port.postMessage({ operation, sql: finalSql, timeoutMs });
-    if (Atomics.wait(this.flag, 0, 0, timeoutMs + 2000) === 'timed-out') {
-      this.close();
-      throw Object.assign(new Error('MySQL operation timed out'), { code: 'MYSQL_UNAVAILABLE' });
+    const deadline = Date.now() + timeoutMs + 2000;
+    while (Atomics.load(this.flag, 0) === 0 && !this.workerError) {
+      const rem = deadline - Date.now();
+      if (rem <= 0 || Atomics.wait(this.flag, 0, 0, rem) === 'timed-out') {
+        if (Atomics.load(this.flag, 0) !== 0 || this.workerError) break;
+        this.close();
+        throw Object.assign(new Error('MySQL operation timed out'), { code: 'MYSQL_UNAVAILABLE' });
+      }
     }
     if (this.workerError) {
+      const msg = this.workerError.message || 'MySQL worker failed';
       this.close();
-      throw Object.assign(new Error(this.workerError.message || 'MySQL worker failed'), { code: 'MYSQL_UNAVAILABLE' });
+      throw Object.assign(new Error(msg), { code: 'MYSQL_UNAVAILABLE' });
     }
-    const result = receiveMessageOnPort(this.port)?.message;
+    let result = receiveMessageOnPort(this.port)?.message;
+    if (!result && !this.workerError) {
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      for (let spin = 0; spin < 20 && !result && !this.workerError; spin++) {
+        Atomics.wait(pause, 0, 0, 5);
+        result = receiveMessageOnPort(this.port)?.message;
+      }
+    }
     if (!result) {
-      throw Object.assign(new Error('MySQL worker returned no result'), { code: 'MYSQL_UNAVAILABLE' });
+      throw Object.assign(new Error(this.workerError?.message || 'MySQL worker returned no result'), { code: 'MYSQL_UNAVAILABLE' });
     }
     if (result.error) {
       const err = new Error(result.error.message || `MySQL ${result.error.code}`);
