@@ -196,8 +196,8 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
 
   const hyNotif = app.db.get('SELECT title, body FROM notifications WHERE user_id = ?', hyUser.id);
   const enNotif = app.db.get('SELECT title, body FROM notifications WHERE user_id = ?', enUser.id);
-  assert.ok(hyNotif?.title.includes('Հիշատակում'), `expected hy notification title, got: ${hyNotif?.title}`);
-  assert.ok(enNotif?.title.includes('Mentioned in'), `expected en notification title, got: ${enNotif?.title}`);
+  assert.ok(hyNotif?.title.includes('Ձեզ նշել են առաջադրանքում'), `expected hy notification title, got: ${hyNotif?.title}`);
+  assert.ok(enNotif?.title.includes('You were mentioned in task'), `expected en notification title, got: ${enNotif?.title}`);
 
   // Calling /notify again within 45s window must deduplicate rather than duplicate notifications
   const notifyDup = await reqJson(base, `/api/v1/tasks/${taskRes.json.id}/comments/${cmtRes.json.id}/notify`, {
