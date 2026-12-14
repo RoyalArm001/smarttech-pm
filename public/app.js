@@ -1027,11 +1027,11 @@ function showLogin() {
     $('#recoverEmailInput').value = setupStatus.defaults.adminEmail;
   }
   if ($('#setupBanner')) {
-    if (setupStatus?.setupMode && setupStatus?.hasUsers) {
+    if (setupStatus?.setupMode && setupStatus?.hasUsers && $('#setupBanner')) {
       const pending = [...(setupStatus.placeholderKeys || []), ...(setupStatus.missingKeys || []), ...(setupStatus.invalidKeys || [])];
-      $('#setupBanner').innerHTML = `<b>Setup Mode:</b> файл <code>server configuration</code> требует настройки (${esc(pending.join(', ') || 'отсутствует')}). Войдите с учётной записью Super Admin (или нажмите «Сброс доступа по Setup Token» ниже).`;
+      $('#setupBanner').innerHTML = `<b>Setup Mode:</b> конфигурация системы требует настройки (${esc(pending.join(', ') || 'отсутствует')}). Войдите с учётной записью Super Admin (или нажмите «Сброс доступа Super Admin по коду настройки» ниже).`;
       $('#setupBanner').hidden = false;
-    } else {
+    } else if ($('#setupBanner')) {
       $('#setupBanner').hidden = true;
     }
   }
@@ -1074,7 +1074,7 @@ $('#loginForm').addEventListener('submit', async e => {
       pendingChallengeId = res.challengeId;
       if ($('#mfaStepLabel')) {
         $('#mfaStepLabel').textContent = res.setupMfaRecovery
-          ? 'Код 2FA (или Setup Token из Setup Token, если ключ шифрования утерян)'
+          ? 'Код 2FA (или одноразовый Setup Token при восстановлении)'
           : 'Код 2FA (TOTP или резервный код)';
       }
       $('#mfaStep').hidden = false;

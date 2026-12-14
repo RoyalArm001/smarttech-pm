@@ -63,7 +63,7 @@ async function verifyAndPrecacheRelease() {
     throw new Error('App entry shell invalid during SW install');
   }
   const entryHtml = await entryRes.text();
-  if (!entryHtml || (IS_STAMPED && !entryHtml.includes(APP_BUILD))) {
+  if (!entryHtml || (IS_STAMPED && (!entryHtml.includes(APP_BUILD) || !entryHtml.includes(`content="${APP_VERSION}"`)))) {
     throw new Error('App entry shell version mismatch');
   }
 
@@ -138,7 +138,7 @@ self.addEventListener('message', event => {
     return;
   }
   if (data.type === 'GET_VERSION') {
-    const reply = { type: 'smarttech:sw-version', version: APP_VERSION, build: APP_BUILD, cache: CURRENT_CACHE };
+    const reply = { type: 'smarttech:sw-version', version: APP_VERSION, build: APP_BUILD };
     if (event.ports?.[0]) event.ports[0].postMessage(reply);
     else if (event.source?.postMessage) event.source.postMessage(reply);
   }
@@ -172,8 +172,7 @@ self.addEventListener('fetch', event => {
         const hit = await cur.match(url.pathname);
         if (hit && isValidAssetResponse(url.pathname, hit)) return hit;
       } catch { /* ignore */ }
-      const fallback = await caches.match(url.pathname);
-      return fallback && isValidAssetResponse(url.pathname, fallback) ? fallback : null;
+      return null;
     };
 
     try {
@@ -184,7 +183,13 @@ self.addEventListener('fetch', event => {
       if (isValidAssetResponse(url.pathname, response)) {
         if (url.pathname !== '/index.html') {
           const clone = response.clone();
-          caches.open(CURRENT_CACHE).then(cache => cache.put(url.pathname, clone)).catch(() => {});
+          clone.arrayBuffer().then(bytes => {
+            if (!bytes.byteLength) return null;
+            return caches.open(CURRENT_CACHE).then(cache => cache.put(url.pathname, new Response(bytes, {
+              status: 200,
+              headers: { 'Content-Type': response.headers.get('content-type') || 'application/octet-stream' },
+            })));
+          }).catch(() => {});
         }
         return response;
       }

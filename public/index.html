@@ -115,7 +115,9 @@
         <small>Управление проектами и командой</small>
       </div>
     </div>
+    <!-- SETUP_BANNER_START -->
     <div id="setupBanner" class="alert-banner alert-warn" hidden></div>
+    <!-- SETUP_BANNER_END -->
     <label>Email
       <input type="email" name="email" autocomplete="username" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="name@bebest.am" required>
     </label>
@@ -135,10 +137,13 @@
     <div class="login-links">
       <button type="button" class="link" id="openForgotBtn">Забыли пароль?</button>
       <button type="button" class="link" id="openResetBtn">У меня есть код сброса из письма</button>
-      <button type="button" class="link" id="openSetupRecoverBtn" hidden>Сброс доступа Super Admin по Setup Token</button>
+      <!-- SETUP_RECOVER_BTN_START -->
+      <button type="button" class="link" id="openSetupRecoverBtn" hidden>Сброс доступа Super Admin по коду настройки</button>
+      <!-- SETUP_RECOVER_BTN_END -->
     </div>
     <div class="login-trust">Защищённый контур · Argon2id · CSRF · 2FA</div>
   </form>
+  <!-- SETUP_FORMS_START -->
   <form id="setupBootstrapForm" class="login-card" hidden>
     <div class="brand brand-login">
       <div class="brand-text">
@@ -146,9 +151,9 @@
         <small>Первичная настройка администратора</small>
       </div>
     </div>
-    <div class="alert-banner alert-warn">Файл <code>server configuration</code> ещё не настроен. Введите одноразовый Setup Token из <code>Setup Token</code> и создайте Super Admin для перехода к настройке БД.</div>
-    <label>Setup Token (из Setup Token)
-      <input type="text" name="setupToken" autocomplete="off" placeholder="Одноразовый токен сервера" required>
+    <div class="alert-banner alert-warn">Сервер ещё не настроен. Введите одноразовый токен первичной настройки, выданный администратором, и создайте Super Admin для перехода к настройке БД.</div>
+    <label>Одноразовый Setup Token
+      <input type="text" name="setupToken" autocomplete="off" placeholder="Одноразовый токен первичной настройки" required>
     </label>
     <label>Имя администратора
       <input type="text" name="name" value="Супер Администратор" required>
@@ -166,12 +171,12 @@
     <div class="brand brand-login">
       <div class="brand-text">
         <span>Smart Tech — Setup Recovery</span>
-        <small>Вход в настройку по Setup Token</small>
+        <small>Вход в настройку по токену инициализации</small>
       </div>
     </div>
-    <div class="alert-banner alert-warn">Введите одноразовый Setup Token из файла <code>Setup Token</code> на сервере, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть настройку системы и MySQL.</div>
-    <label>Setup Token (из Setup Token)
-      <input type="text" name="setupToken" autocomplete="off" placeholder="Скопируйте из Setup Token" required>
+    <div class="alert-banner alert-warn">Введите одноразовый Setup Token, чтобы задать новый пароль Super Admin, снять возможную блокировку и открыть настройку системы и MySQL.</div>
+    <label>Одноразовый Setup Token
+      <input type="text" name="setupToken" autocomplete="off" placeholder="Введите одноразовый Setup Token" required>
     </label>
     <label>Email Super Admin (оставьте или уточните)
       <input type="email" name="email" id="recoverEmailInput" autocomplete="username" placeholder="admin@bebest.am">
@@ -185,6 +190,7 @@
       <button type="button" class="link" id="backToLoginBtn">Назад ко входу по паролю</button>
     </div>
   </form>
+  <!-- SETUP_FORMS_END -->
   <form id="activateAccountForm" class="login-card" hidden>
     <div class="brand brand-login">
       <div class="brand-text">

@@ -16,7 +16,7 @@ import { tMobile } from '../mobile/i18n.mjs';
 import { ensureSetupToken, verifySetupToken, consumeSetupToken, SETUP_TOKEN_TTL_MS } from '../src/setup.mjs';
 import { serveStaticFile } from '../src/http.mjs';
 import { createRoutes } from '../src/routes.mjs';
-import { loadConfig } from '../src/config.mjs';
+import { inspectEnvReadiness, loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import {
   consumeActivationToken,
@@ -32,7 +32,7 @@ import { applyRetentionPolicy, createEncryptedBackup, decryptBackupToBuffer, sho
 import { canUserAccessFile } from '../src/storage.mjs';
 import { resolveExplicitAndTextMentions } from '../src/mentions.mjs';
 import { runCpanelGitSync, runHealthWatchdogWithSelfHeal, quickHealthProbe } from '../lib/autoupdate.mjs';
-import { installation } from '../lib/deployment.mjs';
+import { installation, redactDeploymentSecrets } from '../lib/deployment.mjs';
 import { admitRequest, drainRequests } from '../lib/maintenance.mjs';
 import { openOperations, statusOf } from '../lib/operations.mjs';
 import { inspect, pack, verifyInstalledDependencies } from '../lib/release.mjs';
@@ -818,4 +818,113 @@ test('Release Integrity: verifyInstalledDependencies catches mismatches and insp
     () => inspect(tamperedBytes, { version: verObj.version, digest }),
     /Invalid mobile policy metadata/
   );
+});
+
+test('Security Hardening: configured HTML strips setup/recovery DOM, public assets hide paths, robots/security.txt work safely', async () => {
+  const publicDir = path.resolve('public');
+  const html = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(publicDir, 'app.js'), 'utf8');
+  const i18nJs = fs.readFileSync(path.join(publicDir, 'i18n.js'), 'utf8');
+  const swJs = fs.readFileSync(path.join(publicDir, 'sw.js'), 'utf8');
+
+  // No .env, chmod, or internal file paths exposed in public client files or translations
+  for (const [name, content] of [['index.html', html], ['app.js', appJs], ['i18n.js', i18nJs]]) {
+    assert.doesNotMatch(content, /\.env\b|chmod\s+600|shared\/|\.setup-token|\.setup-locked/, `${name} must not leak internal secret file names`);
+  }
+
+  // SW enforces single-cache lookup, empty-byte protection, version meta match, and omits cache prefix in GET_VERSION
+  assert.doesNotMatch(swJs, /caches\.match\(url\.pathname\)/, 'sw.js must not fall back across older caches');
+  assert.match(swJs, /bytes\.byteLength/, 'sw.js must verify non-empty bytes before caching live shell assets');
+  assert.match(swJs, /content="\$\{APP_VERSION\}"/);
+  assert.doesNotMatch(swJs, /cache:\s*CURRENT_CACHE/);
+
+  // Test serveStaticFile HTTP responses under configured vs setupMode
+  const mkRes = () => {
+    const out = { status: 0, headers: {}, body: null };
+    return {
+      out,
+      writeHead(st, hdr) { out.status = st; out.headers = hdr || {}; },
+      end(b) { out.body = b ? b.toString('utf8') : ''; },
+    };
+  };
+
+  // Configured site strips dormant Setup & Recovery DOM while Setup Mode serves it
+  const configuredRes = mkRes();
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.2', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
+  assert.equal(configuredRes.out.status, 200);
+  assert.doesNotMatch(configuredRes.out.body, /setupBootstrapForm|setupRecoverForm|openSetupRecoverBtn/);
+
+  const setupRes = mkRes();
+  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.8.2', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
+  assert.equal(setupRes.out.status, 200);
+  assert.match(setupRes.out.body, /setupBootstrapForm/);
+  assert.match(setupRes.out.body, /setupRecoverForm/);
+
+  // robots.txt & RFC 9116 /.well-known/security.txt work while sensitive dotfiles stay 403
+  const robotsRes = mkRes();
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.2' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
+  assert.equal(robotsRes.out.status, 200);
+  assert.match(robotsRes.out.body, /^User-agent: \*\s+Disallow: \//);
+  assert.doesNotMatch(robotsRes.out.body, /\/api\/|\/setup|\/admin|\/backups/);
+
+  const secRes = mkRes();
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.2' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
+  assert.equal(secRes.out.status, 200);
+  assert.match(secRes.out.body, /Contact: https:\/\/github\.com\/RoyalArm001\/smarttech-pm\/security\/advisories/);
+
+  for (const blocked of ['/.env', '/.git/config', '/.well-known/acme-challenge/x', '/.well-known/other.txt']) {
+    assert.throws(
+      () => serveStaticFile({ publicDir, setupMode: false, setupLocked: true }, { method: 'GET' }, mkRes(), new URL(`https://bebest.am${blocked}`)),
+      err => err.status === 403
+    );
+  }
+
+  // Release packing includes robots.txt and .well-known/security.txt cleanly
+  const packedBytes = pack(path.resolve('.'));
+  const bundle = JSON.parse(packedBytes.toString('utf8'));
+  assert.ok(Object.hasOwn(bundle.files, 'public/robots.txt'));
+  assert.ok(Object.hasOwn(bundle.files, 'public/.well-known/security.txt'));
+});
+
+test('Upgrade Resilience: legacy v1.7.8/v1.4.x migration checksums upgrade cleanly, tampered fail, secrets redact & locked setup env tolerated', () => {
+  const hist16 = '1ced16b51a02a02afc12d052ae59bcfb22278c620021f0b8c2258ea36832c8e7';
+  const exp16 = computeMysqlLedgerChecksum('016', '016_internal_attachment_storage.sql');
+  const exp06 = computeMysqlLedgerChecksum('006', '006_dual_database_and_work_logs.sql');
+  const mainRows = [{ version: '016', name: '016_internal_attachment_storage.sql', checksum: hist16 }];
+  const workRows = [{ version: '006', name: '006_workspace_baseline.sql', checksum: 'dead0000'.repeat(8) }];
+  const updates = [];
+  const fakeDb = {
+    engine: 'mysql',
+    get: sql => (sql.includes('information_schema.tables') ? { 1: 1 } : undefined),
+    all: sql => (sql.includes('FROM work_schema_migrations') ? workRows : (sql.includes('FROM schema_migrations') ? mainRows : [])),
+    run: (sql, ...args) => { if (sql.startsWith('UPDATE ')) updates.push({ sql, args }); },
+  };
+  verifyAndRecordMysqlLedgerChecksums(fakeDb);
+  assert.ok(updates.some(u => u.sql.includes('schema_migrations') && u.args.includes(exp16) && u.args.includes('016')));
+  assert.ok(updates.some(u => u.sql.includes('work_schema_migrations') && u.args.includes(exp06) && u.args.includes('006_dual_database_and_work_logs.sql')));
+
+  // Arbitrarily tampered checksums must still be rejected
+  mainRows[0].checksum = 'deadbeef'.repeat(8);
+  assert.throws(() => verifyAndRecordMysqlLedgerChecksums(fakeDb), e => e.code === 'MIGRATION_CHECKSUM_MISMATCH');
+
+  // Redaction strips inline secrets, Bearer tokens, credentials URLs, and 64-char hex keys
+  const rawErr = 'Error connecting mysql://user:TopSecretPass99@host/db Bearer tok_xyz_secret DATA_ENCRYPTION_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const redacted = redactDeploymentSecrets(rawErr, ['TopSecretPass99']);
+  assert.doesNotMatch(redacted, /TopSecretPass99|tok_xyz_secret|aaaaaaaa/);
+  assert.match(redacted, /\[REDACTED\]/);
+
+  // inspectEnvReadiness respects .setup-locked / SETUP_COMPLETED when ADMIN_PASSWORD placeholder remains
+  const ready = inspectEnvReadiness({
+    NODE_ENV: 'production',
+    SETUP_COMPLETED: '1',
+    ADMIN_PASSWORD: 'REPLACE_WITH_ADMIN_PASSWORD',
+    DATA_ENCRYPTION_KEY: 'a'.repeat(64),
+    AUTH_TOKEN_SECRET: 'b'.repeat(64),
+    BACKUP_ENCRYPTION_KEY: 'c'.repeat(64),
+    DB_HOST: '127.0.0.1',
+    DB_NAME: 'smarttech',
+    DB_USER: 'root',
+    DB_PASSWORD: 'MyStrongDbPass#2026',
+  }, null);
+  assert.equal(ready.needsSetup, false);
 });

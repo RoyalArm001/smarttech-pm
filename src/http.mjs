@@ -15,6 +15,7 @@ const MIME = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.apk': 'application/vnd.android.package-archive',
 };
 
@@ -239,12 +240,13 @@ export function serveStaticFile(cfg, req, res, url) {
   }
   if (p === '/' || p === '/setup' || p === '/setup/' || p === '/activate' || p === '/activate/') p = '/index.html';
 
-  // Explicitly deny dotfiles (.env, .git, etc.) and internal paths
+  // Explicitly deny dotfiles (.env, .git, etc.) and internal paths except RFC 9116 /.well-known/security.txt.
+  const lower = p.toLowerCase();
+  const isSecurityTxt = lower === '/.well-known/security.txt';
   const segments = p.split('/').filter(Boolean);
-  if (segments.some(seg => seg.startsWith('.') || seg === '..')) {
+  if (!isSecurityTxt && segments.some(seg => seg.startsWith('.') || seg === '..')) {
     throw new HttpError(403, 'Доступ запрещён');
   }
-  const lower = p.toLowerCase();
   if (SENSITIVE_PREFIXES.some(pref => lower === pref || lower.startsWith(pref + '/'))) {
     throw new HttpError(403, 'Доступ запрещён');
   }
@@ -280,6 +282,13 @@ export function serveStaticFile(cfg, req, res, url) {
   const appVer = cfg.appVersion || version;
   const extraHeaders = {};
 
+  if (ext === '.html' && (!cfg.setupMode || cfg.setupLocked)) {
+    let cleanHtml = buf.toString('utf8')
+      .replace(/<!-- SETUP_BANNER_START -->[\s\S]*?<!-- SETUP_BANNER_END -->/g, '')
+      .replace(/<!-- SETUP_RECOVER_BTN_START -->[\s\S]*?<!-- SETUP_RECOVER_BTN_END -->/g, '')
+      .replace(/<!-- SETUP_FORMS_START -->[\s\S]*?<!-- SETUP_FORMS_END -->/g, '');
+    buf = Buffer.from(cleanHtml);
+  }
   if (ext === '.html' && cfg.webBuildId) {
     const html = buf.toString('utf8')
       .replace('</head>', `<meta name="app-version" content="${appVer}"><meta name="app-build" content="${cfg.webBuildId}"></head>`)
@@ -515,7 +524,7 @@ export function createRequestHandler({ db, cfg, routes }) {
           '/qr.js', '/integrations.js', '/info.js', '/maintenance.js', '/sw.js', '/logo.svg',
           '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
           '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
-          '/manifest.webmanifest', '/favicon.ico',
+          '/manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',
         ]);
         if (cfg.setupMode && !setupStaticAllow.has(url.pathname)) {
           res.writeHead(302, { Location: '/setup' });

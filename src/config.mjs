@@ -218,7 +218,9 @@ export function inspectEnvReadiness(env = process.env, sharedDir = null) {
     else if (isPlaceholderValue(trimmed)) placeholderKeys.push(name);
     else if (!tryParseKeyMaterial(trimmed, name).key) invalidKeys.push(name);
   }
-  const isLocked = env.SETUP_LOCKED === '1';
+  const isLocked = env.SETUP_LOCKED === '1'
+    || Boolean(env.SETUP_COMPLETED)
+    || Boolean(sharedDir && fs.existsSync(path.join(sharedDir, '.setup-locked')));
   if (!isLocked && isPlaceholderValue(env.ADMIN_PASSWORD)) placeholderKeys.push('ADMIN_PASSWORD');
   if (isPlaceholderValue(env.DB_PASSWORD)) placeholderKeys.push('DB_PASSWORD');
   const dbType = 'mysql';

@@ -945,6 +945,14 @@ function execUnifiedDdl(db, ddl) {
 
 const LEGACY_UNIFIED_CHECKSUM = 'mysql-unified-v012';
 
+// SHA-256 digests from prior published releases whose SQL files were later extended additively (e.g., 016 in v1.7.8 -> v1.7.9).
+const HISTORICAL_MIGRATION_CHECKSUMS = Object.freeze({
+  '016': new Set([
+    '1ced16b51a02a02afc12d052ae59bcfb22278c620021f0b8c2258ea36832c8e7', // v1.7.8 (LF)
+    '3124dc6f50df15dc5a5477dc2854a6e962fc11749665d36c998060181f87505b', // v1.7.8 (CRLF)
+  ]),
+});
+
 export function computeMysqlLedgerChecksum(ver, name, migrationsDir = MIGRATIONS_DIR) {
   const migPath = path.join(migrationsDir, name);
   if (fs.existsSync(migPath) && fs.statSync(migPath).isFile()) {
@@ -953,10 +961,32 @@ export function computeMysqlLedgerChecksum(ver, name, migrationsDir = MIGRATIONS
   return sha256Hex(`mysql-ledger|${ver}|${name}|${UNIFIED_TABLES_DDL.join('\n')}`);
 }
 
+export function computeAcceptedMysqlLedgerChecksums(ver, name, migrationsDir = MIGRATIONS_DIR) {
+  const accepted = new Set([computeMysqlLedgerChecksum(ver, name, migrationsDir)]);
+  const migPath = path.join(migrationsDir, name);
+  if (fs.existsSync(migPath) && fs.statSync(migPath).isFile()) {
+    const raw = fs.readFileSync(migPath, 'utf8');
+    const lf = raw.replace(/\r\n/g, '\n');
+    const crlf = lf.replace(/\n/g, '\r\n');
+    accepted.add(sha256Hex(lf));
+    accepted.add(sha256Hex(crlf));
+  }
+  const hist = HISTORICAL_MIGRATION_CHECKSUMS[String(ver)];
+  if (hist) {
+    for (const h of hist) accepted.add(h);
+  }
+  return accepted;
+}
+
 export function getExpectedMysqlSchemaChecksums(migrationsDir = MIGRATIONS_DIR) {
   const map = new Map();
   for (const [ver, name] of SCHEMA_LEDGER) {
-    map.set(ver, { ver, name, checksum: computeMysqlLedgerChecksum(ver, name, migrationsDir) });
+    map.set(ver, {
+      ver,
+      name,
+      checksum: computeMysqlLedgerChecksum(ver, name, migrationsDir),
+      accepted: computeAcceptedMysqlLedgerChecksums(ver, name, migrationsDir),
+    });
   }
   return map;
 }
@@ -977,29 +1007,38 @@ export function verifyAndRecordMysqlLedgerChecksums(db, { nowIso = new Date().to
     if (typeof db.raw?.query === 'function') return db.raw.query(sql, ...p);
     return null;
   };
+  const upgradableMain = new Set();
+  const upgradableWork = new Set();
 
   if (hasMain) {
     for (const row of queryAll('SELECT version, name, checksum FROM schema_migrations')) {
-      const exp = expected.get(String(row.version));
+      const ver = String(row.version);
+      const exp = expected.get(ver);
       if (!exp) continue;
       const cur = String(row.checksum || '');
-      if (cur && cur !== LEGACY_UNIFIED_CHECKSUM && cur !== exp.checksum) {
-        const err = new Error(`Migration checksum mismatch for schema_migrations v${row.version} (${row.name}): expected ${exp.checksum}, got ${cur}`);
-        err.code = 'MIGRATION_CHECKSUM_MISMATCH';
-        throw err;
+      if (!cur || cur === LEGACY_UNIFIED_CHECKSUM || exp.accepted.has(cur)) {
+        if (cur !== exp.checksum) upgradableMain.add(ver);
+        continue;
       }
+      const err = new Error(`Migration checksum mismatch for schema_migrations v${row.version} (${row.name}): expected ${exp.checksum}, got ${cur}`);
+      err.code = 'MIGRATION_CHECKSUM_MISMATCH';
+      throw err;
     }
   }
   if (hasWork) {
     for (const row of queryAll('SELECT version, name, checksum FROM work_schema_migrations')) {
-      const exp = expected.get(String(row.version));
+      const ver = String(row.version);
+      const exp = expected.get(ver);
       if (!exp) continue;
       const cur = String(row.checksum || '');
-      if (cur && cur !== LEGACY_UNIFIED_CHECKSUM && cur !== exp.checksum) {
-        const err = new Error(`Migration checksum mismatch for work_schema_migrations v${row.version} (${row.name}): expected ${exp.checksum}, got ${cur}`);
-        err.code = 'MIGRATION_CHECKSUM_MISMATCH';
-        throw err;
+      const isDualBaseline = String(row.name || '').endsWith('_workspace_baseline.sql');
+      if (!cur || cur === LEGACY_UNIFIED_CHECKSUM || isDualBaseline || exp.accepted.has(cur)) {
+        if (cur !== exp.checksum || String(row.name || '') !== exp.name) upgradableWork.add(ver);
+        continue;
       }
+      const err = new Error(`Migration checksum mismatch for work_schema_migrations v${row.version} (${row.name}): expected ${exp.checksum}, got ${cur}`);
+      err.code = 'MIGRATION_CHECKSUM_MISMATCH';
+      throw err;
     }
   }
 
@@ -1007,17 +1046,25 @@ export function verifyAndRecordMysqlLedgerChecksums(db, { nowIso = new Date().to
     const checksum = expected.get(ver).checksum;
     if (hasMain) {
       execRun('INSERT IGNORE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)', ver, name, checksum, nowIso);
-      execRun(
-        'UPDATE schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
-        checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
-      );
+      if (upgradableMain.has(ver)) {
+        execRun('UPDATE schema_migrations SET checksum = ? WHERE version = ?', checksum, ver);
+      } else {
+        execRun(
+          'UPDATE schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
+          checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
+        );
+      }
     }
     if (hasWork && Number(ver) >= 6) {
       execRun('INSERT IGNORE INTO work_schema_migrations (version, name, checksum) VALUES (?, ?, ?)', ver, name, checksum);
-      execRun(
-        'UPDATE work_schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
-        checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
-      );
+      if (upgradableWork.has(ver)) {
+        execRun('UPDATE work_schema_migrations SET name = ?, checksum = ? WHERE version = ?', name, checksum, ver);
+      } else {
+        execRun(
+          'UPDATE work_schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
+          checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
+        );
+      }
     }
   }
 }
@@ -1103,6 +1150,9 @@ export function upgradeMysqlSchema(db) {
   ensureColumn(db, 'notifications', 'discussion_id', 'BIGINT NULL DEFAULT NULL');
   ensureColumn(db, 'notifications', 'target_url', "VARCHAR(255) NOT NULL DEFAULT ''");
   ensureColumn(db, 'schema_migrations', 'checksum', "VARCHAR(64) NOT NULL DEFAULT ''");
+  if (mysqlTableExists(db, 'work_schema_migrations')) {
+    ensureColumn(db, 'work_schema_migrations', 'checksum', "VARCHAR(64) NOT NULL DEFAULT ''");
+  }
   ensureColumn(db, 'external_file_links', 'internal_file_id', 'BIGINT NULL DEFAULT NULL');
   ensureIndex(db, 'external_file_links', 'idx_efl_internal_file', 'internal_file_id');
 

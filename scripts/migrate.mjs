@@ -4,7 +4,7 @@ import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema.mjs';
 
 const args = new Set(process.argv.slice(2));
-const cfg = loadConfig(process.env);
+const cfg = loadConfig(process.env, { lenientSmtp: true });
 const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
 
 try {

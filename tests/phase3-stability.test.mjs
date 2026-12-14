@@ -2,6 +2,7 @@ import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -10,7 +11,10 @@ import { createApp } from '../src/app.mjs';
 import { computeAuditHashV2 } from '../src/audit-integrity.mjs';
 import { evaluateHealthResponse } from '../lib/health-protocol.mjs';
 import { admitRequest } from '../lib/maintenance.mjs';
-import { openOperations, enqueue } from '../lib/operations.mjs';
+import { openOperations, enqueue, save, saveAutoUpdateSettings, statusOf } from '../lib/operations.mjs';
+import { installation, readValidPointer, runWorker } from '../lib/deployment.mjs';
+import { runAutoUpdateCron } from '../lib/autoupdate.mjs';
+import { pack } from '../lib/release.mjs';
 import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 
 function reqJson(baseUrl, pathname, { method = 'GET', body, cookie = '', csrf = '', headers = {} } = {}) {
@@ -282,4 +286,158 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
   assert.equal(overviewBroken.status, 200);
   assert.equal(overviewBroken.json.status, 'critical');
   assert.equal(overviewBroken.json.auditIntegrity.ok, false);
+});
+
+test('Upgrade Recovery: v1.7.8/v1.4.x legacy MySQL upgrade succeeds with lenient SMTP, redacted failure logs & auto-retry quarantine', async t => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-upg-fix-'));
+  const mysql = createTestMysqlDb('upgfix');
+  t.after(() => {
+    mysql.drop();
+    fs.rmSync(rootDir, { recursive: true, force: true });
+  });
+
+  // Boot app once to populate MySQL DB + business task row, then inject legacy v1.7.8 016 & v1.4.x workspace checksums
+  const dataKey = crypto.randomBytes(32).toString('hex');
+  const authSecret = crypto.randomBytes(32).toString('hex');
+  const backupKey = crypto.randomBytes(32).toString('hex');
+  const appBoot = createApp({
+    NODE_ENV: 'test',
+    HOST: '127.0.0.1',
+    PORT: '0',
+    APP_URL: 'https://bebest.am',
+    SMARTTECH_DATA_DIR: path.join(rootDir, 'init-data'),
+    ...mysql.env,
+    DATA_ENCRYPTION_KEY: dataKey,
+    AUTH_TOKEN_SECRET: authSecret,
+    BACKUP_ENCRYPTION_KEY: backupKey,
+    ADMIN_EMAIL: 'sa@bebest.am',
+    ADMIN_PASSWORD: 'StrongUpgrade#Admin2026!',
+  }, { skipMigrationBackup: true });
+  try {
+    appBoot.db.run(
+      'INSERT INTO projects (name, owner_id) VALUES (?, ?)',
+      'Preserved Enterprise Project', 1
+    );
+    appBoot.db.run(
+      'UPDATE schema_migrations SET checksum = ? WHERE version = ?',
+      '1ced16b51a02a02afc12d052ae59bcfb22278c620021f0b8c2258ea36832c8e7', '016'
+    );
+    appBoot.db.run(
+      'UPDATE work_schema_migrations SET name = ?, checksum = ? WHERE version = ?',
+      '006_workspace_baseline.sql', 'a'.repeat(64), '006'
+    );
+  } finally {
+    await appBoot.stop().catch(() => {});
+  }
+
+  // Simulate scripts/migrate.mjs running during cPanel upgrade with optional unreadable SMTP_CA_FILE
+  const migOut = execFileSync(process.execPath, ['scripts/migrate.mjs', '--skip-backup'], {
+    cwd: path.resolve('.'),
+    env: {
+      ...process.env,
+      ...mysql.env,
+      NODE_ENV: 'production',
+      SHARED_DIR: path.join(rootDir, 'shared'),
+      ALLOW_IN_APP_STORAGE: '0',
+      DATA_ENCRYPTION_KEY: dataKey,
+      AUTH_TOKEN_SECRET: authSecret,
+      BACKUP_ENCRYPTION_KEY: backupKey,
+      SMTP_HOST: 'smtp.bebest.am',
+      SMTP_CA_FILE: path.join(rootDir, 'missing-optional-ca.pem'),
+      SETUP_LOCKED: '1',
+    },
+    encoding: 'utf8',
+  });
+  assert.match(migOut, /"ok": true/);
+
+  // Verify installation context, active pointer preservation, redacted subprocess diagnostics, and failed-release quarantine
+  const ctx = installation(rootDir);
+  const workingId = crypto.randomUUID();
+  const workingDir = path.join(ctx.releases, workingId);
+  fs.mkdirSync(workingDir, { recursive: true });
+  const baseBundleBytes = pack(path.resolve('.'));
+  const baseBundle = JSON.parse(baseBundleBytes.toString('utf8'));
+  for (const [relPath, b64] of Object.entries(baseBundle.files)) {
+    const dest = path.join(workingDir, relPath);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
+  }
+  fs.cpSync(path.join(workingDir, 'public'), path.join(workingDir, 'dist', 'public'), { recursive: true });
+  const workingMeta = JSON.parse(fs.readFileSync(path.join(workingDir, 'version.json'), 'utf8'));
+  fs.writeFileSync(ctx.pointer, JSON.stringify({ current: workingId, previous: null }));
+  const vault = path.join(ctx.shared, 'verified');
+  fs.mkdirSync(vault, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(vault, `${workingId}.json`), baseBundleBytes, { mode: 0o600 });
+
+  fs.writeFileSync(path.join(ctx.shared, '.env'), [
+    'NODE_ENV=production',
+    'APP_URL=https://bebest.am',
+    `DB_HOST=${mysql.env.DB_HOST}`,
+    `DB_PORT=${mysql.env.DB_PORT}`,
+    `DB_NAME=${mysql.env.DB_NAME}`,
+    `DB_USER=${mysql.env.DB_USER}`,
+    `DB_PASSWORD=${mysql.env.DB_PASSWORD}`,
+    `DATA_ENCRYPTION_KEY=${dataKey}`,
+    `AUTH_TOKEN_SECRET=${authSecret}`,
+    `BACKUP_ENCRYPTION_KEY=${backupKey}`,
+    'SETUP_LOCKED=1',
+  ].join('\n'), { mode: 0o600 });
+  fs.writeFileSync(path.join(ctx.shared, '.setup-locked'), 'configured\n', { mode: 0o600 });
+
+  // Craft a failing release v9.9.9 whose scripts/build.mjs prints a secret on stderr and exits 1
+  const failBundle = JSON.parse(baseBundleBytes.toString('utf8'));
+  for (const file of ['package.json', 'version.json', 'package-lock.json']) {
+    const obj = JSON.parse(Buffer.from(failBundle.files[file], 'base64').toString('utf8'));
+    obj.version = '9.9.9';
+    if (obj.packages?.['']) obj.packages[''].version = '9.9.9';
+    failBundle.files[file] = Buffer.from(JSON.stringify(obj)).toString('utf8');
+    failBundle.files[file] = Buffer.from(failBundle.files[file]).toString('base64');
+  }
+  const secretToken = 'ghp_SuperSecretLeak9876543210';
+  failBundle.files['scripts/build.mjs'] = Buffer.from(
+    `console.error('Broken step with Bearer ${secretToken}'); process.exit(1);\n`
+  ).toString('base64');
+  const failBytes = Buffer.from(JSON.stringify(failBundle));
+  const failDigest = 'sha256:' + crypto.createHash('sha256').update(failBytes).digest('hex');
+
+  const opsDb0 = openOperations(ctx.shared);
+  try {
+    save(opsDb0, 'latest', { version: '9.9.9', digest: failDigest, published: new Date().toISOString() });
+    save(opsDb0, `release:${workingId}`, { version: workingMeta.version, digest: 'sha256:' + crypto.createHash('sha256').update(baseBundleBytes).digest('hex') });
+    saveAutoUpdateSettings(opsDb0, { enabled: true, autoInstall: true, preferredHourLocal: null, intervalMinutes: 5 });
+  } finally {
+    opsDb0.close();
+  }
+
+  let installCalls = 0;
+  const services = {
+    latest: async () => ({ version: '9.9.9', digest: failDigest, published: new Date().toISOString() }),
+    download: async () => { installCalls++; return failBytes; },
+    health: async () => ({ ready: true }),
+  };
+
+  await assert.rejects(
+    () => runWorker(ctx, services, 'install'),
+    err => /scripts\/build\.mjs failed \(exit 1\)/.test(err.message) && !err.message.includes(secretToken)
+  );
+  assert.equal(readValidPointer(ctx)?.current, workingId, 'failed install must keep working release pointer active');
+
+  const opsAfter = openOperations(ctx.shared);
+  let st;
+  try {
+    st = statusOf(opsAfter);
+  } finally {
+    opsAfter.close();
+  }
+  assert.equal(st.failedRelease?.version, '9.9.9');
+  assert.equal(st.failedRelease?.digest, failDigest);
+  assert.equal(st.lastFailure?.subprocess, 'scripts/build.mjs');
+  assert.equal(st.lastFailure?.exitCode, 1);
+  assert.ok(st.logs.every(l => !l.message.includes(secretToken)), 'update logs must redact secrets');
+
+  // Auto-update cron must NOT repeatedly install the exact same quarantined failed release
+  installCalls = 0;
+  const cronRes = await runAutoUpdateCron(ctx, services);
+  assert.equal(cronRes.skippedReason, 'failed_release_quarantined');
+  assert.equal(installCalls, 0);
 });
