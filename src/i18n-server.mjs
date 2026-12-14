@@ -31,7 +31,10 @@ const DISCUSSION_STATUS_LABELS = Object.freeze({
 });
 
 export function normalizeServerLang(rawLang, nationality = '') {
-  return resolveWelcomeLanguage({ preferredLanguage: rawLang || '', nationality: nationality || '' });
+  const raw = String(rawLang || '').trim();
+  const nat = String(nationality || '').trim();
+  if (!raw && !nat) return 'ru';
+  return resolveWelcomeLanguage({ preferredLanguage: raw, nationality: nat });
 }
 
 export function localizedDiscussionStatusLabel(status, lang = 'ru') {

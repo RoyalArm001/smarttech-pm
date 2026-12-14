@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { evaluateHealthResponse, signHealthProbe, verifyHealthProbe, isHealthyRelease } from '../lib/health-protocol.mjs';
 import { healthDiagnostics } from '../src/health.mjs';
 import { insertHashedAuditLog, computeAuditHashV1, verifyAuditLogChain } from '../src/audit-integrity.mjs';
-import { renderPasswordResetEmail, renderServerNotification } from '../src/i18n-server.mjs';
+import { normalizeServerLang, renderPasswordResetEmail, renderServerNotification } from '../src/i18n-server.mjs';
 import { tMobile } from '../mobile/i18n.mjs';
 import { ensureSetupToken, verifySetupToken, consumeSetupToken, SETUP_TOKEN_TTL_MS } from '../src/setup.mjs';
 import { serveStaticFile } from '../src/http.mjs';
@@ -760,6 +760,9 @@ test('M11: mobile and server notifications/reset-emails provide complete hy/ru/e
     assert.notEqual(hy, en, `hy and en should be distinct for ${key}`);
   }
 
+  assert.equal(normalizeServerLang('', ''), 'ru', 'legacy accounts without language/nationality preserve ru default');
+  assert.equal(normalizeServerLang('', 'AM'), 'hy');
+  assert.equal(normalizeServerLang('en', 'AM'), 'en');
   for (const lang of ['hy', 'ru', 'en']) {
     const mail = renderPasswordResetEmail(lang, { name: 'Անի' }, 'https://example.test/reset?t=1');
     assert.ok(mail.subject.includes('Smart Tech PM'));

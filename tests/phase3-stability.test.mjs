@@ -10,7 +10,7 @@ import { createApp } from '../src/app.mjs';
 import { computeAuditHashV2 } from '../src/audit-integrity.mjs';
 import { evaluateHealthResponse } from '../lib/health-protocol.mjs';
 import { admitRequest } from '../lib/maintenance.mjs';
-import { openOperations, start as startOp, progress as progressOp } from '../lib/operations.mjs';
+import { openOperations, enqueue } from '../lib/operations.mjs';
 import { createTestMysqlDb, setTestUserPassword } from './helpers.mjs';
 
 function reqJson(baseUrl, pathname, { method = 'GET', body, cookie = '', csrf = '', headers = {} } = {}) {
@@ -90,12 +90,12 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
   // N02: staging phase (progress < 70) must NOT activate blocking maintenance
   const opsDb = openOperations(sharedDir);
   try {
-    const op = startOp(opsDb, { action: 'install', version: '1.8.1' });
-    progressOp(opsDb, op.id, { progress: 50, detail: 'Installing & verifying staged build' });
+    const opId = enqueue(opsDb, 'install', 'Phase3Test');
+    opsDb.prepare("UPDATE jobs SET state='running',progress=50 WHERE id=?").run(opId);
     const stageLease = admitRequest(sharedDir);
     assert.equal(stageLease.status.active, false, 'staging below 70% must keep HTTP operational');
     stageLease.release();
-    progressOp(opsDb, op.id, { progress: 72, detail: 'Activating cutover' });
+    opsDb.prepare("UPDATE jobs SET state='running',progress=72 WHERE id=?").run(opId);
     assert.equal(admitRequest(sharedDir).status.active, true, 'cutover at >=70% must enable maintenance mode');
   } finally {
     opsDb.close();

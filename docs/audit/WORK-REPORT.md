@@ -124,7 +124,7 @@ Baseline codes: V=verified, D=defective, P=partial, U=unverified. Update a separ
 | R17 | Mandatory deletion confirmation | V | **V** — `src/user-deletion.mjs:410` + `public/app.js:4350-4398` double confirmation |
 | R18 | Full soft delete/session revoke | U | **V** — VERIFIED (`M10` Phase 3): `tests/user-deletion.test.mjs` covers RBAC (`manager` forbidden, self-delete forbidden, admin cannot delete `super_admin`, last `super_admin` protected), duplicate `409`, session/trusted-device/push/OAuth revocation, and `_beforeCommitHook` transaction rollback |
 | R19 | Reassignment | U | **V** — VERIFIED (`M10` Phase 3): `tests/user-deletion.test.mjs` verifies replacement role validation (`inactive` / `employee` rejected) and atomic ownership transfer of active tasks & project memberships in MySQL |
-| R20 | History preservation | U | **V** — VERIFIED (`M10` Phase 3): `tests/user-deletion.test.mjs` verifies completed tasks, `task_comments`, `documents`, `audit_logs`, and hash chain survive soft deletion intact |
+| R20 | History preservation | U | **V** — VERIFIED (`M10` Phase 3): `tests/user-deletion.test.mjs` verifies completed tasks, `comments`, `work_logs`, `documents`, `audit_logs`, and hash chain survive soft deletion intact |
 | R21 | Localized email templates | V | **V** — CI `49228430748` (`welcome-email-and-profiles.test.mjs`) |
 | R22 | Missing SMTP password handling | V | **V** — CI `49228430748` (`welcome-email-and-profiles.test.mjs`) |
 | R23 | Other invalid SMTP settings | D | **V** — FIXED (`H08`): `createApp` disables mail with sanitized warning on bad `SMTP_PORT`/`SMTP_SECURE`/`SMTP_CA_FILE`/missing `SMTP_USER` while strict `loadConfig` + Setup Save preserved (`external-security.test.mjs` PASS; MySQL test added) |

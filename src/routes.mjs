@@ -12,7 +12,7 @@ import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import { resolveExplicitAndTextMentions } from './mentions.mjs';
 import { verifyAuditLogChain } from './audit-integrity.mjs';
-import { formatAttachmentSuffixLocalized, renderServerNotification } from './i18n-server.mjs';
+import { formatAttachmentSuffixLocalized, normalizeServerLang, renderServerNotification } from './i18n-server.mjs';
 import {
   deletePushSubscription,
   ensureVapidKeys,
@@ -1973,10 +1973,7 @@ export function createRoutes(db, cfg, opts = {}) {
           : (r.notifyUpdated === null || r.notifyUpdated === undefined ? true : Boolean(r.notifyUpdated));
         if (!isEnabled || !typeAllowed) continue;
 
-        const lang = resolveWelcomeLanguage({
-          preferredLanguage: r.preferredLanguage || r.inviteLang || '',
-          nationality: r.nationality || '',
-        });
+        const lang = normalizeServerLang(r.preferredLanguage || r.inviteLang || '', r.nationality || '');
         const rendered = i18n?.key
           ? renderServerNotification(lang, i18n.key, { title, body, ...(i18n.params || {}) })
           : { title, body };

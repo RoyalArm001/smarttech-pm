@@ -204,9 +204,9 @@ test('M10: employee soft deletion reassignments, revocations, history preservati
   // 2. Summary & replacement requirements
   const sumRes = await reqJson(base, `/api/v1/users/${mgrTarget.id}/deletion-summary`, { cookie: saCookie });
   assert.equal(sumRes.status, 200, sumRes.text);
-  assert.equal(sumRes.json.transferableTasks, 1);
-  assert.equal(sumRes.json.transferableProjects, 1);
-  assert.equal(sumRes.json.completedTasksPreserved, 1);
+  assert.equal(sumRes.json.responsibilities.transferableTasks, 1);
+  assert.equal(sumRes.json.responsibilities.transferableProjects, 1);
+  assert.equal(sumRes.json.responsibilities.completedTasks, 1);
 
   const missingRep = await reqJson(base, `/api/v1/users/${mgrTarget.id}`, {
     method: 'DELETE',
