@@ -426,6 +426,8 @@ test('Upgrade Recovery: v1.7.8/v1.4.x legacy MySQL upgrade succeeds with lenient
   let st;
   try {
     st = statusOf(opsAfter);
+    // Advance clock past the 5-minute check interval so the next cron tick evaluates install eligibility
+    saveAutoUpdateSettings(opsAfter, { lastCheckAt: new Date(Date.now() - 10 * 60_000).toISOString() });
   } finally {
     opsAfter.close();
   }
