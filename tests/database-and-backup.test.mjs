@@ -289,15 +289,19 @@ test('MySQL encrypted SQLite backup, tamper detection, weekly 28d/4-keep & pre-u
     assert.equal(db.get('SELECT COUNT(*) AS n FROM users').n, 1);
 
     // H05: Unverified / null-verified backup metadata must never block weekly creation or count toward minKeep
+    const nullBackupsDir = path.join(dir, 'backups-null-check');
+    fs.mkdirSync(nullBackupsDir, { recursive: true });
     const nullId = 'smarttech-weekly-20261201-010203';
-    const nullFile = path.join(cfg.backupsDir, `${nullId}.db.gz.enc`);
+    const nullFile = path.join(nullBackupsDir, `${nullId}.db.gz.enc`);
     fs.copyFileSync(bk.filePath, nullFile);
-    fs.writeFileSync(path.join(cfg.backupsDir, `${nullId}.meta.json`), JSON.stringify({
+    fs.writeFileSync(path.join(nullBackupsDir, `${nullId}.meta.json`), JSON.stringify({
       backupId: nullId, kind: 'weekly', verified: null, createdAt: '2026-10-01T00:00:00Z',
     }));
     const oldDate = new Date('2026-10-01T00:00:00Z');
     fs.utimesSync(nullFile, oldDate, oldDate);
-    assert.equal(ensureWeeklyBackup(db, cfg).verified, true);
+    const nullCfg = { ...cfg, backupsDir: nullBackupsDir };
+    const createdWeekly = ensureWeeklyBackup(db, nullCfg);
+    assert.equal(createdWeekly.verified, true);
     assert.ok(fs.existsSync(nullFile), 'existing unverified archive on disk must be preserved');
   } finally {
     cleanup();

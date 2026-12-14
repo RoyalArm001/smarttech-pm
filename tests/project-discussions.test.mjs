@@ -181,19 +181,14 @@ test('project suggestions & discussions: access, statuses, history, conversion, 
       body: { name: 'Secret First Project', client: 'Internal', ownerId: users.lead.id, memberIds: [] },
     });
     assert.equal(secretProj.status, 200);
-    const sharedFileRes = await req(base, 'POST', '/api/files', {
+    const sharedFileRes = await req(base, 'POST', '/api/files/upload', {
       s: member,
-      body: {
-        scope: 'project',
-        projectId: pid,
-        fileName: 'multi-project-spec.txt',
-        mimeType: 'text/plain',
-        dataBase64: Buffer.from('Multi-project shared specification', 'utf8').toString('base64'),
-      },
+      raw: Buffer.from('Multi-project shared specification\n', 'utf8'),
+      headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': 'multi-project-spec.txt', 'X-Project-Id': String(pid) },
     });
     assert.equal(sharedFileRes.status, 200, JSON.stringify(sharedFileRes.data));
     const sharedFileId = sharedFileRes.data.id;
-    // Lead links the file first to secretProj (where peer has NO access), then peer's access to pid must still permit download.
+    // Link the file first to secretProj (where peer has NO access), then peer's access to pid must still permit download.
     const dSecret = await req(base, 'POST', `/api/projects/${secretProj.data.id}/discussions`, {
       s: sa,
       body: { kind: 'discussion', title: 'Hidden topic', body: 'Private' },
@@ -201,15 +196,15 @@ test('project suggestions & discussions: access, statuses, history, conversion, 
     assert.equal(dSecret.status, 200);
     // Attach directly as owner in secretProj via discussion_attachments and accessible project pid
     app.db.run(
-      `INSERT INTO project_discussion_attachments (discussion_id, file_id, added_by, created_at) VALUES (?, ?, ?, ?)`,
-      dSecret.data.id, sharedFileId, sa.user?.id || 1, new Date().toISOString().slice(0, 19).replace('T', ' ')
+      'INSERT INTO project_discussion_attachments (discussion_id, file_id, added_by, created_at) VALUES (?, ?, ?, ?)',
+      dSecret.data.id, sharedFileId, 1, new Date().toISOString().slice(0, 19).replace('T', ' ')
     );
     app.db.run(
-      `INSERT INTO project_discussion_attachments (discussion_id, file_id, added_by, created_at) VALUES (?, ?, ?, ?)`,
-      did, sharedFileId, sa.user?.id || 1, new Date().toISOString().slice(0, 19).replace('T', ' ')
+      'INSERT INTO project_discussion_attachments (discussion_id, file_id, added_by, created_at) VALUES (?, ?, ?, ?)',
+      did, sharedFileId, 1, new Date().toISOString().slice(0, 19).replace('T', ' ')
     );
     app.db.run('UPDATE files SET owner_id = ?, project_id = ? WHERE id = ?', users.lead.id, secretProj.data.id, sharedFileId);
-    const dlPeer = await req(base, 'GET', `/api/files/${sharedFileId}?download=1`, { s: peer });
+    const dlPeer = await req(base, 'GET', `/api/files/${sharedFileId}/download`, { s: peer });
     assert.equal(dlPeer.status, 200, 'member of second linked project must access shared discussion file');
 
     // M08: Duplicate employee display names respect explicit selected user ID on discussions & task comments.
@@ -219,29 +214,33 @@ test('project suggestions & discussions: access, statuses, history, conversion, 
     assert.equal(dupB.status, 200);
     setTestUserPassword(app.db, dupA.data.id, PW);
     setTestUserPassword(app.db, dupB.data.id, PW);
-    await req(base, 'PUT', `/api/projects/${pid}`, {
+    const homProj = await req(base, 'POST', '/api/projects', {
       s: sa,
-      body: { memberIds: [users.member.id, users.peer.id, dupA.data.id, dupB.data.id] },
+      body: { name: 'Homonym Project', client: 'ACME', ownerId: users.lead.id, memberIds: [users.member.id, users.peer.id, dupA.data.id, dupB.data.id] },
     });
-    const dupDisc = await req(base, 'POST', `/api/projects/${pid}/discussions`, {
+    assert.equal(homProj.status, 200, JSON.stringify(homProj.data));
+    const homPid = homProj.data.id;
+    const dupDisc = await req(base, 'POST', `/api/projects/${homPid}/discussions`, {
       s: member,
-      body: { kind: 'discussion', title: 'Homonym check', body: 'Привет @Sergey Orlov', mentions: [dupB.data.id] },
+      body: { kind: 'discussion', title: 'Homonym check', body: 'Привет @Sergey Orlov', mentionIds: [dupB.data.id] },
     });
-    assert.equal(dupDisc.status, 200);
-    assert.deepEqual(dupDisc.data.mentionIds, [dupB.data.id], 'discussion must mention only explicitly chosen employee ID');
+    assert.equal(dupDisc.status, 200, JSON.stringify(dupDisc.data));
+    const dupDiscDetail = await req(base, 'GET', `/api/discussions/${dupDisc.data.id}`, { s: member });
+    assert.equal(dupDiscDetail.status, 200);
+    assert.deepEqual(dupDiscDetail.data.discussion.mentionIds, [dupB.data.id], 'discussion must mention only explicitly chosen employee ID');
 
     const dupTask = await req(base, 'POST', '/api/tasks', {
       s: lead,
-      body: { projectId: pid, title: 'Task homonym', assigneeId: users.member.id },
+      body: { projectId: homPid, title: 'Task homonym', assigneeId: users.member.id },
     });
     assert.equal(dupTask.status, 200);
     const dupCmt = await req(base, 'POST', `/api/tasks/${dupTask.data.id}/comments`, {
       s: member,
-      body: { text: '@Sergey Orlov посмотри', mentions: [dupB.data.id] },
+      body: { body: '@Sergey Orlov посмотри', mentionIds: [dupB.data.id] },
     });
-    assert.equal(dupCmt.status, 200);
-    const notifDupA = app.db.all("SELECT id FROM notifications WHERE user_id = ? AND type = 'comment_mention' AND task_id = ?", dupA.data.id, dupTask.data.id);
-    const notifDupB = app.db.all("SELECT id FROM notifications WHERE user_id = ? AND type = 'comment_mention' AND task_id = ?", dupB.data.id, dupTask.data.id);
+    assert.equal(dupCmt.status, 200, JSON.stringify(dupCmt.data));
+    const notifDupA = app.db.all("SELECT id FROM notifications WHERE user_id = ? AND type = 'task_mention' AND task_id = ?", dupA.data.id, dupTask.data.id);
+    const notifDupB = app.db.all("SELECT id FROM notifications WHERE user_id = ? AND type = 'task_mention' AND task_id = ?", dupB.data.id, dupTask.data.id);
     assert.equal(notifDupA.length, 0, 'duplicate-name non-selected user must not receive mention notification');
     assert.equal(notifDupB.length, 1, 'explicitly selected duplicate-name user must receive mention notification');
   } finally {

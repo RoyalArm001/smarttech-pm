@@ -339,7 +339,7 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback, 
   // N03: Setup Mode health response must prevent automatic rollback
   const setupCtx = installation(path.join(home, 'setup-mode-app'));
   fs.mkdirSync(path.join(setupCtx.releases, id2), { recursive: true });
-  fs.writeFileSync(path.join(setupCtx.releases, id2, 'version.json'), JSON.stringify({ version: nextVersion }));
+  fs.writeFileSync(path.join(setupCtx.releases, id2, 'version.json'), JSON.stringify({ version: '1.8.1' }));
   fs.writeFileSync(path.join(setupCtx.shared, '.env'), 'NODE_ENV=production\nAPP_URL=https://bebest.am\nDB_TYPE=mysql\nDB_HOST=127.0.0.1\nDB_NAME=pending\n');
   fs.writeFileSync(setupCtx.pointer, JSON.stringify({ current: id2, previous: id1 }));
   const setupWd = await runHealthWatchdogWithSelfHeal(setupCtx, {

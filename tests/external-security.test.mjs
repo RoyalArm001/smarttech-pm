@@ -109,7 +109,7 @@ test('permanent setup marker prevents setup reactivation after configuration los
   assert.throws(()=>loadConfig({NODE_ENV:'production',SHARED_DIR:dir},{allowSetupMode:true}),/SETUP_LOCKED/);
 });
 
-test('H08: invalid optional SMTP configuration disables mail instead of preventing app boot', t => {
+test('H08: invalid optional SMTP configuration disables mail instead of preventing app boot', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-smtp-lenient-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const baseEnv = {
@@ -118,6 +118,7 @@ test('H08: invalid optional SMTP configuration disables mail instead of preventi
     SMARTTECH_DATA_DIR: dir,
     DB_TYPE: 'mysql',
     DB_HOST: '127.0.0.1',
+    DB_PORT: '1',
     DB_NAME: 'fixture',
     DB_USER: 'fixture',
     DB_PASSWORD: 'fixture-password',
@@ -136,8 +137,12 @@ test('H08: invalid optional SMTP configuration disables mail instead of preventi
     { SMTP_HOST: 'mail.example.invalid', SMTP_PASSWORD: 'secret-without-user', SMTP_FROM: 'ops@example.invalid' },
   ]) {
     const app = createApp({ ...baseEnv, ...badSmtp });
-    assert.equal(app.cfg.smtp.configured, false);
-    assert.ok(app.cfg.smtp.error);
+    try {
+      assert.equal(app.cfg.smtp.configured, false);
+      assert.ok(app.cfg.smtp.error);
+    } finally {
+      await app.stop().catch(() => {});
+    }
   }
 });
 

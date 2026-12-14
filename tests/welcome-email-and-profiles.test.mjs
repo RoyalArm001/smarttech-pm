@@ -400,7 +400,7 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
     assert.ok(app.db.get("SELECT id FROM users WHERE email = 'offline@bebest.am'"));
 
     // H02: Decryption error sentinel must never overwrite valid/unreadable PII ciphertexts or return 500
-    const brokenCid = 'v1:invalid-cipher-blob';
+    const brokenCid = 'enc:v1:invalidiv:invalidtag:invalidcipher';
     app.db.run(
       `INSERT INTO employee_profiles (user_id, phone_enc, address_enc, emergency_contact_enc, updated_by, updated_at)
        VALUES (?, ?, ?, ?, ?, datetime('now'))
