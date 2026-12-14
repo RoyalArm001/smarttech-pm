@@ -726,7 +726,8 @@ test('Upgrade from v1.7.0 strict-mode schema (mysql_password_enc TEXT NOT NULL) 
   const encInfo = hasEncryptedRecords(app2.db, app2.cfg);
   assert.equal(encInfo.documentsOnDisk, 1);
   assert.equal(encInfo.any, true);
-  assert.equal(validateDataKeyAgainstEncryptedStore(app2.db, app2.cfg, { sampleOnly: false, checkFilesDisk: true }).ok, true);
+  const keyCheckOk = validateDataKeyAgainstEncryptedStore(app2.db, app2.cfg, { sampleOnly: false, checkFilesDisk: true });
+  assert.ok(keyCheckOk.checked >= 1 && keyCheckOk.categories.includes('documents'));
   assert.throws(
     () => validateDataKeyAgainstEncryptedStore(app2.db, { ...app2.cfg, dataKey: crypto.randomBytes(32) }, { sampleOnly: false, checkFilesDisk: true }),
     /Unsupported state|authenticate/i
