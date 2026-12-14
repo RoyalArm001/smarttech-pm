@@ -1574,6 +1574,21 @@ $('#quickNotifBtn')?.addEventListener('click', async () => {
   catch (err) { toast(err.message, true); }
 });
 
+async function sendDeferredNotification(url, payload = {}, fallbackMsg = 'Не удалось доставить уведомление') {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await api('POST', url, payload);
+    } catch (err) {
+      if (attempt === 0) {
+        await new Promise(r => setTimeout(r, 800));
+        continue;
+      }
+      toast(`${AppI18n.translate(fallbackMsg)}: ${err.message}`, true);
+      return { ok: false, error: err.message };
+    }
+  }
+}
+
 async function syncNotifications({ notify = false, ringOnNew = false } = {}) {
   if (!S.me || S.setupMode) return;
   const epoch = sessionEpoch;
@@ -4944,7 +4959,7 @@ async function renderSecurity(sub) {
             ${badge(AppI18n.translate(statusMeta.label), statusMeta.cls)}
           </div>
           <div class="sys-card-val">${Number(ic.last7Days || 0) === 0 ? tr('Инцидентов нет') : `${tr('Инцидентов за 7 дн.')}: ${Number(ic.last7Days || 0)}`}</div>
-          <div class="sub">${tr('Всего записей аудита')}: ${Number(ov.totalAuditRecords || 0)}</div>
+          <div class="sub">${tr('Всего записей аудита')}: ${Number(ov.totalAuditRecords || 0)} · ${tr('Цепочка аудита')}: ${ov.auditIntegrity?.healthy === false ? badge(AppI18n.translate('Ошибка'), 'b-bad') : badge(AppI18n.translate('Проверена'), 'b-ok')}</div>
         </section>
         <section class="panel sys-status-card">
           <div class="sys-card-head">
@@ -5261,6 +5276,7 @@ async function renderFiles() {
             <td>${shares || '<span class="muted">Личный</span>'}</td>
             <td class="sub">${esc(fmtDateTime(f.createdAt))}</td>
             <td class="row-actions">
+              ${f.status === 'active' ? `<button class="btn sm" data-prev-f="${f.id}" data-prev-name="${esc(f.originalName)}" data-prev-mime="${esc(f.mimeType || '')}" data-prev-dl="1">${AppI18n.translate('Просмотр')}</button>` : ''}
               <button class="btn sm" data-dl-f="${f.id}">Скачать</button>
               ${f.status === 'active' ? `<button class="btn sm" data-share-f="${f.id}" data-share-name="${esc(f.originalName)}">Передать</button>` : ''}
               ${f.status === 'trashed' ? `<button class="btn sm" data-restore-f="${f.id}">Восстановить</button>` : ''}
@@ -5278,7 +5294,10 @@ async function renderFiles() {
           <td class="col-emp">${whoOrPerson(f.ownerId, f.ownerName)}</td>
           <td>${badge(f.sharePermission === 'download' ? 'Скачивание' : 'Просмотр')}</td>
           <td class="sub">${esc(f.shareNote || '—')}</td>
-          <td class="row-actions">${f.sharePermission === 'download' ? `<button class="btn sm" data-dl-f="${f.id}">Скачать</button>` : ''}</td>
+          <td class="row-actions">
+            <button class="btn sm" data-prev-f="${f.id}" data-prev-name="${esc(f.originalName)}" data-prev-mime="${esc(f.mimeType || '')}" data-prev-dl="${f.sharePermission === 'download' ? '1' : '0'}">${AppI18n.translate('Просмотр')}</button>
+            ${f.sharePermission === 'download' ? `<button class="btn sm" data-dl-f="${f.id}">Скачать</button>` : ''}
+          </td>
         </tr>`).join('')}</table>` : '<div class="empty">Вам пока не передавали файлы</div>'}
       </div>
       <div class="panel" id="companyDriveDocsPanel">
@@ -5418,6 +5437,13 @@ async function renderFiles() {
         renderFiles();
       } catch (err) { toast(err.message, true); }
     });
+    document.querySelectorAll('[data-prev-f]').forEach(b => b.onclick = () => openTaskAttachmentPreview({
+      source: 'direct',
+      fileId: Number(b.dataset.prevF),
+      name: b.dataset.prevName || 'file',
+      mimeType: b.dataset.prevMime || '',
+      allowDownload: b.dataset.prevDl !== '0',
+    }));
     document.querySelectorAll('[data-dl-f]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.dlF)));
     document.querySelectorAll('[data-share-f]').forEach(b => b.onclick = () => openShareModal(Number(b.dataset.shareF), b.dataset.shareName));
     document.querySelectorAll('[data-restore-f]').forEach(b => b.onclick = async () => {
@@ -5831,7 +5857,7 @@ async function openTaskAttachmentPreview(item) {
     name: item.name, mimeType: item.mimeType,
     file: item.source === 'local' ? item.file : null,
     url: item.fileId ? `/api/v1/files/${Number(item.fileId)}/download?inline=1` : '',
-    download: item.fileId ? () => downloadSharedFile(Number(item.fileId)) : null,
+    download: item.fileId && item.allowDownload !== false ? () => downloadSharedFile(Number(item.fileId)) : null,
   });
 }
 
@@ -6131,7 +6157,7 @@ function editTask(id, preset = {}) {
             errors.push(`${gdFile.name}: ${err.message}`);
           }
         }
-        await api('POST', `/api/tasks/${created.id}/notify-assigned`, {}).catch(() => {});
+        await sendDeferredNotification(`/api/tasks/${created.id}/notify-assigned`, {}, 'Не удалось отправить уведомление о создании задачи');
       } finally {
         if (progWrap) progWrap.hidden = true;
       }
@@ -6503,7 +6529,7 @@ function editTask(id, preset = {}) {
             }
             tFileInp.value = '';
             if (uploadedNames.length) {
-              await api('POST', `/api/tasks/${t.id}/attachments/notify`, { fileNames: uploadedNames, count: uploadedNames.length }).catch(() => {});
+              await sendDeferredNotification(`/api/tasks/${t.id}/attachments/notify`, { fileNames: uploadedNames, count: uploadedNames.length }, 'Не удалось отправить уведомление о вложении');
               toast(uploadedNames.length === 1 ? 'Файл прикреплён' : `Прикреплено файлов: ${uploadedNames.length}`);
               await loadTaskFiles();
             }
@@ -6538,7 +6564,7 @@ function editTask(id, preset = {}) {
           projectId: t.projectId,
           returnView: view,
           onAttached: async att => {
-            if (att?.name) await api('POST', `/api/tasks/${t.id}/attachments/notify`, { fileNames: [att.name], count: 1 }).catch(() => {});
+            if (att?.name) await sendDeferredNotification(`/api/tasks/${t.id}/attachments/notify`, { fileNames: [att.name], count: 1 }, 'Не удалось отправить уведомление о вложении');
             await loadTaskFiles();
             loadTaskActivity();
           },
@@ -6552,7 +6578,7 @@ function editTask(id, preset = {}) {
           projectId: t.projectId,
           returnView: view,
           onAttached: async att => {
-            if (att?.name) await api('POST', `/api/tasks/${t.id}/attachments/notify`, { fileNames: [att.name], count: 1 }).catch(() => {});
+            if (att?.name) await sendDeferredNotification(`/api/tasks/${t.id}/attachments/notify`, { fileNames: [att.name], count: 1 }, 'Не удалось отправить уведомление о вложении');
             await loadTaskFiles();
             loadTaskActivity();
           },
@@ -6603,11 +6629,13 @@ function editTask(id, preset = {}) {
         $('#cSend').disabled = true;
         try {
           const mentionIds = commentMentionCtrl.getMentionIds();
+          const hasDrive = pendingCommentDrive.length > 0;
           const created = await api('POST', `/api/tasks/${t.id}/comments`, {
             body: bodyText,
             ...(mentionIds.length ? { mentionIds } : {}),
+            ...(hasDrive ? { deferNotify: true } : {}),
           });
-          if (created?.id && pendingCommentDrive.length) {
+          if (created?.id && hasDrive) {
             for (const f of pendingCommentDrive) {
               await api('POST', '/api/integrations/google/attachments', {
                 fileId: f.fileId || f.id,
@@ -6615,6 +6643,7 @@ function editTask(id, preset = {}) {
                 commentId: created.id,
               });
             }
+            await sendDeferredNotification(`/api/tasks/${t.id}/comments/${created.id}/notify`, {}, 'Не удалось отправить уведомление о комментарии');
           }
           $('#cText').value = '';
           commentMentionCtrl.reset();

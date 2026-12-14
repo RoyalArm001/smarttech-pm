@@ -37,6 +37,7 @@
     button('Закрыть', () => dialog.close());
     const cleanup = () => {
       if (closed) return; closed = true; controller.abort(); rendering?.cancel();
+      window.removeEventListener('resize', onResize);
       task?.destroy()?.catch(() => {}); dialog.remove();
       if (currentClose === close) currentClose = null;
     };
@@ -46,10 +47,15 @@
     dialog.showModal();
     status.textContent = tr('Загрузка…');
     let image = null;
+    const fitImage = () => {
+      if (!image || !image.naturalWidth) return;
+      const fit = Math.min(1, Math.max(200, (stage.clientWidth || 320) - 24) / image.naturalWidth);
+      image.width = Math.max(1, Math.round(image.naturalWidth * fit * scale));
+    };
     async function render() {
       const id = ++revision;
       previous.disabled = !pdf || page <= 1; next.disabled = !pdf || page >= pdf.numPages;
-      if (image) { image.width = Math.round(image.naturalWidth * scale); return; }
+      if (image) { fitImage(); return; }
       const text = stage.querySelector('pre');
       if (text) { text.style.fontSize = `${scale}em`; return; }
       if (!pdf || closed) return;
@@ -58,7 +64,7 @@
         const p = await pdf.getPage(page);
         if (closed || id !== revision) return;
         const base = p.getViewport({scale:1});
-        const fit = Math.min(1, Math.max(240, stage.clientWidth - 24) / base.width);
+        const fit = Math.min(1, Math.max(240, (stage.clientWidth || 320) - 24) / base.width);
         const viewport = p.getViewport({scale:scale * fit});
         const canvas = document.createElement('canvas');
         canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
@@ -69,6 +75,37 @@
         if (!closed && id === revision) status.textContent = '';
       } catch (e) { if (!closed && e.name !== 'RenderingCancelledException') status.textContent = e.message; }
     }
+    let resizeTimer = null;
+    const onResize = () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { if (!closed && (pdf || image)) render(); }, 80);
+    };
+    window.addEventListener('resize', onResize);
+
+    const renderUnsupported = (hint = '') => {
+      status.textContent = '';
+      const box = document.createElement('div');
+      box.className = 'file-preview-unsupported';
+      const msg = document.createElement('p');
+      msg.textContent = hint || tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.');
+      const meta = document.createElement('p');
+      meta.className = 'sub';
+      meta.textContent = [name, mimeType || null].filter(Boolean).join(' · ');
+      box.append(msg, meta);
+      if (download) {
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'btn primary sm';
+        dlBtn.textContent = tr('Скачать');
+        dlBtn.onclick = () => {
+          if (typeof download === 'function') download();
+          else { const a = document.createElement('a'); a.href = safeUrl(download); a.download = ''; a.click(); }
+        };
+        box.append(dlBtn);
+      }
+      stage.replaceChildren(box);
+    };
+
     try {
       let blob = file;
       if (!blob) {
@@ -77,25 +114,32 @@
         blob = await response.blob();
       }
       if (closed) return;
-      const mime = (blob.type || mimeType).toLowerCase();
-      if (mime === 'application/pdf' || /\.pdf$/i.test(name)) {
+      const rawMime = (blob.type || mimeType || '').toLowerCase().split(';')[0].trim();
+      const effectiveMime = rawMime === 'application/octet-stream' ? '' : rawMime;
+      if (effectiveMime === 'application/pdf' || /\.pdf$/i.test(name)) {
         const lib = await import('/pdfjs.js');
         if (closed) return;
         lib.GlobalWorkerOptions.workerSrc = '/pdfjs-worker.js';
         task = lib.getDocument({data:new Uint8Array(await blob.arrayBuffer()),isEvalSupported:false,disableFontFace:true,isOffscreenCanvasSupported:false,useSystemFonts:true});
-        task.onPassword = () => { status.textContent = tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.'); task.destroy().catch(()=>{}); };
+        task.onPassword = () => { renderUnsupported(); task.destroy().catch(()=>{}); };
         pdf = await task.promise; await render();
-      } else if (/^image\/(png|jpeg|gif|webp|bmp|avif)$/.test(mime)) {
+      } else if (/^image\/(png|jpeg|gif|webp|bmp|avif)$/.test(effectiveMime) || (!effectiveMime && /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(name))) {
         image = document.createElement('img'); image.alt = name;
         // data: images are already allowed by the existing CSP; no blob: relaxation.
         const reader = new FileReader();
-        reader.onload = () => { if (!closed) { image.src = reader.result; stage.replaceChildren(image); status.textContent=''; } };
-        reader.onerror = () => { status.textContent = tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.'); };
+        reader.onload = () => {
+          if (closed) return;
+          image.onload = () => { if (!closed) fitImage(); };
+          image.src = reader.result;
+          stage.replaceChildren(image);
+          status.textContent = '';
+        };
+        reader.onerror = () => renderUnsupported();
         reader.readAsDataURL(blob);
-      } else if (/^text\//.test(mime) || mime === 'application/json' || /\.(txt|csv|json|md|log)$/i.test(name)) {
+      } else if (/^text\//.test(effectiveMime) || effectiveMime === 'application/json' || /\.(txt|csv|json|md|log)$/i.test(name)) {
         const pre = document.createElement('pre'); pre.textContent = await blob.slice(0,65536).text();
         if (!closed) { stage.replaceChildren(pre); status.textContent=''; }
-      } else status.textContent = tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.');
+      } else renderUnsupported();
       previous.disabled = !pdf || page <= 1; next.disabled = !pdf || page >= pdf.numPages;
     } catch (e) { if (!closed) status.textContent = e.message; }
   }

@@ -1,5 +1,6 @@
 // Secure soft deletion of employees with atomic task/project reassignment,
 // complete credential/session/integration revocation, and mandatory audit logging.
+import { insertHashedAuditLog } from './audit-integrity.mjs';
 import { randomToken, sha256Hex } from './crypto.mjs';
 import { hasPermission, resolveUserPermissions } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
@@ -356,44 +357,11 @@ export function writeMandatoryAuditLog(db, {
   userAgent = '',
   details = null,
 }) {
-  const lockSql = db.engine === 'mysql' ? ' FOR UPDATE' : '';
-  const last = db.get(`SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1${lockSql}`);
-  const prevHash = last?.entry_hash || 'GENESIS';
-  const ts = new Date().toISOString();
-  const detailsJson = details ? JSON.stringify(details) : null;
-  const payload = JSON.stringify([
-    prevHash,
-    ts,
-    actorUserId,
-    actorRole,
-    action,
-    targetType,
-    targetId == null ? null : String(targetId),
-    status,
-    ipAddress || '',
-    detailsJson,
-  ]);
-  const entryHash = sha256Hex(payload);
-  const res = db.run(
-    `INSERT INTO audit_logs (ts, actor_user_id, actor_role, action, target_type, target_id, status, ip_address, user_agent, details_json, prev_hash, entry_hash)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ts,
-    actorUserId,
-    actorRole,
-    action,
-    targetType,
-    targetId == null ? null : String(targetId),
-    status,
-    String(ipAddress || '').slice(0, 128),
-    String(userAgent || '').slice(0, 512),
-    detailsJson,
-    prevHash,
-    entryHash
+  return insertHashedAuditLog(
+    db,
+    { actorUserId, actorRole, action, targetType, targetId, status, ipAddress, userAgent, details },
+    { lockForUpdate: true, ipMax: 128, uaMax: 512 }
   );
-  if (!res || Number(res.changes || 0) !== 1) {
-    throw new Error('Mandatory audit log record could not be written');
-  }
-  return { ts, entryHash };
 }
 
 /**

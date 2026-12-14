@@ -8,8 +8,11 @@ import { createCipheriv, hkdfSync as crypto_hkdfSync, randomBytes, randomUUID } 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
-import { signHealthProbe, verifyHealthProbe, isHealthyRelease } from '../lib/health-protocol.mjs';
+import { evaluateHealthResponse, signHealthProbe, verifyHealthProbe, isHealthyRelease } from '../lib/health-protocol.mjs';
 import { healthDiagnostics } from '../src/health.mjs';
+import { insertHashedAuditLog, computeAuditHashV1, verifyAuditLogChain } from '../src/audit-integrity.mjs';
+import { renderPasswordResetEmail, renderServerNotification } from '../src/i18n-server.mjs';
+import { tMobile } from '../mobile/i18n.mjs';
 import { ensureSetupToken, verifySetupToken, consumeSetupToken, SETUP_TOKEN_TTL_MS } from '../src/setup.mjs';
 import { serveStaticFile } from '../src/http.mjs';
 import { createRoutes } from '../src/routes.mjs';
@@ -32,7 +35,7 @@ import { runCpanelGitSync, runHealthWatchdogWithSelfHeal, quickHealthProbe } fro
 import { installation } from '../lib/deployment.mjs';
 import { admitRequest, drainRequests } from '../lib/maintenance.mjs';
 import { openOperations, statusOf } from '../lib/operations.mjs';
-import { pack } from '../lib/release.mjs';
+import { inspect, pack, verifyInstalledDependencies } from '../lib/release.mjs';
 
 test('locked production accepts complete injected configuration without reopening Setup', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-injected-config-'));
@@ -385,6 +388,7 @@ test('C01: email change invalidates activation and reset tokens via binding and 
   const sdb = new DatabaseSync(':memory:');
   sdb.exec(`
     CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, access TEXT, active INTEGER, mfa_enabled INTEGER,
+      preferred_language TEXT, invite_lang TEXT, nationality TEXT,
       account_status TEXT, activated_at TEXT, deleted_at TEXT, password_hash TEXT, must_change_password INTEGER,
       password_changed_at TEXT, failed_login_attempts INTEGER DEFAULT 0, locked_until INTEGER,
       invite_status TEXT, invite_error TEXT, updated_at TEXT);
@@ -646,4 +650,169 @@ test('M05: computeMysqlLedgerChecksum computes real SHA-256 digests and rejects 
 
   mockRows[0].checksum = 'deadbeef'.repeat(8);
   assert.throws(() => verifyAndRecordMysqlLedgerChecksums(fakeDb), e => e.code === 'MIGRATION_CHECKSUM_MISMATCH');
+});
+
+test('H07: evaluateHealthResponse enforces unified healthy/setup/db-unavailable rules across tools', () => {
+  const okRes = evaluateHealthResponse(200, {
+    ok: true,
+    status: 'healthy',
+    instance: 'rel-181',
+    version: '1.8.1',
+    setupMode: false,
+    dbConnected: true,
+    schemaVersion: 16,
+  }, { instance: 'rel-181', version: '1.8.1', expectedSchema: { min: 15, max: 16 }, secure: true });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.ready, true);
+
+  const wrongId = evaluateHealthResponse(200, {
+    ok: true, status: 'healthy', instance: 'old-rel', version: '1.8.1', setupMode: false, dbConnected: true, schemaVersion: 16,
+  }, { instance: 'rel-181', version: '1.8.1', secure: true });
+  assert.equal(wrongId.ok, false);
+
+  const schemaMismatch = evaluateHealthResponse(200, {
+    ok: true, status: 'healthy', instance: 'rel-181', version: '1.8.1', setupMode: false, dbConnected: true, schemaVersion: 99,
+  }, { instance: 'rel-181', version: '1.8.1', expectedSchema: { min: 15, max: 16 }, secure: true });
+  assert.equal(schemaMismatch.ok, false);
+
+  const dbDown = evaluateHealthResponse(503, { error: 'DATABASE_UNAVAILABLE', instance: 'rel-181' }, { instance: 'rel-181', secure: true });
+  assert.equal(dbDown.ok, false);
+  assert.equal(dbDown.databaseUnavailable, true);
+
+  const setupInitial = evaluateHealthResponse(503, { status: 'setup_required', setupMode: true, instance: 'rel-181', version: '1.8.1' }, {
+    instance: 'rel-181', version: '1.8.1', secure: true, allowSetupMode: true, initialSetup: true,
+  });
+  assert.equal(setupInitial.ok, false);
+  assert.equal(setupInitial.setupRequired, true);
+  assert.equal(setupInitial.provisioning, true);
+});
+
+test('M04: audit-integrity V2 hash chain verifies historical V1 + V2 rows and detects user_agent tampering', () => {
+  const sdb = new DatabaseSync(':memory:');
+  sdb.exec(`CREATE TABLE audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor_user_id INTEGER,
+    actor_role TEXT,
+    action TEXT NOT NULL,
+    target_type TEXT,
+    target_id TEXT,
+    status TEXT NOT NULL,
+    ip_address TEXT,
+    user_agent TEXT,
+    details_json TEXT,
+    prev_hash TEXT NOT NULL,
+    entry_hash TEXT NOT NULL
+  );`);
+  const db = {
+    engine: 'sqlite',
+    get: (q, ...p) => sdb.prepare(q).get(...p),
+    all: (q, ...p) => sdb.prepare(q).all(...p),
+    run: (q, ...p) => sdb.prepare(q).run(...p),
+  };
+
+  const ts1 = new Date().toISOString();
+  const h1 = computeAuditHashV1({
+    ts: ts1, actorUserId: 1, actorRole: 'admin', action: 'legacy.action',
+    targetType: 'user', targetId: '1', status: 'success', ipAddress: '127.0.0.1', detailsJson: null,
+  }, 'GENESIS');
+  db.run(
+    `INSERT INTO audit_logs (ts, actor_user_id, actor_role, action, target_type, target_id, status, ip_address, user_agent, details_json, prev_hash, entry_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ts1, 1, 'admin', 'legacy.action', 'user', '1', 'success', '127.0.0.1', 'LegacyUA/1.0', null, 'GENESIS', h1
+  );
+
+  const inserted = insertHashedAuditLog(db, {
+    actorUserId: 2,
+    actorRole: 'user',
+    action: 'task.update',
+    targetType: 'task',
+    targetId: 42,
+    status: 'success',
+    ipAddress: '10.0.0.2',
+    userAgent: 'SmartTechBrowser/2.0',
+    details: { field: 'status' },
+  });
+  assert.equal(inserted.prevHash, h1);
+
+  const verified = verifyAuditLogChain(db);
+  assert.equal(verified.ok, true);
+  assert.equal(verified.legacyV1Count, 1);
+  assert.equal(verified.v2Count, 1);
+
+  // Tampering user_agent on V2 row must invalidate the chain.
+  db.run('UPDATE audit_logs SET user_agent = ? WHERE id = ?', 'TamperedAgent', inserted.id);
+  const tampered = verifyAuditLogChain(db);
+  assert.equal(tampered.ok, false);
+  assert.equal(tampered.brokenAtId, inserted.id);
+  assert.equal(tampered.reason, 'entry_hash integrity mismatch');
+  sdb.close();
+});
+
+test('M11: mobile and server notifications/reset-emails provide complete hy/ru/en translations', () => {
+  for (const key of ['tab_tasks', 'tab_notifications', 'notifEnable', 'pushRegistered', 'languageLabel', 'btnApprove']) {
+    const hy = tMobile('hy', key);
+    const ru = tMobile('ru', key);
+    const en = tMobile('en', key);
+    assert.ok(hy && hy !== key, `missing hy translation for ${key}`);
+    assert.ok(ru && ru !== key, `missing ru translation for ${key}`);
+    assert.ok(en && en !== key, `missing en translation for ${key}`);
+    assert.notEqual(hy, en, `hy and en should be distinct for ${key}`);
+  }
+
+  for (const lang of ['hy', 'ru', 'en']) {
+    const mail = renderPasswordResetEmail(lang, { name: 'Անի' }, 'https://example.test/reset?t=1');
+    assert.ok(mail.subject.includes('Smart Tech PM'));
+    assert.ok(mail.text.includes('https://example.test/reset?t=1'));
+    const notif = renderServerNotification(lang, 'task_assigned', {
+      title: 'Fix UI', projectName: 'Core', actorName: 'Admin', attCount: 2, attNames: ['a.pdf', 'b.png'],
+    });
+    assert.ok(notif.title.includes('Fix UI'));
+    assert.ok(notif.body.includes('Core'));
+    assert.ok(notif.body.includes('2'));
+  }
+});
+
+test('Release Integrity: verifyInstalledDependencies catches mismatches and inspect rejects invalid mobile version bounds', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-rel-deps-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    name: 'smarttech-pm',
+    version: '1.8.1',
+    dependencies: { 'fake-dep': '^1.0.0' },
+  }));
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), JSON.stringify({
+    name: 'smarttech-pm',
+    version: '1.8.1',
+    lockfileVersion: 3,
+    packages: {
+      '': { dependencies: { 'fake-dep': '^1.0.0' } },
+      'node_modules/fake-dep': { version: '1.0.0' },
+    },
+  }));
+  assert.throws(() => verifyInstalledDependencies(dir), /Missing production dependency/);
+
+  fs.mkdirSync(path.join(dir, 'node_modules', 'fake-dep'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'fake-dep', 'package.json'), JSON.stringify({ name: 'fake-dep', version: '0.9.9' }));
+  assert.throws(() => verifyInstalledDependencies(dir), /Dependency version mismatch/);
+
+  fs.writeFileSync(path.join(dir, 'node_modules', 'fake-dep', 'package.json'), JSON.stringify({ name: 'fake-dep', version: '1.0.0' }));
+  assert.equal(verifyInstalledDependencies(dir), true);
+
+  // Verify inspect rejects release package when mobile policy has minimum > latest.
+  const packedBytes = pack(path.resolve('.'));
+  const bundle = JSON.parse(packedBytes.toString('utf8'));
+  const verObj = JSON.parse(Buffer.from(bundle.files['version.json'], 'base64').toString('utf8'));
+  verObj.mobile = {
+    android: { minimum: '9.9.9', latest: '1.0.0', storeUrl: '' },
+    ios: { minimum: '1.0.0', latest: '1.0.0', storeUrl: '' },
+  };
+  bundle.files['version.json'] = Buffer.from(JSON.stringify(verObj)).toString('base64');
+  const tamperedBytes = Buffer.from(JSON.stringify(bundle));
+  const digest = 'sha256:' + sha256Hex(tamperedBytes);
+  assert.throws(
+    () => inspect(tamperedBytes, { version: verObj.version, digest }),
+    /Invalid mobile policy metadata/
+  );
 });

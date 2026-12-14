@@ -11,6 +11,8 @@ import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import { resolveExplicitAndTextMentions } from './mentions.mjs';
+import { verifyAuditLogChain } from './audit-integrity.mjs';
+import { formatAttachmentSuffixLocalized, renderServerNotification } from './i18n-server.mjs';
 import {
   deletePushSubscription,
   ensureVapidKeys,
@@ -1919,24 +1921,50 @@ export function createRoutes(db, cfg, opts = {}) {
     return ids;
   }
 
-  function sendTaskNotifications({ recipientIds = [], type = 'task_assigned', title, body = '', taskId = null, projectId = null, discussionId = null, url = '', actorUserId = null }) {
+  function sendTaskNotifications({
+    recipientIds = [],
+    type = 'task_assigned',
+    title = '',
+    body = '',
+    i18n = null,
+    taskId = null,
+    projectId = null,
+    discussionId = null,
+    url = '',
+    actorUserId = null,
+    allowDuplicate = false,
+  }) {
     const ids = [...new Set(recipientIds.map(Number).filter(id => Number.isInteger(id) && id > 0 && id !== actorUserId))];
-    if (!ids.length) return;
+    if (!ids.length) return { inserted: 0, skippedDuplicates: 0, errors: [] };
+    const summary = { inserted: 0, skippedDuplicates: 0, errors: [], webPushQueued: 0, expoQueued: 0 };
     try {
       const ph = inPlaceholders(ids);
-      const rows = workDb.all(
-        `SELECT u.id, np.enabled, np.notify_assigned AS notifyAssigned, np.notify_updated AS notifyUpdated,
-                np.mobile_push_token AS mobilePushToken
-         FROM users u
-         LEFT JOIN notification_preferences np ON np.user_id = u.id
-         WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
-        ...ids
-      );
+      let rows;
+      try {
+        rows = workDb.all(
+          `SELECT u.id, u.preferred_language AS preferredLanguage, u.invite_lang AS inviteLang, u.nationality,
+                  np.enabled, np.notify_assigned AS notifyAssigned, np.notify_updated AS notifyUpdated,
+                  np.mobile_push_token AS mobilePushToken
+           FROM users u
+           LEFT JOIN notification_preferences np ON np.user_id = u.id
+           WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
+          ...ids
+        );
+      } catch (qErr) {
+        if (!isMissingSchemaError(qErr)) throw qErr;
+        rows = workDb.all(
+          `SELECT u.id, u.preferred_language AS preferredLanguage, u.invite_lang AS inviteLang, u.nationality
+           FROM users u
+           WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
+          ...ids
+        );
+      }
+      const nowMs = Date.now();
       const nowSql = utcNowSql();
+      const dedupeCutoffSql = new Date(nowMs - 45_000).toISOString().slice(0, 19).replace('T', ' ');
       const targetUrl = resolveNotificationTargetUrl({ url, taskId, projectId, discussionId, type });
-      const cleanTitle = String(title || '').slice(0, 190);
-      const cleanBody = String(body || '').slice(0, 1000);
       const expoBatch = [];
+      const expoTokenUsers = [];
       const webPushBatch = [];
       for (const r of rows) {
         const isEnabled = r.enabled === null || r.enabled === undefined ? true : Boolean(r.enabled);
@@ -1944,6 +1972,31 @@ export function createRoutes(db, cfg, opts = {}) {
           ? (r.notifyAssigned === null || r.notifyAssigned === undefined ? true : Boolean(r.notifyAssigned))
           : (r.notifyUpdated === null || r.notifyUpdated === undefined ? true : Boolean(r.notifyUpdated));
         if (!isEnabled || !typeAllowed) continue;
+
+        const lang = resolveWelcomeLanguage({
+          preferredLanguage: r.preferredLanguage || r.inviteLang || '',
+          nationality: r.nationality || '',
+        });
+        const rendered = i18n?.key
+          ? renderServerNotification(lang, i18n.key, { title, body, ...(i18n.params || {}) })
+          : { title, body };
+        const cleanTitle = String(rendered.title || title || '').slice(0, 190);
+        const cleanBody = String(rendered.body || body || '').slice(0, 1000);
+
+        if (!allowDuplicate) {
+          const dup = workDb.get(
+            `SELECT id FROM notifications
+             WHERE user_id = ? AND type = ? AND COALESCE(task_id, 0) = ? AND COALESCE(project_id, 0) = ?
+               AND COALESCE(discussion_id, 0) = ? AND title = ? AND created_at >= ?
+             LIMIT 1`,
+            r.id, type, Number(taskId || 0), Number(projectId || 0), Number(discussionId || 0), cleanTitle, dedupeCutoffSql
+          );
+          if (dup) {
+            summary.skippedDuplicates++;
+            continue;
+          }
+        }
+
         let notifId = null;
         try {
           const ins = workDb.run(
@@ -1952,14 +2005,20 @@ export function createRoutes(db, cfg, opts = {}) {
             r.id, type, cleanTitle, cleanBody, taskId, projectId, discussionId, targetUrl, actorUserId, nowSql
           );
           notifId = Number(ins.lastInsertRowid || 0) || null;
+          summary.inserted++;
         } catch (insErr) {
-          if (!isMissingSchemaError(insErr)) throw insErr;
+          if (!isMissingSchemaError(insErr)) {
+            console.error('[NOTIFICATION_INSERT_ERROR]', insErr.message);
+            summary.errors.push(String(insErr.message || 'insert_failed').slice(0, 120));
+            continue;
+          }
           const ins = workDb.run(
             `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, actor_user_id, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
             r.id, type, cleanTitle, cleanBody, taskId, projectId, actorUserId, nowSql
           );
           notifId = Number(ins.lastInsertRowid || 0) || null;
+          summary.inserted++;
         }
         webPushBatch.push({
           userId: r.id,
@@ -1973,7 +2032,9 @@ export function createRoutes(db, cfg, opts = {}) {
           projectId,
           discussionId,
         });
+        summary.webPushQueued++;
         if (!cfg.isTest && r.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(r.mobilePushToken)) {
+          expoTokenUsers.push({ userId: r.id, token: r.mobilePushToken });
           expoBatch.push({
             to: r.mobilePushToken,
             sound: 'default',
@@ -1981,10 +2042,13 @@ export function createRoutes(db, cfg, opts = {}) {
             body: cleanBody.slice(0, 240),
             data: { notificationId: notifId, taskId, projectId, discussionId, type, url: targetUrl },
           });
+          summary.expoQueued++;
         }
       }
       if (webPushBatch.length) {
-        sendWebPushBatch(workDb, cfg, webPushBatch).catch(() => {});
+        sendWebPushBatch(workDb, cfg, webPushBatch).catch(err => {
+          console.error('[PUSH_DELIVERY_ERROR] web-push:', err?.message || err);
+        });
       }
       if (expoBatch.length && typeof fetch === 'function') {
         fetch('https://exp.host/--/api/v2/push/send', {
@@ -1992,9 +2056,38 @@ export function createRoutes(db, cfg, opts = {}) {
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify(expoBatch),
           signal: AbortSignal.timeout(5000),
-        }).catch(() => {});
+        }).then(async res => {
+          if (!res.ok) {
+            console.error('[PUSH_DELIVERY_ERROR] expo HTTP', res.status);
+            return;
+          }
+          const payload = await res.json().catch(() => null);
+          const tickets = Array.isArray(payload?.data) ? payload.data : [];
+          for (let i = 0; i < tickets.length; i++) {
+            const ticket = tickets[i];
+            if (ticket?.status === 'error') {
+              console.error('[PUSH_DELIVERY_ERROR] expo ticket:', ticket.details?.error || ticket.message);
+              if (ticket.details?.error === 'DeviceNotRegistered' && expoTokenUsers[i]) {
+                try {
+                  workDb.run(
+                    'UPDATE notification_preferences SET mobile_push_token = NULL, updated_at = ? WHERE user_id = ? AND mobile_push_token = ?',
+                    utcNowSql(), expoTokenUsers[i].userId, expoTokenUsers[i].token
+                  );
+                } catch { /* ignore cleanup on schema mismatch */ }
+              }
+            }
+          }
+        }).catch(err => {
+          console.error('[PUSH_DELIVERY_ERROR] expo:', err?.message || err);
+        });
       }
-    } catch { /* preserve non-fatal task flow if schema predates 008 */ }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) {
+        console.error('[NOTIFICATION_ERROR]', err?.message || err);
+        summary.errors.push(String(err?.message || 'notification_error').slice(0, 120));
+      }
+    }
+    return summary;
   }
 
   function isArchivedTaskRecord(t) {
@@ -2665,10 +2758,15 @@ export function createRoutes(db, cfg, opts = {}) {
 
     if (!deferAssignNotify) {
       const proj = workDb.get('SELECT name FROM projects WHERE id = ?', t.projectId);
-      const attSuffix = formatAttachmentNotifSuffix(linkedPlatform.map(f => f.originalName), linkedPlatform.length);
+      const attNames = linkedPlatform.map(f => f.originalName);
+      const attSuffix = formatAttachmentNotifSuffix(attNames, linkedPlatform.length);
       sendTaskNotifications({
         recipientIds: [t.assigneeId, ...t.coassignees, ...t.watchers, ...(submitForApproval && managerId ? [managerId] : [])],
         type: 'task_assigned',
+        i18n: {
+          key: submitForApproval ? 'task_submitted_manager' : 'task_assigned',
+          params: { title: t.title, projectName: proj?.name || '', actorName: user.name, attNames, attCount: linkedPlatform.length },
+        },
         title: submitForApproval ? `Заявка менеджеру: ${t.title}` : `Назначена задача: ${t.title}`,
         body: `${proj?.name || ''} · ${user.name}${attSuffix}`.trim(),
         taskId: id,
@@ -2798,7 +2896,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const att = listTaskAttachments(task.id);
     const attSuffix = formatAttachmentNotifSuffix(att.previewNames, att.totalCount);
     const isSubmitted = task.approvalStage === 'manager_review';
-    sendTaskNotifications({
+    const notifyRes = sendTaskNotifications({
       recipientIds: [
         task.assigneeId,
         ...(task.coassignees || []),
@@ -2806,13 +2904,25 @@ export function createRoutes(db, cfg, opts = {}) {
         ...(isSubmitted && task.managerId ? [task.managerId] : []),
       ],
       type: 'task_assigned',
+      i18n: {
+        key: isSubmitted ? 'task_submitted_manager' : 'task_assigned',
+        params: { title: task.title, projectName: proj?.name || '', actorName: user.name, attNames: att.previewNames, attCount: att.totalCount },
+      },
       title: isSubmitted ? `Заявка менеджеру: ${task.title}` : `Назначена задача: ${task.title}`,
       body: `${proj?.name || ''} · ${user.name}${attSuffix}`.trim(),
       taskId: task.id,
       projectId: task.projectId,
       actorUserId: user.id,
     });
-    return { ok: true, attachmentCount: att.totalCount };
+    if (notifyRes.errors?.length) {
+      throw new HttpError(500, 'Не удалось сохранить уведомление о назначении задачи');
+    }
+    return {
+      ok: true,
+      attachmentCount: att.totalCount,
+      notified: notifyRes.inserted,
+      deduplicated: notifyRes.skippedDuplicates,
+    };
   });
 
   route('GET', '/api/tasks/:id/attachments', {}, ({ user, params, ip, userAgent }) => {
@@ -2847,10 +2957,15 @@ export function createRoutes(db, cfg, opts = {}) {
     const linked = insertPlatformFileLinks(user, task, files, { ip, userAgent });
     if (linked.length && clean.notify !== false) {
       const proj = workDb.get('SELECT name FROM projects WHERE id = ?', task.projectId);
-      const attSuffix = formatAttachmentNotifSuffix(linked.map(f => f.originalName), linked.length);
+      const attNames = linked.map(f => f.originalName);
+      const attSuffix = formatAttachmentNotifSuffix(attNames, linked.length);
       sendTaskNotifications({
         recipientIds: [task.assigneeId, ...(task.coassignees || []), ...(task.watchers || []), task.createdBy],
         type: 'task_updated',
+        i18n: {
+          key: 'task_attachments_added',
+          params: { title: task.title, projectName: proj?.name || '', actorName: user.name, attNames, attCount: linked.length },
+        },
         title: `К задаче прикреплены файлы: ${task.title}`,
         body: `${proj?.name || ''} · ${user.name}${attSuffix}`.trim(),
         taskId: task.id,
@@ -2878,16 +2993,23 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!count) return { ok: true };
     const proj = workDb.get('SELECT name FROM projects WHERE id = ?', task.projectId);
     const attSuffix = formatAttachmentNotifSuffix(names, count);
-    sendTaskNotifications({
+    const notifyRes = sendTaskNotifications({
       recipientIds: [task.assigneeId, ...(task.coassignees || []), ...(task.watchers || []), task.createdBy],
       type: 'task_updated',
+      i18n: {
+        key: 'task_attachments_added',
+        params: { title: task.title, projectName: proj?.name || '', actorName: user.name, attNames: names, attCount: count },
+      },
       title: `К задаче прикреплены файлы: ${task.title}`,
       body: `${proj?.name || ''} · ${user.name}${attSuffix}`.trim(),
       taskId: task.id,
       projectId: task.projectId,
       actorUserId: user.id,
     });
-    return { ok: true };
+    if (notifyRes.errors?.length) {
+      throw new HttpError(500, 'Не удалось сохранить уведомление о вложениях');
+    }
+    return { ok: true, notified: notifyRes.inserted, deduplicated: notifyRes.skippedDuplicates };
   });
 
   route('DELETE', '/api/tasks/:id/attachments/link/:linkId', {}, ({ user, params, ip, userAgent }) => {
@@ -3087,6 +3209,7 @@ export function createRoutes(db, cfg, opts = {}) {
     sendTaskNotifications({
       recipientIds: [cur.assigneeId, ...(cur.coassignees || []), ...(cur.watchers || []), cur.createdBy],
       type: 'task_updated',
+      i18n: { key: 'task_reopened', params: { title: cur.title, projectName: proj?.name || '', actorName: user.name, note } },
       title: `Задача переоткрыта: ${cur.title}`,
       body: `${proj?.name || ''} · ${user.name}${note ? ` · ${note}` : ''}`.trim().slice(0, 240),
       taskId: cur.id,
@@ -3202,6 +3325,10 @@ export function createRoutes(db, cfg, opts = {}) {
       sendTaskNotifications({
         recipientIds: newlyAdded,
         type: 'task_assigned',
+        i18n: {
+          key: 'task_assigned',
+          params: { title: t.title, projectName: proj?.name || '', actorName: user.name, attNames: att.previewNames, attCount: att.totalCount },
+        },
         title: `Назначена задача: ${t.title}`,
         body: `${proj?.name || ''} · ${user.name}${attSuffix}`.trim(),
         taskId: cur.id,
@@ -3215,6 +3342,7 @@ export function createRoutes(db, cfg, opts = {}) {
       sendTaskNotifications({
         recipientIds: existingParticipants,
         type: 'task_updated',
+        i18n: { key: 'task_updated', params: { title: t.title, projectName: proj?.name || '', status: t.status, actorName: user.name } },
         title: `Обновлена задача: ${t.title}`,
         body: `${proj?.name || ''} · ${t.status} · ${user.name}`.trim(),
         taskId: cur.id,
@@ -3369,6 +3497,7 @@ export function createRoutes(db, cfg, opts = {}) {
     let notifyIds = [];
     let notifTitle = '';
     let notifBody = '';
+    let notifI18n = null;
 
     if (action === 'submit_manager') {
       if (!canEditTask(workDb, user, cur)) {
@@ -3392,6 +3521,7 @@ export function createRoutes(db, cfg, opts = {}) {
       notifyIds = [nextManagerId];
       notifTitle = `На проверку менеджеру: ${cur.title}`;
       notifBody = `${proj?.name || ''} · Отправил(а): ${user.name}`.trim();
+      notifI18n = { key: 'task_submitted_manager', params: { title: cur.title, projectName: proj?.name || '', actorName: user.name } };
     } else if (action === 'manager_approve') {
       if (!isManagerActor) {
         throw new HttpError(403, 'Проверку пунктов и отправку директору выполняет менеджер или администратор');
@@ -3419,6 +3549,7 @@ export function createRoutes(db, cfg, opts = {}) {
       notifyIds = [nextDirectorId, cur.createdBy, cur.assigneeId];
       notifTitle = `На утверждение директору: ${cur.title}`;
       notifBody = `${proj?.name || ''} · Проверил(а) менеджер: ${user.name}`.trim();
+      notifI18n = { key: 'task_director_review', params: { title: cur.title, projectName: proj?.name || '', actorName: user.name } };
     } else if (action === 'director_approve') {
       if (!isDirectorRole) {
         throw new HttpError(403, 'Финальное утверждение выполняет только Директор (Admin или Super Admin)');
@@ -3448,6 +3579,7 @@ export function createRoutes(db, cfg, opts = {}) {
       notifyIds = [cur.createdBy, cur.assigneeId, cur.managerId, ...(cur.coassignees || [])];
       notifTitle = `Утверждено директором: ${cur.title}`;
       notifBody = `${proj?.name || ''} · Утвердил(а): ${user.name}`.trim();
+      notifI18n = { key: 'task_approved_director', params: { title: cur.title, projectName: proj?.name || '', actorName: user.name } };
     } else if (action === 'reject') {
       if (stage === 'manager_review' && !isManagerActor) {
         throw new HttpError(403, 'Вернуть на этапе менеджера может проверяющий менеджер или администратор');
@@ -3468,6 +3600,7 @@ export function createRoutes(db, cfg, opts = {}) {
       notifyIds = [cur.createdBy, cur.assigneeId, ...(stage === 'director_review' && cur.managerId ? [cur.managerId] : [])];
       notifTitle = `Возвращено на доработку: ${cur.title}`;
       notifBody = `${user.name}: ${note}`.slice(0, 240);
+      notifI18n = { key: 'task_rejected', params: { title: cur.title, actorName: user.name, note } };
     } else if (action === 'reopen') {
       if (stage === 'approved' && !isDirectorRole) {
         throw new HttpError(403, 'Переоткрыть утверждённую заявку может только Директор (Admin / Super Admin)');
@@ -3511,6 +3644,7 @@ export function createRoutes(db, cfg, opts = {}) {
       sendTaskNotifications({
         recipientIds: notifyIds,
         type: 'task_approval',
+        i18n: notifI18n,
         title: notifTitle,
         body: notifBody,
         taskId: cur.id,
@@ -3718,8 +3852,8 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!canViewTask(workDb, user, task)) {
       throw new HttpError(403, 'Нет доступа к комментированию этой задачи');
     }
-    rejectUnknownFields(body || {}, ['body', 'mentionIds', 'fileIds']);
-    const clean = pickAllowed(body || {}, ['body', 'mentionIds', 'fileIds']);
+    rejectUnknownFields(body || {}, ['body', 'mentionIds', 'fileIds', 'deferNotify']);
+    const clean = pickAllowed(body || {}, ['body', 'mentionIds', 'fileIds', 'deferNotify']);
     const text = str(clean.body, 'Комментарий', { required: true, max: 5000 });
     const rawMentionIds = parseMentionIdsField(clean.mentionIds, 20);
     const commentFiles = clean.fileIds !== undefined ? validatePlatformAttachmentFiles(user, clean.fileIds) : [];
@@ -3772,30 +3906,86 @@ export function createRoutes(db, cfg, opts = {}) {
         if (!isMissingSchemaError(err)) throw err;
       }
     }
-    if (mentionedIds.length) {
-      sendTaskNotifications({
-        recipientIds: mentionedIds,
-        type: 'task_mention',
-        title: `Вас упомянули в задаче: ${task.title}`,
+    const dispatchCommentNotifications = () => {
+      const res = { inserted: 0, errors: [] };
+      if (mentionedIds.length) {
+        const mRes = sendTaskNotifications({
+          recipientIds: mentionedIds,
+          type: 'task_mention',
+          i18n: { key: 'task_mention', params: { title: task.title, actorName: user.name, snippet: text } },
+          title: `Вас упомянули в задаче: ${task.title}`,
+          body: `${user.name}: ${text.slice(0, 140)}`,
+          taskId: task.id,
+          projectId: task.projectId,
+          actorUserId: user.id,
+        });
+        res.inserted += mRes.inserted || 0;
+        res.errors.push(...(mRes.errors || []));
+      }
+      const mentionedSet = new Set(mentionedIds);
+      const commentRecipients = [task.assigneeId, ...(task.coassignees || []), ...(task.watchers || []), task.createdBy, task.managerId, task.directorId]
+        .filter(id => id && !mentionedSet.has(Number(id)));
+      const cRes = sendTaskNotifications({
+        recipientIds: commentRecipients,
+        type: 'task_comment',
+        i18n: { key: 'task_comment', params: { title: task.title, actorName: user.name, snippet: text } },
+        title: `Новый комментарий: ${task.title}`,
         body: `${user.name}: ${text.slice(0, 140)}`,
         taskId: task.id,
         projectId: task.projectId,
         actorUserId: user.id,
       });
+      res.inserted += cRes.inserted || 0;
+      res.errors.push(...(cRes.errors || []));
+      return res;
+    };
+    if (!clean.deferNotify) dispatchCommentNotifications();
+    return { id: Number(r.lastInsertRowid), ok: true, mentionIds: mentionedIds };
+  });
+
+  route('POST', '/api/tasks/:id/comments/:cid/notify', {}, ({ user, params }) => {
+    const task = getTaskOrThrow(params.id);
+    if (!canViewTask(workDb, user, task)) {
+      throw new HttpError(403, 'Нет доступа к этой задаче');
     }
+    const cid = Number(params.cid);
+    if (!Number.isInteger(cid) || cid <= 0) throw new HttpError(400, 'Некорректный ID комментария');
+    const c = workDb.get('SELECT id, user_id AS userId, body, mentions_json AS mentionsJson FROM comments WHERE id = ? AND task_id = ?', cid, task.id);
+    if (!c) throw new HttpError(404, 'Комментарий не найден');
+    if (Number(c.userId) !== user.id && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Нет прав отправлять уведомление для этого комментария');
+    }
+    let mentionedIds = [];
+    try { mentionedIds = JSON.parse(c.mentionsJson || '[]').map(Number).filter(n => n > 0); } catch { mentionedIds = []; }
+    const mRes = mentionedIds.length
+      ? sendTaskNotifications({
+          recipientIds: mentionedIds,
+          type: 'task_mention',
+          i18n: { key: 'task_mention', params: { title: task.title, actorName: user.name, snippet: c.body } },
+          title: `Вас упомянули в задаче: ${task.title}`,
+          body: `${user.name}: ${String(c.body || '').slice(0, 140)}`,
+          taskId: task.id,
+          projectId: task.projectId,
+          actorUserId: user.id,
+        })
+      : { inserted: 0, errors: [] };
     const mentionedSet = new Set(mentionedIds);
     const commentRecipients = [task.assigneeId, ...(task.coassignees || []), ...(task.watchers || []), task.createdBy, task.managerId, task.directorId]
       .filter(id => id && !mentionedSet.has(Number(id)));
-    sendTaskNotifications({
+    const cRes = sendTaskNotifications({
       recipientIds: commentRecipients,
       type: 'task_comment',
+      i18n: { key: 'task_comment', params: { title: task.title, actorName: user.name, snippet: c.body } },
       title: `Новый комментарий: ${task.title}`,
-      body: `${user.name}: ${text.slice(0, 140)}`,
+      body: `${user.name}: ${String(c.body || '').slice(0, 140)}`,
       taskId: task.id,
       projectId: task.projectId,
       actorUserId: user.id,
     });
-    return { id: Number(r.lastInsertRowid), ok: true, mentionIds: mentionedIds };
+    if (mRes.errors?.length || cRes.errors?.length) {
+      throw new HttpError(500, 'Не удалось сохранить уведомление о комментарии');
+    }
+    return { ok: true, notified: (mRes.inserted || 0) + (cRes.inserted || 0) };
   });
 
   route('GET', '/api/notifications', { allowDuringSetup: true }, ({ user, url }) => {
@@ -3907,6 +4097,36 @@ export function createRoutes(db, cfg, opts = {}) {
       userAgent,
     });
     return { ok: true, count };
+  });
+
+  route('POST', '/api/push/mobile/register', { maxBodyBytes: 8 * 1024 }, ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['token', 'mobilePushToken', 'platform', 'mobilePlatform', 'enabled']);
+    const clean = pickAllowed(body || {}, ['token', 'mobilePushToken', 'platform', 'mobilePlatform', 'enabled']);
+    const rawToken = String(clean.token ?? clean.mobilePushToken ?? '').trim();
+    if (!/^Expo(nent)?PushToken\[[^\]]{6,200}\]$/.test(rawToken)) {
+      throw new HttpError(400, 'Некорректный нативный push-токен устройства (ожидается ExpoPushToken[...])');
+    }
+    const plat = String(clean.platform ?? clean.mobilePlatform ?? '').trim().toLowerCase();
+    if (!['android', 'ios'].includes(plat)) {
+      throw new HttpError(400, 'Платформа должна быть android или ios');
+    }
+    const preferences = upsertNotifPrefs(user.id, {
+      mobilePushToken: rawToken,
+      mobilePlatform: plat,
+      ...(clean.enabled !== undefined ? { enabled: Boolean(clean.enabled) } : {}),
+    });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'push.mobile_register',
+      targetType: 'notification_preferences',
+      targetId: user.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { platform: plat },
+    });
+    return { ok: true, registered: true, platform: plat, preferences };
   });
 
   route('POST', '/api/push/test', { maxBodyBytes: 4 * 1024 }, async ({ user }) => {
@@ -4885,7 +5105,7 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users/:id/password-reset', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const target = db.get("SELECT id, name, email, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
+    const target = db.get("SELECT id, name, email, access, active, preferred_language, invite_lang, nationality, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
     if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или сбросить пароль', 'USER_DELETED');
     if (!canActorManageSecurity(user, target)) throw deny(user, 'user.password_reset_denied', target, ip, userAgent);
@@ -4930,6 +5150,14 @@ export function createRoutes(db, cfg, opts = {}) {
       sendTaskNotifications({
         recipientIds: [res.replacementUserId],
         type: 'task_assigned',
+        i18n: {
+          key: 'user_handoff',
+          params: {
+            deletedUserName: res.deletedUserName,
+            transferredTasks: res.transferredTasks,
+            transferredProjects: res.transferredProjects,
+          },
+        },
         title,
         body: `После удаления сотрудника ${res.deletedUserName} вам переданы активные назначения (${parts.join(', ')}).`,
         taskId: res.firstTransferredTaskId || null,
@@ -5419,6 +5647,91 @@ export function createRoutes(db, cfg, opts = {}) {
     };
   }
 
+  const sqlList = items => items.map(s => `'${String(s).replace(/'/g, "''")}'`).join(', ');
+  function auditSqlExpressions(alias = 'al') {
+    const act = `${alias}.action`;
+    const st = `LOWER(COALESCE(${alias}.status, ''))`;
+    const errSt = `${st} IN ('failure', 'error', 'denied')`;
+    const critList = sqlList([...CRITICAL_SUSPICIOUS_ACTIONS]);
+    const mfaList = sqlList([...MFA_FAILURE_ACTIONS]);
+    const unauthList = sqlList([...UNAUTHORIZED_ACTIONS]);
+
+    const isSuspicious = `${act} IN (${critList})`;
+    const isLockout = `${act} = 'auth.login_blocked'`;
+    const isLoginFail = `${act} = 'auth.login_failed'`;
+    const isMfaFail = `${act} IN (${mfaList})`;
+    const isUnauth = `(${act} IN (${unauthList}) OR LOWER(${act}) LIKE '%|_denied' ESCAPE '|' OR LOWER(${act}) LIKE '%|.denied' ESCAPE '|')`;
+    const isSecErrCrit = `(${errSt} AND (LOWER(${act}) LIKE 'backup.%' OR LOWER(${act}) LIKE 'system.%' OR LOWER(${act}) LIKE 'migration.%'))`;
+
+    const isIncidentSql = `(${isSuspicious} OR ${isLockout} OR ${isLoginFail} OR ${isMfaFail} OR ${isUnauth} OR ${errSt})`;
+    const categoryCaseSql = `(CASE
+      WHEN ${isSuspicious} THEN 'suspicious_auth'
+      WHEN ${isLockout} THEN 'account_lockout'
+      WHEN ${isLoginFail} THEN 'login_failed'
+      WHEN ${isMfaFail} THEN 'mfa_failure'
+      WHEN ${isUnauth} THEN 'unauthorized_access'
+      WHEN ${errSt} THEN 'security_error'
+      ELSE 'routine'
+    END)`;
+    const severityCaseSql = `(CASE
+      WHEN ${isSuspicious} THEN 'critical'
+      WHEN ${isLockout} THEN 'high'
+      WHEN ${isLoginFail} THEN 'medium'
+      WHEN ${isMfaFail} THEN 'high'
+      WHEN ${isUnauth} THEN 'high'
+      WHEN ${isSecErrCrit} THEN 'critical'
+      WHEN ${errSt} THEN 'high'
+      ELSE 'info'
+    END)`;
+    return { isIncidentSql, categoryCaseSql, severityCaseSql };
+  }
+
+  function queryFilteredAuditLogs({ q = '', statusFilter = '', severityFilter = '', categoryFilter = '', incidentsOnly = false, limit = 25, offset = 0 }) {
+    const { isIncidentSql, categoryCaseSql, severityCaseSql } = auditSqlExpressions('al');
+    const where = [];
+    const params = [];
+    if (statusFilter && ['success', 'denied', 'failure', 'error'].includes(statusFilter)) {
+      where.push('al.status = ?');
+      params.push(statusFilter);
+    }
+    if (incidentsOnly) {
+      where.push(isIncidentSql);
+    }
+    if (severityFilter && ['critical', 'high', 'medium', 'info'].includes(severityFilter)) {
+      where.push(`${severityCaseSql} = ?`);
+      params.push(severityFilter);
+    }
+    if (categoryFilter && ['suspicious_auth', 'account_lockout', 'login_failed', 'mfa_failure', 'unauthorized_access', 'security_error', 'routine'].includes(categoryFilter)) {
+      where.push(`${categoryCaseSql} = ?`);
+      params.push(categoryFilter);
+    }
+    if (q) {
+      const like = `%${q.replace(/([%_|])/g, '|$1')}%`;
+      where.push(`(LOWER(COALESCE(al.action, '')) LIKE ? ESCAPE '|' OR LOWER(COALESCE(al.actor_role, '')) LIKE ? ESCAPE '|' OR LOWER(COALESCE(al.ip_address, '')) LIKE ? ESCAPE '|' OR LOWER(COALESCE(al.target_type, '')) LIKE ? ESCAPE '|' OR LOWER(COALESCE(al.target_id, '')) LIKE ? ESCAPE '|' OR LOWER(COALESCE(al.status, '')) LIKE ? ESCAPE '|' OR LOWER(COALESCE(u.name, '')) LIKE ? ESCAPE '|' OR LOWER(COALESCE(u.email, '')) LIKE ? ESCAPE '|')`);
+      params.push(like, like, like, like, like, like, like, like);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const total = Number(
+      db.get(`SELECT COUNT(*) AS n FROM audit_logs al LEFT JOIN users u ON u.id = al.actor_user_id ${whereSql}`, ...params)?.n || 0
+    );
+    const userNameMap = new Map(
+      db.all('SELECT id, name, email FROM users').map(u => [Number(u.id), u.name || u.email || `ID ${u.id}`])
+    );
+    const rows = db.all(
+      `SELECT al.id, al.ts, al.actor_user_id AS actorUserId, al.actor_role AS actorRole, al.action,
+              al.target_type AS targetType, al.target_id AS targetId, al.status, al.ip_address AS ipAddress,
+              al.user_agent AS userAgent, al.details_json AS detailsJson
+       FROM audit_logs al
+       LEFT JOIN users u ON u.id = al.actor_user_id
+       ${whereSql}
+       ORDER BY al.id DESC LIMIT ? OFFSET ?`,
+      ...params,
+      limit,
+      offset
+    ).map(r => enrichAuditRow(r, userNameMap));
+    return { rows, total };
+  }
+
   route('GET', '/api/admin/audit-logs', {}, ({ user, url }) => {
     if (!isAdminOrAbove(user) && !hasPermission(user, 'security_view')) {
       throw new HttpError(403, 'Недостаточно прав для просмотра журнала аудита');
@@ -5449,63 +5762,57 @@ export function createRoutes(db, cfg, opts = {}) {
     const pageSize = Math.min(100, Math.max(5, Number(url.searchParams.get('pageSize')) || 25));
     const page = Math.max(1, Number(url.searchParams.get('page')) || 1);
 
-    const userNameMap = new Map(
-      db.all('SELECT id, name, email FROM users').map(u => [Number(u.id), u.name || u.email || `ID ${u.id}`])
-    );
-
-    const where = [];
-    const params = [];
-    if (statusFilter && ['success', 'denied', 'failure', 'error'].includes(statusFilter)) {
-      where.push('status = ?');
-      params.push(statusFilter);
-    }
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
-    const hasClientFilter = Boolean(q || severityFilter || categoryFilter || incidentsOnly);
-
-    if (!hasClientFilter) {
-      const total = Number(db.get(`SELECT COUNT(*) AS n FROM audit_logs ${whereSql}`, ...params)?.n || 0);
-      const totalPages = Math.max(1, Math.ceil(total / pageSize));
-      const safePage = Math.min(page, totalPages);
-      const offset = (safePage - 1) * pageSize;
-      const rows = db.all(
-        `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
-                target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
-         FROM audit_logs ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`,
-        ...params, pageSize, offset
-      ).map(r => enrichAuditRow(r, userNameMap));
-      return { items: rows, total, page: safePage, pageSize, totalPages };
-    }
-
-    // Bounded window scan for filtered search across up to 2,000 most recent audit rows
-    const rows = db.all(
-      `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
-              target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
-       FROM audit_logs ${whereSql} ORDER BY id DESC LIMIT 2000`,
-      ...params
-    ).map(r => enrichAuditRow(r, userNameMap));
-
-    const filtered = rows.filter(r => {
-      if (incidentsOnly && !r.isIncident) return false;
-      if (severityFilter && r.severity !== severityFilter) return false;
-      if (categoryFilter && r.category !== categoryFilter) return false;
-      if (q) {
-        const hay = `${r.action} ${r.incidentType} ${r.actorName} ${r.actorRole || ''} ${r.ipAddress || ''} ${r.targetType || ''} ${r.targetId || ''} ${r.status || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+    const firstPass = queryFilteredAuditLogs({
+      q, statusFilter, severityFilter, categoryFilter, incidentsOnly,
+      limit: pageSize,
+      offset: (page - 1) * pageSize,
     });
-
-    const total = filtered.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const totalPages = Math.max(1, Math.ceil(firstPass.total / pageSize));
     const safePage = Math.min(page, totalPages);
-    const start = (safePage - 1) * pageSize;
+    const items = safePage === page
+      ? firstPass.rows
+      : queryFilteredAuditLogs({
+          q, statusFilter, severityFilter, categoryFilter, incidentsOnly,
+          limit: pageSize,
+          offset: (safePage - 1) * pageSize,
+        }).rows;
+
+    return { items, total: firstPass.total, page: safePage, pageSize, totalPages };
+  });
+
+  route('GET', '/api/admin/audit-logs/verify', {}, ({ user, url }) => {
+    if (!isAdminOrAbove(user) && !hasPermission(user, 'security_view')) {
+      throw new HttpError(403, 'Недостаточно прав для проверки целостности аудита');
+    }
+    const limit = Math.min(50_000, Math.max(10, Number(url.searchParams.get('limit')) || 5000));
+    const chain = verifyAuditLogChain(db, { limit });
+    const writeHealth = typeof db.getAuditHealth === 'function'
+      ? db.getAuditHealth()
+      : { failedCount: 0, lastErrorAt: null, lastErrorMessage: '', lastAction: '' };
     return {
-      items: filtered.slice(start, start + pageSize),
-      total,
-      page: safePage,
-      pageSize,
-      totalPages,
+      ...chain,
+      writeFailures: Number(writeHealth.failedCount || 0),
+      lastWriteErrorAt: writeHealth.lastErrorAt || null,
+      lastWriteError: writeHealth.lastErrorMessage || '',
+      healthy: chain.ok && Number(writeHealth.failedCount || 0) === 0,
     };
+  });
+
+  route('GET', '/api/admin/audit-logs/export', {}, ({ user, url }) => {
+    if (!isAdminOrAbove(user) && !hasPermission(user, 'security_view')) {
+      throw new HttpError(403, 'Недостаточно прав для экспорта журнала аудита');
+    }
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const statusFilter = String(url.searchParams.get('status') || '').trim().toLowerCase();
+    const severityFilter = String(url.searchParams.get('severity') || '').trim().toLowerCase();
+    const categoryFilter = String(url.searchParams.get('category') || '').trim().toLowerCase();
+    const incidentsOnly = url.searchParams.get('incidentsOnly') === '1';
+    const limit = Math.min(10_000, Math.max(1, Number(url.searchParams.get('limit')) || 5000));
+    const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+    const { rows, total } = queryFilteredAuditLogs({
+      q, statusFilter, severityFilter, categoryFilter, incidentsOnly, limit, offset,
+    });
+    return { items: rows, total, limit, offset, truncated: offset + rows.length < total };
   });
 
   route('GET', '/api/admin/security/overview', {}, ({ user }) => {
@@ -5530,34 +5837,56 @@ export function createRoutes(db, cfg, opts = {}) {
     } catch { activeSessions = 0; }
 
     const totalAuditRecords = Number(db.get('SELECT COUNT(*) AS n FROM audit_logs')?.n || 0);
-    const recentRaw = db.all(
-      `SELECT id, ts, actor_user_id AS actorUserId, actor_role AS actorRole, action,
-              target_type AS targetType, target_id AS targetId, status, ip_address AS ipAddress, details_json AS detailsJson
-       FROM audit_logs ORDER BY id DESC LIMIT 400`
-    );
-    const allIncidents = recentRaw
-      .map(r => enrichAuditRow(r, userNameMap))
-      .filter(r => r.isIncident);
+    const dayAgoIso = new Date(nowMs - 86_400_000).toISOString();
+    const weekAgoIso = new Date(nowMs - 7 * 86_400_000).toISOString();
+    const { isIncidentSql, severityCaseSql } = auditSqlExpressions('al');
 
-    const dayAgo = nowMs - 86_400_000;
-    const weekAgo = nowMs - 7 * 86_400_000;
-    const parseTs = ts => Date.parse(String(ts || '').includes('T') ? ts : String(ts || '').replace(' ', 'T') + 'Z') || 0;
-    const recent7d = allIncidents.filter(i => parseTs(i.ts) >= weekAgo);
-    const recent24h = allIncidents.filter(i => parseTs(i.ts) >= dayAgo);
+    const statsRow = db.get(
+      `SELECT
+         COALESCE(SUM(CASE WHEN ${isIncidentSql} THEN 1 ELSE 0 END), 0) AS totalIncidents,
+         COALESCE(SUM(CASE WHEN ${isIncidentSql} AND al.ts >= ? THEN 1 ELSE 0 END), 0) AS last24Hours,
+         COALESCE(SUM(CASE WHEN ${isIncidentSql} AND al.ts >= ? THEN 1 ELSE 0 END), 0) AS last7Days,
+         COALESCE(SUM(CASE WHEN ${isIncidentSql} AND al.ts >= ? AND ${severityCaseSql} = 'critical' THEN 1 ELSE 0 END), 0) AS critical7d,
+         COALESCE(SUM(CASE WHEN ${isIncidentSql} AND al.ts >= ? AND ${severityCaseSql} = 'high' THEN 1 ELSE 0 END), 0) AS high7d,
+         COALESCE(SUM(CASE WHEN ${isIncidentSql} AND al.ts >= ? AND ${severityCaseSql} = 'medium' THEN 1 ELSE 0 END), 0) AS medium7d
+       FROM audit_logs al`,
+      dayAgoIso, weekAgoIso, weekAgoIso, weekAgoIso, weekAgoIso
+    ) || {};
+
+    const topIncidents = db.all(
+      `SELECT al.id, al.ts, al.actor_user_id AS actorUserId, al.actor_role AS actorRole, al.action,
+              al.target_type AS targetType, al.target_id AS targetId, al.status, al.ip_address AS ipAddress,
+              al.user_agent AS userAgent, al.details_json AS detailsJson
+       FROM audit_logs al
+       WHERE ${isIncidentSql}
+       ORDER BY al.id DESC LIMIT 15`
+    ).map(r => enrichAuditRow(r, userNameMap));
 
     const incidentCounts = {
-      totalRecent: allIncidents.length,
-      last24Hours: recent24h.length,
-      last7Days: recent7d.length,
-      critical: recent7d.filter(i => i.severity === 'critical').length,
-      high: recent7d.filter(i => i.severity === 'high').length,
-      medium: recent7d.filter(i => i.severity === 'medium').length,
+      totalAllTime: Number(statsRow.totalIncidents || 0),
+      totalRecent: Number(statsRow.last7Days || 0),
+      last24Hours: Number(statsRow.last24Hours || 0),
+      last7Days: Number(statsRow.last7Days || 0),
+      critical: Number(statsRow.critical7d || 0),
+      high: Number(statsRow.high7d || 0),
+      medium: Number(statsRow.medium7d || 0),
+    };
+
+    const auditChain = verifyAuditLogChain(db, { limit: 2000 });
+    const auditWriteHealth = typeof db.getAuditHealth === 'function'
+      ? db.getAuditHealth()
+      : { failedCount: 0, lastErrorAt: null, lastErrorMessage: '', lastAction: '' };
+    const auditIntegrity = {
+      ...auditChain,
+      writeFailures: Number(auditWriteHealth.failedCount || 0),
+      lastWriteErrorAt: auditWriteHealth.lastErrorAt || null,
+      healthy: auditChain.ok && Number(auditWriteHealth.failedCount || 0) === 0,
     };
 
     const backupGroups = buildBackupGroups();
 
     let status = 'healthy';
-    if (incidentCounts.critical > 0 || (cfg.isProduction && privilegedWithoutMfa > 0)) {
+    if (!auditIntegrity.healthy || incidentCounts.critical > 0 || (cfg.isProduction && privilegedWithoutMfa > 0)) {
       status = 'critical';
     } else if (incidentCounts.high > 0 || activeLockouts > 0 || privilegedWithoutMfa > 0 || backupGroups.weeklySchedule.due) {
       status = 'attention';
@@ -5589,9 +5918,10 @@ export function createRoutes(db, cfg, opts = {}) {
 
     return {
       status,
-      incidents: allIncidents.slice(0, 15),
+      incidents: topIncidents,
       incidentCounts,
       totalAuditRecords,
+      auditIntegrity,
       mfa: {
         requireMfaForPrivileged: cfg.requireMfaForPrivileged,
         totalActiveUsers: activeUsers.length,

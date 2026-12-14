@@ -288,6 +288,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     notify({
       recipientIds: mentionIds,
       type: 'discussion_mention',
+      i18n: { key: 'discussion_mention', params: { title, projectName: project.name, actorName: user.name, snippet: project.name } },
       title: `Вас упомянули: ${title}`,
       body: `${user.name} · ${project.name}`,
       projectId: project.id,
@@ -297,6 +298,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     notify({
       recipientIds: managersOf(project).filter(id => !mentionIds.includes(id)),
       type: 'discussion_new',
+      i18n: { key: 'discussion_created', params: { kind, title, projectName: project.name, actorName: user.name } },
       title: `${kind === 'suggestion' ? 'Новое предложение' : 'Новое обсуждение'}: ${title}`,
       body: `${user.name} · ${project.name}`,
       projectId: project.id,
@@ -388,6 +390,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     notify({
       recipientIds: mentionIds,
       type: 'discussion_mention',
+      i18n: { key: 'discussion_mention', params: { title: d.title, actorName: user.name, snippet: text } },
       title: `Вас упомянули: ${d.title}`,
       body: `${user.name}: ${text.slice(0, 140)}`,
       projectId: project.id,
@@ -397,6 +400,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     notify({
       recipientIds: participantsOf(d).filter(id => !mentionIds.includes(id)),
       type: 'discussion_reply',
+      i18n: { key: 'discussion_reply', params: { title: d.title, actorName: user.name, snippet: text } },
       title: `Новый ответ: ${d.title}`,
       body: `${user.name}: ${text.slice(0, 140)}`,
       projectId: project.id,
@@ -436,6 +440,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     notify({
       recipientIds: participantsOf(d),
       type: 'suggestion_status',
+      i18n: { key: 'discussion_status', params: { title: d.title, status: clean.status, note, actorName: user.name } },
       title: `${d.title}: ${statusLabel(clean.status)}`,
       body: note ? `${user.name}: ${note.slice(0, 140)}` : user.name,
       projectId: project.id,
@@ -496,6 +501,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
       notify({
         recipientIds: [assigneeId],
         type: 'task_assigned',
+        i18n: { key: 'suggestion_new_task', params: { title, projectName: project.name, actorName: user.name } },
         title: `Новая задача: ${title}`,
         body: `${user.name} · ${project.name}`,
         taskId,
@@ -506,6 +512,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     notify({
       recipientIds: participantsOf(d).filter(id => id !== assigneeId),
       type: 'suggestion_status',
+      i18n: { key: 'suggestion_converted', params: { title: d.title, actorName: user.name } },
       title: `${d.title}: преобразовано в задачу`,
       body: user.name,
       taskId,

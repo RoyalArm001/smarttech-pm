@@ -2767,3 +2767,4 @@ dialog.mention-card-dlg{width:min(380px,94vw);padding:0;border-radius:16px}
 .file-preview-content pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px}
 .file-preview-expanded{width:98vw;max-width:98vw;height:96dvh;max-height:96dvh}
 .file-preview-expanded .file-preview-content{max-height:80dvh}
+.file-preview-unsupported{padding:24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px}

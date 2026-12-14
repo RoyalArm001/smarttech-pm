@@ -8,7 +8,7 @@ import {inspectEnvReadiness, loadConfig} from '../src/config.mjs';
 import {assertPasswordRuntimeCompatibility} from '../src/crypto.mjs';
 import {MysqlDatabase, wrapMysqlHelpers} from '../src/mysql-db.mjs';
 import {githubSource} from '../lib/release.mjs';
-import {healthProbeRequest,isHealthyRelease} from '../lib/health-protocol.mjs';
+import {evaluateHealthResponse,healthProbeRequest} from '../lib/health-protocol.mjs';
 import {releaseId,verifyInstalled} from '../lib/recovery.mjs';
 import {withSnapshot} from '../lib/diagnostics.mjs';
 const root=path.resolve(process.argv[2]), shared=path.join(root,'shared'), releases=path.join(root,'releases');
@@ -142,12 +142,17 @@ await check('Signed /api/v1/internal/health',async()=>{
   const response=await fetch(probe.url,{headers:probe.headers,redirect:'error',signal:AbortSignal.timeout(12000)});
   let internalBody=null;
   try { internalBody=await response.json(); } catch {}
-  if(setupModeDetected && response.status===503 && internalBody?.status==='setup_required' && internalBody?.instance===active) {
+  const verdict=evaluateHealthResponse(response.status,internalBody,{
+    instance:active,
+    secure:probe.secure,
+    allowSetupMode:setupModeDetected,
+    initialSetup:setupModeDetected,
+  });
+  if(verdict.provisioning || (setupModeDetected && verdict.setupRequired)) {
     return (probe.secure ? 'signed ' : '')+'probe HTTP 503 (Setup Mode instance '+active+')';
   }
-  if(response.status!==200){report('FAIL','HTTP '+probe.url.pathname,'status '+response.status);throw Error();}
-  if(!isHealthyRelease(internalBody,active,undefined,{secure:probe.secure})) throw Error();
-  return (probe.secure ? 'signed ' : '')+'probe verified instance '+active+' (v'+(internalBody.version || '?')+')';
+  if(!verdict.ready){report('FAIL','HTTP '+probe.url.pathname,'status '+response.status+' ('+verdict.reason+')');throw Error();}
+  return (probe.secure ? 'signed ' : '')+'probe verified instance '+active+' (v'+(verdict.version || '?')+')';
 },'Verify AUTH_TOKEN_SECRET / setup key, active release and MySQL health on /api/v1/internal/health.');
 await check('TLS / HTTP /',async()=>{
   const response=await fetch(origin+'/',{redirect:'manual',signal:AbortSignal.timeout(12000)});

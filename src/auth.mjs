@@ -18,6 +18,7 @@ import {
   verifyPassword,
 } from './crypto.mjs';
 import { isMailConfigured, sendMail } from './mail.mjs';
+import { normalizeServerLang, renderPasswordResetEmail } from './i18n-server.mjs';
 import { consumeSetupToken } from './setup.mjs';
 import { resolveUserPermissions } from './rbac.mjs';
 import { HttpError, validatePassword } from './validation.mjs';
@@ -901,17 +902,9 @@ function resetLink(cfg, rawToken) {
   return `${base}/#reset-token=${encodeURIComponent(rawToken)}`;
 }
 
-function resetMailText(user, link) {
-  return [
-    `Здравствуйте, ${user.name}!`,
-    '',
-    'Для вашей учётной записи Smart Tech PM запрошено восстановление пароля.',
-    'Чтобы задать новый пароль, откройте ссылку (действует 30 минут, один раз):',
-    link,
-    '',
-    'Двухфакторная аутентификация после смены пароля останется включённой.',
-    'Если вы не запрашивали восстановление, просто проигнорируйте это письмо: пароль не изменится.',
-  ].join('\n');
+function resetMailContent(user, link) {
+  const lang = normalizeServerLang(user?.preferred_language || user?.invite_lang || '', user?.nationality || '');
+  return renderPasswordResetEmail(lang, user, link);
 }
 
 function withinHourlyLimit(db, key, limit) {
@@ -961,7 +954,7 @@ export function requestPasswordResetByEmail(db, cfg, { email, ip = '', userAgent
   const normEmail = String(email || '').trim().toLowerCase().slice(0, 254);
   const ipOk = withinHourlyLimit(db, `resetip:${ip || 'unknown'}`, RESET_PER_IP_PER_HOUR);
   const acctOk = withinHourlyLimit(db, `reset:${normEmail || 'empty'}`, RESET_PER_ACCOUNT_PER_HOUR);
-  const user = db.get("SELECT id, name, email, active, COALESCE(account_status, 'active') AS account_status, deleted_at FROM users WHERE email = ?", normEmail);
+  const user = db.get("SELECT id, name, email, active, preferred_language, invite_lang, nationality, COALESCE(account_status, 'active') AS account_status, deleted_at FROM users WHERE email = ?", normEmail);
   if (!ipOk || !acctOk || !user || !user.active || user.deleted_at || user.account_status !== 'active') {
     db.appendAuditLog({
       action: 'auth.password_reset_requested', targetType: 'user', targetId: user?.id ?? normEmail,
@@ -975,11 +968,12 @@ export function requestPasswordResetByEmail(db, cfg, { email, ip = '', userAgent
     actorUserId: user.id, action: 'auth.password_reset_requested', targetType: 'user', targetId: user.id,
     status: 'success', ipAddress: ip, userAgent, details: { channel: 'email' },
   });
+  const resetMail = resetMailContent(user, resetLink(cfg, raw));
   deliverInBackground(db, cfg, {
     userId: user.id,
     to: user.email,
-    subject: 'Smart Tech PM: восстановление пароля',
-    text: resetMailText(user, resetLink(cfg, raw)),
+    subject: resetMail.subject,
+    text: resetMail.text,
     auditAction: 'auth.password_reset_mail',
   });
 }
@@ -1003,8 +997,9 @@ export async function sendAdminPasswordReset(db, cfg, { target, actorUser, ip = 
   const base = {
     actorUserId: actorUser.id, actorRole: actorUser.access, targetType: 'user', targetId: target.id, ipAddress: ip, userAgent,
   };
+  const adminResetMail = resetMailContent(target, resetLink(cfg, raw));
   try {
-    await sendMail(cfg, { to: target.email, subject: 'Smart Tech PM: восстановление пароля', text: resetMailText(target, resetLink(cfg, raw)) });
+    await sendMail(cfg, { to: target.email, subject: adminResetMail.subject, text: adminResetMail.text });
   } catch (err) {
     db.run('UPDATE password_resets SET used_at = ? WHERE token_hash = ?', Date.now(), sha256Hex(raw));
     db.appendAuditLog({ ...base, action: 'auth.password_reset_mail', status: 'failure', details: { error: String(err.message).slice(0, 160) } });

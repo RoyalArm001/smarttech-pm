@@ -1,4 +1,5 @@
 import { Worker, MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+import { insertHashedAuditLog } from './audit-integrity.mjs';
 import { decryptField, deriveSubkey, encryptField, sha256Hex } from './crypto.mjs';
 import { HttpError } from './validation.mjs';
 
@@ -407,6 +408,8 @@ export function wrapMysqlHelpers(mysqlDb, controlDb = null) {
     return Boolean(get(`SELECT id FROM ${mysqlIdentifier(table)} WHERE id = ?`, id));
   }
 
+  const auditHealth = { failedCount: 0, lastErrorAt: null, lastErrorMessage: '', lastAction: '' };
+
   function appendAuditLog({
     actorUserId = null,
     actorRole = null,
@@ -417,51 +420,30 @@ export function wrapMysqlHelpers(mysqlDb, controlDb = null) {
     ipAddress = '',
     userAgent = '',
     details = null,
+    throwOnError = false,
   }) {
     if (controlDb?.appendAuditLog) return controlDb.appendAuditLog({
-      actorUserId, actorRole, action, targetType, targetId, status, ipAddress, userAgent, details,
+      actorUserId, actorRole, action, targetType, targetId, status, ipAddress, userAgent, details, throwOnError,
     });
     try {
-      tx(() => {
+      return tx(() => {
         const hasTable = get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'audit_logs'");
-        if (!hasTable) return;
-        const last = get('SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1 FOR UPDATE');
-        const prevHash = last?.entry_hash || 'GENESIS';
-        const ts = new Date().toISOString();
-        const detailsJson = details ? JSON.stringify(details) : null;
-        const payload = JSON.stringify([
-          prevHash,
-          ts,
-          actorUserId,
-          actorRole,
-          action,
-          targetType,
-          targetId == null ? null : String(targetId),
-          status,
-          ipAddress || '',
-          detailsJson,
-        ]);
-        const entryHash = sha256Hex(payload);
-        run(
-          `INSERT INTO audit_logs (ts, actor_user_id, actor_role, action, target_type, target_id, status, ip_address, user_agent, details_json, prev_hash, entry_hash)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          ts,
-          actorUserId,
-          actorRole,
-          action,
-          targetType,
-          targetId == null ? null : String(targetId),
-          status,
-          String(ipAddress || '').slice(0, 128),
-          String(userAgent || '').slice(0, 512),
-          detailsJson,
-          prevHash,
-          entryHash
+        if (!hasTable) return null;
+        return insertHashedAuditLog(
+          { engine: 'mysql', get, run },
+          { actorUserId, actorRole, action, targetType, targetId, status, ipAddress, userAgent, details },
+          { lockForUpdate: true, ipMax: 128, uaMax: 512 }
         );
       });
     } catch (err) {
       if (MYSQL_UNAVAILABLE_CODES.has(err?.code)) throw err;
+      auditHealth.failedCount++;
+      auditHealth.lastErrorAt = new Date().toISOString();
+      auditHealth.lastErrorMessage = String(err?.message || 'Audit write failed').slice(0, 200);
+      auditHealth.lastAction = String(action || '');
       console.error('[AUDIT_LOG_ERROR]', err.message);
+      if (throwOnError) throw err;
+      return null;
     }
   }
 
@@ -477,6 +459,7 @@ export function wrapMysqlHelpers(mysqlDb, controlDb = null) {
     ping: () => mysqlDb.ping(),
     clearStmtCache: () => {},
     appendAuditLog,
+    getAuditHealth: () => (controlDb?.getAuditHealth ? controlDb.getAuditHealth() : { ...auditHealth }),
     close: () => mysqlDb.close(),
   };
 }
@@ -587,6 +570,7 @@ export function createLiveMysqlDb(cfg, { ensureSchemaFn = null } = {}) {
     ping: () => execCall(d => d.ping()),
     clearStmtCache: () => {},
     appendAuditLog: details => execCall(d => d.appendAuditLog(details)),
+    getAuditHealth: () => (active?.getAuditHealth ? active.getAuditHealth() : { failedCount: 0, lastErrorAt: null, lastErrorMessage: '', lastAction: '' }),
     close() {
       resetHandle();
     },

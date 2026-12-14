@@ -22,7 +22,9 @@ test('maintenance closes immediately after completion, waits for running jobs, a
     db.prepare("UPDATE jobs SET state='running',progress=72 WHERE id=?").run(id);
     const running = maintenanceStatus(db, Date.parse('2026-12-10T14:00:00Z'));
     assert.equal(running.active, true, 'never reopen while installation still runs');
-    assert.equal(running.phase, 'migrating');
+    assert.equal(running.phase, 'backup');
+    db.prepare("UPDATE jobs SET state='running',progress=80 WHERE id=?").run(id);
+    assert.equal(maintenanceStatus(db, Date.parse('2026-12-10T14:00:00Z')).phase, 'migrating');
     assert.doesNotMatch(JSON.stringify(running), /secret|private/);
     db.prepare("UPDATE jobs SET state='failed' WHERE id=?").run(id);
     assert.equal(maintenanceStatus(db, Date.parse('2026-12-10T14:00:00Z')).active, false);
@@ -37,15 +39,23 @@ test('workers drain already admitted requests and refuse to proceed if a request
   try {
     lease = admitRequest(dir);
     assert.equal(lease.status.active, false);
-    enqueue(db, 'install', 'test');
-    assert.equal(admitRequest(dir).status.active, true, 'new requests are blocked');
+    const id = enqueue(db, 'install', 'test');
+    const qLease = admitRequest(dir);
+    assert.equal(qLease.status.active, false, 'queued install does not interrupt live traffic before cutover');
+    qLease.release();
+    db.prepare("UPDATE jobs SET state='running',progress=50 WHERE id=?").run(id);
+    const sLease = admitRequest(dir);
+    assert.equal(sLease.status.active, false, 'build/staging progress < 70 keeps live app operational');
+    sLease.release();
+    db.prepare("UPDATE jobs SET state='running',progress=72 WHERE id=?").run(id);
+    assert.equal(admitRequest(dir).status.active, true, 'cutover/migration phase blocks new workspace requests');
     await assert.rejects(drainRequests(db, { noticeMs: 0, timeoutMs: 0 }), /active requests/);
     lease.release(); lease = null;
     await drainRequests(db, { noticeMs: 0, timeoutMs: 100 });
   } finally { lease?.release(); db.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
-test('HTTP maintenance blocks workspace writes while status/health and fresh PWA assets remain available', async t => {
+test('HTTP maintenance blocks workspace writes during cutover while keeping staging live & PWA assets available', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-maint-http-'));
   const mysql = createTestMysqlDb('maint');
   const shared = path.join(root, 'shared');
@@ -64,6 +74,10 @@ test('HTTP maintenance blocks workspace writes while status/health and fresh PWA
     assert.match(html, /maintenance\.js\?v=[a-f0-9]+/);
     assert.match(html, /app\.css\?v=[a-f0-9]+/);
     const job = enqueue(db, 'install', 'test');
+    db.prepare("UPDATE jobs SET state='running',progress=50 WHERE id=?").run(job);
+    const duringBuild = await fetch(base + '/api/v1/tasks', { method: 'POST', body: '{}' });
+    assert.equal(duringBuild.status, 401, 'staging/dependency/build phase keeps live API responsive');
+    db.prepare("UPDATE jobs SET state='running',progress=72 WHERE id=?").run(job);
     const blocked = await fetch(base + '/api/v1/tasks', { method: 'POST', body: '{}' });
     assert.equal(blocked.status, 503);
     assert.equal(blocked.headers.get('retry-after'), '2');

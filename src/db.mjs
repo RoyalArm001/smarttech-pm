@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
+import { insertHashedAuditLog } from './audit-integrity.mjs';
 import { sha256Hex } from './crypto.mjs';
 
 const VALID_TABLES = new Set(['users', 'projects', 'tasks', 'comments', 'work_logs', 'sessions', 'documents', 'files', 'folders']);
@@ -88,6 +89,8 @@ export function createDbHelpers(db, dbPath) {
     stmtCache.clear();
   }
 
+  const auditHealth = { failedCount: 0, lastErrorAt: null, lastErrorMessage: '', lastAction: '' };
+
   function appendAuditLog({
     actorUserId = null,
     actorRole = null,
@@ -98,46 +101,27 @@ export function createDbHelpers(db, dbPath) {
     ipAddress = '',
     userAgent = '',
     details = null,
+    throwOnError = false,
   }) {
     try {
-      const hasTable = get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_logs'");
-      if (!hasTable) return;
-      const last = get('SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1');
-      const prevHash = last?.entry_hash || 'GENESIS';
-      const ts = new Date().toISOString();
-      const detailsJson = details ? JSON.stringify(details) : null;
-      const payload = JSON.stringify([
-        prevHash,
-        ts,
-        actorUserId,
-        actorRole,
-        action,
-        targetType,
-        targetId == null ? null : String(targetId),
-        status,
-        ipAddress || '',
-        detailsJson,
-      ]);
-      const entryHash = sha256Hex(payload);
-      run(
-        `INSERT INTO audit_logs (ts, actor_user_id, actor_role, action, target_type, target_id, status, ip_address, user_agent, details_json, prev_hash, entry_hash)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        ts,
-        actorUserId,
-        actorRole,
-        action,
-        targetType,
-        targetId == null ? null : String(targetId),
-        status,
-        String(ipAddress || '').slice(0, 100),
-        String(userAgent || '').slice(0, 250),
-        detailsJson,
-        prevHash,
-        entryHash
-      );
+      const write = () => {
+        const hasTable = get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='audit_logs'");
+        if (!hasTable) return null;
+        return insertHashedAuditLog(
+          { engine: 'sqlite', get, run },
+          { actorUserId, actorRole, action, targetType, targetId, status, ipAddress, userAgent, details },
+          { lockForUpdate: false, ipMax: 100, uaMax: 250 }
+        );
+      };
+      return db.isInTransaction ? write() : tx(write);
     } catch (err) {
-      // Avoid masking auth/API outcome if audit write hits contention, but log to stderr
+      auditHealth.failedCount++;
+      auditHealth.lastErrorAt = new Date().toISOString();
+      auditHealth.lastErrorMessage = String(err?.message || 'Audit write failed').slice(0, 200);
+      auditHealth.lastAction = String(action || '');
       console.error('[AUDIT_LOG_ERROR]', err.message);
+      if (throwOnError) throw err;
+      return null;
     }
   }
 
@@ -158,6 +142,7 @@ export function createDbHelpers(db, dbPath) {
     recordExists,
     clearStmtCache,
     appendAuditLog,
+    getAuditHealth: () => ({ ...auditHealth }),
     close,
   };
 }

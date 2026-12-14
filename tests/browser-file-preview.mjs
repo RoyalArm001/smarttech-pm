@@ -67,6 +67,18 @@ try {
   await page.evaluate(()=>SmartTechFilePreview.open({name:'pixel.png',file:new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0XcAAAAASUVORK5CYII='),c=>c.charCodeAt(0))],'pixel.png',{type:'image/png'})}));
   await page.waitForFunction(()=>document.querySelector('.file-preview-content img')?.naturalWidth===1);
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
+  // Missing MIME fallback by extension (.png with type:'') + responsive fit
+  await page.evaluate(()=>SmartTechFilePreview.open({name:'no-mime.png',mimeType:'',file:new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0XcAAAAASUVORK5CYII='),c=>c.charCodeAt(0))],'no-mime.png',{type:''})}));
+  await page.waitForFunction(()=>document.querySelector('.file-preview-content img')?.naturalWidth===1);
+  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
+  // Unsupported format displays fallback card + download action without error
+  let fallbackDownloadTriggered = false;
+  await page.exposeFunction('__markFallbackDownload', () => { fallbackDownloadTriggered = true; });
+  await page.evaluate(()=>SmartTechFilePreview.open({name:'report.docx',file:new File([new Uint8Array([0x50,0x4b,0x03,0x04])],'report.docx',{type:''}),download:()=>window.__markFallbackDownload()}));
+  await page.waitForFunction(()=>Boolean(document.querySelector('.file-preview-unsupported')));
+  await page.locator('.file-preview-unsupported button').click();
+  assert.equal(fallbackDownloadTriggered, true);
+  await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   // Exercise the actual menu functions with controlled roles; no backend writes.
   const app=fs.readFileSync('public/app.js','utf8');
   const funcs=app.slice(app.indexOf('function closeEmpActionMenu()'),app.indexOf('function inviteModeLabel('));

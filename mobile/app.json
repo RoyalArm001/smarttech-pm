@@ -11,6 +11,9 @@
     "android": {
       "package": "com.royalarm.smarttechpm",
       "versionCode": 2,
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS"
+      ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#2563eb"
@@ -22,7 +25,8 @@
       "buildNumber": "2"
     },
     "plugins": [
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-notifications"
     ]
   }
 }
