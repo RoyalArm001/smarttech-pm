@@ -435,7 +435,10 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
       try { fs.writeFileSync(setupLockFile, 'configured\n', { flag: 'wx', mode: 0o600 }); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
     }
-    if (readiness.needsSetup) throw new Error('SETUP_LOCKED: restore the existing configuration using authorized recovery');
+    // Complete environment-injected configuration is valid without a physical .env.
+    if (readiness.missingKeys.length || readiness.invalidKeys.length || readiness.placeholderKeys.length) {
+      throw new Error('SETUP_LOCKED: restore the existing configuration using authorized recovery');
+    }
   }
 
 
@@ -471,8 +474,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
       || !String(env.DB_NAME || '').trim()
       || !String(env.DB_USER || '').trim()
       || !mysqlPwPresent;
-    const lockedAndComplete = env.SETUP_LOCKED === '1'
-      && readiness.hasEnvFile
+    const lockedAndComplete = permanentlyLocked
       && hasValidDataKey
       && hasValidAuthSecret
       && hasValidBackupKey

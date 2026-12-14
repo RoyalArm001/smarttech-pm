@@ -214,12 +214,12 @@ test('Setup Token is never written to the log and legacy (possibly logged) token
   fs.writeFileSync(tokenFile, legacy + '\n');
 
   // Unit level: a legacy token is not accepted and is replaced.
-  assert.equal(verifySetupToken({ dataRoot: dir }, legacy), false);
-  const fresh = ensureSetupToken({ dataRoot: dir });
+  assert.equal(verifySetupToken({ dataRoot: dir, setupMode: true, setupLocked: false }, legacy), false);
+  const fresh = ensureSetupToken({ dataRoot: dir, setupMode: true, setupLocked: false });
   assert.notEqual(fresh, legacy);
   assert.match(fresh, /^st2_[A-Za-z0-9_-]{32}$/);
-  assert.equal(verifySetupToken({ dataRoot: dir }, fresh), true);
-  assert.equal(ensureSetupToken({ dataRoot: dir }), fresh, 'a current token is stable across restarts');
+  assert.equal(verifySetupToken({ dataRoot: dir, setupMode: true, setupLocked: false }, fresh), true);
+  assert.equal(ensureSetupToken({ dataRoot: dir, setupMode: true, setupLocked: false }), fresh, 'a current token is stable across restarts');
 
   // App level, non-test mode (the mode that logs): boot in Setup Mode and capture every log line.
   fs.writeFileSync(tokenFile, legacy + '\n');

@@ -12,6 +12,21 @@ import { serveStaticFile } from '../src/http.mjs';
 import { createRoutes } from '../src/routes.mjs';
 import { loadConfig } from '../src/config.mjs';
 
+test('locked production accepts complete injected configuration without reopening Setup', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-injected-config-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const env = { NODE_ENV:'production', SHARED_DIR:dir, SETUP_LOCKED:'1', APP_URL:'https://example.test',
+    DB_HOST:'127.0.0.1', DB_NAME:'fixture', DB_USER:'fixture', DB_PASSWORD:'fixture-password',
+    DATA_ENCRYPTION_KEY:randomBytes(32).toString('hex'), AUTH_TOKEN_SECRET:randomBytes(32).toString('hex'),
+    BACKUP_ENCRYPTION_KEY:randomBytes(32).toString('hex') };
+  for (const allowSetupMode of [false, true]) {
+    const cfg = loadConfig(env, { allowSetupMode });
+    assert.equal(cfg.setupMode, false);
+    assert.equal(cfg.setupLocked, true);
+  }
+  assert.throws(() => loadConfig({ ...env, AUTH_TOKEN_SECRET:'' }, { allowSetupMode:true }), /SETUP_LOCKED/);
+});
+
 test('health signatures bind method, path, timestamp and secret', () => {
   const key = randomBytes(32), url = new URL('https://example.test/api/v1/internal/health?probe=1');
   const headers = Object.fromEntries(Object.entries(signHealthProbe(key, url)).map(([k,v])=>[k.toLowerCase(),v]));

@@ -1,3 +1,4 @@
+import { diagnosticHealth } from './diagnostic-health.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -118,11 +119,11 @@ test('Setup Mode: boots without .env, auto-creates active.json, rejects SQLite, 
   // 2. Non-setup browser routes redirect to /setup; /setup & /api/v1/health return 200; workspace API returns 503 SETUP_REQUIRED
   const prodHdr = { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' };
   const health = await reqJson(server.url, '/api/v1/health', { headers: prodHdr });
-  assert.equal(health.status, 200);
-  assert.equal(health.json.ok, true);
-  assert.equal(health.json.setupMode, true);
-  assert.equal(health.json.status, 'setup_required');
-  assert.equal(health.json.dbEngine, 'mysql');
+  assert.equal(health.status, 503);
+  assert.deepEqual(health.json, { ok: false, status: 'unavailable' });
+  const setupDiagnostics = await diagnosticHealth(server.url, ctx, prodHdr);
+  assert.equal(setupDiagnostics.status, 503);
+  assert.equal((await setupDiagnostics.json()).status, 'setup_required');
 
   const rootRedirect = await reqJson(server.url, '/', { headers: prodHdr });
   assert.equal(rootRedirect.status, 302);
@@ -261,7 +262,8 @@ test('Setup Mode: boots without .env, auto-creates active.json, rejects SQLite, 
   // 7. Restarting server cleanly loads production mode with locked .env & MySQL without reactivating Setup Mode!
   await server.stop();
   server = await start(path.join(ctx.root, 'app.js'), {});
-  const prodHealth = await reqJson(server.url, '/api/v1/health', { headers: prodHdr });
+  const prodResponse = await diagnosticHealth(server.url, ctx, prodHdr);
+  const prodHealth = { status: prodResponse.status, json: await prodResponse.json() };
   assert.equal(prodHealth.status, 200);
   assert.equal(prodHealth.json.setupMode, false);
   assert.equal(prodHealth.json.setupLocked, true);
@@ -304,7 +306,7 @@ test('Setup Mode preserves existing encrypted MySQL data, migrates legacy SQLite
   const origBackupKey = crypto.randomBytes(32).toString('hex');
   const origCfg = loadConfig({
     NODE_ENV: 'production', SHARED_DIR: ctx.shared, APP_URL: 'https://bebest.am',
-    ...mysql.env, DATA_ENCRYPTION_KEY: origDataKey, AUTH_TOKEN_SECRET: origAuthKey, BACKUP_ENCRYPTION_KEY: origBackupKey,
+    ...mysql.env, SETUP_LOCKED: '0', DATA_ENCRYPTION_KEY: origDataKey, AUTH_TOKEN_SECRET: origAuthKey, BACKUP_ENCRYPTION_KEY: origBackupKey,
   });
 
   // Seed existing MySQL DB with Super Admin + encrypted MFA + encrypted PII
@@ -431,12 +433,12 @@ test('Setup Mode preserves existing encrypted MySQL data, migrates legacy SQLite
   assert.equal(envCheck.status, 0, envCheck.stderr);
   assert.match(envCheck.stdout, /PASS DATA_ENCRYPTION_KEY/);
 
-  // Verify env-check.mjs --setup-ok & doctor.mjs recognize Setup Mode cleanly
+  // Even --setup-ok and doctor must reject configuration loss after permanent setup lock.
   const envSetup = path.join(ctx.shared, '.env.setup');
   fs.writeFileSync(envSetup, 'APP_URL=https://bebest.am\nDATA_ENCRYPTION_KEY=EXISTING_x\n');
   const setupChk = spawnSync(process.execPath, [path.join(root, 'scripts/env-check.mjs'), ctx.root, envSetup, '--setup-ok'], { encoding: 'utf8' });
-  assert.equal(setupChk.status, 0, setupChk.stderr);
-  assert.match(setupChk.stdout, /WARN SETUP_MODE active/);
+  assert.notEqual(setupChk.status, 0);
+  assert.match(setupChk.stderr + setupChk.stdout, /SETUP_LOCKED/);
 
   await server.stop();
   fs.writeFileSync(path.join(ctx.shared, '.env'), [
@@ -449,7 +451,7 @@ test('Setup Mode preserves existing encrypted MySQL data, migrates legacy SQLite
     'DB_PASSWORD=' + mysql.password,
     'DATA_ENCRYPTION_KEY=EXISTING_x',
   ].join('\n'), { mode: 0o600 });
-  server = await start(path.join(ctx.root, 'app.js'), {});
+  await assert.rejects(start(path.join(ctx.root, 'app.js'), {}), /SETUP_LOCKED/);
   const hookDir = fs.mkdtempSync(path.join(dir, 'hook-'));
   const offlineHook = path.join(hookDir, 'doc-fetch.mjs');
   fs.writeFileSync(offlineHook, `
@@ -464,8 +466,8 @@ test('Setup Mode preserves existing encrypted MySQL data, migrates legacy SQLite
     encoding: 'utf8',
     env: { ...process.env, NODE_OPTIONS: '--import=' + pathToFileURLSafe(offlineHook) },
   });
-  assert.equal(docRes.status, 0, docRes.stdout + docRes.stderr);
-  assert.match(docRes.stdout, /WARN Setup Mode/);
+  assert.notEqual(docRes.status, 0);
+  assert.match(docRes.stdout + docRes.stderr, /SETUP_LOCKED/);
   assert.equal(relId.length, 36);
 });
 
@@ -655,8 +657,9 @@ test('Upgrade from v1.7.0 strict-mode schema (mysql_password_enc TEXT NOT NULL) 
   });
   assert.equal(health1.status, 200, health1.text);
   assert.equal(health1.json.ok, true);
-  assert.equal(health1.json.setupMode, false);
-  assert.equal(health1.json.status, 'healthy');
+  assert.deepEqual(health1.json, { ok: true, status: 'healthy' });
+  const diagnostics = await diagnosticHealth(`http://127.0.0.1:${addr1.port}`, app1.cfg, { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' });
+  assert.equal((await diagnostics.json()).status, 'healthy');
   assert.equal(app1.cfg.setupMode, false);
 
   const row1 = app1.db.get('SELECT * FROM system_settings WHERE id = 1');

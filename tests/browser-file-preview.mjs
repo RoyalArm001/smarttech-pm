@@ -70,6 +70,8 @@ try {
   // Exercise the actual menu functions with controlled roles; no backend writes.
   const app=fs.readFileSync('public/app.js','utf8');
   const funcs=app.slice(app.indexOf('function closeEmpActionMenu()'),app.indexOf('function inviteModeLabel('));
+  await page.setViewportSize({width:640,height:220});
+  await page.reload(); // Finish preview/fullscreen lifecycle before the independent menu fixture.
   await page.evaluate(source=>{
     Object.assign(window,{$:s=>document.querySelector(s),S:{me:{id:1}},
       AppI18n:{translate:s=>s},esc:s=>s,isSuperAdmin:()=>window.testSuper,
@@ -77,7 +79,6 @@ try {
     (0,eval)(source);
     const b=document.createElement('button');b.id='employee-trigger';document.body.append(b);
   },funcs);
-  await page.setViewportSize({width:640,height:220});
   await page.evaluate(()=>openEmpActionMenu(document.querySelector('#employee-trigger'),{id:2,access:'employee'}));
   await page.locator('[data-em-act="delete"]').waitFor({state:'visible'});
   assert.equal(await page.locator('[data-em-act="delete"]').evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight),true);

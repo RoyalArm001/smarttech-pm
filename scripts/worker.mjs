@@ -23,7 +23,7 @@ try { url = new URL(rawUrl); } catch { throw new Error(`Invalid APP_URL in share
 if (url.protocol !== 'https:' || url.pathname !== '/' || url.username || url.password || url.hash || url.search) {
   throw new Error('Configure a dedicated HTTPS origin in shared/.env (e.g. APP_URL=https://bebest.am)');
 }
-const check = (ctxArg, id) => health(ctxArg, id, url);
+const check = (ctxArg, id, options) => health(ctxArg, id, url, options);
 
 if (action === 'health') {
   const pointer = readValidPointer(ctx) || readPointerMirror(ctx);

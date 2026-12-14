@@ -1,3 +1,4 @@
+import { diagnosticHealth } from './diagnostic-health.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -270,7 +271,7 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback, 
   const origServerCode = fs.readFileSync(brokenServerPath, 'utf8');
   fs.writeFileSync(brokenServerPath, `throw new Error('Simulated v1.6.1 boot crash');\n${origServerCode}`);
   server = await start(path.join(ctx.root, 'app.js'), {});
-  const h = await fetch(server.url + '/api/v1/health', { headers: { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' } });
+  const h = await diagnosticHealth(server.url, ctx, { Host: 'bebest.am', 'X-Forwarded-Proto': 'https' });
   assert.equal(h.status, 200);
   const hj = await h.json();
   assert.equal(hj.instance, id1, 'Boot crash self-recovery must roll back active release to healthy id1');

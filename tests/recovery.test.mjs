@@ -1,3 +1,4 @@
+import { diagnosticHealth } from './diagnostic-health.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,10 +34,12 @@ test('first health failure, idempotent retry, invalid env and authenticated orph
   const release={version,digest:'sha256:'+sha(bytes)};
   let healthy=false;
   const service={latest:async()=>release,download:async()=>bytes,byVersion:async v=>{assert.equal(v,version);return release;},health:async()=>{if(!healthy)throw Error('Health failure fixture');}};
-  // Setup Mode permits verified staging/activation even with EXISTING_ placeholders, without creating any SQLite DB.
-  await assert.rejects(runWorker(ctx,service,'deploy'),/retained staged pointer/);
+  // A locked installation must reject lost keys, never reactivate Setup Mode.
+  await assert.rejects(runWorker(ctx,service,'deploy'),/SETUP_LOCKED/);
+  assert.equal(fs.existsSync(ctx.pointer),false);
   assert.equal(fs.existsSync(ctx.dbPath),false);
   fs.writeFileSync(file,env);
+  await assert.rejects(runWorker(ctx,service,'deploy'),/retained staged pointer/);
   const pointer=fs.readFileSync(ctx.pointer);
   const id=JSON.parse(pointer).current;
   healthy=true;
@@ -115,7 +118,7 @@ test('lost active.json: app.js serves last healthy release, deploy/update restor
     fs.rmSync(path.join(ctx.root,'tmp'),{recursive:true,force:true});
     fs.rmSync(path.join(ctx.shared,'logs'),{recursive:true,force:true});
     server=await start(path.join(ctx.root,'app.js'),{});
-    const live=await fetch(server.url+'/api/v1/health',{headers:{'X-Forwarded-Proto':'https'}});
+    const live=await diagnosticHealth(server.url,ctx,{'X-Forwarded-Proto':'https'});
     assert.equal(live.status,200);
     assert.equal((await live.json()).instance,first);
     await server.stop();server=undefined;

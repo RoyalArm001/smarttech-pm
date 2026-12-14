@@ -239,3 +239,22 @@ Read this report and existing repository worklogs. Inspect current branch, HEAD,
   - Browser/PWA reload timing needs a real installed-PWA check because the server-ready path was tested by source inspection and unit tests, not a physical browser/device.
   - No external deployment or production credentials were used.
 - Publication: no commit, push, merge, tag, release, deployment or CI dispatch.
++
+## 2026-12-14 — Codex: push and safe-update verification
+
+- Scope: read-only implementation/Git/CI verification requested by user; only this audit appendix and individual log written. Base HEAD `7bc67eb599705a74889846e16425a753c0269f14`, workspace `E:\AppS\smarttech-pm\smarttech-pm-server`.
+- Confirmed by fresh `git fetch origin main`: HEAD equals origin/main; ahead/behind 0/0; initially clean working tree. v1.8.1 code is committed as `1764ff6791ff86d15e77de425f6a2673b67b5d06`; report commit is `7bc67eb`. Push succeeded. No v1.8* remote tag; latest published release is v1.7.9. The earlier “no publication” audit text is historical, not current.
+- Root-directory confusion: parent `E:\AppS\smarttech-pm` is a separate Git workspace listing the project directory as untracked. Git diagnosis must use the server repository above.
+- GitHub run https://github.com/RoyalArm001/smarttech-pm/actions/runs/49120982809 : 2 successful verification jobs (mobile, mysql-staging), 6 failed (four server runtimes at npm test; browser at node tests/browser-integrations.mjs; hosting at bash tests/passenger.sh), Publish skipped. Previous code run 49120947559 also failed. Publish requires a version tag and successful dependencies; pushing main alone does not publish a release.
+- Full job log API returns HTTP 403; public annotations contain only exit code 1. Exact failing assertions/root causes and CI test counts are unavailable. No speculative CI fix performed.
+- Confirmed implemented: artificial hold/countdown removed (previous source used 60 seconds, not 30); status shows real phase/progress; isolated asset staging, bundle SHA-256/manifest/runtime checks, locked dependency build, staged source verification before pointer activation; strict production health and separate initial provisioning path; existing previous-release/rollback/worker-lock/event logging paths retained.
+- Confirmed incomplete: application availability during preparation. maintenanceStatus marks queued/running install jobs active, admitRequest rejects requests while active, and runWorker drains before download/build. The old pointer stays active but workspace API availability is suspended during preparation. Earlier wording “current release remains active” must not be read as uninterrupted availability.
+- Remaining risk: public/maintenance.js busy completion calls freshPage with force:true, bypassing reload-loop guard; full installed-PWA behavior not verified. Presence of rollback/locking code is not proof of successful startup-failure/rollback recovery.
+- Tests rerun: maintenance immediate completion and drain tests 2 passed; deployment malformed-path package rejection and installed-file integrity/legacy compatibility tests 2 passed; external-security tests 6 passed. Total selected tests: 10 passed, 0 failed, 0 skipped. These are not the full suite and do not validate all corrupt/missing/interrupted-download/rollback scenarios.
+- End-to-end successful update, corrupted/missing payload, interrupted download, startup failure and automatic rollback remain unverified here; prior isolated-MySQL runs were blocked. Live provider/device/production checks not performed.
+- Readiness baseline unchanged. No source, schema, .env, credentials, data or production modifications. No new commit/push/tag/release/CI dispatch during this verification.
+- Next handoff: obtain authorized CI log access, fix exact failures, preserve working-version availability through preparation, test rollback and reload-loop scenarios, then rerun CI. Release publication must follow verified checks and explicit authorization.
+
+## 2026-12-14 — CI corrections in progress (Codex)
+
+CI logs retrieved; previous access blocker resolved. Exact failures involve old public-health assertions, config-only environment rejection, lost worker/proxy health options, old preview selectors and obsolete Setup reactivation expectations. Product corrections and regression updates are recorded in [worker log](worklogs/codex-2026-12-14-ci-fixes.md). Build and 8 targeted tests passed; complete CI verification pending. No release or production deployment.

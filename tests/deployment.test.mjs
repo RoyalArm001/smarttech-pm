@@ -1,3 +1,4 @@
+import { diagnosticHealth } from './diagnostic-health.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -95,7 +96,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
         failNext = false;
         throw new Error('Simulated unhealthy deployment');
       }
-      const response = await fetch(server.url + '/api/v1/health', { headers: { 'X-Forwarded-Proto': 'https' } });
+      const response = await diagnosticHealth(server.url, ctxArg, { 'X-Forwarded-Proto': 'https' });
       const result = await response.json();
       assert.equal(response.status, 200);
       assert.equal(result.instance, id);

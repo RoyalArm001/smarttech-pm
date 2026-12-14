@@ -469,8 +469,9 @@ try {
     await page.locator('[data-file-src="nextcloud"]').click();
     await page.locator('#view td', { hasText: 'Roadmap.txt' }).waitFor();
     await page.locator('[data-nc-prev]').first().click();
-    await page.locator('.ext-preview-img').waitFor({ state: 'visible' });
-    await page.locator('#extPrevClose').click();
+    await page.locator('.file-preview-content img').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('.file-preview-content img').evaluate(img => img.complete && img.naturalWidth > 0), true);
+    await page.locator('.file-preview-dialog').getByRole('button', { name: '\u0417\u0430\u043a\u0440\u044b\u0442\u044c', exact: true }).click();
 
     // Google Drive tab: read-only badge, preview iframe modal, zero mutations
     await page.locator('[data-file-src="google_drive"]').click();

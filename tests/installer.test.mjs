@@ -37,7 +37,7 @@ test('whole cPanel installer on fresh and existing account (isolated GitHub tran
   const proxy=https.createServer({cert:fs.readFileSync(cert),key:fs.readFileSync(key)},async(req,res)=>{
     try {
       running ||= await start(path.join(app,'app.js'),{});
-      const result=await fetch(running.url+req.url,{headers:{'X-Forwarded-Proto':'https'}});
+      const result=await fetch(running.url+req.url,{headers:{...req.headers,host:'bebest.am','X-Forwarded-Proto':'https'}});
       res.writeHead(result.status);res.end(await result.text());
     } catch {res.writeHead(503);res.end();}
   });

@@ -1,3 +1,4 @@
+import { diagnosticHealth } from './diagnostic-health.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -111,7 +112,8 @@ for (const mode of ['development', 'production']) test('clean npm install/start 
   const health = await fetch(server.url+'/api/v1/health', {headers});
   assert.equal(health.status, 200);
   const data = await health.json(); assert.equal(data.ok, true);
-  if (ctx) assert.equal(data.instance, JSON.parse(fs.readFileSync(ctx.pointer)).current);
+  assert.deepEqual(data, { ok: true, status: 'healthy' });
+  if (ctx) assert.equal((await (await diagnosticHealth(server.url, ctx, headers)).json()).instance, JSON.parse(fs.readFileSync(ctx.pointer)).current);
   for (const route of ['/', '/app.js', '/app.css', '/logo.svg']) {
     const response = await fetch(server.url+route, {headers});
     assert.equal(response.status, 200, route); assert.ok((await response.text()).length > 0);
