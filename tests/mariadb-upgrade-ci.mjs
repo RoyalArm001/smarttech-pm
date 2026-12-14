@@ -170,7 +170,7 @@ try {
   );
   const proj = seedDb.get("SELECT id FROM projects WHERE name = 'MariaDB Production Project'");
   seedDb.run(
-    "INSERT INTO tasks (project_id, title, status, priority, assignee_id, created_by) VALUES (?, 'Preserved Production Task', 'in_progress', 'high', ?, ?)",
+    "INSERT INTO tasks (project_id, title, status, priority, assignee_id, created_by) VALUES (?, 'Preserved Production Task', 'progress', 'high', ?, ?)",
     proj.id,
     adminUser.id,
     adminUser.id
@@ -243,7 +243,7 @@ try {
     assert.equal(work06.checksum, computeMysqlLedgerChecksum('006', '006_dual_database_and_work_logs.sql'));
   }
   const taskRow = verifyDb.get("SELECT title, status, priority FROM tasks WHERE title = 'Preserved Production Task'");
-  assert.equal(taskRow?.status, 'in_progress');
+  assert.equal(taskRow?.status, 'progress');
   assert.equal(taskRow?.priority, 'high');
 } finally {
   verifyDb.close();
