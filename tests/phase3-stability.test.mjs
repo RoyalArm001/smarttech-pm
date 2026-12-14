@@ -131,21 +131,18 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
     body: { email: 'jane@bebest.am', password: 'EmpUser#Phase3_2026!', clientType: 'mobile' },
   });
   assert.equal(enLogin.status, 200);
-  const enCookie = cookieHeader(enLogin.headers['set-cookie']);
-  const enCsrf = enLogin.json.csrfToken;
+  const enAuth = { Authorization: `Bearer ${enLogin.json.accessToken}` };
 
   const badPush = await reqJson(base, '/api/v1/push/mobile/register', {
     method: 'POST',
-    cookie: enCookie,
-    csrf: enCsrf,
+    headers: enAuth,
     body: { token: 'invalid-token', platform: 'android' },
   });
   assert.equal(badPush.status, 400);
 
   const okPush = await reqJson(base, '/api/v1/push/mobile/register', {
     method: 'POST',
-    cookie: enCookie,
-    csrf: enCsrf,
+    headers: enAuth,
     body: { token: 'ExpoPushToken[Phase3TestDevice98765]', platform: 'android', enabled: true },
   });
   assert.equal(okPush.status, 200, okPush.text);
@@ -170,7 +167,7 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
     body: {
       projectId: projRes.json.id,
       title: 'Check Notifications & Localization',
-      status: 'in_progress',
+      status: 'progress',
       priority: 'high',
       assigneeIds: [hyUser.id, enUser.id],
     },
@@ -194,7 +191,7 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
     body: {},
   });
   assert.equal(notifyRes.status, 200, notifyRes.text);
-  assert.equal(notifyRes.json.dispatched.inserted, 2);
+  assert.equal(notifyRes.json.notified, 2);
 
   const hyNotif = app.db.get('SELECT title, body FROM notifications WHERE user_id = ?', hyUser.id);
   const enNotif = app.db.get('SELECT title, body FROM notifications WHERE user_id = ?', enUser.id);
@@ -209,8 +206,8 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
     body: {},
   });
   assert.equal(notifyDup.status, 200);
-  assert.equal(notifyDup.json.dispatched.inserted, 0);
-  assert.equal(notifyDup.json.dispatched.skippedDuplicates, 2);
+  assert.equal(notifyDup.json.notified, 0);
+  assert.equal(app.db.get('SELECT COUNT(*) AS n FROM notifications WHERE task_id = ?', taskRes.json.id)?.n || 0, 2);
 
   // L01 + M04: Insert >2060 valid hash-chained rows (with >500 incidents) and verify NO 400/2000 row truncation
   let prevHash = app.db.get('SELECT entry_hash FROM audit_logs ORDER BY id DESC LIMIT 1')?.entry_hash || 'GENESIS';

@@ -903,7 +903,7 @@ function resetLink(cfg, rawToken) {
 }
 
 function resetMailContent(user, link) {
-  const lang = normalizeServerLang(user?.preferred_language || user?.invite_lang || '', user?.nationality || '');
+  const lang = normalizeServerLang(user?.preferred_language || '', user?.nationality || '');
   return renderPasswordResetEmail(lang, user, link);
 }
 

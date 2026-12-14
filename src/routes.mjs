@@ -1973,7 +1973,7 @@ export function createRoutes(db, cfg, opts = {}) {
           : (r.notifyUpdated === null || r.notifyUpdated === undefined ? true : Boolean(r.notifyUpdated));
         if (!isEnabled || !typeAllowed) continue;
 
-        const lang = normalizeServerLang(r.preferredLanguage || r.inviteLang || '', r.nationality || '');
+        const lang = normalizeServerLang(r.preferredLanguage || '', r.nationality || '');
         const rendered = i18n?.key
           ? renderServerNotification(lang, i18n.key, { title, body, ...(i18n.params || {}) })
           : { title, body };
