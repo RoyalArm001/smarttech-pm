@@ -169,7 +169,8 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
       title: 'Check Notifications & Localization',
       status: 'progress',
       priority: 'high',
-      assigneeIds: [hyUser.id, enUser.id],
+      assigneeId: hyUser.id,
+      coassignees: [enUser.id],
     },
   });
   assert.equal(taskRes.status, 200, taskRes.text);
@@ -255,7 +256,7 @@ test('Phase 3 (N02, H07, M04, M07, M11, L01): stability, localized push/notifica
 
   const secOverview = await reqJson(base, '/api/v1/admin/security/overview', { cookie: saCookie });
   assert.equal(secOverview.status, 200, secOverview.text);
-  assert.ok(secOverview.json.incidentCounts.total >= 520, `expected >=520 full-table incidents, got ${secOverview.json.incidentCounts.total}`);
+  assert.ok(secOverview.json.incidentCounts.totalAllTime >= 520, `expected >=520 full-table incidents, got ${secOverview.json.incidentCounts.totalAllTime}`);
   assert.equal(secOverview.json.auditIntegrity.ok, true);
 
   const page82 = await reqJson(base, '/api/v1/admin/audit-logs?paginated=1&page=83&pageSize=25', { cookie: saCookie });
