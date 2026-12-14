@@ -701,4 +701,31 @@ test('Upgrade from v1.7.0 strict-mode schema (mysql_password_enc TEXT NOT NULL) 
   assert.equal(row2.mysql_password_enc, legacyEncPassword);
   assert.equal(row2.vapid_public_key, row1.vapid_public_key);
   assert.equal(String(row2.updated_at), String(updatedAtAfterBoot1));
+
+  // M05: Legacy 'mysql-unified-v012' ledger checksums were upgraded deterministically to 64-hex SHA-256
+  const migRows = app2.db.all('SELECT version, checksum FROM schema_migrations');
+  assert.ok(migRows.length >= 16);
+  for (const r of migRows) {
+    assert.match(String(r.checksum || ''), /^[a-f0-9]{64}$/, `v${r.version} must record deterministic SHA-256 checksum`);
+  }
+  const { initializeMysqlSchema } = await import('../src/mysql-schema.mjs');
+  app2.db.run("UPDATE schema_migrations SET checksum = '0000000000000000000000000000000000000000000000000000000000000000' WHERE version = '001'");
+  assert.throws(() => initializeMysqlSchema(app2.db, mysql.database), e => e.code === 'MIGRATION_CHECKSUM_MISMATCH');
+
+  // H01: Attachment-only database (no PII profiles or MFA) still validates DATA_ENCRYPTION_KEY against physical encrypted files
+  const { uploadDocument } = await import('../src/files.mjs');
+  const { hasEncryptedRecords } = await import('../src/setup.mjs');
+  const { validateDataKeyAgainstEncryptedStore } = await import('../src/key-validation.mjs');
+  app2.db.run(
+    "INSERT INTO users (name, title, email, password_hash, access) VALUES ('Doc User', 'Ops', 'docu@bebest.am', '$scrypt$', 'employee')"
+  );
+  const docActor = app2.db.get("SELECT id, access FROM users WHERE email = 'docu@bebest.am'");
+  uploadDocument(app2.db, app2.cfg, docActor, { scope: 'company', filename: 'h01.txt', buffer: Buffer.from('attachment key proof') });
+  const encInfo = hasEncryptedRecords(app2.db, app2.cfg);
+  assert.equal(encInfo.documentsOnDisk, 1);
+  assert.equal(encInfo.any, true);
+  assert.throws(
+    () => validateDataKeyAgainstEncryptedStore(app2.db, { ...app2.cfg, dataKey: crypto.randomBytes(32) }, { sampleOnly: false, checkFilesDisk: true }),
+    /Unsupported state|authenticate/i
+  );
 });

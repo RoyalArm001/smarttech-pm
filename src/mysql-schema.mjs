@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { MIGRATIONS_DIR } from './config.mjs';
+import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
 export const MYSQL_SCHEMA_VERSION = '016';
@@ -939,6 +943,73 @@ function execUnifiedDdl(db, ddl) {
   }
 }
 
+const LEGACY_UNIFIED_CHECKSUM = 'mysql-unified-v012';
+
+export function computeMysqlLedgerChecksum(ver, name, migrationsDir = MIGRATIONS_DIR) {
+  const migPath = path.join(migrationsDir, name);
+  if (fs.existsSync(migPath) && fs.statSync(migPath).isFile()) {
+    return sha256Hex(fs.readFileSync(migPath, 'utf8'));
+  }
+  return sha256Hex(`mysql-ledger|${ver}|${name}|${UNIFIED_TABLES_DDL.join('\n')}`);
+}
+
+export function getExpectedMysqlSchemaChecksums(migrationsDir = MIGRATIONS_DIR) {
+  const map = new Map();
+  for (const [ver, name] of SCHEMA_LEDGER) {
+    map.set(ver, { ver, name, checksum: computeMysqlLedgerChecksum(ver, name, migrationsDir) });
+  }
+  return map;
+}
+
+export function verifyAndRecordMysqlLedgerChecksums(db, { nowIso = new Date().toISOString(), migrationsDir = MIGRATIONS_DIR } = {}) {
+  const hasMain = mysqlTableExists(db, 'schema_migrations');
+  const hasWork = mysqlTableExists(db, 'work_schema_migrations');
+  const expected = getExpectedMysqlSchemaChecksums(migrationsDir);
+
+  if (hasMain) {
+    for (const row of db.all('SELECT version, name, checksum FROM schema_migrations')) {
+      const exp = expected.get(String(row.version));
+      if (!exp) continue;
+      const cur = String(row.checksum || '');
+      if (cur && cur !== LEGACY_UNIFIED_CHECKSUM && cur !== exp.checksum) {
+        const err = new Error(`Migration checksum mismatch for schema_migrations v${row.version} (${row.name}): expected ${exp.checksum}, got ${cur}`);
+        err.code = 'MIGRATION_CHECKSUM_MISMATCH';
+        throw err;
+      }
+    }
+  }
+  if (hasWork) {
+    for (const row of db.all('SELECT version, name, checksum FROM work_schema_migrations')) {
+      const exp = expected.get(String(row.version));
+      if (!exp) continue;
+      const cur = String(row.checksum || '');
+      if (cur && cur !== LEGACY_UNIFIED_CHECKSUM && cur !== exp.checksum) {
+        const err = new Error(`Migration checksum mismatch for work_schema_migrations v${row.version} (${row.name}): expected ${exp.checksum}, got ${cur}`);
+        err.code = 'MIGRATION_CHECKSUM_MISMATCH';
+        throw err;
+      }
+    }
+  }
+
+  for (const [ver, name] of SCHEMA_LEDGER) {
+    const checksum = expected.get(ver).checksum;
+    if (hasMain) {
+      db.run('INSERT IGNORE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)', ver, name, checksum, nowIso);
+      db.run(
+        'UPDATE schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
+        checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
+      );
+    }
+    if (hasWork && Number(ver) >= 6) {
+      db.run('INSERT IGNORE INTO work_schema_migrations (version, name, checksum) VALUES (?, ?, ?)', ver, name, checksum);
+      db.run(
+        'UPDATE work_schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
+        checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
+      );
+    }
+  }
+}
+
 /**
  * Safely upgrades any pre-existing MySQL/MariaDB database (v006..v012) to unified schema v013.
  * Additive only: never drops tables, never deletes or overwrites rows, never blocks on legacy triggers.
@@ -1034,23 +1105,9 @@ export function upgradeMysqlSchema(db) {
     }
   }
 
+  verifyAndRecordMysqlLedgerChecksums(db);
+
   if (!currentLedger || !currentMain || changed) {
-    const nowIso = new Date().toISOString();
-    for (const [ver, name] of SCHEMA_LEDGER) {
-      db.run(
-        "INSERT IGNORE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, 'mysql-unified-v012', ?)",
-        ver,
-        name,
-        nowIso
-      );
-      if (Number(ver) >= 6) {
-        db.run(
-          "INSERT IGNORE INTO work_schema_migrations (version, name, checksum) VALUES (?, ?, 'mysql-unified-v012')",
-          ver,
-          name
-        );
-      }
-    }
     return MYSQL_SCHEMA_VERSION;
   }
 
@@ -1075,23 +1132,7 @@ export function initializeMysqlSchema(db, dbName = '') {
     db.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
 
     upgradeMysqlSchema(db);
-
-    const nowIso = new Date().toISOString();
-    for (const [ver, name] of SCHEMA_LEDGER) {
-      db.run(
-        "INSERT IGNORE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, 'mysql-unified-v012', ?)",
-        ver,
-        name,
-        nowIso
-      );
-      if (Number(ver) >= 6) {
-        db.run(
-          "INSERT IGNORE INTO work_schema_migrations (version, name, checksum) VALUES (?, ?, 'mysql-unified-v012')",
-          ver,
-          name
-        );
-      }
-    }
+    verifyAndRecordMysqlLedgerChecksums(db);
 
     try {
       db.run(

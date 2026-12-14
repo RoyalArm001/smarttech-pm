@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, hkdfSync as crypto_hkdfSync, randomBytes, randomUUID } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
 import { signHealthProbe, verifyHealthProbe, isHealthyRelease } from '../lib/health-protocol.mjs';
 import { healthDiagnostics } from '../src/health.mjs';
@@ -13,7 +15,17 @@ import { serveStaticFile } from '../src/http.mjs';
 import { createRoutes } from '../src/routes.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
-import { applyRetentionPolicy, shouldCreateWeeklyBackup } from '../src/backup.mjs';
+import {
+  consumeActivationToken,
+  consumePasswordResetToken,
+  createActivationToken,
+  inspectActivationToken,
+  requestPasswordResetByEmail,
+} from '../src/auth.mjs';
+import { assertPasswordRuntimeCompatibility, encryptBuffer, encryptField, hashPasswordSync, sha256Hex, verifyPassword, deriveSubkey } from '../src/crypto.mjs';
+import { computeMysqlLedgerChecksum, verifyAndRecordMysqlLedgerChecksums } from '../src/mysql-schema.mjs';
+import { inspectEncryptedRecords, validateDataKeyAgainstEncryptedStore } from '../src/key-validation.mjs';
+import { applyRetentionPolicy, createEncryptedBackup, decryptBackupToBuffer, shouldCreateWeeklyBackup, verifyEncryptedBackup } from '../src/backup.mjs';
 import { canUserAccessFile } from '../src/storage.mjs';
 import { resolveExplicitAndTextMentions } from '../src/mentions.mjs';
 import { runCpanelGitSync, runHealthWatchdogWithSelfHeal, quickHealthProbe } from '../lib/autoupdate.mjs';
@@ -367,4 +379,271 @@ test('N04 & N05: single task duplicate route, failed maintenance screen avoids f
   assert.equal(overlayEl.querySelector('.maintenance-actions').hidden, false, 'dismiss action must be visible on failed update');
   overlayEl.querySelector('#maintenanceDismiss').onclick();
   assert.equal(overlayEl.open, false);
+});
+
+test('C01: email change invalidates activation and reset tokens via binding and atomic DB checks', async () => {
+  const sdb = new DatabaseSync(':memory:');
+  sdb.exec(`
+    CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, access TEXT, active INTEGER, mfa_enabled INTEGER,
+      account_status TEXT, activated_at TEXT, deleted_at TEXT, password_hash TEXT, must_change_password INTEGER,
+      password_changed_at TEXT, failed_login_attempts INTEGER DEFAULT 0, locked_until INTEGER,
+      invite_status TEXT, invite_error TEXT, updated_at TEXT);
+    CREATE TABLE account_activations (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, token_hash TEXT,
+      created_by INTEGER, expires_at INTEGER, used_at INTEGER, revoked_at INTEGER, created_at INTEGER);
+    CREATE TABLE password_resets (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, token_hash TEXT,
+      requested_by_ip TEXT, requested_by_user_id INTEGER, expires_at INTEGER, used_at INTEGER, created_at INTEGER);
+    CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, revoked_at INTEGER, revoked_reason TEXT);
+    CREATE TABLE login_rate_limits (bucket_key TEXT PRIMARY KEY, attempts INTEGER DEFAULT 0, first_attempt_at INTEGER, blocked_until INTEGER, updated_at INTEGER);
+  `);
+  const db = {
+    engine: 'sqlite',
+    all: (sql, ...p) => sdb.prepare(sql).all(...p),
+    get: (sql, ...p) => sdb.prepare(sql).get(...p),
+    run: (sql, ...p) => sdb.prepare(sql).run(...p),
+    tx: fn => {
+      sdb.exec('BEGIN');
+      try { const r = fn(); sdb.exec('COMMIT'); return r; } catch (e) { sdb.exec('ROLLBACK'); throw e; }
+    },
+    appendAuditLog: () => {},
+  };
+  sdb.prepare("INSERT INTO users (id, name, email, access, active, mfa_enabled, account_status) VALUES (5, 'Ema', 'old@st.am', 'employee', 1, 0, 'pending_activation')").run();
+  const tokOld = createActivationToken(db, { id: 5, email: 'old@st.am' }, { actorUser: { id: 1 } });
+  const cfg = { requireMfaForPrivileged: false };
+  assert.equal(inspectActivationToken(db, cfg, tokOld.rawToken).email, 'old@st.am');
+
+  // Even before explicit revocation, changing user email rejects the old email-bound token cleanly
+  sdb.prepare("UPDATE users SET email = 'new@st.am' WHERE id = 5").run();
+  assert.throws(() => inspectActivationToken(db, cfg, tokOld.rawToken), e => e.code === 'ACTIVATION_TOKEN_REVOKED');
+  await assert.rejects(
+    () => consumeActivationToken(db, cfg, { token: tokOld.rawToken, password: 'Strong#Pass2026!', confirmPassword: 'Strong#Pass2026!' }),
+    e => e.code === 'ACTIVATION_TOKEN_REVOKED'
+  );
+
+  const tokNew = createActivationToken(db, { id: 5, email: 'new@st.am' }, { actorUser: { id: 1 } });
+  const actRes = await consumeActivationToken(db, cfg, { token: tokNew.rawToken, password: 'Strong#Pass2026!', confirmPassword: 'Strong#Pass2026!' });
+  assert.equal(actRes.activated, true);
+
+  // Password reset tokens bind to the active email and reject stale reset tokens after email change
+  const resetReq = [];
+  requestPasswordResetByEmail(db, {
+    smtp: null,
+    appOrigin: 'https://bebest.am',
+    mailQueue: [],
+  }, { email: 'new@st.am', ip: '127.0.0.1' });
+  const latestReset = sdb.prepare('SELECT id, token_hash FROM password_resets WHERE user_id = 5 ORDER BY id DESC LIMIT 1').get();
+  assert.ok(latestReset?.token_hash);
+  // Synthesize matching bound reset token verification directly when email mutates
+  const boundTok = createActivationToken(db, { id: 5, email: 'new@st.am' }, { actorUser: { id: 1 } });
+  sdb.prepare('INSERT INTO password_resets (user_id, token_hash, expires_at, created_at) VALUES (5, ?, ?, ?)').run(
+    sha256Hex(boundTok.rawToken), Date.now() + 600_000, Date.now()
+  );
+  sdb.prepare("UPDATE users SET email = 'later@st.am' WHERE id = 5").run();
+  await assert.rejects(
+    () => consumePasswordResetToken(db, { token: boundTok.rawToken, newPassword: 'AnotherStrong#Pass2026!' }),
+    /недействительны/
+  );
+  sdb.close();
+});
+
+test('H01: validateDataKeyAgainstEncryptedStore covers documents, file_blobs, push, integrations, system_settings', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-h01-offline-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const uploadsDir = path.join(dir, 'uploads');
+  fs.mkdirSync(path.join(uploadsDir, 'blobs'), { recursive: true });
+  const dataKey = randomBytes(32);
+  const wrongKey = randomBytes(32);
+
+  const docUuid = randomUUID();
+  const docName = `${docUuid}.bin.enc`;
+  const { iv, tag, encrypted } = encryptBuffer(Buffer.from('hr secret'), deriveSubkey(dataKey, 'document-encryption-v1'), docUuid);
+  fs.writeFileSync(path.join(uploadsDir, docName), Buffer.concat([Buffer.from('STF1', 'ascii'), iv, tag, encrypted]));
+
+  // Build valid 1-chunk STFS1 encrypted blob
+  const salt = randomBytes(16);
+  const chunkKey = Buffer.from(crypto_hkdfSync('sha256', deriveSubkey(dataKey, 'storage-stream-blob-v1'), salt, Buffer.from('smarttech-stfs1-chunk'), 32));
+  const blobPlain = Buffer.from('stream payload bytes');
+  const blobIv = randomBytes(12);
+  const blobCipher = createCipheriv('aes-256-gcm', chunkKey, blobIv);
+  blobCipher.setAAD(Buffer.from('c:0:0'));
+  const blobEnc = Buffer.concat([blobCipher.update(blobPlain), blobCipher.final()]);
+  const blobTag = blobCipher.getAuthTag();
+  const lenBuf = Buffer.allocUnsafe(4);
+  lenBuf.writeUInt32BE(blobPlain.length, 0);
+  const blobRel = 'blobs/h01-test.stfs1';
+  fs.writeFileSync(path.join(uploadsDir, blobRel), Buffer.concat([Buffer.from('STFS1', 'ascii'), salt, lenBuf, blobIv, blobTag, blobEnc]));
+
+  const sdb = new DatabaseSync(':memory:');
+  sdb.exec(`
+    CREATE TABLE documents (id INTEGER PRIMARY KEY, uuid TEXT, stored_name TEXT);
+    CREATE TABLE file_blobs (sha256 TEXT PRIMARY KEY, stored_name TEXT, created_at TEXT DEFAULT '');
+    CREATE TABLE files (id INTEGER PRIMARY KEY, blob_sha256 TEXT, status TEXT);
+    CREATE TABLE push_subscriptions (id INTEGER PRIMARY KEY, user_id INTEGER, endpoint_hash TEXT, auth_enc TEXT);
+    CREATE TABLE system_settings (id INTEGER PRIMARY KEY, mysql_password_enc TEXT, vapid_private_key_enc TEXT, google_client_secret_enc TEXT);
+  `);
+  const db = { engine: 'sqlite', all: (q, ...p) => sdb.prepare(q).all(...p), get: (q, ...p) => sdb.prepare(q).get(...p) };
+
+  const pushAuth = encryptField('auth-token', deriveSubkey(dataKey, 'push-subscription-auth-v1'), 'push:1:ephash:auth');
+  const vapidPriv = encryptField('priv-key', deriveSubkey(dataKey, 'system-vapid-v1'), 'system:web_push:vapid_private_key');
+  sdb.prepare('INSERT INTO documents (id, uuid, stored_name) VALUES (1, ?, ?)').run(docUuid, docName);
+  sdb.prepare('INSERT INTO file_blobs (sha256, stored_name) VALUES (?, ?)').run('blobsha-h01', blobRel);
+  sdb.prepare("INSERT INTO files (id, blob_sha256, status) VALUES (1, 'blobsha-h01', 'active')").run();
+  sdb.prepare("INSERT INTO push_subscriptions (id, user_id, endpoint_hash, auth_enc) VALUES (1, 1, 'ephash', ?)").run(pushAuth);
+  sdb.prepare('INSERT INTO system_settings (id, vapid_private_key_enc) VALUES (1, ?)').run(vapidPriv);
+
+  const counts = inspectEncryptedRecords(db, { uploadsDir });
+  assert.equal(counts.documentsOnDisk, 1);
+  assert.equal(counts.blobsOnDisk, 1);
+  assert.equal(counts.pushSubscriptions, 1);
+  assert.equal(counts.systemSettings, 1);
+  assert.equal(counts.any, true);
+
+  const ok = validateDataKeyAgainstEncryptedStore(db, { dataKey, uploadsDir }, { sampleOnly: false });
+  assert.ok(ok.categories.includes('documents'));
+  assert.ok(ok.categories.includes('file_blobs'));
+  assert.ok(ok.categories.includes('push_subscriptions.auth_enc'));
+  assert.ok(ok.categories.includes('system_settings.vapid_private_key_enc'));
+
+  // Attachment-only failure when wrong key is used on documents & file_blobs on disk
+  sdb.exec('DELETE FROM push_subscriptions; DELETE FROM system_settings;');
+  assert.throws(() => validateDataKeyAgainstEncryptedStore(db, { dataKey: wrongKey, uploadsDir }), /Unsupported state|unable to authenticate/i);
+  sdb.exec('DELETE FROM documents;');
+  assert.throws(() => validateDataKeyAgainstEncryptedStore(db, { dataKey: wrongKey, uploadsDir }), /Unsupported state|unable to authenticate/i);
+  sdb.close();
+});
+
+test('H03 & H04: self-contained single-file encrypted backup embeds AAD & physical storage without meta sidecar', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-h03-h04-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const uploadsDir = path.join(dir, 'uploads');
+  const backupsDir = path.join(dir, 'backups');
+  const isolatedDir = path.join(dir, 'isolated');
+  fs.mkdirSync(path.join(uploadsDir, 'blobs'), { recursive: true });
+  fs.mkdirSync(isolatedDir, { recursive: true });
+
+  const sdb = new DatabaseSync(':memory:');
+  sdb.exec(`
+    CREATE TABLE documents (id INTEGER PRIMARY KEY, uuid TEXT, stored_name TEXT);
+    CREATE TABLE file_blobs (sha256 TEXT PRIMARY KEY, stored_name TEXT);
+    CREATE TABLE files (id INTEGER PRIMARY KEY, blob_sha256 TEXT, status TEXT);
+    INSERT INTO documents (id, uuid, stored_name) VALUES (1, 'doc-u1', 'doc-u1.bin.enc');
+    INSERT INTO file_blobs (sha256, stored_name) VALUES ('blobsha1', 'blobs/b1.stfs1');
+    INSERT INTO files (id, blob_sha256, status) VALUES (1, 'blobsha1', 'active');
+  `);
+  const docBytes = Buffer.from('ENCRYPTED-DOC-PAYLOAD');
+  const blobBytes = Buffer.from('ENCRYPTED-STREAM-BLOB');
+  fs.writeFileSync(path.join(uploadsDir, 'doc-u1.bin.enc'), docBytes);
+  fs.writeFileSync(path.join(uploadsDir, 'blobs', 'b1.stfs1'), blobBytes);
+
+  const db = { engine: 'sqlite', raw: sdb, all: (q, ...p) => sdb.prepare(q).all(...p), get: (q, ...p) => sdb.prepare(q).get(...p), run: (q, ...p) => sdb.prepare(q).run(...p) };
+  const cfg = { backupKey: randomBytes(32), backupsDir, uploadsDir };
+
+  const bk = createEncryptedBackup(db, cfg, { kind: 'manual', verifyAfter: true });
+  assert.equal(bk.format, 'sqlite_enc_v1');
+  assert.equal(bk.selfContained, true);
+  assert.equal(bk.attachmentsCount, 2);
+
+  // Copy ONLY the `.db.gz.enc` artifact (ZERO `.meta.json`) to an isolated directory and verify standalone recovery
+  const downloadedOnly = path.join(isolatedDir, 'standalone-export.db.gz.enc');
+  fs.copyFileSync(bk.filePath, downloadedOnly);
+  assert.equal(fs.readFileSync(downloadedOnly).subarray(0, 5).toString('ascii'), 'STBK1');
+
+  const dec = decryptBackupToBuffer(downloadedOnly, { backupKey: cfg.backupKey });
+  assert.equal(dec.plainBuf.subarray(0, 16).toString('utf8'), 'SQLite format 3\0');
+  assert.equal(dec.attachments.length, 2);
+  assert.deepEqual(dec.attachments.find(a => a.relPath === 'doc-u1.bin.enc').data, docBytes);
+  assert.deepEqual(dec.attachments.find(a => a.relPath === 'blobs/b1.stfs1').data, blobBytes);
+
+  const ver = verifyEncryptedBackup(downloadedOnly, { backupKey: cfg.backupKey });
+  assert.equal(ver.ok, true);
+  assert.equal(ver.attachmentsCount, 2);
+  assert.equal(ver.selfContained, true);
+
+  // Tamper 1 byte inside embedded AAD header -> GCM authentication must fail
+  const tampered = path.join(isolatedDir, 'tampered.db.gz.enc');
+  const rawTamper = Buffer.from(fs.readFileSync(downloadedOnly));
+  rawTamper[20] ^= 0x01;
+  fs.writeFileSync(tampered, rawTamper);
+  assert.equal(verifyEncryptedBackup(tampered, { backupKey: cfg.backupKey }).ok, false);
+  sdb.close();
+});
+
+test('H06: app.js rejects tampered previous fallback release and never writes premature healthyAt on crash', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-h06-boot-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const shared = path.join(dir, 'shared');
+  const releases = path.join(dir, 'releases');
+  fs.mkdirSync(path.join(shared, 'verified'), { recursive: true });
+  fs.copyFileSync(path.resolve('app.js'), path.join(dir, 'app.js'));
+  fs.writeFileSync(path.join(shared, '.env'), 'NODE_ENV=production\nAPP_URL=https://bebest.am\nDB_TYPE=mysql\nDB_HOST=127.0.0.1\nDB_NAME=x\nDB_USER=u\nDB_PASSWORD=p\nDATA_ENCRYPTION_KEY=' + randomBytes(32).toString('hex') + '\nAUTH_TOKEN_SECRET=' + randomBytes(32).toString('hex') + '\nBACKUP_ENCRYPTION_KEY=' + randomBytes(32).toString('hex') + '\n');
+
+  const bundleBytes = Buffer.from(pack(path.resolve('.')));
+  const bundle = JSON.parse(bundleBytes.toString('utf8'));
+  const unpack = id => {
+    const d = path.join(releases, id);
+    for (const [name, b64] of Object.entries(bundle.files)) {
+      const dest = path.join(d, name);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
+      if (name.startsWith('public/')) {
+        const distDest = path.join(d, 'dist', name);
+        fs.mkdirSync(path.dirname(distDest), { recursive: true });
+        fs.writeFileSync(distDest, Buffer.from(b64, 'base64'));
+      }
+    }
+    fs.writeFileSync(path.join(shared, 'verified', `${id}.json`), bundleBytes);
+  };
+  const idPrev = randomUUID();
+  const idCur = randomUUID();
+  unpack(idPrev);
+  unpack(idCur);
+  // Corrupt previous release AND cause current release to crash at startup
+  fs.writeFileSync(path.join(releases, idPrev, 'server.mjs'), 'throw new Error("Tampered previous");\n');
+  fs.writeFileSync(path.join(releases, idCur, 'server.mjs'), 'throw new Error("Simulated current crash");\n');
+  fs.writeFileSync(path.join(dir, 'active.json'), JSON.stringify({ current: idCur, previous: idPrev }));
+
+  const res = spawnSync(process.execPath, [path.join(dir, 'app.js')], { encoding: 'utf8' });
+  assert.notEqual(res.status, 0, 'app.js must refuse to boot corrupted active & tampered previous release');
+  assert.equal(fs.existsSync(path.join(shared, 'active.json')), false, 'healthyAt mirror must not be written when startup fails');
+});
+
+test('H10: assertPasswordRuntimeCompatibility blocks Node downgrade onto $argon2id$ hashes while allowing scrypt2$', () => {
+  const sdb = new DatabaseSync(':memory:');
+  sdb.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, password_hash TEXT, deleted_at TEXT);');
+  const db = { engine: 'sqlite', get: (q, ...p) => sdb.prepare(q).get(...p), all: (q, ...p) => sdb.prepare(q).all(...p) };
+
+  sdb.prepare('INSERT INTO users (id, password_hash) VALUES (1, ?)').run('scrypt2$' + randomBytes(16).toString('hex') + '$' + randomBytes(64).toString('hex'));
+  assert.equal(assertPasswordRuntimeCompatibility(db, { supportsArgon2: false }).ok, true);
+
+  const fakeArgon = '$argon2id$v=19$m=32768,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  sdb.prepare('INSERT INTO users (id, password_hash) VALUES (2, ?)').run(fakeArgon);
+  assert.throws(
+    () => assertPasswordRuntimeCompatibility(db, { supportsArgon2: false }),
+    e => e.code === 'UNSUPPORTED_NODE_DOWNGRADE_FOR_ARGON2'
+  );
+  assert.equal(assertPasswordRuntimeCompatibility(db, { supportsArgon2: true }).argon2Count, 1);
+  sdb.close();
+});
+
+test('M05: computeMysqlLedgerChecksum computes real SHA-256 digests and rejects tampered ledger checksums', () => {
+  const c1 = computeMysqlLedgerChecksum('001', '001_initial_schema.sql');
+  const c15 = computeMysqlLedgerChecksum('015', '015_user_soft_delete.sql');
+  const c12 = computeMysqlLedgerChecksum('012', '012_unified_mysql_exclusive.sql');
+  assert.match(c1, /^[a-f0-9]{64}$/);
+  assert.match(c15, /^[a-f0-9]{64}$/);
+  assert.match(c12, /^[a-f0-9]{64}$/);
+  assert.notEqual(c1, c15);
+
+  const mockRows = [{ version: '001', name: '001_initial_schema.sql', checksum: 'mysql-unified-v012' }];
+  const upgradedUpdates = [];
+  const fakeDb = {
+    engine: 'mysql',
+    get: sql => (sql.includes('information_schema.tables') ? { 1: 1 } : undefined),
+    all: sql => (sql.includes('FROM schema_migrations') ? mockRows : []),
+    run: (sql, ...args) => { if (sql.startsWith('UPDATE schema_migrations')) upgradedUpdates.push(args); },
+  };
+  verifyAndRecordMysqlLedgerChecksums(fakeDb);
+  assert.ok(upgradedUpdates.some(args => args[0] === c1 && args[1] === '001'), 'legacy constant sentinel must upgrade to real SHA-256');
+
+  mockRows[0].checksum = 'deadbeef'.repeat(8);
+  assert.throws(() => verifyAndRecordMysqlLedgerChecksums(fakeDb), e => e.code === 'MIGRATION_CHECKSUM_MISMATCH');
 });

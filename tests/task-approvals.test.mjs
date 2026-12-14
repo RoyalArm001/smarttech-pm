@@ -196,6 +196,22 @@ test('Bitrix-style ticketing: checklist builder, Manager item check -> Director 
     assert.equal(empNotifs.status, 200);
     assert.ok(empNotifs.json.notifications.some(n => n.taskId === taskId && n.title.includes('Утверждено директором')));
 
+    // H09: Archived task cannot be reopened via PUT /api/v1/tasks/:id by employee, while manager/owner can reopen
+    const deniedPutReopen = await reqJson(base, 'PUT', `/api/v1/tasks/${taskId}`, {
+      bearer: emp.token,
+      body: { status: 'progress' },
+    });
+    assert.equal(deniedPutReopen.status, 403);
+    assert.ok(app.db.get("SELECT id FROM audit_logs WHERE action = 'task.reopen_denied' AND target_id = ?", taskId));
+
+    const okMgrPutReopen = await reqJson(base, 'PUT', `/api/v1/tasks/${taskId}`, {
+      bearer: mgr.token,
+      body: { status: 'todo' },
+    });
+    assert.equal(okMgrPutReopen.status, 200, okMgrPutReopen.text);
+    assert.equal(okMgrPutReopen.json.status, 'todo');
+    assert.equal(okMgrPutReopen.json.approvalStage, 'none');
+
     // Legacy 009 DB resilience: /api/state and task creation keep working without HTTP 500 if 010 DDL hasn't run yet
     app.db.run('DROP TABLE task_checklist_items');
     for (const fk of app.db.all(

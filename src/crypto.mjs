@@ -62,7 +62,7 @@ export async function verifyPassword(plain, stored, { supportsArgon2 = Boolean(a
   if (!s) return { valid: false, needsRehash: false };
 
   if (s.startsWith('$argon2id$')) {
-    if (!argon2Async) return { valid: false, needsRehash: false };
+    if (!supportsArgon2) return { valid: false, needsRehash: false, unsupportedRuntime: true };
     // Format: $argon2id$v=19$m=...,t=...,p=...$<saltB64>$<hashB64>
     const parts = s.split('$');
     if (parts.length !== 6) return { valid: false, needsRehash: false };
@@ -106,6 +106,37 @@ export async function verifyPassword(plain, stored, { supportsArgon2 = Boolean(a
 }
 
 export const DUMMY_PASSWORD_HASH = hashPasswordSync(crypto.randomBytes(24).toString('hex'));
+
+export function supportsArgon2Runtime() {
+  return Boolean(argon2Async);
+}
+
+export function countArgon2PasswordHashes(db) {
+  if (!db || db.engine === 'setup_memory') return 0;
+  try {
+    const hasUsers = db.engine === 'mysql'
+      ? Boolean(db.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'users'"))
+      : Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"));
+    if (!hasUsers) return 0;
+    const row = db.get("SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL AND password_hash LIKE '$argon2id$%'");
+    return Number(row?.n || 0);
+  } catch {
+    return 0;
+  }
+}
+
+export function assertPasswordRuntimeCompatibility(db, { supportsArgon2 = Boolean(argon2Async) } = {}) {
+  const argon2Count = countArgon2PasswordHashes(db);
+  if (argon2Count > 0 && !supportsArgon2) {
+    const err = new Error(
+      `Unsupported Node.js runtime (${process.versions.node}): ${argon2Count} active $argon2id$ password hash(es) require Node.js >=24.7 with native crypto.argon2.`
+    );
+    err.code = 'UNSUPPORTED_NODE_DOWNGRADE_FOR_ARGON2';
+    err.argon2Count = argon2Count;
+    throw err;
+  }
+  return { ok: true, argon2Count, supportsArgon2 };
+}
 
 /* ================= AES-256-GCM Authenticated Encryption ================= */
 export function encryptBuffer(plainBuf, key, aad = '') {

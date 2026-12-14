@@ -48,12 +48,14 @@ fi
 if ! is_valid_node "$NODE_BIN"; then
   app_name="$(basename -- "$APP_DIR")"
   for cand in \
+    "$HOME/nodevenv/${app_name}/24/bin/node" \
     "$HOME/nodevenv/${app_name}/22/bin/node" \
     "$HOME/nodevenv/${app_name}"/*/bin/node \
+    "$HOME/nodevenv/repositories/smarttech-pm/24/bin/node" \
     "$HOME/nodevenv/repositories/smarttech-pm/22/bin/node" \
     "$HOME/nodevenv/repositories/smarttech-pm"/*/bin/node \
-    /opt/alt/alt-nodejs22/root/usr/bin/node \
     /opt/alt/alt-nodejs24/root/usr/bin/node \
+    /opt/alt/alt-nodejs22/root/usr/bin/node \
     /usr/local/bin/node; do
     if is_valid_node "$cand"; then
       NODE_BIN="$cand"

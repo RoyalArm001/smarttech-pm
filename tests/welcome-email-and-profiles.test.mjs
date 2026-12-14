@@ -479,3 +479,104 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('C01 & M03: email change revokes pending activations & M03 preserves old invite on SMTP failure and allows peer SA resend', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-c01-m03-'));
+  const tlsFiles = makeSelfSignedCert(dir);
+  const smtp = await startFakeSmtp({
+    implicitTls: { key: fs.readFileSync(tlsFiles.key), cert: fs.readFileSync(tlsFiles.cert) },
+    requireAuth: true,
+  });
+  const mysql = createTestMysqlDb('c01m03');
+  let app;
+  try {
+    const adminPass = 'SuperStrong#Admin2026!';
+    app = createApp({
+      NODE_ENV: 'test',
+      HOST: '127.0.0.1',
+      PORT: '0',
+      APP_URL: 'https://bebest.am',
+      SMARTTECH_DATA_DIR: dir,
+      ...mysql.env,
+      DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+      BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      ADMIN_EMAIL: 'sa1@bebest.am',
+      ADMIN_PASSWORD: adminPass,
+      SMTP_HOST: '127.0.0.1',
+      SMTP_PORT: String(smtp.port),
+      SMTP_SECURE: 'true',
+      SMTP_USER: 'support@smarttechllc.am',
+      SMTP_PASSWORD: 'SecretSmtp#MailPass!',
+      SMTP_FROM_EMAIL: 'support@smarttechllc.am',
+      SMTP_CA_FILE: tlsFiles.cert,
+    });
+    await app.start(0, '127.0.0.1');
+    const base = `http://127.0.0.1:${app.server.address().port}`;
+    const saLogin = await reqJson(base, '/api/v1/login', { method: 'POST', body: { email: 'sa1@bebest.am', password: adminPass } });
+    const saCookie = extractCookieHeader('', saLogin.headers['set-cookie']);
+    const saCsrf = saLogin.json.csrfToken;
+
+    // 1. Register pending employee -> capture invite #1
+    const reg = await reqJson(base, '/api/v1/users', {
+      method: 'POST',
+      cookie: saCookie,
+      headers: { 'X-CSRF-Token': saCsrf },
+      body: { name: 'Token Lifecycle User', email: 'old-invite@bebest.am', access: 'employee', nationality: 'EN' },
+    });
+    assert.equal(reg.status, 200, reg.text);
+    const { text: mail1 } = decodeMimeBodies(smtp.messages.at(-1).raw);
+    const token1 = decodeURIComponent(/#activate=([A-Za-z0-9_.~-]+)/.exec(mail1)[1]);
+
+    // 2. Register second Super Admin (pending_activation) -> peer SA resend works, regular Admin forbidden
+    const sa2 = await reqJson(base, '/api/v1/users', {
+      method: 'POST',
+      cookie: saCookie,
+      headers: { 'X-CSRF-Token': saCsrf },
+      body: { name: 'Second SA', email: 'sa2@bebest.am', access: 'super_admin', nationality: 'EN' },
+    });
+    assert.equal(sa2.status, 200, sa2.text);
+    const saResend = await reqJson(base, `/api/v1/users/${sa2.json.id}/resend-invite`, {
+      method: 'POST',
+      cookie: saCookie,
+      headers: { 'X-CSRF-Token': saCsrf },
+      body: {},
+    });
+    assert.equal(saResend.status, 200, saResend.text);
+    assert.equal(saResend.json.delivered, true);
+
+    // 3. Stop SMTP & attempt resend on reg -> 502 failure must PRESERVE valid invite #1
+    await smtp.close();
+    const failedResend = await reqJson(base, `/api/v1/users/${reg.json.id}/resend-invite`, {
+      method: 'POST',
+      cookie: saCookie,
+      headers: { 'X-CSRF-Token': saCsrf },
+      body: {},
+    });
+    assert.equal(failedResend.status, 502);
+    assert.equal(failedResend.json.code, 'SMTP_DELIVERY_FAILED');
+    const stillValid = await reqJson(base, `/api/v1/auth/activation-status?token=${encodeURIComponent(token1)}`);
+    assert.equal(stillValid.status, 200, stillValid.text);
+
+    // 4. C01: Changing employee email atomically invalidates pending activation token #1
+    const emailUpd = await reqJson(base, `/api/v1/users/${reg.json.id}`, {
+      method: 'PUT',
+      cookie: saCookie,
+      headers: { 'X-CSRF-Token': saCsrf },
+      body: { email: 'changed-email@bebest.am' },
+    });
+    assert.equal(emailUpd.status, 200, emailUpd.text);
+    const oldInspect = await reqJson(base, `/api/v1/auth/activation-status?token=${encodeURIComponent(token1)}`);
+    assert.equal(oldInspect.status, 400);
+    const oldActivate = await reqJson(base, '/api/v1/auth/activate', {
+      method: 'POST',
+      body: { token: token1, password: 'Valid#UserPass2026!', confirmPassword: 'Valid#UserPass2026!' },
+    });
+    assert.equal(oldActivate.status, 400);
+  } finally {
+    await app?.stop().catch(() => {});
+    await smtp.close().catch(() => {});
+    mysql.drop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

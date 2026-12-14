@@ -39,6 +39,7 @@ import {
   requestPasswordResetByEmail,
   resetUserMfa,
   revokeActivationTokenHash,
+  revokeOtherActivationTokens,
   rotateRefreshToken,
   sendAdminPasswordReset,
   setupMfa,
@@ -3133,14 +3134,31 @@ export function createRoutes(db, cfg, opts = {}) {
     if (t.projectId !== cur.projectId && !isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
       throw new HttpError(403, 'Нельзя переносить задачу в недоступный проект');
     }
+    const proj = workDb.get('SELECT id, name, owner_id AS ownerId FROM projects WHERE id = ?', cur.projectId);
+    const wasArchived = isArchivedTaskRecord(cur);
+    const isReopeningArchived = wasArchived && t.status !== 'done';
+    if (isReopeningArchived && !canReopenArchivedTask(user, cur, proj?.ownerId ?? 0)) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'task.reopen_denied',
+        targetType: 'task',
+        targetId: cur.id,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+      });
+      throw new HttpError(403, 'Переоткрыть завершённую задачу может только уполномоченный менеджер, руководитель проекта или администратор');
+    }
+    const nextApprovalStage = isReopeningArchived && cur.approvalStage === 'approved' ? 'none' : (cur.approvalStage || 'none');
 
     workDb.tx(() => {
       try {
         workDb.run(
           `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
-           workflow_type=?, manager_id=?, director_id=?, updated_at=? WHERE id=?`,
+           workflow_type=?, approval_stage=?, manager_id=?, director_id=?, updated_at=? WHERE id=?`,
           t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate,
-          t.workflowType, t.managerId, t.directorId, utcNowSql(), params.id
+          t.workflowType, nextApprovalStage, t.managerId, t.directorId, utcNowSql(), params.id
         );
       } catch (err) {
         if (!isMissingSchemaError(err)) throw err;
@@ -3178,7 +3196,6 @@ export function createRoutes(db, cfg, opts = {}) {
     }
     const prevMembers = new Set([cur.assigneeId, ...(cur.coassignees || []), ...(cur.watchers || [])].filter(Boolean));
     const newlyAdded = [t.assigneeId, ...t.coassignees, ...t.watchers].filter(id => id && !prevMembers.has(id));
-    const proj = workDb.get('SELECT name FROM projects WHERE id = ?', t.projectId);
     if (newlyAdded.length) {
       const att = listTaskAttachments(cur.id);
       const attSuffix = formatAttachmentNotifSuffix(att.previewNames, att.totalCount);
@@ -4195,30 +4212,50 @@ export function createRoutes(db, cfg, opts = {}) {
       };
     }
 
-    const tokenObj = createActivationToken(db, target, { actorUser });
+    const isResend = auditAction === 'user.invite_resent';
+    const tokenObj = createActivationToken(db, target, { actorUser, revokePrevious: false });
     const activationUrl = buildActivationLink(liveCfg, tokenObj.rawToken);
-    const welcomeEmail = await sendWelcomeEmail(liveCfg, {
-      to: target.email,
-      activationUrl,
-      language: emailLang,
-      nationality: target.nationality || '',
-      mode: 'activation_link',
-    });
+    let welcomeEmail;
+    try {
+      welcomeEmail = await sendWelcomeEmail(liveCfg, {
+        to: target.email,
+        activationUrl,
+        language: emailLang,
+        nationality: target.nationality || '',
+        mode: 'activation_link',
+      });
+    } catch (err) {
+      welcomeEmail = {
+        attempted: true,
+        delivered: false,
+        status: 'failed',
+        canonicalStatus: 'failed',
+        language: emailLang,
+        displayLanguage: toDisplayEmailLanguageCode(emailLang),
+        subject: '',
+        sentAt: null,
+        error: String(err?.message || 'SMTP delivery failed').slice(0, 240),
+      };
+    }
 
     if (welcomeEmail.delivered) {
-      db.run(
-        'UPDATE users SET invite_status = ?, invite_lang = ?, invite_sent_at = ?, invite_error = ? WHERE id = ?',
-        'sent',
-        welcomeEmail.language || emailLang,
-        welcomeEmail.sentAt || utcNowSql(),
-        '',
-        target.id
-      );
+      db.tx(() => {
+        revokeOtherActivationTokens(db, target.id, tokenObj.tokenHash);
+        db.run(
+          'UPDATE users SET invite_status = ?, invite_lang = ?, invite_sent_at = ?, invite_error = ? WHERE id = ?',
+          'sent',
+          welcomeEmail.language || emailLang,
+          welcomeEmail.sentAt || utcNowSql(),
+          '',
+          target.id
+        );
+      });
     } else {
       revokeActivationTokenHash(db, tokenObj.tokenHash);
+      const nextInviteStatus = (isResend && target.invite_status === 'sent') ? 'sent' : welcomeEmail.status;
       db.run(
         'UPDATE users SET invite_status = ?, invite_lang = ?, invite_error = ? WHERE id = ?',
-        welcomeEmail.status,
+        nextInviteStatus,
         welcomeEmail.language || emailLang,
         welcomeEmail.error || '',
         target.id
@@ -4371,7 +4408,9 @@ export function createRoutes(db, cfg, opts = {}) {
     );
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
     if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или повторно активировать', 'USER_DELETED');
-    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
+    const canResendPendingPeerSa = user.access === 'super_admin' && target.access === 'super_admin'
+      && target.account_status === 'pending_activation' && target.id !== user.id;
+    if (!canResendPendingPeerSa && !canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
     if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
     if (target.account_status !== 'pending_activation') {
       throw new HttpError(400, 'Сотрудник уже активировал учётную запись. Повторная отправка приглашения недоступна для активных аккаунтов.', 'ACCOUNT_ALREADY_ACTIVATED');
@@ -4590,7 +4629,9 @@ export function createRoutes(db, cfg, opts = {}) {
     );
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
     if (isDeletedUser(target)) throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или повторно активировать', 'USER_DELETED');
-    if (!canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
+    const canResendPendingPeerSa = user.access === 'super_admin' && target.access === 'super_admin'
+      && target.account_status === 'pending_activation' && target.id !== user.id;
+    if (!canResendPendingPeerSa && !canActorManageSecurity(user, target)) throw deny(user, 'user.resend_invite_denied', target, ip, userAgent);
     if (!target.active) throw new HttpError(400, 'Учётная запись отключена');
     if (target.account_status !== 'pending_activation') {
       throw new HttpError(400, 'Сотрудник уже активировал учётную запись. Повторная отправка приглашения недоступна для активных аккаунтов.', 'ACCOUNT_ALREADY_ACTIVATED');
@@ -4757,7 +4798,9 @@ export function createRoutes(db, cfg, opts = {}) {
         db.run("UPDATE sessions SET revoked_at=?, revoked_reason='account_or_role_changed' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
       }
       if (emailChanged) {
-        db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', Date.now(), uid);
+        const nowMs = Date.now();
+        db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', nowMs, uid);
+        db.run('UPDATE account_activations SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL', nowMs, uid);
       }
     });
 

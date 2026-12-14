@@ -26,6 +26,7 @@ import {
 import { migrateSqliteToMysql } from './mysql-migrate.mjs';
 import { probeMysqlConnection } from './mysql-probe.mjs';
 import { initializeMysqlSchema } from './mysql-schema.mjs';
+import { inspectEncryptedRecords, validateDataKeyAgainstEncryptedStore } from './key-validation.mjs';
 import { HttpError, emailStr, str } from './validation.mjs';
 
 const SETUP_TOKEN_PREFIX = 'st2_';
@@ -103,45 +104,8 @@ export function clearSetupArtifacts(cfg) {
   }
 }
 
-export function hasEncryptedRecords(db) {
-  if (!db || db.engine === 'setup_memory') {
-    return { any: false, profiles: 0, mfaUsers: 0, integrations: 0, documents: 0, files: 0 };
-  }
-  const hasTable = name => {
-    try {
-      return Boolean(
-        db.get('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', name)
-      );
-    } catch {
-      return false;
-    }
-  };
-  const safeCount = (table, sql) => {
-    if (!hasTable(table)) return 0;
-    try {
-      return Number(db.get(sql)?.n || 0);
-    } catch {
-      return 0;
-    }
-  };
-  const profiles = safeCount(
-    'employee_profiles',
-    `SELECT COUNT(*) AS n FROM employee_profiles
-     WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%'
-        OR national_id_enc LIKE 'enc:v1:%' OR emergency_contact_enc LIKE 'enc:v1:%'
-        OR salary_enc LIKE 'enc:v1:%' OR hr_notes_enc LIKE 'enc:v1:%'`
-  );
-  const mfaUsers = safeCount(
-    'users',
-    "SELECT COUNT(*) AS n FROM users WHERE mfa_secret_enc LIKE 'enc:v1:%' OR mfa_pending_secret_enc LIKE 'enc:v1:%'"
-  );
-  const integrations = safeCount(
-    'user_integrations',
-    "SELECT COUNT(*) AS n FROM user_integrations WHERE access_secret_enc LIKE 'enc:v1:%' OR refresh_secret_enc LIKE 'enc:v1:%'"
-  );
-  const documents = safeCount('documents', 'SELECT COUNT(*) AS n FROM documents');
-  const files = safeCount('files', "SELECT COUNT(*) AS n FROM files WHERE status = 'active'");
-  return { any: profiles + mfaUsers + integrations > 0, profiles, mfaUsers, integrations, documents, files };
+export function hasEncryptedRecords(db, cfg = null) {
+  return inspectEncryptedRecords(db, cfg);
 }
 
 /**
@@ -536,7 +500,7 @@ function pickKeyHex(submitted, existingEnvVal, cfgBuf) {
 }
 
 function assertDataKeyMatchesExistingMysqlRecords(mysqlDb, validatedCfg, { source, confirmNewKeys }) {
-  const enc = hasEncryptedRecords(mysqlDb);
+  const enc = hasEncryptedRecords(mysqlDb, validatedCfg);
   if (!enc.any) return;
   if (source === 'generated' && !confirmNewKeys) {
     throw new HttpError(
@@ -547,39 +511,15 @@ function assertDataKeyMatchesExistingMysqlRecords(mysqlDb, validatedCfg, { sourc
   }
   if (source === 'generated' && confirmNewKeys) return;
 
-  const sampleProfile = mysqlDb.get(
-    `SELECT user_id, phone_enc, address_enc, national_id_enc, emergency_contact_enc, salary_enc, hr_notes_enc
-     FROM employee_profiles
-     WHERE phone_enc LIKE 'enc:v1:%' OR address_enc LIKE 'enc:v1:%'
-        OR national_id_enc LIKE 'enc:v1:%' OR emergency_contact_enc LIKE 'enc:v1:%'
-        OR salary_enc LIKE 'enc:v1:%' OR hr_notes_enc LIKE 'enc:v1:%'
-     LIMIT 1`
-  );
-  if (sampleProfile) {
-    const val = ['phone_enc', 'address_enc', 'national_id_enc', 'emergency_contact_enc', 'salary_enc', 'hr_notes_enc']
-      .map(col => sampleProfile[col])
-      .find(v => typeof v === 'string' && v.startsWith('enc:v1:'));
-    if (val) {
-      try {
-        decryptField(val, piiSubkey(validatedCfg), `emp:${sampleProfile.user_id}`);
-      } catch {
-        if (!confirmNewKeys) {
-          throw new HttpError(400, 'Указанный DATA_ENCRYPTION_KEY не расшифровывает существующие данные сотрудников.', 'INVALID_DATA_ENCRYPTION_KEY');
-        }
-      }
-      return;
-    }
-  }
-  const sampleMfa = mysqlDb.get(
-    "SELECT id, mfa_secret_enc FROM users WHERE mfa_secret_enc LIKE 'enc:v1:%' LIMIT 1"
-  );
-  if (sampleMfa?.mfa_secret_enc) {
-    try {
-      decryptField(sampleMfa.mfa_secret_enc, mfaSubkey(validatedCfg), `user:${sampleMfa.id}`);
-    } catch {
-      if (!confirmNewKeys) {
-        throw new HttpError(400, 'Указанный DATA_ENCRYPTION_KEY не расшифровывает существующие ключи 2FA.', 'INVALID_DATA_ENCRYPTION_KEY');
-      }
+  try {
+    validateDataKeyAgainstEncryptedStore(mysqlDb, validatedCfg, { sampleOnly: true, checkFilesDisk: true });
+  } catch {
+    if (!confirmNewKeys) {
+      throw new HttpError(
+        400,
+        'Указанный DATA_ENCRYPTION_KEY не расшифровывает существующие зашифрованные данные системы.',
+        'INVALID_DATA_ENCRYPTION_KEY'
+      );
     }
   }
 }

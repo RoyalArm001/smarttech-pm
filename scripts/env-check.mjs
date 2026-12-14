@@ -1,11 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {parseEnv} from 'node:util';
-import {inspectEnvReadiness, loadConfig} from '../src/config.mjs';
-import {MysqlDatabase, wrapMysqlHelpers} from '../src/mysql-db.mjs';
-import {decryptField} from '../src/crypto.mjs';
-import {mfaSubkey,piiSubkey} from '../src/auth.mjs';
-import {decryptBackupToBuffer} from '../src/backup.mjs';
+import { inspectEnvReadiness, loadConfig } from '../src/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { validateDataKeyAgainstEncryptedStore } from '../src/key-validation.mjs';
+import { decryptBackupToBuffer } from '../src/backup.mjs';
 
 try {
   const args = process.argv.slice(2);
@@ -31,23 +30,13 @@ try {
   if(cfg.appOrigin!=='https://bebest.am' || !cfg.cookieSecure)throw Error('Check APP_URL and COOKIE_SECURE');
   if(cfg.mysqlConfig?.database && cfg.mysqlConfig?.user) {
     const db=wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
-    let count=0;
+    let validation;
     try {
-      for(const [table,column,id,key,prefix,suffix] of [
-        ['employee_profiles','phone_enc','user_id',piiSubkey(cfg),'emp:',''],
-        ['employee_profiles','address_enc','user_id',piiSubkey(cfg),'emp:',''],
-        ['employee_profiles','emergency_contact_enc','user_id',piiSubkey(cfg),'emp:',''],
-        ['users','mfa_secret_enc','id',mfaSubkey(cfg),'user:',''],
-        ['users','mfa_pending_secret_enc','id',mfaSubkey(cfg),'user:',':pending'],
-      ]) {
-        const exists=db.get('SELECT 1 AS e FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?',table,column);
-        if (!exists) continue;
-        for(const row of db.all('SELECT '+id+' AS id, '+column+' AS value FROM '+table+' WHERE '+column+" LIKE 'enc:v1:%'")) {
-          decryptField(row.value,key,prefix+row.id+suffix);count++;
-        }
-      }
+      validation = validateDataKeyAgainstEncryptedStore(db, cfg, { sampleOnly: false, checkFilesDisk: true });
+    } catch (err) {
+      throw new Error('DATA_ENCRYPTION_KEY verification failed: ' + err.message);
     } finally { db.close(); }
-    console.log(count?'PASS DATA_ENCRYPTION_KEY authenticated existing encrypted MySQL fields':'WARN No encrypted profile/MFA fields to prove key identity. Verify an existing encrypted SQLite backup.');
+    console.log(validation.checked ? 'PASS DATA_ENCRYPTION_KEY authenticated existing encrypted MySQL fields (' + validation.categories.join(', ') + ')' : 'WARN No encrypted records or files to prove key identity. Verify an existing encrypted SQLite backup.');
   } else console.log('WARN MySQL database not yet configured.');
   if(backup) {
     const {plainBuf}=decryptBackupToBuffer(backup,cfg);

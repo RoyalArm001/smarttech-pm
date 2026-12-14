@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {parseEnv} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {inspectEnvReadiness, loadConfig} from '../src/config.mjs';
+import {assertPasswordRuntimeCompatibility} from '../src/crypto.mjs';
 import {MysqlDatabase, wrapMysqlHelpers} from '../src/mysql-db.mjs';
 import {githubSource} from '../lib/release.mjs';
 import {healthProbeRequest,isHealthyRelease} from '../lib/health-protocol.mjs';
@@ -83,6 +84,7 @@ await check('MySQL/MariaDB live DB',()=>{
     if(db.get('SELECT 1 AS ok')?.ok!==1)throw Error();
     const row=db.get('SELECT MAX(CAST(version AS UNSIGNED)) AS v FROM schema_migrations');
     schema=Number(row?.v || 0);
+    assertPasswordRuntimeCompatibility(db);
     return 'connected ('+(db.serverVersion || 'mysql')+'), schema '+schema;
   } finally { db.close(); }
 },'Check MySQL host, database, credentials and connectivity in shared/.env.');

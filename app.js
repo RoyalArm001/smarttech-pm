@@ -45,60 +45,106 @@ function writeAtomic(file, text) {
   fs.renameSync(tmp, file);
 }
 
+function verifyReleaseCandidate(root, shared, id, schemaVer, { allowLegacyWithoutReceipt = false } = {}) {
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const semverRe = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+  if (!uuidRe.test(String(id || ''))) return null;
+  const releasesDir = path.join(root, 'releases');
+  const dir = path.join(releasesDir, id);
+  if (!fs.existsSync(dir)) return null;
+  try {
+    if (fs.realpathSync(dir) !== path.join(fs.realpathSync(releasesDir), id)) return null;
+    const metaFile = path.join(dir, 'version.json');
+    const pkgFile = path.join(dir, 'package.json');
+    const srvFile = path.join(dir, 'server.mjs');
+    const appModFile = path.join(dir, 'src', 'app.mjs');
+    const hasUi = fs.existsSync(path.join(dir, 'dist', 'public', 'index.html')) || fs.existsSync(path.join(dir, 'public', 'index.html'));
+    if (!fs.lstatSync(metaFile).isFile() || !fs.lstatSync(pkgFile).isFile() || !fs.lstatSync(srvFile).isFile() || !fs.existsSync(appModFile) || !hasUi) return null;
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
+    if (!semverRe.test(meta.version || '') || pkg.name !== 'smarttech-pm' || !meta.schema) return null;
+    if (schemaVer !== null && schemaVer > 0 && !(schemaVer >= meta.schema.min && schemaVer <= meta.schema.max)) return null;
+
+    const receiptDir = path.join(shared, 'verified');
+    const receiptPath = path.join(receiptDir, `${id}.json`);
+    const hasReceipt = fs.existsSync(receiptPath) && fs.lstatSync(receiptPath).isFile();
+    if (!hasReceipt) {
+      const vaultHasReceipts = fs.existsSync(receiptDir) && fs.readdirSync(receiptDir).some(f => f.endsWith('.json'));
+      if (!allowLegacyWithoutReceipt || vaultHasReceipts) return null;
+    } else {
+      const receiptBytes = fs.readFileSync(receiptPath);
+      const bundle = JSON.parse(receiptBytes.toString('utf8'));
+      const opsDbPath = path.join(shared, 'operations.db');
+      if (fs.existsSync(opsDbPath)) {
+        try {
+          const { DatabaseSync } = require('node:sqlite');
+          const ops = new DatabaseSync(opsDbPath, { readOnly: true });
+          try {
+            const relRow = ops.prepare('SELECT value FROM settings WHERE key = ?').get(`release:${id}`);
+            if (relRow?.value) {
+              const saved = JSON.parse(relRow.value);
+              const actualDigest = 'sha256:' + crypto.createHash('sha256').update(receiptBytes).digest('hex');
+              if (saved?.digest && saved.digest !== actualDigest) return null;
+            }
+          } finally { ops.close(); }
+        } catch { /* ignore read-only telemetry lock */ }
+      }
+      const filesMap = new Map(Object.entries(bundle.files || {}).map(([k, v]) => [k, Buffer.from(v, 'base64')]));
+      if (!filesMap.size) return null;
+      for (const [name, content] of [...filesMap]) {
+        if (name.startsWith('public/')) filesMap.set(`dist/${name}`, content);
+      }
+      for (const [name, expected] of filesMap.entries()) {
+        const target = path.join(dir, name);
+        if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() || !fs.readFileSync(target).equals(expected)) {
+          return null;
+        }
+      }
+      const checkExtra = (folder, prefix) => {
+        for (const ent of fs.readdirSync(folder, { withFileTypes: true })) {
+          const rel = prefix + ent.name;
+          if (ent.isDirectory()) {
+            if (rel === 'node_modules' || rel === 'tmp') continue;
+            if (!checkExtra(path.join(folder, ent.name), `${rel}/`)) return false;
+          } else {
+            if (!ent.isFile() || !filesMap.has(rel)) return false;
+          }
+        }
+        return true;
+      };
+      if (!checkExtra(dir, '')) return null;
+    }
+
+    return { id, version: meta.version, mtimeMs: fs.statSync(dir).mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+function readOpsSchemaVersion(shared) {
+  const opsDbPath = path.join(shared, 'operations.db');
+  if (!fs.existsSync(opsDbPath)) return null;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const ops = new DatabaseSync(opsDbPath, { readOnly: true });
+    try {
+      const row = ops.prepare("SELECT value FROM settings WHERE key = 'mysqlSchemaVersion'").get();
+      if (row?.value) return Number(JSON.parse(row.value)) || null;
+    } finally { ops.close(); }
+  } catch { /* ignore */ }
+  return null;
+}
+
 function findNewestValidRelease(root, shared, { excludeIds = [] } = {}) {
   const excluded = new Set(excludeIds.filter(Boolean));
   const releasesDir = path.join(root, 'releases');
   if (!fs.existsSync(releasesDir)) return null;
-  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-  const semverRe = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
-  let schemaVer = null;
-  const opsDbPath = path.join(shared, 'operations.db');
-  if (fs.existsSync(opsDbPath)) {
-    try {
-      const { DatabaseSync } = require('node:sqlite');
-      const ops = new DatabaseSync(opsDbPath, { readOnly: true });
-      try {
-        const row = ops.prepare("SELECT value FROM settings WHERE key = 'mysqlSchemaVersion'").get();
-        if (row?.value) schemaVer = Number(JSON.parse(row.value)) || null;
-      } finally { ops.close(); }
-    } catch { schemaVer = null; }
-  }
-
+  const schemaVer = readOpsSchemaVersion(shared);
   const candidates = [];
   for (const ent of fs.readdirSync(releasesDir, { withFileTypes: true })) {
-    if (!ent.isDirectory() || ent.isSymbolicLink() || !uuidRe.test(ent.name) || excluded.has(ent.name)) continue;
-    const dir = path.join(releasesDir, ent.name);
-    try {
-      const metaFile = path.join(dir, 'version.json');
-      const pkgFile = path.join(dir, 'package.json');
-      const srvFile = path.join(dir, 'server.mjs');
-      const appModFile = path.join(dir, 'src', 'app.mjs');
-      const hasUi = fs.existsSync(path.join(dir, 'dist', 'public', 'index.html')) || fs.existsSync(path.join(dir, 'public', 'index.html'));
-      if (!fs.lstatSync(metaFile).isFile() || !fs.lstatSync(pkgFile).isFile() || !fs.lstatSync(srvFile).isFile() || !fs.existsSync(appModFile) || !hasUi) continue;
-      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-      const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
-      if (!semverRe.test(meta.version || '') || pkg.name !== 'smarttech-pm' || !meta.schema) continue;
-      if (schemaVer !== null && schemaVer > 0 && !(schemaVer >= meta.schema.min && schemaVer <= meta.schema.max)) continue;
-
-      // Verify exact SHA-256 bundle files if a verified receipt exists on disk
-      const receiptPath = path.join(shared, 'verified', `${ent.name}.json`);
-      if (fs.existsSync(receiptPath)) {
-        const bundle = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
-        const filesMap = new Map(Object.entries(bundle.files || {}).map(([k, v]) => [k, Buffer.from(v, 'base64')]));
-        if (!filesMap.size) continue;
-        let mismatch = false;
-        for (const reqFile of ['server.mjs', 'version.json', 'package.json', 'src/app.mjs', 'app.js']) {
-          const expected = filesMap.get(reqFile);
-          if (!expected || !fs.existsSync(path.join(dir, reqFile)) || !fs.readFileSync(path.join(dir, reqFile)).equals(expected)) {
-            mismatch = true;
-            break;
-          }
-        }
-        if (mismatch) continue;
-      }
-
-      candidates.push({ id: ent.name, version: meta.version, mtimeMs: fs.statSync(dir).mtimeMs });
-    } catch { /* skip incomplete/invalid candidate */ }
+    if (!ent.isDirectory() || ent.isSymbolicLink() || excluded.has(ent.name)) continue;
+    const ok = verifyReleaseCandidate(root, shared, ent.name, schemaVer, { allowLegacyWithoutReceipt: true });
+    if (ok) candidates.push(ok);
   }
   candidates.sort((a, b) => compareSemver(b.version, a.version) || b.mtimeMs - a.mtimeMs);
   return candidates[0] || null;
@@ -106,6 +152,7 @@ function findNewestValidRelease(root, shared, { excludeIds = [] } = {}) {
 
 let entry = path.join(__dirname, 'server.mjs');
 let bootFallback = null;
+let onBootHealthy = null;
 if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   const root = __dirname;
   const shared = path.join(root, 'shared');
@@ -128,12 +175,16 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
+  const schemaVer = readOpsSchemaVersion(shared);
   const loadValidPointer = file => {
     if (!fs.existsSync(file)) return null;
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (!parsed || !/^[a-f0-9-]{36}$/.test(parsed.current)) return { invalid: true };
       if (!fs.existsSync(path.join(root, 'releases', parsed.current, 'server.mjs'))) return { missingFiles: true, current: parsed.current };
+      if (!verifyReleaseCandidate(root, shared, parsed.current, schemaVer, { allowLegacyWithoutReceipt: true })) {
+        return { corruptRelease: true, current: parsed.current, previous: parsed.previous || null };
+      }
       return parsed;
     } catch {
       return { invalid: true };
@@ -142,24 +193,29 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
 
   const rootPointerPath = path.join(root, 'active.json');
   const mirrorPointerPath = path.join(shared, 'active.json');
+  let pendingMirrorWrite = null;
   let active = loadValidPointer(rootPointerPath);
-  if (!active || active.invalid || active.missingFiles) {
+  if (!active || active.invalid || active.missingFiles || active.corruptRelease) {
     const mirror = loadValidPointer(mirrorPointerPath);
-    if (mirror && !mirror.invalid && !mirror.missingFiles) {
+    if (mirror && !mirror.invalid && !mirror.missingFiles && !mirror.corruptRelease) {
       console.error('WARNING: Missing or damaged active.json; restoring from shared/active.json.');
       active = { current: mirror.current, previous: mirror.previous || null };
       writeAtomic(rootPointerPath, JSON.stringify(active));
     } else {
-      const autoCandidate = findNewestValidRelease(root, shared);
+      const exclude = active?.corruptRelease && active?.current ? [active.current] : [];
+      const autoCandidate = findNewestValidRelease(root, shared, { excludeIds: exclude });
       if (autoCandidate) {
-        console.error(`WARNING: Missing active.json; auto-generated active.json for verified release v${autoCandidate.version} (${autoCandidate.id}).`);
+        console.error(`WARNING: Missing or corrupt active release; selecting verified release v${autoCandidate.version} (${autoCandidate.id}).`);
         active = { current: autoCandidate.id, previous: null };
         writeAtomic(rootPointerPath, JSON.stringify(active));
-        writeAtomic(mirrorPointerPath, JSON.stringify({ ...active, version: autoCandidate.version, healthyAt: new Date().toISOString() }));
+        // Defer writing healthyAt to shared/active.json until startup import actually succeeds (H06)
+        pendingMirrorWrite = { ...active, version: autoCandidate.version };
       } else if (!active) {
         throw new Error('Missing active.json; run scripts/doctor.sh, then scripts/recover.sh to restore a verified release');
       } else if (active.missingFiles) {
         throw new Error('Active release files are missing; run scripts/doctor.sh and scripts/recover.sh');
+      } else if (active.corruptRelease) {
+        throw new Error('Active release failed integrity verification; run scripts/doctor.sh and scripts/recover.sh');
       } else {
         throw new Error('Invalid active release pointer; run scripts/doctor.sh and scripts/recover.sh');
       }
@@ -196,13 +252,22 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   }
   entry = path.join(root, 'releases', active.current, 'server.mjs');
   const failedId = active.current;
+  onBootHealthy = () => {
+    if (!pendingMirrorWrite) return;
+    writeAtomic(mirrorPointerPath, JSON.stringify({ ...pendingMirrorWrite, healthyAt: new Date().toISOString() }));
+    pendingMirrorWrite = null;
+  };
   bootFallback = error => {
     let fallbackId = null;
     if (active.previous && active.previous !== failedId) {
-      const prevPtr = loadValidPointer(path.join(root, 'shared', 'active.json'));
-      const candidatePath = path.join(root, 'releases', active.previous, 'server.mjs');
-      if (fs.existsSync(candidatePath)) fallbackId = active.previous;
-      else if (prevPtr && !prevPtr.invalid && !prevPtr.missingFiles && prevPtr.current !== failedId) fallbackId = prevPtr.current;
+      const prevVerified = verifyReleaseCandidate(root, shared, active.previous, schemaVer, { allowLegacyWithoutReceipt: true });
+      if (prevVerified) fallbackId = active.previous;
+    }
+    if (!fallbackId) {
+      const mirrorPtr = loadValidPointer(mirrorPointerPath);
+      if (mirrorPtr && !mirrorPtr.invalid && !mirrorPtr.missingFiles && !mirrorPtr.corruptRelease && mirrorPtr.current !== failedId) {
+        fallbackId = mirrorPtr.current;
+      }
     }
     if (!fallbackId) {
       const candidate = findNewestValidRelease(root, shared, { excludeIds: [failedId] });
@@ -213,12 +278,12 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
     writeAtomic(rootPointerPath, JSON.stringify(restoredPtr));
     let ver = null;
     try { ver = JSON.parse(fs.readFileSync(path.join(root, 'releases', fallbackId, 'version.json'), 'utf8')).version; } catch { /* ignore */ }
-    writeAtomic(mirrorPointerPath, JSON.stringify({
+    // Record healthyAt only after the restored entry completes startup cleanly (onBootHealthy)
+    pendingMirrorWrite = {
       ...restoredPtr,
       version: ver,
-      healthyAt: new Date().toISOString(),
       recoveredFrom: failedId,
-    }));
+    };
     const opsDbPath = path.join(shared, 'operations.db');
     if (fs.existsSync(opsDbPath)) {
       try {
@@ -247,19 +312,22 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   };
 }
 if (typeof PhusionPassenger !== 'undefined') PhusionPassenger.configure({ autoInstall: false });
-import(pathToFileURL(entry).href).catch(async error => {
-  console.error('Active release startup error:', error.message);
-  if (typeof bootFallback === 'function') {
-    try {
-      const restoredEntry = bootFallback(error);
-      if (restoredEntry) {
-        console.error('SELF-RECOVERY: Restored previous healthy release:', restoredEntry);
-        await import(pathToFileURL(restoredEntry).href);
-        return;
+import(pathToFileURL(entry).href)
+  .then(() => { if (typeof onBootHealthy === 'function') onBootHealthy(); })
+  .catch(async error => {
+    console.error('Active release startup error:', error.message);
+    if (typeof bootFallback === 'function') {
+      try {
+        const restoredEntry = bootFallback(error);
+        if (restoredEntry) {
+          console.error('SELF-RECOVERY: Restored previous healthy release:', restoredEntry);
+          await import(pathToFileURL(restoredEntry).href);
+          if (typeof onBootHealthy === 'function') onBootHealthy();
+          return;
+        }
+      } catch (fallbackErr) {
+        console.error('SELF-RECOVERY failed:', fallbackErr.message);
       }
-    } catch (fallbackErr) {
-      console.error('SELF-RECOVERY failed:', fallbackErr.message);
     }
-  }
-  process.exit(1);
-});
+    process.exit(1);
+  });

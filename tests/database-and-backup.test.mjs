@@ -11,7 +11,9 @@ import { execFileSync } from 'node:child_process';
 import { APP_ROOT, loadConfig } from '../src/config.mjs';
 import { openDatabase, utcShiftSql } from '../src/db.mjs';
 import { runMigrations } from '../src/migrate.mjs';
-import { applyRetentionPolicy, createEncryptedBackup, ensureWeeklyBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
+import { applyRetentionPolicy, createEncryptedBackup, decryptBackupToBuffer, ensureWeeklyBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
+import { uploadDocument } from '../src/files.mjs';
+import { encryptBuffer, deriveSubkey, hashPasswordSync, sha256Hex } from '../src/crypto.mjs';
 
 function mkTempDir(name) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `smarttech-${name}-`));
@@ -307,4 +309,120 @@ test('MySQL encrypted SQLite backup, tamper detection, weekly 28d/4-keep & pre-u
     cleanup();
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('C02: MySQL transaction connection kill aborts without silent reconnect or partial commits', () => {
+  const { db, mysql, cleanup } = openTestMysqlDb({ prefix: 'c02' });
+  const adminConn = new (db.raw.constructor)({
+    host: mysql.host,
+    port: mysql.port,
+    database: mysql.database,
+    user: mysql.user,
+    password: mysql.password,
+  });
+  try {
+    db.run(
+      "INSERT INTO users (name, title, email, password_hash, access) VALUES ('Owner', 'Lead', 'o@c02.am', ?, 'super_admin')",
+      hashPasswordSync('OwnerPass#2026!')
+    );
+    const uid = db.get("SELECT id FROM users WHERE email = 'o@c02.am'").id;
+
+    // 1. Kill worker thread connection mid-tx -> next query / COMMIT must fail, 0 partial rows committed
+    assert.throws(() => {
+      db.tx(() => {
+        db.run("INSERT INTO projects (name, client, owner_id, status) VALUES ('Uncommitted Tx', 'C', ?, 'active')", uid);
+        const connId = Number(db.get('SELECT CONNECTION_ID() AS id').id);
+        adminConn.query(`KILL ${connId}`);
+        // Short pause guarantees MySQL processes KILL before next statement or COMMIT
+        const end = Date.now() + 80;
+        while (Date.now() < end) { /* spin */ }
+        db.run("INSERT INTO projects (name, client, owner_id, status) VALUES ('After Kill Tx', 'C', ?, 'active')", uid);
+      });
+    }, err => /MYSQL_TX_CONNECTION_LOST|MYSQL_UNAVAILABLE|ECONNRESET|PROTOCOL_CONNECTION_LOST/.test(String(err.code || err.message)));
+
+    // Confirm zero uncommitted rows landed in MySQL via independent admin connection
+    assert.equal(adminConn.query('SELECT COUNT(*) AS n FROM projects')[0].n, 0, 'killed tx must commit zero rows');
+
+    // 2. Kill right before COMMIT (after all writes succeeded on tx connection)
+    assert.throws(() => {
+      db.tx(() => {
+        db.run("INSERT INTO projects (name, client, owner_id, status) VALUES ('Lost Before Commit', 'C', ?, 'active')", uid);
+        const connId = Number(db.get('SELECT CONNECTION_ID() AS id').id);
+        adminConn.query(`KILL ${connId}`);
+        const end = Date.now() + 80;
+        while (Date.now() < end) { /* spin */ }
+      });
+    }, err => err.code === 'MYSQL_TX_CONNECTION_LOST' || err.code === 'MYSQL_TX_COMMIT_UNCERTAIN');
+    assert.equal(adminConn.query('SELECT COUNT(*) AS n FROM projects')[0].n, 0, 'COMMIT on dropped tx connection must not succeed or persist writes');
+  } finally {
+    try { adminConn.close(); } catch { /* ignore */ }
+    cleanup();
+  }
+});
+
+test('H03 & H04: self-contained MySQL backup download restores both DB records and encrypted file storage after total loss', t => {
+  const dir = mkTempDir('h03h04-mysql');
+  const { db, cleanup } = openTestMysqlDb({ prefix: 'h34' });
+  t.after(() => {
+    cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const cfg = loadConfig(testEnv(dir, {
+    DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+    BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+  }));
+  db.run(
+    "INSERT INTO users (name, title, email, password_hash, access) VALUES ('Storage Owner', 'Ops', 'files@st.am', ?, 'super_admin')",
+    hashPasswordSync('FilePass#2026!')
+  );
+  const user = db.get("SELECT id, access FROM users WHERE email = 'files@st.am'");
+
+  // 1. Seed a real encrypted HR document (.bin.enc) and a real encrypted platform file blob (file_blobs STFS1)
+  const docPayload = Buffer.from('%PDF-1.4\n%Document payload for backup\n%%EOF');
+  const uploadedDoc = uploadDocument(db, cfg, user, {
+    scope: 'company',
+    filename: 'policy.pdf',
+    buffer: docPayload,
+  });
+  const blobPayload = Buffer.concat([Buffer.from('STFS1', 'ascii'), crypto.randomBytes(32)]);
+  const blobSha = sha256Hex(blobPayload);
+  fs.mkdirSync(path.join(cfg.uploadsDir, 'blobs'), { recursive: true });
+  fs.writeFileSync(path.join(cfg.uploadsDir, 'blobs', `${blobSha}.stfs1`), blobPayload);
+  db.run(
+    'INSERT INTO file_blobs (sha256, stored_name, size_bytes, encrypted_bytes, ref_count) VALUES (?, ?, ?, ?, 1)',
+    blobSha, `blobs/${blobSha}.stfs1`, blobPayload.length, blobPayload.length
+  );
+  db.run(
+    "INSERT INTO files (uuid, owner_id, blob_sha256, original_name, mime_type, ext, size_bytes, status) VALUES (?, ?, ?, 'spec.txt', 'text/plain', '.txt', ?, 'active')",
+    crypto.randomUUID(), user.id, blobSha, blobPayload.length
+  );
+
+  // 2. Create backup and simulate downloading ONLY the `.db.gz.enc` artifact to an isolated disaster-recovery host
+  const bk = createEncryptedBackup(db, cfg, { kind: 'manual', createdBy: user.id, verifyAfter: true });
+  assert.equal(bk.attachmentsCount, 2);
+  const isolatedArtifact = path.join(dir, 'downloaded-only.db.gz.enc');
+  fs.copyFileSync(bk.filePath, isolatedArtifact);
+
+  // 3. Wipe uploads directory and wipe live MySQL data completely
+  fs.rmSync(cfg.uploadsDir, { recursive: true, force: true });
+  db.run('DELETE FROM files');
+  db.run('DELETE FROM file_blobs');
+  db.run('DELETE FROM documents');
+  assert.equal(fs.existsSync(cfg.uploadsDir), false);
+
+  // 4. Restore ONLY from the standalone downloaded artifact + keys
+  const restoreRes = restoreEncryptedBackup(isolatedArtifact, cfg, { liveDb: db, confirm: true, forceOverwrite: true });
+  assert.equal(restoreRes.ok, true);
+  assert.equal(restoreRes.restoredStorageFiles, 2);
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM documents').n, 1);
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM files').n, 1);
+  assert.deepEqual(
+    fs.readFileSync(path.join(cfg.uploadsDir, 'blobs', `${blobSha}.stfs1`)),
+    blobPayload,
+    'managed attachment blob must be restored byte-for-byte after total storage loss'
+  );
+  const restoredDocRow = db.get('SELECT stored_name FROM documents WHERE id = ?', uploadedDoc.id);
+  assert.ok(fs.existsSync(path.join(cfg.uploadsDir, restoredDocRow.stored_name)));
 });

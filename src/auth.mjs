@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   buildOtpAuthUri,
   createCsrfToken,
@@ -918,8 +919,29 @@ function withinHourlyLimit(db, key, limit) {
   return n <= limit;
 }
 
+function signEmailBinding(secretPart, userId, email) {
+  const norm = String(email || '').trim().toLowerCase();
+  return crypto.createHmac('sha256', secretPart).update(`${Number(userId)}:${norm}`).digest('hex').slice(0, 24);
+}
+
+function buildEmailBoundToken(userId, email) {
+  const secretPart = randomToken(32);
+  return `${secretPart}.${signEmailBinding(secretPart, userId, email)}`;
+}
+
+function verifyEmailBoundToken(rawToken, userId, email) {
+  const s = String(rawToken || '');
+  const dot = s.indexOf('.');
+  if (dot <= 0) return true; // Legacy pre-binding tokens rely on atomic emailChanged revocation
+  const secretPart = s.slice(0, dot);
+  const tag = s.slice(dot + 1);
+  if (!secretPart || tag.length !== 24 || !/^[a-f0-9]+$/i.test(tag)) return false;
+  const expected = signEmailBinding(secretPart, userId, email);
+  return crypto.timingSafeEqual(Buffer.from(tag.toLowerCase(), 'utf8'), Buffer.from(expected, 'utf8'));
+}
+
 function createResetToken(db, user, { actorUser = null, ip = '' }) {
-  const rawToken = randomToken(32);
+  const rawToken = buildEmailBoundToken(user.id, user.email);
   const now = Date.now();
   db.tx(() => {
     db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', now, user.id);
@@ -1004,12 +1026,19 @@ export async function consumePasswordResetToken(db, { token, newPassword, ip = '
      WHERE pr.token_hash = ?`,
     hash
   );
-  if (!row || row.used_at || row.expires_at < now || !row.active || row.deleted_at || row.account_status !== 'active') {
+  if (!row || row.used_at || row.expires_at < now || !row.active || row.deleted_at || row.account_status !== 'active'
+      || !verifyEmailBoundToken(token, row.user_id, row.email)) {
     throw new HttpError(400, 'Ссылка или токен сброса пароля недействительны или истекли');
   }
   const validPw = validatePassword(newPassword, 'Новый пароль', { emailHint: row.email });
   const newHash = await hashPassword(validPw);
   db.tx(() => {
+    const liveUser = db.get("SELECT email, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", row.user_id);
+    if (!liveUser || !liveUser.active || liveUser.deleted_at || liveUser.account_status !== 'active'
+        || String(liveUser.email || '').trim().toLowerCase() !== String(row.email || '').trim().toLowerCase()
+        || !verifyEmailBoundToken(token, row.user_id, liveUser.email)) {
+      throw new HttpError(400, 'Ссылка или токен сброса пароля недействительны или истекли');
+    }
     const used = db.run('UPDATE password_resets SET used_at = ? WHERE id = ? AND used_at IS NULL', now, row.id);
     if (used.changes !== 1) throw new HttpError(400, 'Ссылка сброса уже использована');
     db.run('UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL', now, row.user_id);
@@ -1046,17 +1075,19 @@ export function buildActivationLink(cfg, rawToken) {
  * Generates a cryptographically strong single-use activation token (24h TTL).
  * Stores ONLY the SHA-256 hash and invalidates all previous unconsumed links for the user.
  */
-export function createActivationToken(db, user, { actorUser = null } = {}) {
-  const rawToken = randomToken(32);
+export function createActivationToken(db, user, { actorUser = null, revokePrevious = true } = {}) {
+  const rawToken = buildEmailBoundToken(user.id, user.email);
   const tokenHash = sha256Hex(rawToken);
   const now = Date.now();
   const expiresAt = now + ACTIVATION_TTL_MS;
   db.tx(() => {
-    db.run(
-      'UPDATE account_activations SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL',
-      now,
-      user.id
-    );
+    if (revokePrevious) {
+      db.run(
+        'UPDATE account_activations SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL',
+        now,
+        user.id
+      );
+    }
     db.run(
       `INSERT INTO account_activations (user_id, token_hash, created_by, expires_at, created_at)
        VALUES (?, ?, ?, ?, ?)`,
@@ -1080,6 +1111,17 @@ export function revokeActivationTokenHash(db, tokenHash) {
       tokenHash
     );
   } catch { /* ignore */ }
+}
+
+/** Revokes all prior unused activation tokens once a newer replacement email is confirmed sent. */
+export function revokeOtherActivationTokens(db, userId, keepTokenHash) {
+  if (!userId || !keepTokenHash) return;
+  db.run(
+    'UPDATE account_activations SET revoked_at = ? WHERE user_id = ? AND token_hash <> ? AND used_at IS NULL AND revoked_at IS NULL',
+    Date.now(),
+    userId,
+    keepTokenHash
+  );
 }
 
 /** Validates an activation token cleanly without consuming it. */
@@ -1116,6 +1158,9 @@ export function inspectActivationToken(db, cfg, rawToken) {
   if (!row.active) {
     throw new HttpError(403, 'Учётная запись отключена администратором', 'ACCOUNT_DISABLED');
   }
+  if (!verifyEmailBoundToken(token, row.user_id, row.email)) {
+    throw new HttpError(400, 'Ссылка активации недействительна для текущего адреса электронной почты', 'ACTIVATION_TOKEN_REVOKED');
+  }
   return {
     valid: true,
     userId: Number(row.user_id),
@@ -1144,6 +1189,12 @@ export async function consumeActivationToken(db, cfg, { token, password, confirm
   const nowSql = new Date(now).toISOString().slice(0, 19).replace('T', ' ');
 
   db.tx(() => {
+    const liveUser = db.get("SELECT email, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", row.user_id);
+    if (!liveUser || liveUser.deleted_at || liveUser.account_status !== 'pending_activation' || !liveUser.active
+        || String(liveUser.email || '').trim().toLowerCase() !== String(row.email || '').trim().toLowerCase()
+        || !verifyEmailBoundToken(token, row.user_id, liveUser.email)) {
+      throw new HttpError(400, 'Ссылка активации недействительна или учётная запись изменилась', 'ACTIVATION_TOKEN_REVOKED');
+    }
     const used = db.run(
       'UPDATE account_activations SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at >= ?',
       now,

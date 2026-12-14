@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { cleanupExpiredAuthState } from './auth.mjs';
-import { ensureWeeklyBackup } from './backup.mjs';
+import { createEncryptedBackup, ensureWeeklyBackup } from './backup.mjs';
 import { loadConfig } from './config.mjs';
-import { hashPasswordSync } from './crypto.mjs';
+import { assertPasswordRuntimeCompatibility, hashPasswordSync } from './crypto.mjs';
 import { createRequestHandler } from './http.mjs';
 import { hydrateCentralGoogleConfig } from './integrations-google.mjs';
 import { cleanupExpiredIntegrationStates } from './integrations-store.mjs';
@@ -120,7 +120,7 @@ export function bootstrapInitialData(db, cfg) {
  * When Setup Mode is active without MySQL credentials configured yet, uses an isolated in-memory setup handle
  * (never creating or falling back to a live SQLite database).
  */
-export function createApp(env = process.env, { allowSetupMode = false, strictSmtp = false } = {}) {
+export function createApp(env = process.env, { allowSetupMode = false, strictSmtp = false, skipMigrationBackup = false } = {}) {
   const cfg = loadConfig(env, { allowSetupMode, lenientSmtp: !strictSmtp });
 
   if (!cfg.isTest && cfg.smtp?.error) {
@@ -144,8 +144,30 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     let bootstrapped = false;
     return createLiveMysqlDb(activeCfg, {
       ensureSchemaFn: mdb => {
+        // M05: Require a verified pre-upgrade encrypted backup whenever an existing populated MySQL schema upgrades.
+        if (!skipMigrationBackup && !activeCfg.setupMode && activeCfg.backupKey && activeCfg.backupsDir) {
+          const hasUsers = Boolean(
+            mdb.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'users'")
+          );
+          const userCount = hasUsers ? Number(mdb.get('SELECT COUNT(*) AS n FROM users')?.n || 0) : 0;
+          if (userCount > 0) {
+            const hasLedger = Boolean(
+              mdb.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'schema_migrations'")
+            );
+            const maxRow = hasLedger
+              ? mdb.get('SELECT MAX(CAST(version AS UNSIGNED)) AS v FROM schema_migrations')
+              : null;
+            if (!hasLedger || Number(maxRow?.v || 0) < Number(MYSQL_SCHEMA_VERSION)) {
+              const bk = createEncryptedBackup(mdb, activeCfg, { kind: 'pre_migrate', verifyAfter: true });
+              if (!bk?.verified) {
+                throw new Error('Pre-upgrade encrypted backup verification failed; aborting MySQL schema upgrade.');
+              }
+            }
+          }
+        }
         const initRes = initializeMysqlSchema(mdb, activeCfg.mysqlConfig?.database || '');
         if (!activeCfg.setupMode) {
+          assertPasswordRuntimeCompatibility(mdb);
           syncSystemSettingsFromLiveConfig(mdb, activeCfg, initRes);
           activeCfg.setupLocked = true;
           if (!bootstrapped) {

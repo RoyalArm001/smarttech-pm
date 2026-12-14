@@ -367,7 +367,9 @@ export function wrapMysqlHelpers(mysqlDb, controlDb = null) {
         mysqlDb.txDepth = 0;
         return res;
       } catch (err) {
-        try { mysqlDb.query('ROLLBACK', [], 'tx_end'); } catch { /* ignore */ }
+        if (err?.code !== 'MYSQL_TX_COMMIT_UNCERTAIN' && err?.code !== 'MYSQL_TX_CONNECTION_LOST') {
+          try { mysqlDb.query('ROLLBACK', [], 'tx_end'); } catch { /* ignore */ }
+        }
         mysqlDb.txDepth = 0;
         throw err;
       }

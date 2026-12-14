@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import { ensurePrivateDir, hardenFilePermissions } from './config.mjs';
+import { ensurePrivateDir, hardenFilePermissions, isSubpath } from './config.mjs';
 import { decryptBuffer, encryptBuffer, sha256Hex } from './crypto.mjs';
 import { utcNowSql } from './db.mjs';
 import { MysqlDatabase, wrapMysqlHelpers } from './mysql-db.mjs';
@@ -13,6 +13,7 @@ import { restoreSqliteSnapshotIntoMysql } from './mysql-migrate.mjs';
 import { exportMysqlToSqliteSnapshot } from './sqlite-backup.mjs';
 
 const BACKUP_MAGIC = Buffer.from('STBK1', 'ascii'); // 5 bytes
+const BUNDLE_MAGIC = Buffer.from('SM2\0', 'ascii'); // 4 bytes: self-contained authenticated bundle header
 export const WEEKLY_BACKUP_INTERVAL_MS = 7 * 86_400_000;
 export const WEEKLY_RETENTION_MS = 28 * 86_400_000;
 export const WEEKLY_MIN_KEEP = 4;
@@ -34,12 +35,119 @@ function readMeta(metaPath) {
   }
 }
 
+function dbHasTable(db, name) {
+  try {
+    if (db.engine === 'mysql') {
+      return Boolean(db.get('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', name));
+    }
+    return Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", name));
+  } catch {
+    return false;
+  }
+}
+
+function collectStorageAttachments(db, cfg) {
+  const uploadsDir = cfg?.uploadsDir || (cfg?.dataRoot ? path.join(cfg.dataRoot, 'uploads') : null);
+  if (!uploadsDir || !fs.existsSync(uploadsDir)) {
+    return { archiveBuf: Buffer.alloc(0), count: 0, missingStorageFiles: [] };
+  }
+  const seen = new Set();
+  const entries = [];
+  const missingStorageFiles = [];
+  const toPosix = s => String(s || '').replace(/\\/g, '/').replace(/^\/+/, '');
+
+  const tryAdd = (kind, rawRel, extra = {}) => {
+    const relPath = toPosix(rawRel);
+    if (!relPath || seen.has(relPath)) return;
+    const abs = path.resolve(uploadsDir, relPath);
+    if (!isSubpath(abs, uploadsDir)) return;
+    seen.add(relPath);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      missingStorageFiles.push(relPath);
+      return;
+    }
+    const data = fs.readFileSync(abs);
+    entries.push({
+      kind,
+      relPath,
+      ...extra,
+      blobSha256: sha256Hex(data),
+      sizeBytes: data.length,
+      data,
+    });
+  };
+
+  if (dbHasTable(db, 'documents')) {
+    for (const row of db.all('SELECT id, uuid, stored_name AS storedName FROM documents ORDER BY id ASC')) {
+      tryAdd('document', row.storedName, { id: row.id, uuid: row.uuid });
+    }
+  }
+  if (dbHasTable(db, 'file_blobs') && dbHasTable(db, 'files')) {
+    for (const row of db.all(
+      `SELECT DISTINCT fb.stored_name AS storedName, fb.sha256
+       FROM file_blobs fb
+       JOIN files f ON f.blob_sha256 = fb.sha256
+       WHERE f.status = 'active'
+       ORDER BY fb.stored_name ASC`
+    )) {
+      tryAdd('file_blob', row.storedName, { sha256: row.sha256 });
+    }
+  }
+
+  entries.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  const frames = [];
+  for (const e of entries) {
+    const { data, ...entryMeta } = e;
+    const metaBuf = Buffer.from(JSON.stringify(entryMeta), 'utf8');
+    const hdrLen = Buffer.allocUnsafe(4);
+    hdrLen.writeUInt32BE(metaBuf.length, 0);
+    const dataLen = Buffer.allocUnsafe(4);
+    dataLen.writeUInt32BE(data.length, 0);
+    frames.push(hdrLen, metaBuf, dataLen, data);
+  }
+  const archiveBuf = frames.length ? Buffer.concat(frames) : Buffer.alloc(0);
+  for (const e of entries) e.data.fill(0);
+  return { archiveBuf, count: entries.length, missingStorageFiles };
+}
+
+function decodeAttachmentFrames(attachmentBuf) {
+  const entries = [];
+  let offset = 0;
+  while (offset < attachmentBuf.length) {
+    if (offset + 4 > attachmentBuf.length) throw new Error('Truncated attachment bundle header length');
+    const metaLen = attachmentBuf.readUInt32BE(offset);
+    offset += 4;
+    if (metaLen < 2 || metaLen > 65536 || offset + metaLen + 4 > attachmentBuf.length) {
+      throw new Error('Corrupt attachment frame metadata');
+    }
+    const entryMeta = JSON.parse(attachmentBuf.subarray(offset, offset + metaLen).toString('utf8'));
+    offset += metaLen;
+    const dataLen = attachmentBuf.readUInt32BE(offset);
+    offset += 4;
+    if (dataLen < 0 || offset + dataLen > attachmentBuf.length) {
+      throw new Error('Corrupt attachment frame payload length');
+    }
+    const relPath = String(entryMeta?.relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!relPath || relPath.includes('..') || path.isAbsolute(relPath)) {
+      throw new Error(`Unsafe attachment path in backup: ${relPath}`);
+    }
+    const data = Buffer.from(attachmentBuf.subarray(offset, offset + dataLen));
+    offset += dataLen;
+    if (!entryMeta.blobSha256 || sha256Hex(data) !== entryMeta.blobSha256) {
+      data.fill(0);
+      throw new Error(`Нарушена контрольная сумма вложенного файла в архиве (${relPath})`);
+    }
+    entries.push({ ...entryMeta, relPath, data });
+  }
+  return entries;
+}
+
 /**
- * Exports the live database (MySQL primary, via temporary standalone SQLite `smarttech.db`) into a
- * gzip-compressed AES-256-GCM encrypted backup archive (`<id>.db.gz.enc` + `<id>.meta.json`).
- * Verifies the archive before recording it as verified or running retention pruning.
+ * Exports the live database (MySQL primary, via temporary standalone SQLite `smarttech.db`) AND all active
+ * encrypted storage attachments into a self-contained gzip-compressed AES-256-GCM bundle (`<id>.db.gz.enc`).
+ * Embedded JSON metadata is authenticated as GCM AAD so downloaded `.db.gz.enc` artifacts recover standalone.
  */
-export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = null, verifyAfter = true } = {}) {
+export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = null, verifyAfter = true, includeStorage = true } = {}) {
   ensurePrivateDir(cfg.backupsDir);
   const tmpDir = path.join(cfg.backupsDir, '.tmp');
   ensurePrivateDir(tmpDir);
@@ -51,6 +159,7 @@ export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = nu
   const metaPath = path.join(cfg.backupsDir, `${backupId}.meta.json`);
 
   let plainBuf = null;
+  let attachmentArchiveBuf = Buffer.alloc(0);
   let schemaVersion = Number(MYSQL_SCHEMA_VERSION);
   let tableCounts = null;
   const sourceEngine = db.engine === 'mysql' ? 'mysql' : 'sqlite';
@@ -76,37 +185,57 @@ export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = nu
     }
 
     plainBuf = fs.readFileSync(tmpDb);
-    const compressed = zlib.gzipSync(plainBuf, { level: 9 });
-    const aad = `${backupId}|v${schemaVersion}|${sourceEngine}`;
-    const { iv, tag, encrypted } = encryptBuffer(compressed, cfg.backupKey, aad);
-    const out = Buffer.concat([BACKUP_MAGIC, iv, tag, encrypted]);
+    const attBundle = includeStorage
+      ? collectStorageAttachments(db, cfg)
+      : { archiveBuf: Buffer.alloc(0), count: 0, missingStorageFiles: [] };
+    attachmentArchiveBuf = attBundle.archiveBuf;
+
+    const combinedPlain = Buffer.concat([plainBuf, attachmentArchiveBuf]);
+    const compressed = zlib.gzipSync(combinedPlain, { level: 9 });
+    combinedPlain.fill(0);
+
+    const createdAt = new Date().toISOString();
+    const plainSha = sha256Hex(plainBuf);
+    const attachmentsSha = sha256Hex(attachmentArchiveBuf);
+    const embeddedHeader = {
+      v: 2,
+      backupId,
+      kind,
+      format: 'sqlite_enc_v1',
+      selfContained: true,
+      sourceEngine,
+      sqliteEntryName: 'smarttech.db',
+      schemaVersion,
+      createdAt,
+      sqliteBytes: plainBuf.length,
+      plainSha256: plainSha,
+      attachmentsCount: attBundle.count,
+      attachmentsBytes: attachmentArchiveBuf.length,
+      attachmentsSha256: attachmentsSha,
+      ...(attBundle.missingStorageFiles.length ? { missingStorageFiles: attBundle.missingStorageFiles } : {}),
+      ...(tableCounts ? { tableCounts } : {}),
+    };
+    const headerBuf = Buffer.from(JSON.stringify(embeddedHeader), 'utf8');
+    const headerLenBuf = Buffer.allocUnsafe(4);
+    headerLenBuf.writeUInt32BE(headerBuf.length, 0);
+
+    // Embedded metadata bytes act as GCM AAD so downloaded `.db.gz.enc` works without any sidecar `.meta.json`.
+    const { iv, tag, encrypted } = encryptBuffer(compressed, cfg.backupKey, headerBuf);
+    const out = Buffer.concat([BACKUP_MAGIC, BUNDLE_MAGIC, headerLenBuf, headerBuf, iv, tag, encrypted]);
 
     fs.writeFileSync(tmpEnc, out, { mode: 0o600 });
     fs.renameSync(tmpEnc, finalEnc);
     hardenFilePermissions(finalEnc);
 
     const encSha = sha256Hex(out);
-    const plainSha = sha256Hex(plainBuf);
     const meta = {
-      backupId,
-      kind,
-      format: 'sqlite_enc_v1',
-      sourceEngine,
-      sqliteEntryName: 'smarttech.db',
-      schemaVersion,
-      createdAt: new Date().toISOString(),
+      ...embeddedHeader,
       createdBy,
-      backupId,
-      kind,
-      format: 'sqlite_enc_v1',
       filePath: finalEnc,
       sha256: encSha,
-      plainSha256: plainSha,
       sizeBytes: out.length,
       plainSizeBytes: plainBuf.length,
-      aad,
       verified: false,
-      ...(tableCounts ? { tableCounts } : {}),
     };
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), { mode: 0o600 });
     hardenFilePermissions(metaPath);
@@ -167,9 +296,12 @@ export function createEncryptedBackup(db, cfg, { kind = 'manual', createdBy = nu
       schemaVersion,
       verified,
       sourceEngine,
+      attachmentsCount: attBundle.count,
+      selfContained: true,
     };
   } finally {
     if (plainBuf) plainBuf.fill(0);
+    if (attachmentArchiveBuf) attachmentArchiveBuf.fill(0);
     fs.rmSync(tmpDb, { force: true });
     fs.rmSync(tmpEnc, { force: true });
   }
@@ -182,30 +314,94 @@ export function decryptBackupToBuffer(encPath, cfg) {
     throw new Error('Неверный формат зашифрованной резервной копии');
   }
   const metaPath = abs.replace(/\.db\.gz\.enc$/, '.meta.json');
-  const meta = readMeta(metaPath);
-  if (meta.sha256 && sha256Hex(raw) !== meta.sha256) {
+  const sidecarMeta = readMeta(metaPath);
+  const rawSha = sha256Hex(raw);
+  if (sidecarMeta.sha256 && rawSha !== sidecarMeta.sha256) {
     throw new Error('Нарушена контрольная сумма SHA-256 архива резервной копии');
   }
+
+  // Self-contained v2 bundle (`STBK1` + `SM2\0` + uint32 hdrLen + embedded AAD header JSON + iv + tag + ciphertext)
+  if (raw.length > 41 && raw.subarray(5, 9).equals(BUNDLE_MAGIC)) {
+    const hdrLen = raw.readUInt32BE(9);
+    if (hdrLen < 2 || hdrLen > 1048576 || 13 + hdrLen + 28 >= raw.length) {
+      throw new Error('Повреждён заголовок автономной резервной копии');
+    }
+    const headerBuf = raw.subarray(13, 13 + hdrLen);
+    let embeddedHeader;
+    try {
+      embeddedHeader = JSON.parse(headerBuf.toString('utf8'));
+    } catch {
+      throw new Error('Некорректный JSON заголовка резервной копии');
+    }
+    const ivStart = 13 + hdrLen;
+    const iv = raw.subarray(ivStart, ivStart + 12);
+    const tag = raw.subarray(ivStart + 12, ivStart + 28);
+    const ciphertext = raw.subarray(ivStart + 28);
+    const compressed = decryptBuffer(ciphertext, iv, tag, cfg.backupKey, headerBuf);
+    const combinedPlain = zlib.gunzipSync(compressed);
+    const sqliteBytes = Number(embeddedHeader.sqliteBytes);
+    if (!Number.isInteger(sqliteBytes) || sqliteBytes < 16 || sqliteBytes > combinedPlain.length) {
+      combinedPlain.fill(0);
+      throw new Error('Некорректный размер SQLite внутри резервной копии');
+    }
+    const plainBuf = Buffer.from(combinedPlain.subarray(0, sqliteBytes));
+    const attachmentRaw = Buffer.from(combinedPlain.subarray(sqliteBytes));
+    const attHashActual = sha256Hex(attachmentRaw);
+    combinedPlain.fill(0);
+
+    if (embeddedHeader.plainSha256 && sha256Hex(plainBuf) !== embeddedHeader.plainSha256) {
+      plainBuf.fill(0);
+      attachmentRaw.fill(0);
+      throw new Error('Нарушена контрольная сумма расшифрованной SQLite БД (plainSha256 mismatch)');
+    }
+    if (embeddedHeader.attachmentsBytes !== undefined && attachmentRaw.length !== Number(embeddedHeader.attachmentsBytes)) {
+      plainBuf.fill(0);
+      attachmentRaw.fill(0);
+      throw new Error('Нарушен размер секции вложенных файлов в резервной копии');
+    }
+    if (embeddedHeader.attachmentsSha256 && attHashActual !== embeddedHeader.attachmentsSha256) {
+      plainBuf.fill(0);
+      attachmentRaw.fill(0);
+      throw new Error('Нарушена контрольная сумма секции вложенных файлов (attachmentsSha256 mismatch)');
+    }
+    let attachments;
+    try {
+      attachments = decodeAttachmentFrames(attachmentRaw);
+    } finally {
+      attachmentRaw.fill(0);
+    }
+    if (embeddedHeader.attachmentsCount !== undefined && attachments.length !== Number(embeddedHeader.attachmentsCount)) {
+      for (const a of attachments) a.data.fill(0);
+      plainBuf.fill(0);
+      throw new Error('Количество вложенных файлов не совпадает с заголовком архива');
+    }
+    const mergedMeta = { ...embeddedHeader, ...sidecarMeta };
+    return { plainBuf, attachments, embeddedHeader, meta: mergedMeta, metaPath, rawSha256: rawSha };
+  }
+
+  // Legacy v1 format fallback (uses sidecar `.meta.json` AAD if present)
   const iv = raw.subarray(5, 17);
   const tag = raw.subarray(17, 33);
   const ciphertext = raw.subarray(33);
-  const aad = meta.aad || '';
+  const aad = sidecarMeta.aad || '';
   const compressed = decryptBuffer(ciphertext, iv, tag, cfg.backupKey, aad);
   const plainBuf = zlib.gunzipSync(compressed);
-  if (meta.plainSha256 && sha256Hex(plainBuf) !== meta.plainSha256) {
+  if (sidecarMeta.plainSha256 && sha256Hex(plainBuf) !== sidecarMeta.plainSha256) {
     plainBuf.fill(0);
     throw new Error('Нарушена контрольная сумма расшифрованной SQLite БД (plainSha256 mismatch)');
   }
-  return { plainBuf, meta, metaPath, rawSha256: sha256Hex(raw) };
+  return { plainBuf, attachments: [], embeddedHeader: null, meta: sidecarMeta, metaPath, rawSha256: rawSha };
 }
 
 export function verifyEncryptedBackup(encPath, cfg, db = null) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-verify-'));
   const probeDbPath = path.join(scratch, 'smarttech.db');
   let plainBuf = null;
+  let decAttachments = [];
   try {
     const dec = decryptBackupToBuffer(encPath, cfg);
     plainBuf = dec.plainBuf;
+    decAttachments = dec.attachments || [];
     const { meta } = dec;
     if (!plainBuf.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))) {
       return { ok: false, error: 'Расшифрованный файл не является SQLite БД' };
@@ -270,11 +466,14 @@ export function verifyEncryptedBackup(encPath, cfg, db = null) {
       sqliteSchemaVersion: schemaVersion,
       tables: tableList.length,
       counts,
+      attachmentsCount: decAttachments.length,
+      selfContained: Boolean(dec.embeddedHeader),
     };
   } catch (err) {
     return { ok: false, error: err.message };
   } finally {
     if (plainBuf) plainBuf.fill(0);
+    for (const a of decAttachments) a.data?.fill?.(0);
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
@@ -527,12 +726,14 @@ export function restoreEncryptedBackup(
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-restore-'));
   const restoredSqlitePath = path.join(scratch, 'smarttech.db');
   let plainBuf = null;
+  let decAttachments = [];
   let ownedMysql = null;
   let snapDb = null;
 
   try {
     const dec = decryptBackupToBuffer(encPath, cfg);
     plainBuf = dec.plainBuf;
+    decAttachments = dec.attachments || [];
     const { meta } = dec;
 
     fs.writeFileSync(restoredSqlitePath, plainBuf, { mode: 0o600 });
@@ -598,6 +799,32 @@ export function restoreEncryptedBackup(
       forceOverwrite,
     });
 
+    // H04: Atomically restore backed-up encrypted attachment & document storage files onto target uploadsDir.
+    let restoredStorageFiles = 0;
+    if (decAttachments.length > 0) {
+      const targetUploadsDir = cfg?.uploadsDir || (cfg?.dataRoot ? path.join(cfg.dataRoot, 'uploads') : null);
+      if (!targetUploadsDir) {
+        throw new Error('uploadsDir не настроен для восстановления вложенных файлов');
+      }
+      ensurePrivateDir(targetUploadsDir);
+      for (const att of decAttachments) {
+        const dest = path.resolve(targetUploadsDir, att.relPath);
+        if (!isSubpath(dest, targetUploadsDir)) {
+          throw new Error(`Недопустимый путь восстановления вложения: ${att.relPath}`);
+        }
+        ensurePrivateDir(path.dirname(dest));
+        const stagePath = `${dest}.restore-${crypto.randomBytes(4).toString('hex')}.tmp`;
+        fs.writeFileSync(stagePath, att.data, { mode: 0o600 });
+        if (sha256Hex(fs.readFileSync(stagePath)) !== att.blobSha256) {
+          fs.rmSync(stagePath, { force: true });
+          throw new Error(`Ошибка проверки целостности восстановленного файла: ${att.relPath}`);
+        }
+        fs.renameSync(stagePath, dest);
+        hardenFilePermissions(dest);
+        restoredStorageFiles++;
+      }
+    }
+
     return {
       ok: true,
       restoredFrom: meta.backupId || path.basename(encPath),
@@ -607,11 +834,13 @@ export function restoreEncryptedBackup(
       serverVersion: restoreRes.serverVersion,
       usersCount: restoreRes.usersCount,
       counts: restoreRes.counts,
+      restoredStorageFiles,
     };
   } finally {
     try { snapDb?.close(); } catch { /* ignore */ }
     if (ownedMysql) ownedMysql.close();
     if (plainBuf) plainBuf.fill(0);
+    for (const a of decAttachments) a.data?.fill?.(0);
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
