@@ -713,6 +713,8 @@ test('Upgrade from v1.7.0 strict-mode schema (mysql_password_enc TEXT NOT NULL) 
   assert.throws(() => initializeMysqlSchema(app2.db, mysql.database), e => e.code === 'MIGRATION_CHECKSUM_MISMATCH');
 
   // H01: Attachment-only database (no PII profiles or MFA) still validates DATA_ENCRYPTION_KEY against physical encrypted files
+  // Clear synthetic legacy non-GCM dummy strings seeded earlier so key check validates real encrypted VAPID + physical .bin.enc
+  app2.db.run("UPDATE system_settings SET mysql_password_enc = '', google_client_secret_enc = '' WHERE id = 1");
   const { saveEncryptedDocument } = await import('../src/files.mjs');
   const { hasEncryptedRecords } = await import('../src/setup.mjs');
   const { validateDataKeyAgainstEncryptedStore } = await import('../src/key-validation.mjs');
@@ -724,6 +726,7 @@ test('Upgrade from v1.7.0 strict-mode schema (mysql_password_enc TEXT NOT NULL) 
   const encInfo = hasEncryptedRecords(app2.db, app2.cfg);
   assert.equal(encInfo.documentsOnDisk, 1);
   assert.equal(encInfo.any, true);
+  assert.equal(validateDataKeyAgainstEncryptedStore(app2.db, app2.cfg, { sampleOnly: false, checkFilesDisk: true }).ok, true);
   assert.throws(
     () => validateDataKeyAgainstEncryptedStore(app2.db, { ...app2.cfg, dataKey: crypto.randomBytes(32) }, { sampleOnly: false, checkFilesDisk: true }),
     /Unsupported state|authenticate/i

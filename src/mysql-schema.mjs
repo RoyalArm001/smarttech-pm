@@ -965,8 +965,18 @@ export function verifyAndRecordMysqlLedgerChecksums(db, { nowIso = new Date().to
   const hasMain = mysqlTableExists(db, 'schema_migrations');
   const hasWork = mysqlTableExists(db, 'work_schema_migrations');
   const expected = getExpectedMysqlSchemaChecksums(migrationsDir);
-  const queryAll = (sql, ...p) => (typeof db.all === 'function' ? db.all(sql, ...p) : db.query(sql, p));
-  const execRun = (sql, ...p) => (typeof db.run === 'function' ? db.run(sql, ...p) : db.query(sql, p));
+  const queryAll = (sql, ...p) => {
+    if (typeof db.all === 'function') return db.all(sql, ...p);
+    if (typeof db.query === 'function') return db.query(sql, p);
+    if (typeof db.raw?.query === 'function') return db.raw.query(sql, ...p) || [];
+    return [];
+  };
+  const execRun = (sql, ...p) => {
+    if (typeof db.run === 'function') return db.run(sql, ...p);
+    if (typeof db.query === 'function') return db.query(sql, p);
+    if (typeof db.raw?.query === 'function') return db.raw.query(sql, ...p);
+    return null;
+  };
 
   if (hasMain) {
     for (const row of queryAll('SELECT version, name, checksum FROM schema_migrations')) {

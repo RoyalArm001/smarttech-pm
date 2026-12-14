@@ -44,6 +44,7 @@ async function executeSingleQuery(sql, timeoutMs, allowReconnect) {
       if (isDropError(err)) {
         txAborted = true;
         await closeDeadClient();
+        throw Object.assign(new Error('MySQL transaction connection lost; transaction aborted'), { code: 'MYSQL_TX_CONNECTION_LOST' });
       }
       throw err;
     }
