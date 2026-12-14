@@ -45,7 +45,7 @@ function writeAtomic(file, text) {
   fs.renameSync(tmp, file);
 }
 
-function verifyReleaseCandidate(root, shared, id, schemaVer, { allowLegacyWithoutReceipt = false } = {}) {
+function verifyReleaseCandidate(root, shared, id, schemaVer, { allowLegacyWithoutReceipt = false, allowMinimalEntry = false } = {}) {
   const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const semverRe = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
   if (!uuidRe.test(String(id || ''))) return null;
@@ -54,22 +54,28 @@ function verifyReleaseCandidate(root, shared, id, schemaVer, { allowLegacyWithou
   if (!fs.existsSync(dir)) return null;
   try {
     if (fs.realpathSync(dir) !== path.join(fs.realpathSync(releasesDir), id)) return null;
-    const metaFile = path.join(dir, 'version.json');
-    const pkgFile = path.join(dir, 'package.json');
     const srvFile = path.join(dir, 'server.mjs');
+    if (!fs.lstatSync(srvFile).isFile()) return null;
+
+    const receiptDir = path.join(shared, 'verified');
+    const receiptPath = path.join(receiptDir, `${id}.json`);
+    const hasReceipt = fs.existsSync(receiptPath) && fs.lstatSync(receiptPath).isFile();
+    const vaultHasReceipts = fs.existsSync(receiptDir) && fs.readdirSync(receiptDir).some(f => f.endsWith('.json'));
+    const metaFile = path.join(dir, 'version.json');
+    if (allowMinimalEntry && !hasReceipt && !vaultHasReceipts && !fs.existsSync(metaFile)) {
+      return { id, version: '0.0.0', mtimeMs: fs.statSync(dir).mtimeMs };
+    }
+
+    const pkgFile = path.join(dir, 'package.json');
     const appModFile = path.join(dir, 'src', 'app.mjs');
     const hasUi = fs.existsSync(path.join(dir, 'dist', 'public', 'index.html')) || fs.existsSync(path.join(dir, 'public', 'index.html'));
-    if (!fs.lstatSync(metaFile).isFile() || !fs.lstatSync(pkgFile).isFile() || !fs.lstatSync(srvFile).isFile() || !fs.existsSync(appModFile) || !hasUi) return null;
+    if (!fs.lstatSync(metaFile).isFile() || !fs.lstatSync(pkgFile).isFile() || !fs.existsSync(appModFile) || !hasUi) return null;
     const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
     const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf8'));
     if (!semverRe.test(meta.version || '') || pkg.name !== 'smarttech-pm' || !meta.schema) return null;
     if (schemaVer !== null && schemaVer > 0 && !(schemaVer >= meta.schema.min && schemaVer <= meta.schema.max)) return null;
 
-    const receiptDir = path.join(shared, 'verified');
-    const receiptPath = path.join(receiptDir, `${id}.json`);
-    const hasReceipt = fs.existsSync(receiptPath) && fs.lstatSync(receiptPath).isFile();
     if (!hasReceipt) {
-      const vaultHasReceipts = fs.existsSync(receiptDir) && fs.readdirSync(receiptDir).some(f => f.endsWith('.json'));
       if (!allowLegacyWithoutReceipt || vaultHasReceipts) return null;
     } else {
       const receiptBytes = fs.readFileSync(receiptPath);
@@ -176,13 +182,13 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   }
 
   const schemaVer = readOpsSchemaVersion(shared);
-  const loadValidPointer = file => {
+  const loadValidPointer = (file, { allowMinimalEntry = false } = {}) => {
     if (!fs.existsSync(file)) return null;
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (!parsed || !/^[a-f0-9-]{36}$/.test(parsed.current)) return { invalid: true };
       if (!fs.existsSync(path.join(root, 'releases', parsed.current, 'server.mjs'))) return { missingFiles: true, current: parsed.current };
-      if (!verifyReleaseCandidate(root, shared, parsed.current, schemaVer, { allowLegacyWithoutReceipt: true })) {
+      if (!verifyReleaseCandidate(root, shared, parsed.current, schemaVer, { allowLegacyWithoutReceipt: true, allowMinimalEntry })) {
         return { corruptRelease: true, current: parsed.current, previous: parsed.previous || null };
       }
       return parsed;
@@ -194,7 +200,7 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
   const rootPointerPath = path.join(root, 'active.json');
   const mirrorPointerPath = path.join(shared, 'active.json');
   let pendingMirrorWrite = null;
-  let active = loadValidPointer(rootPointerPath);
+  let active = loadValidPointer(rootPointerPath, { allowMinimalEntry: true });
   if (!active || active.invalid || active.missingFiles || active.corruptRelease) {
     const mirror = loadValidPointer(mirrorPointerPath);
     if (mirror && !mirror.invalid && !mirror.missingFiles && !mirror.corruptRelease) {
@@ -257,6 +263,7 @@ if (fs.existsSync(path.join(__dirname, 'shared')) || !fs.existsSync(entry)) {
     writeAtomic(mirrorPointerPath, JSON.stringify({ ...pendingMirrorWrite, healthyAt: new Date().toISOString() }));
     pendingMirrorWrite = null;
   };
+  globalThis.__smarttechOnBootHealthy = onBootHealthy;
   bootFallback = error => {
     let fallbackId = null;
     if (active.previous && active.previous !== failedId) {

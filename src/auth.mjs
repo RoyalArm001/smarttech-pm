@@ -925,17 +925,15 @@ function signEmailBinding(secretPart, userId, email) {
 }
 
 function buildEmailBoundToken(userId, email) {
-  const secretPart = randomToken(32);
-  return `${secretPart}.${signEmailBinding(secretPart, userId, email)}`;
+  const secretPart = crypto.randomBytes(24).toString('hex');
+  return `${secretPart}_${signEmailBinding(secretPart, userId, email)}`;
 }
 
 function verifyEmailBoundToken(rawToken, userId, email) {
   const s = String(rawToken || '');
-  const dot = s.indexOf('.');
-  if (dot <= 0) return true; // Legacy pre-binding tokens rely on atomic emailChanged revocation
-  const secretPart = s.slice(0, dot);
-  const tag = s.slice(dot + 1);
-  if (!secretPart || tag.length !== 24 || !/^[a-f0-9]+$/i.test(tag)) return false;
+  const boundMatch = /^([0-9a-f]{48})_([0-9a-f]{24})$/i.exec(s) || /^([A-Za-z0-9_-]{16,})\.([0-9a-f]{24})$/i.exec(s);
+  if (!boundMatch) return true; // Legacy pre-binding tokens rely on atomic emailChanged revocation and full sha256(token) lookup
+  const [, secretPart, tag] = boundMatch;
   const expected = signEmailBinding(secretPart, userId, email);
   return crypto.timingSafeEqual(Buffer.from(tag.toLowerCase(), 'utf8'), Buffer.from(expected, 'utf8'));
 }

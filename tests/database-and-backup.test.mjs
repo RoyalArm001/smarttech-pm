@@ -12,7 +12,7 @@ import { APP_ROOT, loadConfig } from '../src/config.mjs';
 import { openDatabase, utcShiftSql } from '../src/db.mjs';
 import { runMigrations } from '../src/migrate.mjs';
 import { applyRetentionPolicy, createEncryptedBackup, decryptBackupToBuffer, ensureWeeklyBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
-import { uploadDocument } from '../src/files.mjs';
+import { saveEncryptedDocument } from '../src/files.mjs';
 import { encryptBuffer, deriveSubkey, hashPasswordSync, sha256Hex } from '../src/crypto.mjs';
 
 function mkTempDir(name) {
@@ -381,8 +381,9 @@ test('H03 & H04: self-contained MySQL backup download restores both DB records a
 
   // 1. Seed a real encrypted HR document (.bin.enc) and a real encrypted platform file blob (file_blobs STFS1)
   const docPayload = Buffer.from('%PDF-1.4\n%Document payload for backup\n%%EOF');
-  const uploadedDoc = uploadDocument(db, cfg, user, {
-    scope: 'company',
+  const uploadedDoc = saveEncryptedDocument(db, cfg, user, {
+    scope: 'employee_self',
+    ownerUserId: user.id,
     filename: 'policy.pdf',
     buffer: docPayload,
   });

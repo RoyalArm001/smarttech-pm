@@ -522,18 +522,18 @@ test('C01 & M03: email change revokes pending activations & M03 preserves old in
       method: 'POST',
       cookie: saCookie,
       headers: { 'X-CSRF-Token': saCsrf },
-      body: { name: 'Token Lifecycle User', email: 'old-invite@bebest.am', access: 'employee', nationality: 'EN' },
+      body: { name: 'Token Lifecycle User', email: 'old-invite@bebest.am', access: 'employee', nationality: 'US' },
     });
     assert.equal(reg.status, 200, reg.text);
-    const { text: mail1 } = decodeMimeBodies(smtp.messages.at(-1).raw);
+    const { text: mail1 } = decodeMimeBodies(smtp.messages.at(-1).data);
     const token1 = decodeURIComponent(/#activate=([A-Za-z0-9_.~-]+)/.exec(mail1)[1]);
 
-    // 2. Register second Super Admin (pending_activation) -> peer SA resend works, regular Admin forbidden
+    // 2. Register second Super Admin (pending_activation) -> peer SA resend works
     const sa2 = await reqJson(base, '/api/v1/users', {
       method: 'POST',
       cookie: saCookie,
       headers: { 'X-CSRF-Token': saCsrf },
-      body: { name: 'Second SA', email: 'sa2@bebest.am', access: 'super_admin', nationality: 'EN' },
+      body: { name: 'Second SA', email: 'sa2@bebest.am', access: 'super_admin', nationality: 'US' },
     });
     assert.equal(sa2.status, 200, sa2.text);
     const saResend = await reqJson(base, `/api/v1/users/${sa2.json.id}/resend-invite`, {
@@ -555,7 +555,10 @@ test('C01 & M03: email change revokes pending activations & M03 preserves old in
     });
     assert.equal(failedResend.status, 502);
     assert.equal(failedResend.json.code, 'SMTP_DELIVERY_FAILED');
-    const stillValid = await reqJson(base, `/api/v1/auth/activation-status?token=${encodeURIComponent(token1)}`);
+    const stillValid = await reqJson(base, '/api/v1/auth/activate/inspect', {
+      method: 'POST',
+      body: { token: token1 },
+    });
     assert.equal(stillValid.status, 200, stillValid.text);
 
     // 4. C01: Changing employee email atomically invalidates pending activation token #1
@@ -566,8 +569,12 @@ test('C01 & M03: email change revokes pending activations & M03 preserves old in
       body: { email: 'changed-email@bebest.am' },
     });
     assert.equal(emailUpd.status, 200, emailUpd.text);
-    const oldInspect = await reqJson(base, `/api/v1/auth/activation-status?token=${encodeURIComponent(token1)}`);
+    const oldInspect = await reqJson(base, '/api/v1/auth/activate/inspect', {
+      method: 'POST',
+      body: { token: token1 },
+    });
     assert.equal(oldInspect.status, 400);
+    assert.equal(oldInspect.json.code, 'ACTIVATION_TOKEN_REVOKED');
     const oldActivate = await reqJson(base, '/api/v1/auth/activate', {
       method: 'POST',
       body: { token: token1, password: 'Valid#UserPass2026!', confirmPassword: 'Valid#UserPass2026!' },

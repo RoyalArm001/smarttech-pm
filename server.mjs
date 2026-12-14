@@ -11,8 +11,10 @@ const allowSetupMode = process.env.SMARTTECH_ALLOW_SETUP === '1' || process.env.
 const app = createApp(process.env, { allowSetupMode });
 if (typeof PhusionPassenger !== 'undefined') {
   app.server.listen('passenger');
+  globalThis.__smarttechOnBootHealthy?.();
 } else {
   const addr = await app.start();
+  globalThis.__smarttechOnBootHealthy?.();
   console.log(`Smart Tech PM listening ${addr.port}`);
   console.log(`Smart Tech PM запущен: http://${addr.address === '0.0.0.0' ? 'localhost' : addr.address}:${addr.port}`);
   const ver = app.migrationStatus?.currentVersion ?? (app.cfg.setupMode ? 0 : 12);

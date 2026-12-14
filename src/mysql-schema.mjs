@@ -965,9 +965,11 @@ export function verifyAndRecordMysqlLedgerChecksums(db, { nowIso = new Date().to
   const hasMain = mysqlTableExists(db, 'schema_migrations');
   const hasWork = mysqlTableExists(db, 'work_schema_migrations');
   const expected = getExpectedMysqlSchemaChecksums(migrationsDir);
+  const queryAll = (sql, ...p) => (typeof db.all === 'function' ? db.all(sql, ...p) : db.query(sql, p));
+  const execRun = (sql, ...p) => (typeof db.run === 'function' ? db.run(sql, ...p) : db.query(sql, p));
 
   if (hasMain) {
-    for (const row of db.all('SELECT version, name, checksum FROM schema_migrations')) {
+    for (const row of queryAll('SELECT version, name, checksum FROM schema_migrations')) {
       const exp = expected.get(String(row.version));
       if (!exp) continue;
       const cur = String(row.checksum || '');
@@ -979,7 +981,7 @@ export function verifyAndRecordMysqlLedgerChecksums(db, { nowIso = new Date().to
     }
   }
   if (hasWork) {
-    for (const row of db.all('SELECT version, name, checksum FROM work_schema_migrations')) {
+    for (const row of queryAll('SELECT version, name, checksum FROM work_schema_migrations')) {
       const exp = expected.get(String(row.version));
       if (!exp) continue;
       const cur = String(row.checksum || '');
@@ -994,15 +996,15 @@ export function verifyAndRecordMysqlLedgerChecksums(db, { nowIso = new Date().to
   for (const [ver, name] of SCHEMA_LEDGER) {
     const checksum = expected.get(ver).checksum;
     if (hasMain) {
-      db.run('INSERT IGNORE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)', ver, name, checksum, nowIso);
-      db.run(
+      execRun('INSERT IGNORE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)', ver, name, checksum, nowIso);
+      execRun(
         'UPDATE schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
         checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
       );
     }
     if (hasWork && Number(ver) >= 6) {
-      db.run('INSERT IGNORE INTO work_schema_migrations (version, name, checksum) VALUES (?, ?, ?)', ver, name, checksum);
-      db.run(
+      execRun('INSERT IGNORE INTO work_schema_migrations (version, name, checksum) VALUES (?, ?, ?)', ver, name, checksum);
+      execRun(
         'UPDATE work_schema_migrations SET checksum = ? WHERE version = ? AND (checksum IS NULL OR checksum = ? OR checksum = ?)',
         checksum, ver, '', LEGACY_UNIFIED_CHECKSUM
       );
