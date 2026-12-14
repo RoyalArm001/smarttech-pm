@@ -11,6 +11,7 @@ import { evaluateHealthResponse, healthProbeRequest } from '../lib/health-protoc
 import { openOperations, save, saveAutoUpdateSettings, statusOf } from '../lib/operations.mjs';
 import { pack } from '../lib/release.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { hashPassword } from '../src/crypto.mjs';
 import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 import { computeMysqlLedgerChecksum } from '../src/mysql-schema.mjs';
 
@@ -155,10 +156,12 @@ execFileSync(process.execPath, ['scripts/migrate.mjs', '--skip-backup'], {
 
 // Seed business data + pre-v1.8.2 historical migration ledger digests matching production v1.7.9
 const v178Digest016 = '1ced16b51a02a02afc12d052ae59bcfb22278c620021f0b8c2258ea36832c8e7';
+const seedPwHash = await hashPassword('MariaDbUpgrade#2026!');
 const seedDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig));
 try {
   seedDb.run(
-    "INSERT INTO users (name, title, email, access, password_hash, active, must_change_password) VALUES ('Upgrade Admin', 'CTO', 'upgrade-admin@bebest.am', 'super_admin', 'scrypt2$salt$hash', 1, 0)"
+    "INSERT INTO users (name, title, email, access, password_hash, active, must_change_password) VALUES ('Upgrade Admin', 'CTO', 'upgrade-admin@bebest.am', 'super_admin', ?, 1, 0)",
+    seedPwHash
   );
   const adminUser = seedDb.get("SELECT id FROM users WHERE email = 'upgrade-admin@bebest.am'");
   seedDb.run(
