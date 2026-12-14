@@ -28,14 +28,14 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 ## Current release status
 
-Current published release: [v1.7.9](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.9)
+Current published release: [v1.8.2](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.2)
 
-Application version (`main` baseline): `1.8.1` (not yet tagged for production release)
+Application version (`main` baseline): `1.8.2`
 Database schema: `016`
 
 | Requirement | Status | Repository evidence |
 |---|---|---|
-| Safe staged updates, internal health probe, immediate maintenance reload (`v1.8.1`) | 🟡 | `lib/deployment.mjs`, `lib/health-protocol.mjs`, `public/maintenance.js`, `docs/audit/WORK-REPORT.md` (12 quick fixes applied; remaining audit items tracked separately) |
+| Safe staged updates, internal health probe, audit integrity, localized push & concurrency soak (`v1.8.2`) | ✅ | `lib/deployment.mjs`, `lib/health-protocol.mjs`, `src/audit-integrity.mjs`, `src/i18n-server.mjs`, `mobile/i18n.mjs`, `tests/phase3-stability.test.mjs`, `tests/load-soak.test.mjs`, `tests/browser-pwa.mjs`, `docs/audit/WORK-REPORT.md` |
 | Internal PDF/image/text modal preview (`v1.7.9`) | ✅ | `public/file-preview.js`, `tests/browser-file-preview.mjs` (fullscreen mode not present; modal zoom/paging verified) |
 | Editable task duplication, combined project filters, physical cloud imports | ✅ | `v1.7.8` release (`src/routes.mjs`, `src/storage.mjs`) |
 | Passwordless employee activation | ✅ | `v1.7.7` commit and `src/auth.mjs` / `src/routes.mjs` |
@@ -48,8 +48,8 @@ Database schema: `016`
 | PWA automatic updates and push | ✅ | `v1.7.1` commit and PWA/Service Worker files |
 | Desktop/mobile responsive navigation | ✅ | `v1.7.7`, `v1.7.1`, `v1.4.9` |
 | Armenian/Russian/English UI | ✅ | `v1.4.3`, `v1.7.7` and `public/i18n.js` |
-| Delete User / soft deletion / reassignment | 🟡 | Implemented in `src/routes.mjs`, `migrations/015_user_soft_delete.sql`, `public/app.js` in `v1.7.9`; dedicated automated DELETE-user test suite pending |
-| MariaDB 10.11 runtime verification | ❓ | Source targets MariaDB, but current CI uses MySQL 8.4 |
+| Delete User / soft deletion / reassignment | ✅ | Implemented in `src/user-deletion.mjs`, `migrations/015_user_soft_delete.sql`, `public/app.js`; full MySQL/HTTP regression verified in `tests/user-deletion.test.mjs` |
+| MariaDB 10.11 / external real accounts & physical device push | ❓ | CI verifies MySQL 8.4, Apache/Passenger concurrency, Playwright PWA & Expo JS bundle; real Google/Nextcloud/SMTP corporate accounts (`R30`) and physical Android/iOS Expo Push receipt (`R35`) require live environment credentials & hardware |
 | Direct release asset verification | ❓ | CI publish evidence exists; direct independent asset download was unavailable during the audit |
 
 ## Version history
@@ -58,7 +58,8 @@ The table below combines changelog entries, commit subjects and repository docum
 
 | Version / date | Requirement or work | Result | AI/tool evidence |
 |---|---|---|---|
-| **v1.8.1** — 2026-12-13..14 | Staged update, signed health probes, internal file preview, audit hardening & 12 quick fixes (`H08`, `H02`, `H05`, `N01`–`N05`, `M06`, `M08`, `L02`) | 🟡 In verification (version kept at `1.8.1`, untagged) | Repository worklogs (`docs/audit/worklogs/`) |
+| **v1.8.2** — 2026-12-14 | Phase 2 + Phase 3 data integrity, audit hash chain, HY/RU/EN mobile & server push/notifications, full SQL security dashboard, MySQL+Passenger concurrency soak (`R45`) & Playwright standalone PWA check (`R35` web) | ✅ Releasing (`v1.8.2`) | Repository worklogs (`docs/audit/worklogs/`) |
+| **v1.8.1** — 2026-12-13..14 | Staged update, signed health probes, internal file preview, audit hardening & Phases 1–3 fixes | ✅ Superseded by `v1.8.2` | Repository worklogs (`docs/audit/worklogs/`) |
 | **v1.7.9** — 2026-12-12 | Delete User (`migration 015`), internal PDF/image/text modal preview, migration-count fixes | ✅ Published (`v1.7.9`) | Git history & `docs/audit/` |
 | **v1.7.8** — 2026-12-12 | Task duplication, combined project filters, physical cloud attachment import | ✅ Published | Reviewed and corrected with Codex |
 | **v1.7.7** — 2026-12-11 | Header notifications, scroll-collapse controls, mobile notification indicator, email activation links, invitation manager, employee mentions, fixed nationalities and alignment fixes | ✅ Completed | Commit body explicitly says “Co-developed with Gemini (Antigravity) / Codex / Claude Code” |

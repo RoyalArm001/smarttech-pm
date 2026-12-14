@@ -188,6 +188,12 @@ jobs:
           TEST_MYSQL_USER: root
           TEST_MYSQL_PASSWORD: ${{ github.run_id }}
           SCREENSHOT_DIR: ${{ runner.temp }}/ui-screenshots
+      - run: node tests/browser-pwa.mjs
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PORT: '3306'
+          TEST_MYSQL_USER: root
+          TEST_MYSQL_PASSWORD: ${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.2 — 2026-12-14
+
+- **Standalone PWA & Concurrent MySQL / Passenger Soak Coverage (`tests/load-soak.test.mjs`, `tests/browser-pwa.mjs`, `tests/passenger.sh`, `.github/workflows/ci.yml`):**
+  - Added multi-wave concurrent MySQL + HTTP soak benchmark (`1000+` seeded tasks, parallel state/task/comment/security traffic, audit hash-chain continuity under concurrent writes) (`R45`).
+  - Added 40-request parallel Apache + `libapache2-mod-passenger` burst verification to `tests/passenger.sh` (`R45`).
+  - Added headless Playwright PWA verification (`tests/browser-pwa.mjs`) checking `manifest.webmanifest`, activated Service Worker (`/sw.js`), strict exclusion of `/api/*` from CacheStorage, mobile viewport layout, and Web Push VAPID key readiness (`R35` PWA/Web push path).
+- **Phase 2 & Phase 3 Data Integrity, Audit Chain, Push & Localization (`src/`, `lib/`, `public/`, `mobile/`):**
+  - Email-bound activation/reset tokens with atomic email change revocation (`C01`), MySQL transaction connection-loss certainty (`C02`), full `DATA_ENCRYPTION_KEY` store validation (`H01`), self-contained `STBK1` backups embedding encrypted `documents` and `file_blobs` (`H03`, `H04`), hardened `app.js` fallback validation & post-import health confirmation (`H06`), archived task reopen RBAC (`H09`), Argon2id Node 24/22 downgrade guard (`H10`), valid-invite preservation on SMTP resend failures (`M03`), and SHA-256 MySQL migration ledger verification + mandatory `pre_migrate` backups (`M05`).
+  - Zero-downtime update staging (`N02`), unified `evaluateHealthResponse` probes across updater/recovery/diagnostics (`H07`), V2 hash-chained audit logs binding `user_agent` + tamper verification API + critical escalation (`M04`), notification deduplication & deferred attachment-safe comment notifications without silent errors (`M07`), soft deletion MySQL regression suite (`tests/user-deletion.test.mjs`, `M10`), full `hy`/`ru`/`en` mobile & server notification/reset localization + `expo-notifications` token registration (`M11`), full-table SQL security dashboard aggregation/export (`L01`), responsive fallback file preview in My Files / Shared Files (`N05`), and mobile policy & locked-dependency verification before cutover (`Release Integrity`).
+
 ## 1.8.1 — 2026-12-13
 
 - **v1.8.1 Quick Fixes & Audit Hardening — 2026-12-14 (`src/`, `lib/`, `public/`, `scripts/`, `.github/`):**

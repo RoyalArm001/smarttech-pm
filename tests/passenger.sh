@@ -71,6 +71,13 @@ check() {
  echo "PASS $2 returned $actual"
 }
 check bebest.am /api/v1/health 200
+
+# R45: Concurrent Apache/Passenger burst verification (40 parallel requests, concurrency 10)
+seq 1 40 | xargs -n1 -P10 -I{} bash -c '
+  code="$(curl --noproxy "*" --max-time 30 --silent -H "Host: bebest.am" -H "X-Forwarded-Proto: https" -o /dev/null -w "%{http_code}" "'"$url"'/api/v1/health")"
+  [[ "$code" == "200" ]] || { echo "CONCURRENCY_FAIL:$code"; exit 1; }
+'
+echo "PASS R45 concurrent Passenger health burst (40/40 x HTTP 200)"
 [[ -f "$root/active.json" ]] || { echo "FAIL active.json was not auto-generated"; exit 1; }
 node -e "const fs=require('fs'),r=JSON.parse(fs.readFileSync(process.argv[1],'utf8')),a=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));if(!r.ok||r.status!=='healthy'||Object.keys(r).length!==2||a.current!==process.argv[3])process.exit(1)" "$fixture/response" "$root/active.json" "$id"
 check bebest.am / 200
@@ -86,3 +93,10 @@ check bebest.am /setup 500
 mv "$fixture/env.bak" "$root/shared/.env"
 sudo systemctl restart apache2
 check bebest.am /api/v1/health 200
+
+# R45: Concurrent Apache/Passenger burst verification (40 parallel requests, concurrency 10)
+seq 1 40 | xargs -n1 -P10 -I{} bash -c '
+  code="$(curl --noproxy "*" --max-time 30 --silent -H "Host: bebest.am" -H "X-Forwarded-Proto: https" -o /dev/null -w "%{http_code}" "'"$url"'/api/v1/health")"
+  [[ "$code" == "200" ]] || { echo "CONCURRENCY_FAIL:$code"; exit 1; }
+'
+echo "PASS R45 concurrent Passenger health burst (40/40 x HTTP 200)"

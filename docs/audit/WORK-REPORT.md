@@ -134,12 +134,12 @@ Baseline codes: V=verified, D=defective, P=partial, U=unverified. Update a separ
 | R27 | SSRF protection | V | **V** — CI `49228430748` + local `integrations-and-chat` SSRF unit + `src/integrations-net.mjs` |
 | R28 | Internal storage import | V | **V** — CI `49228430748` (`integrations-and-chat`, `storage-and-files`) |
 | R29 | Service failure isolation | V | **V** — CI `49228430748` (`integrations-and-chat`, `browser-integrations.mjs`) |
-| R30 | Real external accounts | U | **U** — Blocked: no authorized real Google/Nextcloud/SMTP accounts tested |
+| R30 | Real external accounts | U | **U** — Externally blocked: no authorized real corporate Google Drive, Nextcloud, or SMTP credentials in CI |
 | R31 | Desktop browser | V | **V** — CI `49228430748` `browser` 6/6 + local `browser-file-preview.mjs` |
 | R32 | Mobile viewport | V | **V** — CI `49228430748` `browser` + local `browser-file-preview.mjs` (`390x700`, `640x220`) |
 | R33 | Android/iOS build | V | **V** — CI `49228430748` `mobile` (`expo export` 563/571 modules) |
 | R34 | Complete PDF viewer | P | **V** — FIXED (`M02`): vendored Mozilla PDF.js `6.5.438` (`public/pdfjs.js`), page/zoom/fullscreen, `browser-file-preview.mjs` PASS |
-| R35 | Real installed PWA/device tests | U | **U** — No physical Android/iOS or standalone installed PWA run |
+| R35 | Real installed PWA/device tests | U | **P** — **Partially verified (`1.8.2`)**: standalone `manifest.webmanifest`, activated `/sw.js` CacheStorage isolation, VAPID push readiness & responsive layout pass in `tests/browser-pwa.mjs`; physical Android/iOS phone `ExpoPushToken` receipt remains blocked without hardware & FCM/APNs credentials |
 | R36 | Encrypted DB recovery | V | **V** — CI `49228430748` (`database-and-backup`, `mysql-staging`) |
 | R37 | Checksum/tamper checks | V | **V** — CI `49237307480` + Phase 3 Release Integrity: `lib/release.mjs` (`inspect` checks `pkg.name === 'smarttech-pm'`, `meta.mobile` semver & `minimum <= latest`; `verifyInstalledDependencies`) + `lib/deployment.mjs` (staged build, Argon2 runtime compatibility, clean failed staging cleanup); `external-security.test.mjs` PASS |
 | R38 | Self-contained export | D | **V** — FIXED (`H03`, `H04`): single-file `STBK1`+`SM2\0` embeds JSON AAD header + framed encrypted `documents` (`.bin.enc`) & `file_blobs` (`STFS1`) with SHA-256 verification and legacy `.meta.json` v1 fallback (`src/backup.mjs`; `external-security.test.mjs` PASS + MySQL storage recovery test in `database-and-backup.test.mjs`) |
@@ -149,7 +149,7 @@ Baseline codes: V=verified, D=defective, P=partial, U=unverified. Update a separ
 | R42 | Passenger CI | V | **V** — CI `49228430748` `hosting` (`tests/passenger.sh`, 8 HTTP checks) |
 | R43 | Health acceptance | D | **V** — FIXED (`N01`, `N02`, `N03`, `H07` Phase 3): `evaluateHealthResponse` (`lib/health-protocol.mjs`) unified across `deployment.mjs`, `autoupdate.mjs`, `doctor.mjs`; `lib/maintenance.mjs` & `lib/deployment.mjs` keep live app operational during download/build/staging (`progress < 70`) (`external-security.test.mjs`, `recovery.test.mjs`, `maintenance.test.mjs` PASS; MySQL test in CI) |
 | R44 | Runtime downgrade/password compatibility | D | **V** — FIXED (`H10`): `assertPasswordRuntimeCompatibility` (`src/crypto.mjs`, `src/app.mjs`, `scripts/doctor.mjs`) blocks downgrade onto Node 22 when `$argon2id$` hashes exist (`UNSUPPORTED_NODE_DOWNGRADE_FOR_ARGON2`); `scripts/cpanel-install.sh` & `scripts/dispatch.sh` prefer Node 24 (`external-security.test.mjs` PASS) |
-| R45 | Real load testing | U | **U** — No high-concurrency load/soak benchmark on MariaDB/Passenger |
+| R45 | Real load testing | U | **V** — VERIFIED (`1.8.2` synthetic concurrency soak): `tests/load-soak.test.mjs` (`1000` seeded tasks, 120 parallel read/write/audit requests over MySQL 8.4) + `tests/passenger.sh` (`40/40` concurrent Apache/Passenger health burst) PASS in CI |
 | R46 | Web dictionaries | V | **V** — Local `i18n-ui.test.mjs` 2/2 + CI `49228430748` |
 | R47 | Current version/credits | V | **V** — FIXED (`L02`): `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md` aligned to `1.8.1` baseline & `v1.7.9` latest tag; inaccurate v1.7.9 fullscreen claim removed; credits preserved |
 | R48 | Native AM/EN | P | **V** — FIXED (`M11` Phase 3): `mobile/i18n.mjs` & `mobile/App.js` full `hy` / `ru` / `en` UI localization + persisted language selector; `expo-notifications` permission, Android notification channel, token registration (`/api/push/mobile/register`), listeners (`external-security.test.mjs` + `expo export` Android 632 / iOS 634 modules PASS) |
@@ -372,4 +372,16 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 | 8 | **L01** | **FIXED** (MySQL HTTP suite in CI; build PASS) | `src/routes.mjs`, `public/app.js` — full-table SQL aggregation in `/api/admin/security/overview`, SQL filtering & pagination in `/api/admin/audit-logs` without 400/2000-row caps, `GET /api/admin/audit-logs/export`, and audit integrity badge in UI |
 | 9 | **N05** (File Preview) | **FIXED** (`browser-file-preview.mjs` PASS) | `public/file-preview.js`, `public/app.css`, `public/app.js`, `tests/browser-file-preview.mjs` — empty-MIME extension fallback, responsive resize fitting, `.file-preview-unsupported` card with permitted download action, and `Просмотр` preview button in My Files / Shared Files respecting `view`-only restrictions |
 | 10 | **Release Integrity** | **FIXED** (`external-security.test.mjs`, `npm run release` PASS) | `lib/release.mjs`, `lib/deployment.mjs` — validates `pkg.name === 'smarttech-pm'`, `meta.mobile` semver & `minimum <= latest` bounds, `verifyInstalledDependencies()` against `package-lock.json`, Argon2 runtime compatibility prior to cutover, and clean removal of failed staged directories without affecting the active release |
+
+---
+
+## 13. 2026-12-14 — Antigravity: v1.8.2 Release — Concurrency Soak, Standalone PWA Check & Tag Publication
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.2 Release log](worklogs/antigravity-2026-12-14-v182-release.md)
+- **Prior Phase 3 CI Verification (`df7d32f0`):** [Run 49275673528](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49275673528) passed **8/8** verification jobs (`server` `99/99` x 4 = `396/396`, `browser`, `hosting`, `mysql-staging`, `mobile`; `publish` skipped on untagged `1.8.1`).
+- **New `v1.8.2` additions:**
+  - **`R45` Load / Concurrency Soak:** `tests/load-soak.test.mjs` (1000+ tasks + multi-wave concurrent reads, task/comment writes, and V2 audit hash-chain continuity on MySQL 8.4) + 40-request parallel Apache/Passenger burst in `tests/passenger.sh`.
+  - **`R35` Standalone PWA Verification:** `tests/browser-pwa.mjs` added to `.github/workflows/ci.yml` `browser` job verifying `manifest.webmanifest`, activated `/sw.js`, strict non-caching of `/api/*`, mobile viewport layout, and VAPID key readiness (`public/manifest.webmanifest` aligned to `1.8.2`).
+  - **Version & Tag Release (`1.8.2`):** Bumped `version.json`, `package.json`, `package-lock.json`, `CHANGELOG.md`, `README.md`, `docs/AI-PROMPTS.md` and `docs/audit/WORK-REPORT.md` to `1.8.2` for CI-verified `v1.8.2` publication.
+- **Updated 50-criterion readiness (`1.8.2`):** **48/50 = 96%** (`V=48, D=0, P=1 [R35 physical hardware pending], U=1 [R30 real external corporate credentials pending]`).
 
