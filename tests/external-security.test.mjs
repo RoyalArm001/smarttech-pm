@@ -850,25 +850,25 @@ test('Security Hardening: configured HTML strips setup/recovery DOM, public asse
 
   // Configured site strips dormant Setup & Recovery DOM while Setup Mode serves it
   const configuredRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.2', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.3', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
   assert.equal(configuredRes.out.status, 200);
   assert.doesNotMatch(configuredRes.out.body, /setupBootstrapForm|setupRecoverForm|openSetupRecoverBtn/);
 
   const setupRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.8.2', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
+  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.8.3', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
   assert.equal(setupRes.out.status, 200);
   assert.match(setupRes.out.body, /setupBootstrapForm/);
   assert.match(setupRes.out.body, /setupRecoverForm/);
 
   // robots.txt & RFC 9116 /.well-known/security.txt work while sensitive dotfiles stay 403
   const robotsRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.2' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.3' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
   assert.equal(robotsRes.out.status, 200);
   assert.match(robotsRes.out.body, /^User-agent: \*\s+Disallow: \//);
   assert.doesNotMatch(robotsRes.out.body, /\/api\/|\/setup|\/admin|\/backups/);
 
   const secRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.2' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.3' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
   assert.equal(secRes.out.status, 200);
   assert.match(secRes.out.body, /Contact: https:\/\/github\.com\/RoyalArm001\/smarttech-pm\/security\/advisories/);
 

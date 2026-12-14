@@ -398,5 +398,20 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - **Migration Ledger & Config (`src/mysql-schema.mjs`, `scripts/migrate.mjs`, `src/config.mjs`):** `verifyAndRecordMysqlLedgerChecksums` accepts LF/CRLF variants, `KNOWN/HISTORICAL_MIGRATION_CHECKSUMS` (including `v1.7.8` `016`), and pre-unified `*_workspace_baseline.sql` rows in `work_schema_migrations`, automatically upgrading them to canonical digests while continuing to throw `MIGRATION_CHECKSUM_MISMATCH` for arbitrary/tampered digests; `scripts/migrate.mjs` uses `{ lenientSmtp: true }`.
   - **Diagnostics & Quarantine (`lib/deployment.mjs`, `lib/autoupdate.mjs`, `lib/operations.mjs`):** `runDeploymentSubprocess` captures exact failing subprocess label, exit code, and `redactDeploymentSecrets`-scrubbed stdout/stderr tails into `operations.db` (`events`, `lastFailure`, `failedRelease`), configures `tmp/npm-cache` for `npm ci`, and skips repeated automatic retries of identical failed `(version, digest)` releases while preserving active `active.json` & database state.
   - **Focused Security Hardening (`src/http.mjs`, `public/*`, `deploy/cpanel-security.htaccess`, `lib/release.mjs`, `scripts/build.mjs`):** Strips dormant Setup/Recovery DOM in HTML on configured sites, removes `.env` / `chmod 600` / internal path strings from public HTML/JS/i18n, tightens `sw.js` cache-version matching and empty-body validation, and adds `public/robots.txt` + `public/.well-known/security.txt`.
-- **Verification:** `external-security.test.mjs`, `health.test.mjs`, `i18n-ui.test.mjs`, `qr.test.mjs`, `audit-v148.test.mjs` (`30/30 PASS`), `maintenance` offline (`2/2 PASS`), `doctor.mjs` (`2/2 PASS`), `browser-file-preview.mjs` (`PASS`), `npm run build` & `npm run release` (`PASS`); full MySQL/Browser/Hosting suites verified on GitHub Actions `main`.
+- **Verification:** `external-security.test.mjs`, `health.test.mjs`, `i18n-ui.test.mjs`, `qr.test.mjs`, `audit-v148.test.mjs` (`30/30 PASS`), `maintenance` offline (`2/2 PASS`), `doctor.mjs` (`2/2 PASS`), `browser-file-preview.mjs` (`PASS`), `npm run build` & `npm run release` (`PASS`); full MySQL/Browser/Hosting suites verified on GitHub Actions `main` ([Run 49288613594](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49288613594), `8/8 PASS` on `a2dd636`, `server (22)` `103/103 PASS`).
+
+---
+
+## 15. 2026-12-14 — Antigravity: `v1.8.3` Safe Release & MariaDB 10.11 Apache/Passenger Upgrade Verification
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.3 Release log](worklogs/antigravity-2026-12-14-v183-release.md)
+- **Preserved prior release:** `v1.8.2` (`2628f0c260ab509c2eaa5e4552fb95c43219be90` / [v1.8.2](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.2)) kept strictly untouched.
+- **Additional pre-release hardening (`lib/deployment.mjs`):**
+  - Passed `{ lenientSmtp: true }` to `loadConfig(runtimeEnv, { lenientSmtp: true })` inside `backup()` so pre-update encrypted backups never fail when optional SMTP fields are invalid.
+  - Set `npm_config_update_notifier=false` and `npm_config_logs_dir=<root>/tmp/npm-cache` for isolated cPanel `npm ci` executions.
+- **Direct `v1.7.9 -> v1.8.3` cPanel / Passenger + MariaDB 10.11 CI test (`.github/workflows/ci.yml`, `tests/passenger.sh`, `tests/mariadb-upgrade-ci.mjs`):**
+  - Added `mariadb:10.11` service container to the `hosting` job alongside Apache2 + `libapache2-mod-passenger`.
+  - Boots real `git archive v1.7.9`, seeds production-like MariaDB 10.11 rows (`users`, `projects`, `tasks`, historical `v1.7.8` `016` digest, `006_workspace_baseline.sql`, plus invalid optional `SMTP_CA_FILE`), executes `runWorker(..., 'install')` to `1.8.3`, verifies signed Apache/Passenger health (`version === '1.8.3'`, `schemaVersion === 16`), verified `pre_update` backup, defective build secret-redacted quarantine (`skippedReason: 'failed_release_quarantined'`), automatic post-cutover rollback back to `1.8.3`, and zero 30s/60s maintenance countdown delays.
+- **Version update:** Bumped `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md`, and `tests/external-security.test.mjs` to `1.8.3` ahead of `main` CI validation and `v1.8.3` release publication.
+
 

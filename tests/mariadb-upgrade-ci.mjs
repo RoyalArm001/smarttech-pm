@@ -1,0 +1,338 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { installation, loadSharedEnv, readValidPointer, runWorker, switchTo } from '../lib/deployment.mjs';
+import { runAutoUpdateCron } from '../lib/autoupdate.mjs';
+import { evaluateHealthResponse, healthProbeRequest } from '../lib/health-protocol.mjs';
+import { openOperations, save, saveAutoUpdateSettings, statusOf } from '../lib/operations.mjs';
+import { pack } from '../lib/release.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { computeMysqlLedgerChecksum } from '../src/mysql-schema.mjs';
+
+const fixture = process.env.MARIADB_PASSENGER_FIXTURE;
+const root = process.env.MARIADB_PASSENGER_ROOT;
+const passengerUrl = process.env.MARIADB_PASSENGER_URL || 'http://127.0.0.1:18766';
+const targetHostHeader = process.env.MARIADB_APP_HOST || 'bebest.am';
+
+assert.ok(fixture && root, 'MARIADB_PASSENGER_FIXTURE and MARIADB_PASSENGER_ROOT are required');
+assert.ok(process.env.TEST_MARIADB_HOST, 'TEST_MARIADB_HOST is required');
+
+const repoDir = process.cwd();
+const targetMeta = JSON.parse(fs.readFileSync(path.join(repoDir, 'version.json'), 'utf8'));
+
+function restartPassenger() {
+  try {
+    fs.writeFileSync(path.join(root, 'tmp', 'restart.txt'), `${Date.now()}\n`);
+  } catch { /* ignore */ }
+  try {
+    execFileSync('sudo', ['passenger-config', 'restart-app', root], { stdio: 'ignore', timeout: 15_000 });
+  } catch { /* ignore if not started yet */ }
+}
+
+async function probePassengerHealth(ctx, id, expectedVersion, { timeoutMs = 45_000 } = {}) {
+  const env = loadSharedEnv(ctx);
+  const meta = JSON.parse(fs.readFileSync(path.join(ctx.releases, id, 'version.json'), 'utf8'));
+  const deadline = Date.now() + timeoutMs;
+  let lastReason = 'no response';
+  while (Date.now() < deadline) {
+    try {
+      const { url: signedUrl, headers, secure } = healthProbeRequest(ctx, id, 'https://' + targetHostHeader, env);
+      const localUrl = new URL(signedUrl.pathname + signedUrl.search, passengerUrl);
+      const res = await fetch(localUrl, {
+        headers: {
+          ...headers,
+          Host: targetHostHeader,
+          'X-Forwarded-Proto': 'https',
+        },
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      lastReason = `HTTP ${res.status}`;
+      if (res.ok || (res.status === 503 && secure)) {
+        const data = await res.json();
+        const verdict = evaluateHealthResponse(res.status, data, {
+          instance: id,
+          version: expectedVersion,
+          expectedSchema: meta.schema,
+          secure,
+        });
+        if (verdict.ready) return { verdict, data, secure };
+        lastReason = verdict.reason || lastReason;
+      } else {
+        await res.body?.cancel();
+      }
+    } catch (err) {
+      lastReason = err.message;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  throw new Error(`Passenger health probe failed for ${id} (${expectedVersion}): ${lastReason}`);
+}
+
+const ctx = installation(root);
+fs.copyFileSync(path.join(repoDir, 'app.js'), path.join(root, 'app.js'));
+
+const keys = {
+  DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+  AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+  BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+  ADMIN_PASSWORD: crypto.randomBytes(24).toString('hex'),
+};
+
+const dbCfgLines = [
+  'NODE_ENV=production',
+  `APP_URL=https://${targetHostHeader}`,
+  'TRUST_PROXY=1',
+  `SMARTTECH_DATA_DIR=${ctx.shared}`,
+  `SHARED_DIR=${ctx.shared}`,
+  'DB_TYPE=mysql',
+  `DB_HOST=${process.env.TEST_MARIADB_HOST}`,
+  `DB_PORT=${process.env.TEST_MARIADB_PORT || '3307'}`,
+  `DB_NAME=${process.env.TEST_MARIADB_NAME || 'smarttech_mariadb'}`,
+  `DB_USER=${process.env.TEST_MARIADB_USER || 'verifier'}`,
+  `DB_PASSWORD=${process.env.TEST_MARIADB_PASSWORD || ''}`,
+  'SETUP_LOCKED=1',
+  ...Object.entries(keys).map(([k, v]) => `${k}=${v}`),
+];
+const envPath = path.join(ctx.shared, '.env');
+fs.writeFileSync(envPath, dbCfgLines.join('\n') + '\n', { mode: 0o600 });
+fs.writeFileSync(path.join(ctx.shared, '.setup-locked'), 'configured\n', { mode: 0o600 });
+
+const runtimeEnv = loadSharedEnv(ctx);
+const sharedCfg = loadConfig(runtimeEnv, { lenientSmtp: true });
+
+// 1. Confirm connection targets real MariaDB 10.11
+const mariaCheckDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig));
+try {
+  const verRow = mariaCheckDb.get('SELECT VERSION() AS v');
+  console.log('Target database VERSION():', verRow?.v);
+  assert.match(String(verRow?.v || ''), /10\.11\./i, 'must be running against MariaDB 10.11');
+  assert.match(String(verRow?.v || ''), /mariadb/i, 'must be genuine MariaDB 10.11');
+} finally {
+  mariaCheckDb.close();
+}
+
+// 2. Stage & boot genuine v1.7.9 release on Apache/Passenger + MariaDB 10.11
+const v179Id = crypto.randomUUID();
+const v179Dir = path.join(ctx.releases, v179Id);
+fs.mkdirSync(v179Dir, { recursive: true, mode: 0o700 });
+execFileSync('bash', ['-c', 'git archive v1.7.9 | tar -x -C "$1"', '--', v179Dir], { cwd: repoDir, stdio: 'inherit' });
+const v179Meta = JSON.parse(fs.readFileSync(path.join(v179Dir, 'version.json'), 'utf8'));
+assert.equal(v179Meta.version, '1.7.9');
+
+execFileSync('npm', ['ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'], {
+  cwd: v179Dir,
+  stdio: 'inherit',
+  timeout: 120_000,
+});
+execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: v179Dir, stdio: 'inherit' });
+execFileSync(process.execPath, ['scripts/migrate.mjs', '--skip-backup'], {
+  cwd: v179Dir,
+  env: { ...process.env, ...runtimeEnv },
+  stdio: 'inherit',
+});
+
+// Seed business data + pre-v1.8.2 historical migration ledger digests matching production v1.7.9
+const v178Digest016 = '1ced16b51a02a02afc12d052ae59bcfb22278c620021f0b8c2258ea36832c8e7';
+const seedDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig));
+try {
+  seedDb.run(
+    "INSERT INTO users (name, title, email, access, password_hash, active, must_change_password) VALUES ('Upgrade Admin', 'CTO', 'upgrade-admin@bebest.am', 'super_admin', 'scrypt2$salt$hash', 1, 0)"
+  );
+  const adminUser = seedDb.get("SELECT id FROM users WHERE email = 'upgrade-admin@bebest.am'");
+  seedDb.run(
+    "INSERT INTO projects (name, client, description, status, priority, owner_id) VALUES ('MariaDB Production Project', 'SmartTech', 'Preserved across v1.7.9 -> target upgrade', 'active', 'high', ?)",
+    adminUser.id
+  );
+  const proj = seedDb.get("SELECT id FROM projects WHERE name = 'MariaDB Production Project'");
+  seedDb.run(
+    "INSERT INTO tasks (project_id, title, status, priority, assignee_id, created_by) VALUES (?, 'Preserved Production Task', 'in_progress', 'high', ?, ?)",
+    proj.id,
+    adminUser.id,
+    adminUser.id
+  );
+  seedDb.run("UPDATE schema_migrations SET checksum = ? WHERE version = '016'", v178Digest016);
+  if (seedDb.get("SELECT version FROM work_schema_migrations WHERE version = '006'")) {
+    seedDb.run(
+      "UPDATE work_schema_migrations SET name = '006_workspace_baseline.sql', checksum = ? WHERE version = '006'",
+      'legacy0000000000000000000000000000000000000000000000000000000000'
+    );
+  }
+} finally {
+  seedDb.close();
+}
+
+switchTo(ctx, { current: v179Id, previous: null });
+restartPassenger();
+const v179Health = await probePassengerHealth(ctx, v179Id, '1.7.9');
+assert.equal(v179Health.data.version, '1.7.9');
+console.log('PASS: v1.7.9 running cleanly under Apache + Phusion Passenger + MariaDB 10.11');
+
+// Inject invalid optional SMTP config before v1.8.3 upgrade to prove H08 migration/backup/boot tolerance
+fs.appendFileSync(envPath, 'SMTP_HOST=smtp.example.invalid\nSMTP_USER=bot@bebest.am\nSMTP_CA_FILE=/nonexistent/optional-ca.pem\n');
+
+// 3. Direct upgrade v1.7.9 -> target release (1.8.3) via real runWorker('install')
+const bundleBytes = pack(repoDir);
+const bundleDigest = 'sha256:' + crypto.createHash('sha256').update(bundleBytes).digest('hex');
+const releaseObj = { version: targetMeta.version, digest: bundleDigest, published: new Date().toISOString() };
+
+const opsDbInit = openOperations(ctx.shared);
+try {
+  save(opsDbInit, 'latest', releaseObj);
+  saveAutoUpdateSettings(opsDbInit, { enabled: true, autoInstall: true, preferredHourLocal: null, intervalMinutes: 5 });
+} finally {
+  opsDbInit.close();
+}
+
+const upgradeServices = {
+  latest: async () => releaseObj,
+  download: async () => bundleBytes,
+  health: async (_ctx, id) => {
+    restartPassenger();
+    return (await probePassengerHealth(ctx, id, id === v179Id ? '1.7.9' : targetMeta.version)).verdict;
+  },
+};
+
+await runWorker(ctx, upgradeServices, 'install');
+
+const upgradedPtr = readValidPointer(ctx);
+assert.ok(upgradedPtr && upgradedPtr.current !== v179Id, 'pointer must advance from v1.7.9 to new release');
+assert.equal(upgradedPtr.previous, v179Id, 'previous pointer must retain v1.7.9');
+const vNewId = upgradedPtr.current;
+
+const postHealth = await probePassengerHealth(ctx, vNewId, targetMeta.version);
+assert.equal(postHealth.secure, true);
+assert.equal(postHealth.data.version, targetMeta.version);
+assert.equal(postHealth.data.schemaVersion, 16);
+
+// Confirm canonical ledger upgrade, business row preservation, and verified pre_update encrypted backup
+const verifyDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig));
+try {
+  const row16 = verifyDb.get("SELECT checksum FROM schema_migrations WHERE version = '016'");
+  assert.equal(row16?.checksum, computeMysqlLedgerChecksum('016', '016_internal_attachment_storage.sql'));
+  const work06 = verifyDb.get("SELECT name, checksum FROM work_schema_migrations WHERE version = '006'");
+  if (work06) {
+    assert.equal(work06.name, '006_dual_database_and_work_logs.sql');
+    assert.equal(work06.checksum, computeMysqlLedgerChecksum('006', '006_dual_database_and_work_logs.sql'));
+  }
+  const taskRow = verifyDb.get("SELECT title, status, priority FROM tasks WHERE title = 'Preserved Production Task'");
+  assert.equal(taskRow?.status, 'in_progress');
+  assert.equal(taskRow?.priority, 'high');
+} finally {
+  verifyDb.close();
+}
+
+const opsAfterUpgrade = openOperations(ctx.shared);
+let upgradeStatus;
+try {
+  upgradeStatus = statusOf(opsAfterUpgrade);
+} finally {
+  opsAfterUpgrade.close();
+}
+assert.equal(upgradeStatus.backup?.status, 'verified', 'pre_update encrypted backup must be created and verified');
+assert.equal(upgradeStatus.failedRelease, null);
+console.log(`PASS: Direct v1.7.9 -> v${targetMeta.version} upgrade on Apache/Passenger + MariaDB 10.11 succeeded with data & backup verified`);
+
+// 4. Verify failed pre-cutover release does not break active app, redacts secrets, and is quarantined
+const failBundle = JSON.parse(bundleBytes.toString('utf8'));
+for (const f of ['version.json', 'package.json', 'package-lock.json']) {
+  const obj = JSON.parse(Buffer.from(failBundle.files[f], 'base64').toString('utf8'));
+  obj.version = '9.9.9';
+  if (obj.packages?.['']) obj.packages[''].version = '9.9.9';
+  failBundle.files[f] = Buffer.from(JSON.stringify(obj, null, 2)).toString('base64');
+}
+const secretLeak = 'ghp_MariaDbCIleakToken987654321';
+failBundle.files['scripts/build.mjs'] = Buffer.from(
+  `console.error('Failing build with Bearer ${secretLeak}'); process.exit(1);\n`
+).toString('base64');
+const failBytes = Buffer.from(JSON.stringify(failBundle));
+const failDigest = 'sha256:' + crypto.createHash('sha256').update(failBytes).digest('hex');
+const failRelease = { version: '9.9.9', digest: failDigest, published: new Date().toISOString() };
+
+const opsBeforeFail = openOperations(ctx.shared);
+try {
+  save(opsBeforeFail, 'latest', failRelease);
+} finally {
+  opsBeforeFail.close();
+}
+
+let quarantineDownloadCount = 0;
+const failServices = {
+  latest: async () => failRelease,
+  download: async () => { quarantineDownloadCount++; return failBytes; },
+  health: upgradeServices.health,
+};
+
+await assert.rejects(
+  () => runWorker(ctx, failServices, 'install'),
+  err => /scripts\/build\.mjs failed \(exit 1\)/.test(err.message) && !err.message.includes(secretLeak)
+);
+assert.equal(readValidPointer(ctx)?.current, vNewId, 'defective build must leave active working release intact');
+
+const opsQuarantine = openOperations(ctx.shared);
+try {
+  const qs = statusOf(opsQuarantine);
+  assert.equal(qs.failedRelease?.version, '9.9.9');
+  assert.equal(qs.lastFailure?.subprocess, 'scripts/build.mjs');
+  assert.ok(qs.logs.every(l => !l.message.includes(secretLeak)), 'secret must be redacted from update logs');
+  saveAutoUpdateSettings(opsQuarantine, { lastCheckAt: new Date(Date.now() - 10 * 60_000).toISOString() });
+} finally {
+  opsQuarantine.close();
+}
+
+quarantineDownloadCount = 0;
+const cronRes = await runAutoUpdateCron(ctx, failServices);
+assert.equal(cronRes.skippedReason, 'failed_release_quarantined');
+assert.equal(quarantineDownloadCount, 0, 'cron must not download/install quarantined defective release again');
+console.log('PASS: Defective build quarantine + secret redaction + live site preservation on MariaDB 10.11');
+
+// 5. Verify automatic rollback on post-activation health failure restores working v1.8.3 & preserves data
+const badActBundle = JSON.parse(bundleBytes.toString('utf8'));
+for (const f of ['version.json', 'package.json', 'package-lock.json']) {
+  const obj = JSON.parse(Buffer.from(badActBundle.files[f], 'base64').toString('utf8'));
+  obj.version = '9.9.8';
+  if (obj.packages?.['']) obj.packages[''].version = '9.9.8';
+  badActBundle.files[f] = Buffer.from(JSON.stringify(obj, null, 2)).toString('base64');
+}
+const badActBytes = Buffer.from(JSON.stringify(badActBundle));
+const badActDigest = 'sha256:' + crypto.createHash('sha256').update(badActBytes).digest('hex');
+const badActRelease = { version: '9.9.8', digest: badActDigest, published: new Date().toISOString() };
+
+const opsBeforeRollback = openOperations(ctx.shared);
+try {
+  save(opsBeforeRollback, 'latest', badActRelease);
+  save(opsBeforeRollback, 'failedRelease', null);
+} finally {
+  opsBeforeRollback.close();
+}
+
+const rollbackServices = {
+  latest: async () => badActRelease,
+  download: async () => badActBytes,
+  health: async (_ctx, id) => {
+    if (id !== vNewId && id !== v179Id) {
+      throw new Error('Simulated post-cutover Passenger startup failure');
+    }
+    restartPassenger();
+    return (await probePassengerHealth(ctx, id, targetMeta.version)).verdict;
+  },
+};
+
+await assert.rejects(
+  () => runWorker(ctx, rollbackServices, 'install'),
+  /previous state restored/i
+);
+assert.equal(readValidPointer(ctx)?.current, vNewId, 'automatic rollback must restore active release back to v1.8.3');
+const rolledBackHealth = await probePassengerHealth(ctx, vNewId, targetMeta.version);
+assert.equal(rolledBackHealth.data.version, targetMeta.version);
+
+// Confirm zero artificial 30s/60s sleep waits in maintenance UI reload path
+const maintJs = fs.readFileSync(path.join(repoDir, 'public', 'maintenance.js'), 'utf8');
+assert.doesNotMatch(maintJs, /setTimeout\([^)]*(?:30000|30_000|60000|60_000)/);
+assert.doesNotMatch(maintJs, /countdown/i);
+
+console.log(`PASS: Full cPanel/Passenger + MariaDB 10.11 v1.7.9 -> v${targetMeta.version} upgrade, quarantine, and automatic rollback verified`);

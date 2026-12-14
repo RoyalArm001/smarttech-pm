@@ -100,3 +100,40 @@ seq 1 40 | xargs -n1 -P10 -I{} bash -c '
   [[ "$code" == "200" ]] || { echo "CONCURRENCY_FAIL:$code"; exit 1; }
 '
 echo "PASS R45 concurrent Passenger health burst (40/40 x HTTP 200)"
+
+if [[ -n "${TEST_MARIADB_HOST:-}" ]]; then
+  mfixture="$(sudo mktemp -d /var/www/smarttech-mariadb.XXXXXX)"
+  sudo chown "$(id -un):$(id -gn)" "$mfixture"
+  chmod 755 "$mfixture"
+  mroot="$mfixture/app"
+  msite="$mfixture/docroot"
+  mkdir -p "$mroot/shared/data" "$mroot/tmp" "$mroot/releases" "$msite"
+  cp deploy/cpanel-security.htaccess "$msite/.htaccess"
+  sudo tee /etc/apache2/sites-available/smarttech-mariadb-ci.conf >/dev/null <<CONF
+Listen 127.0.0.1:18766
+<VirtualHost 127.0.0.1:18766>
+ServerName bebest.am
+DocumentRoot "$msite"
+PassengerEnabled on
+PassengerAppRoot "$mroot"
+PassengerAppType node
+PassengerStartupFile app.js
+PassengerNodejs "$(command -v node)"
+PassengerUser $(id -un)
+PassengerGroup $(id -gn)
+PassengerAppEnv production
+<Directory "$msite">
+Require all granted
+AllowOverride All
+Options -MultiViews
+</Directory>
+</VirtualHost>
+CONF
+  sudo a2ensite smarttech-mariadb-ci
+  sudo apachectl configtest
+  sudo systemctl reload apache2
+  MARIADB_PASSENGER_FIXTURE="$mfixture" \
+  MARIADB_PASSENGER_ROOT="$mroot" \
+  MARIADB_PASSENGER_URL="http://127.0.0.1:18766" \
+  node tests/mariadb-upgrade-ci.mjs
+fi

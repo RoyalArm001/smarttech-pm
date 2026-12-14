@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.8.3 — 2026-12-14
+
+- **Critical `v1.7.9 -> v1.8.3` Upgrade & Migration Ledger Resolution (`src/mysql-schema.mjs`, `scripts/migrate.mjs`, `src/config.mjs`, `lib/deployment.mjs`):**
+  - Fixed `MIGRATION_CHECKSUM_MISMATCH` (`exit 1`) on upgrades from `v1.7.8`/`v1.7.9` and legacy `v1.4.x` schemas by accepting LF/CRLF line endings, known published historical digests (`016_internal_attachment_storage.sql`), and `*_workspace_baseline.sql` rows in `work_schema_migrations`, automatically normalizing them to canonical SHA-256 digests while keeping strict tampering detection active.
+  - Enabled `{ lenientSmtp: true }` in `scripts/migrate.mjs` and `backup()` (`lib/deployment.mjs`), and ensured `inspectEnvReadiness` honors `SETUP_COMPLETED` and `.setup-locked` alongside `SETUP_LOCKED=1`.
+- **Subprocess Diagnostics, Secret Redaction & Failed Release Quarantine (`lib/deployment.mjs`, `lib/autoupdate.mjs`, `lib/operations.mjs`):**
+  - Replaced opaque `'Build or migration subprocess failed (exit 1)'` errors with exact failing subprocess name, exit code, and secret-redacted stdout/stderr tails persisted to `operations.db` (`events`, `lastFailure`, `failedRelease`), alongside an isolated `tmp/npm-cache` and disabled update-notifier writes for `npm ci`.
+  - Added failed `(version, digest)` release quarantine so automatic cron updates and cPanel Git sync do not repeatedly reinstall defective packages while preserving the active release and database state.
+- **Security Hardening & cPanel/Passenger MariaDB 10.11 Verification (`src/http.mjs`, `public/*`, `tests/passenger.sh`, `tests/mariadb-upgrade-ci.mjs`, `.github/workflows/ci.yml`):**
+  - Removed dormant Setup/Recovery DOM on configured sites, stripped `.env` / internal paths from public assets and dictionaries, tightened Service Worker cache validation, and added `public/robots.txt` + `public/.well-known/security.txt`.
+  - Added direct `v1.7.9 -> v1.8.3` Apache/Phusion Passenger + **MariaDB 10.11** upgrade, failed-build quarantine, and post-cutover automatic rollback verification to GitHub Actions CI.
+
 ## 1.8.2 — 2026-12-14
 
 - **Standalone PWA & Concurrent MySQL / Passenger Soak Coverage (`tests/load-soak.test.mjs`, `tests/browser-pwa.mjs`, `tests/passenger.sh`, `.github/workflows/ci.yml`):**
