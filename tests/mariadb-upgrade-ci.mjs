@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { installation, loadSharedEnv, readValidPointer, runWorker, syncRuntimeBootstrap } from '../lib/deployment.mjs';
 import { runAutoUpdateCron } from '../lib/autoupdate.mjs';
 import { evaluateHealthResponse, healthProbeRequest } from '../lib/health-protocol.mjs';
@@ -116,13 +118,28 @@ try {
   mariaCheckDb.close();
 }
 
-// 2. Stage & boot genuine v1.7.9 release on Apache/Passenger + MariaDB 10.11
+// 2. Stage & boot genuine v1.7.9 release (packed & verified via v1.7.9 pack()) on Apache/Passenger + MariaDB 10.11
+const v179SrcTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-v179-src-'));
+execFileSync('bash', ['-c', 'git archive v1.7.9 | tar -x -C "$1"', '--', v179SrcTmp], { cwd: repoDir, stdio: 'inherit' });
+const { pack: pack179 } = await import(pathToFileURL(path.join(v179SrcTmp, 'lib', 'release.mjs')).href);
+const v179Bytes = pack179(v179SrcTmp);
+const v179Digest = 'sha256:' + crypto.createHash('sha256').update(v179Bytes).digest('hex');
+const v179Bundle = JSON.parse(v179Bytes.toString('utf8'));
+fs.rmSync(v179SrcTmp, { recursive: true, force: true });
+
 const v179Id = crypto.randomUUID();
 const v179Dir = path.join(ctx.releases, v179Id);
 fs.mkdirSync(v179Dir, { recursive: true, mode: 0o700 });
-execFileSync('bash', ['-c', 'git archive v1.7.9 | tar -x -C "$1"', '--', v179Dir], { cwd: repoDir, stdio: 'inherit' });
+for (const [relPath, b64] of Object.entries(v179Bundle.files)) {
+  const dest = path.join(v179Dir, relPath);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, Buffer.from(b64, 'base64'));
+}
 const v179Meta = JSON.parse(fs.readFileSync(path.join(v179Dir, 'version.json'), 'utf8'));
 assert.equal(v179Meta.version, '1.7.9');
+const verifiedDir = path.join(ctx.shared, 'verified');
+fs.mkdirSync(verifiedDir, { recursive: true, mode: 0o700 });
+fs.writeFileSync(path.join(verifiedDir, `${v179Id}.json`), v179Bytes, { mode: 0o600 });
 
 execFileSync('npm', ['ci', '--ignore-scripts', '--omit=dev', '--no-audit', '--no-fund'], {
   cwd: v179Dir,
@@ -183,6 +200,7 @@ const releaseObj = { version: targetMeta.version, digest: bundleDigest, publishe
 
 const opsDbInit = openOperations(ctx.shared);
 try {
+  save(opsDbInit, `release:${v179Id}`, { version: '1.7.9', digest: v179Digest, published: new Date().toISOString() });
   save(opsDbInit, 'latest', releaseObj);
   saveAutoUpdateSettings(opsDbInit, { enabled: true, autoInstall: true, preferredHourLocal: null, intervalMinutes: 5 });
 } finally {
@@ -191,7 +209,8 @@ try {
 
 const upgradeServices = {
   latest: async () => releaseObj,
-  download: async () => bundleBytes,
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : releaseObj),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : bundleBytes),
   health: async (_ctx, id) => {
     restartPassenger();
     return (await probePassengerHealth(ctx, id, id === v179Id ? '1.7.9' : targetMeta.version)).verdict;
@@ -264,7 +283,13 @@ try {
 let quarantineDownloadCount = 0;
 const failServices = {
   latest: async () => failRelease,
-  download: async () => { quarantineDownloadCount++; return failBytes; },
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === targetMeta.version ? releaseObj : failRelease)),
+  download: async rel => {
+    if (rel?.version === '1.7.9') return v179Bytes;
+    if (rel?.version === targetMeta.version) return bundleBytes;
+    quarantineDownloadCount++;
+    return failBytes;
+  },
   health: upgradeServices.health,
 };
 
@@ -313,7 +338,8 @@ try {
 
 const rollbackServices = {
   latest: async () => badActRelease,
-  download: async () => badActBytes,
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === targetMeta.version ? releaseObj : badActRelease)),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === targetMeta.version ? bundleBytes : badActBytes)),
   health: async (_ctx, id) => {
     if (id !== vNewId && id !== v179Id) {
       throw new Error('Simulated post-cutover Passenger startup failure');
