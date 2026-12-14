@@ -1133,7 +1133,9 @@ export const upgradeMysqlWorkspace = upgradeMysqlSchema;
  * Preserves existing tables and records cleanly across upgrades and restarts.
  */
 export function initializeMysqlSchema(db, dbName = '') {
-  const lockRow = db.get("SELECT GET_LOCK('smarttech_pm_init', 15) AS acquired");
+  const lockTarget = String(dbName || db.raw?.config?.database || db.get('SELECT DATABASE() AS d')?.d || 'default').toLowerCase();
+  const initLockName = `stpm_init_${sha256Hex(lockTarget).slice(0, 24)}`;
+  const lockRow = db.get('SELECT GET_LOCK(?, 20) AS acquired', initLockName);
   if (lockRow && Number(lockRow.acquired) !== 1) {
     throw new Error('База данных MySQL/MariaDB сейчас занята другой операцией инициализации. Повторите через несколько секунд.');
   }
@@ -1162,7 +1164,7 @@ export function initializeMysqlSchema(db, dbName = '') {
       tables: UNIFIED_TABLES_DDL.length,
     };
   } finally {
-    try { db.get("SELECT RELEASE_LOCK('smarttech_pm_init') AS r"); } catch { /* ignore */ }
+    try { db.get('SELECT RELEASE_LOCK(?) AS r', initLockName); } catch { /* ignore */ }
   }
 }
 

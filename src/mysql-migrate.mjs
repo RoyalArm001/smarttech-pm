@@ -328,7 +328,9 @@ export function migrateSqliteToMysql(
     conflictPksByTable.get(c.table).add(c.pk);
   }
 
-  const lockRow = mysqlDb.get("SELECT GET_LOCK('smarttech_pm_migrate', 30) AS acquired");
+  const migTarget = String(mysqlDb.raw?.config?.database || mysqlDb.get('SELECT DATABASE() AS d')?.d || 'default').toLowerCase();
+  const migLockName = `stpm_mig_${crypto.createHash('sha256').update(migTarget).digest('hex').slice(0, 24)}`;
+  const lockRow = mysqlDb.get('SELECT GET_LOCK(?, 30) AS acquired', migLockName);
   if (lockRow && Number(lockRow.acquired) !== 1) {
     throw new HttpError(409, 'Миграция уже выполняется в другом процессе');
   }
@@ -468,7 +470,7 @@ export function migrateSqliteToMysql(
       tablePlan: analysis.tablePlan,
     };
   } finally {
-    try { mysqlDb.get("SELECT RELEASE_LOCK('smarttech_pm_migrate') AS r"); } catch { /* ignore */ }
+    try { mysqlDb.get('SELECT RELEASE_LOCK(?) AS r', migLockName); } catch { /* ignore */ }
   }
 }
 
@@ -517,7 +519,9 @@ export function restoreSqliteSnapshotIntoMysql(
       tableSnapshots.push({ spec, rows: src.rows, expectedDigest });
     }
 
-    const lockRow = mysqlDb.get("SELECT GET_LOCK('smarttech_pm_restore', 30) AS acquired");
+    const rstTarget = String(mysqlDb.raw?.config?.database || mysqlDb.get('SELECT DATABASE() AS d')?.d || 'default').toLowerCase();
+    const rstLockName = `stpm_rst_${crypto.createHash('sha256').update(rstTarget).digest('hex').slice(0, 24)}`;
+    const lockRow = mysqlDb.get('SELECT GET_LOCK(?, 30) AS acquired', rstLockName);
     if (lockRow && Number(lockRow.acquired) !== 1) {
       throw new HttpError(409, 'Восстановление уже выполняется другим процессом');
     }
@@ -596,7 +600,7 @@ export function restoreSqliteSnapshotIntoMysql(
         usersCount: restoredCounts.users || 0,
       };
     } finally {
-      try { mysqlDb.get("SELECT RELEASE_LOCK('smarttech_pm_restore') AS r"); } catch { /* ignore */ }
+      try { mysqlDb.get('SELECT RELEASE_LOCK(?) AS r', rstLockName); } catch { /* ignore */ }
     }
   } finally {
     if (closeOnDone) sdb.close();
