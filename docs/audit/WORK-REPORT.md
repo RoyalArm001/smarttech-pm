@@ -258,3 +258,5 @@ Read this report and existing repository worklogs. Inspect current branch, HEAD,
 ## 2026-12-14 — CI corrections in progress (Codex)
 
 CI logs retrieved; previous access blocker resolved. Exact failures involve old public-health assertions, config-only environment rejection, lost worker/proxy health options, old preview selectors and obsolete Setup reactivation expectations. Product corrections and regression updates are recorded in [worker log](worklogs/codex-2026-12-14-ci-fixes.md). Build and 8 targeted tests passed; complete CI verification pending. No release or production deployment.
+
+CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysql-staging, server matrix still failed (Node 24: 73/77 passed). Exact remaining installer/recovery-contract causes corrected; next CI pending. Details in the Codex CI worklog.

@@ -278,6 +278,8 @@ test('Single-MySQL recovery, encrypted MySQL password storage & fail-closed 503 
     SHARED_DIR: shared,
     APP_URL: 'https://bebest.am',
     ...mysql.env,
+    // Legacy recovery fixture has never completed/locked Setup.
+    SETUP_LOCKED: '0',
     DATA_ENCRYPTION_KEY: seedKey,
     AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
     BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),

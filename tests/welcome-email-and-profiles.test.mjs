@@ -147,7 +147,8 @@ test('Pending SMTP_PASSWORD never crashes boot or activates Setup Mode; secrets 
     const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
     const health = await reqJson(baseUrl, '/api/v1/health');
     assert.equal(health.status, 200);
-    assert.equal(health.json.setupMode, false);
+    assert.deepEqual(health.json, { ok: true, status: 'healthy' });
+    assert.equal(app.cfg.setupMode, false);
   } finally {
     await app?.stop().catch(() => {});
     mysql.drop();

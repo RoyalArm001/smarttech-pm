@@ -12,3 +12,10 @@
 - Status: local fixes, CI pending. Remaining safe-update availability/reload-loop findings are separate from these exact CI failures. No readiness score asserted.
 
 - Browser regression rerun: 1 scenario passed, 0 page errors, no required downloads.
+
+## Follow-up ? run 49221229241
+
+- Commit ea8d8cd pushed successfully. Browser, hosting, mobile and mysql-staging passed. Server (24): 77 tests, 73 passed, 4 failed, 0 skipped; all four server matrix jobs failed. Exact logs retrieved.
+- Follow-up fixes: scripts/cpanel-install.sh explicitly requests initial-provisioning health via scripts/worker.mjs; normal health remains strict and provisioning still requires unconfigured/unlocked state. The final installer check had incorrectly applied production readiness to a fresh installation awaiting Setup.
+- tests/dual-db.test.mjs now explicitly models a never-locked legacy recovery fixture, rather than accidentally creating a permanent marker while seeding. tests/setup-wizard.test.mjs moves recovery detail assertions to authenticated setup/config and checks public omission. tests/welcome-email-and-profiles.test.mjs verifies minimal public health plus actual runtime setupMode.
+- Syntax and diff checks passed. No test skipped; no protection weakened. Second CI pending.

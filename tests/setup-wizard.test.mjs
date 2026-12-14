@@ -366,8 +366,8 @@ test('Setup Mode preserves existing encrypted MySQL data, migrates legacy SQLite
   assert.equal(st.status, 200);
   assert.equal(st.json.setupMode, true);
   assert.equal(st.json.hasUsers, true);
-  assert.equal(st.json.existingEncryptedData, true);
-  assert.equal(st.json.legacySqliteAvailable, true);
+  assert.equal(st.json.existingEncryptedData, undefined, 'public status hides recovery details');
+  assert.equal(st.json.legacySqliteAvailable, undefined);
 
   // Existing Super Admin logs in using password + shared/.setup-token MFA recovery
   const loginRes = await reqJson(server.url, '/api/v1/login', {
@@ -386,6 +386,11 @@ test('Setup Mode preserves existing encrypted MySQL data, migrates legacy SQLite
   assert.equal(mfaRes.status, 200, mfaRes.text);
   const cookie = mergeCookies('', mfaRes.headers['set-cookie']);
   const csrf = mfaRes.json.csrfToken;
+
+  const privateSetup = await reqJson(server.url, '/api/v1/setup/config', { headers: prodHdr, cookie });
+  assert.equal(privateSetup.status, 200);
+  assert.equal(privateSetup.json.existingEncryptedData, true);
+  assert.equal(privateSetup.json.legacySqliteAvailable, true);
 
   // Reject saving without original DATA_ENCRYPTION_KEY unless explicitly confirmed
   const rejectMissingKey = await reqJson(server.url, '/api/v1/setup/save', {

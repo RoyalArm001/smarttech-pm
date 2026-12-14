@@ -178,6 +178,6 @@ fi
 # The locked worker installs bootstrap files during verified activation and retains any cPanel stub.
 echo "Running deployment from verified GitHub Release..."
 SMARTTECH_ROOT="$APP_DIR" bash "$REPO_DIR/scripts/deploy.sh"
-echo "Running HTTPS healthcheck..."
-SMARTTECH_ROOT="$APP_DIR" bash "$REPO_DIR/scripts/healthcheck.sh"
+echo "Checking HTTPS installation readiness (or initial provisioning)..."
+SMARTTECH_ROOT="$APP_DIR" bash "$REPO_DIR/scripts/dispatch.sh" health --provisioning
 echo "=== SmartTech PM installed and verified at $APP_URL ==="

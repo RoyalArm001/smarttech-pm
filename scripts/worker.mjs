@@ -28,7 +28,9 @@ const check = (ctxArg, id, options) => health(ctxArg, id, url, options);
 if (action === 'health') {
   const pointer = readValidPointer(ctx) || readPointerMirror(ctx);
   if (!pointer) throw new Error('Missing or invalid active.json; run scripts/doctor.sh and scripts/recover.sh');
-  await check(ctx, pointer.current);
+  // Explicit installer-only provisioning check; health() still enforces never-configured state.
+  const result = await check(ctx, pointer.current, { allowSetupMode: candidate === '--provisioning' });
+  if (result?.provisioning) console.log('Provisioning interface reachable; production readiness is not yet established');
 } else {
   let github;
   const remote = () => {
