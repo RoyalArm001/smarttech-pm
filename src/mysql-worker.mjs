@@ -24,6 +24,22 @@ async function ensureConnected() {
   return client;
 }
 
+async function executeSingleQuery(sql, timeoutMs, allowReconnect) {
+  let conn = await ensureConnected();
+  try {
+    return await conn.query(sql, timeoutMs);
+  } catch (err) {
+    const dropped = err.code === 'PROTOCOL_CONNECTION_LOST' || err.code === 'ECONNRESET' || err.code === 'EPIPE';
+    if (!dropped || !allowReconnect) throw err;
+    if (client) {
+      try { await client.close(); } catch { /* ignore */ }
+      client = null;
+    }
+    conn = await ensureConnected();
+    return await conn.query(sql, timeoutMs);
+  }
+}
+
 port.on('message', async ({ operation, sql, timeoutMs = 15000 }) => {
   let response;
   try {
@@ -33,9 +49,8 @@ port.on('message', async ({ operation, sql, timeoutMs = 15000 }) => {
       inTransaction = false;
       response = { value: null };
     } else if (operation === 'tx_begin') {
+      const rows = await executeSingleQuery(sql || 'START TRANSACTION', timeoutMs, !inTransaction);
       inTransaction = true;
-      const conn = await ensureConnected();
-      const rows = await conn.query(sql || 'START TRANSACTION', timeoutMs);
       response = { value: rows };
     } else if (operation === 'tx_end') {
       const conn = client && client.isAlive() ? client : await ensureConnected();
@@ -46,32 +61,12 @@ port.on('message', async ({ operation, sql, timeoutMs = 15000 }) => {
         inTransaction = false;
       }
     } else {
-      let conn = await ensureConnected();
-      try {
-        const rows = await conn.query(sql, timeoutMs);
-        const plain = rows.map(r => ({ ...r }));
-        response = {
-          value: plain,
-          meta: { affectedRows: rows.affectedRows || 0, insertId: rows.insertId || 0 },
-        };
-      } catch (err) {
-        const dropped = err.code === 'PROTOCOL_CONNECTION_LOST' || err.code === 'ECONNRESET' || err.code === 'EPIPE';
-        if (dropped && !inTransaction) {
-          if (client) {
-            try { await client.close(); } catch { /* ignore */ }
-            client = null;
-          }
-          conn = await ensureConnected();
-          const rows = await conn.query(sql, timeoutMs);
-          const plain = rows.map(r => ({ ...r }));
-          response = {
-            value: plain,
-            meta: { affectedRows: rows.affectedRows || 0, insertId: rows.insertId || 0 },
-          };
-        } else {
-          throw err;
-        }
-      }
+      const rows = await executeSingleQuery(sql, timeoutMs, !inTransaction);
+      const plain = rows.map(r => ({ ...r }));
+      response = {
+        value: plain,
+        meta: { affectedRows: rows.affectedRows || 0, insertId: rows.insertId || 0 },
+      };
     }
   } catch (error) {
     if (inTransaction && !['tx_end'].includes(operation)) {

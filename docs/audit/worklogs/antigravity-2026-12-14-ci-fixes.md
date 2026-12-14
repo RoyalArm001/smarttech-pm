@@ -16,8 +16,14 @@
 - `tests/dual-db.test.mjs`: Imported `diagnosticHealth` from `./diagnostic-health.mjs`; verified public `/api/v1/health` returns `503` with `{ ok: false, status: 'unavailable' }` and signed `/api/v1/internal/health` returns `503` with `DATABASE_UNAVAILABLE`, `dbEngine: 'mysql'`, `dbConnected: false`.
 - `scripts/doctor.mjs`: Moved `setupModeDetected = true` after `loadConfig(..., { allowSetupMode: true })` succeeds, and surfaced `SETUP_LOCKED — ` in `check()` when an error matches `\bSETUP_LOCKED\b` (without exposing secret values).
 
+## Run `49227787814` findings (`ac45da6`)
+
+- Passed: `server (22)` (77/77), `server (22.13.0)` (77/77), `server (24)` (77/77), `browser`, `hosting`, `mobile`, `mysql-staging`.
+- Failed: `server (22.23.5)` (76/77) at `tests/security-v132.test.mjs:694` (`POST /api/users` returned `503 DATABASE_UNAVAILABLE` mid-test despite healthy `mysqld`).
+- Root cause found in `src/mysql-worker.mjs:35-39`: `tx_begin` set `inTransaction = true` before `ensureConnected()`/`START TRANSACTION` succeeded and lacked dropped-socket reconnect handling prior to transaction start (unlike regular non-transactional queries). Extracted `executeSingleQuery(sql, timeoutMs, allowReconnect)` so initial `tx_begin` can reconnect cleanly before any transactional statement runs, while active transactions still never reconnect or replay writes.
+
 ## Verification
 
-- Local: `node --check scripts/doctor.mjs`, `node --check tests/dual-db.test.mjs`, `npm run build`, `npm run release`, `tests/recovery.test.mjs` (`doctor.mjs` read-only test), non-MySQL unit tests (`17 passed, 2 skipped, 2 MYSQL_UNAVAILABLE`), plus isolated `SETUP_LOCKED` `doctor.mjs` smoke check (exit 1, prints `FAIL ENV — SETUP_LOCKED`).
+- Local: `node --check src/mysql-worker.mjs`, `node --check scripts/doctor.mjs`, `node --check tests/dual-db.test.mjs`, `npm run build`, `npm run release`, `tests/recovery.test.mjs` (`doctor.mjs` read-only test), non-MySQL unit tests (`17 passed, 2 skipped, 2 MYSQL_UNAVAILABLE`), plus isolated `SETUP_LOCKED` `doctor.mjs` smoke check (exit 1, prints `FAIL ENV — SETUP_LOCKED`).
 - Database/schema/config/dependencies: None changed.
 - CI push & monitoring: Pending next GitHub Actions run.
