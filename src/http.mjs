@@ -258,6 +258,28 @@ export function serveStaticFile(cfg, req, res, url) {
     throw new HttpError(403, 'Доступ запрещён');
   }
 
+  // Serve robots.txt and RFC 9116 /.well-known/security.txt dynamically when not present on disk
+  // so release bundles remain strictly compatible with legacy v1.7.9 allowed() validation.
+  if (lower === '/robots.txt' || isSecurityTxt) {
+    const publicRoot = cfg.publicDir && fs.existsSync(cfg.publicDir) ? fs.realpathSync(cfg.publicDir) : null;
+    const diskCandidate = publicRoot ? path.resolve(publicRoot, '.' + p) : null;
+    if (!diskCandidate || !diskCandidate.startsWith(publicRoot + path.sep) || !fs.existsSync(diskCandidate)) {
+      const origin = String(cfg.appOrigin || `${url.protocol}//${url.host}` || 'https://bebest.am').replace(/\/+$/, '');
+      const textBody = lower === '/robots.txt'
+        ? 'User-agent: *\nDisallow: /\n'
+        : `Contact: https://github.com/RoyalArm001/smarttech-pm/security/advisories\nPreferred-Languages: hy, en, ru\nCanonical: ${origin}/.well-known/security.txt\nExpires: 2027-12-31T23:59:59Z\n`;
+      const buf = Buffer.from(textBody, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': MIME['.txt'],
+        'Content-Length': String(buf.length),
+        'Cache-Control': 'public, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(req.method === 'HEAD' ? undefined : buf);
+      return;
+    }
+  }
+
   const publicReal = fs.realpathSync(cfg.publicDir);
   const candidate = path.resolve(publicReal, '.' + p);
   if (!candidate.startsWith(publicReal + path.sep)) {

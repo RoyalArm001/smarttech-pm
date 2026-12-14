@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.4 — 2026-12-14
+
+- **Full `v1.7.9` Self-Update Backward Compatibility (`lib/release.mjs`, `scripts/build.mjs`, `src/http.mjs`, `src/routes.mjs`):**
+  - Removed `public/robots.txt` and `public/.well-known/security.txt` from `smarttech-pm.json` so `v1.7.9`'s running `lib/release.mjs` (`inspect()` / `allowed()`) accepts the release bundle cleanly without failing with `Invalid release file`. Both endpoints continue serving HTTP `200 text/plain` dynamically from `src/http.mjs`.
+  - Added a strictly scoped 120-second legacy upgrade probe transition window on `GET /api/health` (`isLegacyUpgradeProbeWindow`) returning `{ ok, status, instance, version }` only when `active.json` was just switched from a pre-`1.8.1` release (`v1.7.9`) and queried with `?probe=<uuid|timestamp>`, allowing `v1.7.9`'s activation `health()` and post-install `quickHealthProbe()` watchdog to succeed without spurious rollback while keeping all normal and post-transition public health responses stripped to `{ ok, status }`.
+  - Updated `tests/mariadb-upgrade-ci.mjs` (`hosting` CI on Apache/Passenger + MariaDB 10.11) and `tests/external-security.test.mjs` to run `v1.7.9`'s genuine `inspect()` + `runWorker` + `quickHealthProbe` end-to-end against the new bundle.
+
 ## 1.8.3 — 2026-12-14
 
 - **Critical `v1.7.9 -> v1.8.3` Upgrade & Migration Ledger Resolution (`src/mysql-schema.mjs`, `scripts/migrate.mjs`, `src/config.mjs`, `lib/deployment.mjs`):**

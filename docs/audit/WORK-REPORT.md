@@ -425,3 +425,18 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - **Upgrade:** [hosting job logs](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49295177600/job/151672528478) explicitly confirm direct v1.7.9 to v1.8.3 upgrade on Apache/Passenger and MariaDB 10.11 with data and backup verified, quarantine and automatic rollback. This is an isolated CI test, not proof of actual production cPanel installation.
 - **Assets (GitHub API metadata):** smarttech-pm.json — 6,018,711 bytes, SHA-256 `6c96a609cab48826c12746468379d560b8e1574710f7b5fd2e96f38081ebb718`; SHA256SUMS.txt — 84 bytes, SHA-256 `e5492a0f0978a8576a3acc7510608e1eb83d07dee39c99c1b241b5a4f758041a`. Locally calculating the SHA-256 of the canonical checksum line (JSON digest, two spaces, filename, LF) reproduced the checksum file's metadata digest exactly. This confirms metadata consistency, not an independent hash of the downloaded release payload. Direct asset download was unavailable. The publish log confirms successful generation and release creation; the existing-release re-download comparison is a conditional branch, not evidence that it ran on this first publication.
 - **Remaining limitations:** Actual v1.8.2 production failure root cause, current production runtime, independently downloaded payload integrity and a new full 50-criterion readiness score are not established by this release audit. Tests were not rerun. No existing release/tag was altered, no deployment was triggered by this audit, and no production database or configuration was accessed. Documentation-only commit on main; other work history preserved.
+
+---
+
+## 17. 2026-12-14 — Antigravity: `v1.8.4` — Full `v1.7.9` Self-Update Backward Compatibility
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.4 Release log](worklogs/antigravity-2026-12-14-v184-release.md)
+- **Prior releases preserved:** `v1.8.2` (`2628f0c260ab509c2eaa5e4552fb95c43219be90`) and `v1.8.3` (`08749e65eff5359d3abcccf278ee63b8c8fb21ae`) untouched.
+- **Confirmed production `v1.7.9 -> v1.8.3` blocker (`Invalid release file`):**
+  - While `v1.8.3` fixed `MIGRATION_CHECKSUM_MISMATCH`, live cPanel still ran `v1.7.9`'s worker (`releases/<v1.7.9-uuid>/lib/release.mjs`), whose `allowed(name)` rejected `public/robots.txt` and `public/.well-known/security.txt` before unpacking.
+  - Additionally, inspection of `v1.7.9:lib/deployment.mjs` (`health()`) and `v1.7.9:lib/autoupdate.mjs` (`quickHealthProbe()`) revealed that `v1.7.9`'s worker probes public `/api/v1/health?probe=<uuid|timestamp>` expecting `instance` and `version` during activation and post-install cron watchdog checks.
+- **Implemented fixes (`v1.8.4`):**
+  - Removed `public/robots.txt` and `public/.well-known/security.txt` from disk/bundle (`lib/release.mjs`, `scripts/build.mjs`) and served both dynamically with HTTP `200 text/plain` directly from `src/http.mjs`, ensuring 100% compatibility with `v1.7.9`'s `inspect()`.
+  - Added a strictly scoped 120-second `isLegacyUpgradeProbeWindow` in `src/routes.mjs` exposing `{ ok, status, instance, version }` only to `?probe=<uuid|13-digit-ts>` while `active.json` was just switched from a pre-`health-protocol.mjs` release (`v1.7.9`), while keeping all normal and post-transition public health payloads stripped to `{ ok, status }`.
+  - Upgraded `tests/mariadb-upgrade-ci.mjs` and `tests/external-security.test.mjs` to execute **genuine `v1.7.9`'s own `inspect()`, `runWorker('install')`, and `quickHealthProbe` assertions** end-to-end on Apache/Passenger + MariaDB 10.11.
+

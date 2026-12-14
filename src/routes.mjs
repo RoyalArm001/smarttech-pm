@@ -366,14 +366,37 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   /* ==================== Health, Setup & Auth ==================== */
-  const writeHealth = (res, details, privateResponse = false) => {
-    const payload = privateResponse ? details : { ok: details.ok, status: details.ok ? 'healthy' : 'unavailable' };
+  const isLegacyUpgradeProbeWindow = (reqUrl) => {
+    const probe = reqUrl?.searchParams?.get('probe');
+    if (!probe || !/^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{13})$/i.test(probe)) return false;
+    if (!cfg.deploymentRoot || !cfg.releaseInstance) return false;
+    try {
+      const ptrFile = path.join(cfg.deploymentRoot, 'active.json');
+      const st = fs.statSync(ptrFile);
+      if (Math.abs(Date.now() - st.mtimeMs) > 120_000) return false;
+      const ptr = JSON.parse(fs.readFileSync(ptrFile, 'utf8'));
+      if (!ptr || ptr.current !== cfg.releaseInstance || !ptr.previous || !/^[0-9a-f-]{36}$/i.test(ptr.previous)) return false;
+      const prevDir = path.join(cfg.deploymentRoot, 'releases', ptr.previous);
+      return fs.existsSync(prevDir) && !fs.existsSync(path.join(prevDir, 'lib', 'health-protocol.mjs'));
+    } catch {
+      return false;
+    }
+  };
+  const writeHealth = (res, details, privateResponse = false, reqUrl = null) => {
+    let payload;
+    if (privateResponse) {
+      payload = details;
+    } else if (details.ok && isLegacyUpgradeProbeWindow(reqUrl)) {
+      payload = { ok: true, status: 'healthy', instance: details.instance, version: details.version };
+    } else {
+      payload = { ok: details.ok, status: details.ok ? 'healthy' : 'unavailable' };
+    }
     res.writeHead(details.ok ? 200 : 503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(payload));
     return RAW_RESPONSE;
   };
-  route('GET', '/api/health', { public: true, skipAuth: true, allowDuringSetup: true }, ({ res }) =>
-    writeHealth(res, healthDiagnostics(db, cfg)));
+  route('GET', '/api/health', { public: true, skipAuth: true, allowDuringSetup: true }, ({ res, url }) =>
+    writeHealth(res, healthDiagnostics(db, cfg), false, url));
   route('GET', '/api/internal/health', { public: true, skipAuth: true, allowDuringSetup: true }, ({ req, res, url }) => {
     if (!verifyHealthProbe(cfg.authSecret, req, url)) throw new HttpError(401, 'Authentication required');
     return writeHealth(res, healthDiagnostics(db, cfg), true);

@@ -28,9 +28,9 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 ## Current release status
 
-Current published release: [v1.8.3](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.3)
+Current published release: [v1.8.4](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.4)
 
-Application version (`main` baseline): `1.8.3`
+Application version (`main` baseline): `1.8.4`
 Database schema: `016`
 
 | Requirement | Status | Repository evidence |
@@ -49,7 +49,7 @@ Database schema: `016`
 | Desktop/mobile responsive navigation | ✅ | `v1.7.7`, `v1.7.1`, `v1.4.9` |
 | Armenian/Russian/English UI | ✅ | `v1.4.3`, `v1.7.7` and `public/i18n.js` |
 | Delete User / soft deletion / reassignment | ✅ | Implemented in `src/user-deletion.mjs`, `migrations/015_user_soft_delete.sql`, `public/app.js`; full MySQL/HTTP regression verified in `tests/user-deletion.test.mjs` |
-| MariaDB 10.11 / direct `v1.7.9 -> v1.8.3` upgrade & rollback | ✅ | Verified in CI `hosting` job on Ubuntu + Apache2 + Phusion Passenger + MariaDB 10.11 (`tests/passenger.sh`, `tests/mariadb-upgrade-ci.mjs`); real external corporate accounts (`R30`) and physical device push receipt (`R35`) remain environment-dependent |
+| MariaDB 10.11 / direct `v1.7.9 -> v1.8.4` upgrade & rollback | ✅ | Verified in CI `hosting` job on Ubuntu + Apache2 + Phusion Passenger + MariaDB 10.11 using genuine `v1.7.9` worker & `quickHealthProbe` (`tests/passenger.sh`, `tests/mariadb-upgrade-ci.mjs`); real external corporate accounts (`R30`) and physical device push receipt (`R35`) remain environment-dependent |
 | Direct release asset verification | ❓ | CI publish evidence exists; direct independent asset download was unavailable during the audit |
 
 ## Version history
@@ -58,7 +58,8 @@ The table below combines changelog entries, commit subjects and repository docum
 
 | Version / date | Requirement or work | Result | AI/tool evidence |
 |---|---|---|---|
-| **v1.8.3** — 2026-12-14 | Safe `v1.7.9 -> v1.8.3` upgrade fix (historical ledger checksums, redacted subprocess logs, failed-release quarantine), focused security hardening & MariaDB 10.11 Apache/Passenger upgrade CI | ✅ Releasing (`v1.8.3`) | Repository worklogs (`docs/audit/worklogs/`) |
+| **v1.8.4** — 2026-12-14 | Full `v1.7.9` worker backward compatibility (`Invalid release file` fix via `src/http.mjs` `robots.txt`/`security.txt`, 120s legacy `health()`/`quickHealthProbe()` transition window) verified end-to-end with genuine `v1.7.9` worker on MariaDB 10.11 + Apache/Passenger | ✅ Releasing (`v1.8.4`) | Repository worklogs (`docs/audit/worklogs/`) |
+| **v1.8.3** — 2026-12-14 | Safe `v1.7.9 -> v1.8.3` upgrade fix (historical ledger checksums, redacted subprocess logs, failed-release quarantine), focused security hardening & MariaDB 10.11 Apache/Passenger upgrade CI | ✅ Superseded by `v1.8.4` (`public/.txt` rejected by `v1.7.9` `inspect()`) | Repository worklogs (`docs/audit/worklogs/`) |
 | **v1.8.2** — 2026-12-14 | Phase 2 + Phase 3 data integrity, audit hash chain, HY/RU/EN mobile & server push/notifications, full SQL security dashboard, MySQL+Passenger concurrency soak (`R45`) & Playwright standalone PWA check (`R35` web) | ✅ Published (`v1.8.2`) | Repository worklogs (`docs/audit/worklogs/`) |
 | **v1.8.1** — 2026-12-13..14 | Staged update, signed health probes, internal file preview, audit hardening & Phases 1–3 fixes | ✅ Superseded by `v1.8.2` | Repository worklogs (`docs/audit/worklogs/`) |
 | **v1.7.9** — 2026-12-12 | Delete User (`migration 015`), internal PDF/image/text modal preview, migration-count fixes | ✅ Published (`v1.7.9`) | Git history & `docs/audit/` |

@@ -850,25 +850,25 @@ test('Security Hardening: configured HTML strips setup/recovery DOM, public asse
 
   // Configured site strips dormant Setup & Recovery DOM while Setup Mode serves it
   const configuredRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.3', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.4', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
   assert.equal(configuredRes.out.status, 200);
   assert.doesNotMatch(configuredRes.out.body, /setupBootstrapForm|setupRecoverForm|openSetupRecoverBtn/);
 
   const setupRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.8.3', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
+  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.8.4', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
   assert.equal(setupRes.out.status, 200);
   assert.match(setupRes.out.body, /setupBootstrapForm/);
   assert.match(setupRes.out.body, /setupRecoverForm/);
 
   // robots.txt & RFC 9116 /.well-known/security.txt work while sensitive dotfiles stay 403
   const robotsRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.3' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.4' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
   assert.equal(robotsRes.out.status, 200);
   assert.match(robotsRes.out.body, /^User-agent: \*\s+Disallow: \//);
   assert.doesNotMatch(robotsRes.out.body, /\/api\/|\/setup|\/admin|\/backups/);
 
   const secRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.3' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.4' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
   assert.equal(secRes.out.status, 200);
   assert.match(secRes.out.body, /Contact: https:\/\/github\.com\/RoyalArm001\/smarttech-pm\/security\/advisories/);
 
@@ -879,11 +879,61 @@ test('Security Hardening: configured HTML strips setup/recovery DOM, public asse
     );
   }
 
-  // Release packing includes robots.txt and .well-known/security.txt cleanly
+  // Release packing stays compatible with legacy v1.7.9 allowed() rules (no .txt / .well-known files inside bundle)
   const packedBytes = pack(path.resolve('.'));
   const bundle = JSON.parse(packedBytes.toString('utf8'));
-  assert.ok(Object.hasOwn(bundle.files, 'public/robots.txt'));
-  assert.ok(Object.hasOwn(bundle.files, 'public/.well-known/security.txt'));
+  assert.equal(Object.hasOwn(bundle.files, 'public/robots.txt'), false);
+  assert.equal(Object.hasOwn(bundle.files, 'public/.well-known/security.txt'), false);
+  for (const fname of Object.keys(bundle.files)) {
+    assert.match(
+      fname,
+      /^(?:app\.js|server\.mjs|package\.json|package-lock\.json|version\.json|(?:lib|scripts|src)\/[a-z][a-z0-9-]*\.mjs|migrations\/\d+_[a-zA-Z0-9_]+\.sql|deploy\/[a-zA-Z0-9._-]+|public\/(?:index\.html|[a-zA-Z0-9_-]+\.(?:js|css|png|svg|ico|webmanifest)))$/,
+      `bundle entry ${fname} must remain compatible with v1.7.9 inspect()`
+    );
+  }
+});
+
+test('v1.7.9 legacy health transition window reveals instance/version only during active <120s probe', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-v179-probe-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const oldId = randomUUID();
+  const newId = randomUUID();
+  fs.mkdirSync(path.join(root, 'releases', oldId), { recursive: true });
+  fs.mkdirSync(path.join(root, 'releases', newId, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'active.json'), JSON.stringify({ current: newId, previous: oldId }));
+
+  const cfg = {
+    authSecret: randomBytes(32),
+    appVersion: '1.8.4',
+    releaseInstance: newId,
+    deploymentRoot: root,
+    sharedDir: root,
+  };
+  const db = { get: () => ({ healthy: 1 }), serverVersion: '10.11.20-MariaDB' };
+  const routes = createRoutes(db, cfg);
+  const invoke = (urlStr) => {
+    let status, body;
+    const res = { writeHead(n) { status = n; }, end(b) { body = JSON.parse(b); } };
+    const u = new URL('https://bebest.am' + urlStr);
+    routes.find(r => r.method === 'GET' && r.re.test(u.pathname)).handler({ res, req: { method: 'GET', headers: {} }, url: u });
+    return { status, body };
+  };
+
+  // Normal /api/health always strips instance/version/dbVersion even during transition
+  assert.deepEqual(invoke('/api/health'), { status: 200, body: { ok: true, status: 'healthy' } });
+  // v1.7.9 UUID health() & 13-digit quickHealthProbe() receive instance + version during active transition
+  assert.deepEqual(invoke(`/api/health?probe=${randomUUID()}`), {
+    status: 200,
+    body: { ok: true, status: 'healthy', instance: newId, version: '1.8.4' },
+  });
+  assert.deepEqual(invoke(`/api/health?probe=${Date.now()}`), {
+    status: 200,
+    body: { ok: true, status: 'healthy', instance: newId, version: '1.8.4' },
+  });
+  // After 120s cutover window expires, even ?probe= strips instance & version permanently
+  const oldMs = (Date.now() - 180_000) / 1000;
+  fs.utimesSync(path.join(root, 'active.json'), oldMs, oldMs);
+  assert.deepEqual(invoke(`/api/health?probe=${randomUUID()}`), { status: 200, body: { ok: true, status: 'healthy' } });
 });
 
 test('Upgrade Resilience: legacy v1.7.8/v1.4.x migration checksums upgrade cleanly, tampered fail, secrets redact & locked setup env tolerated', () => {

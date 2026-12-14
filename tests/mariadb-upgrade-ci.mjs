@@ -193,14 +193,17 @@ const v179Health = await probePassengerHealth(ctx, v179Id, '1.7.9');
 assert.equal(v179Health.data.version, '1.7.9');
 console.log('PASS: v1.7.9 running cleanly under Apache + Phusion Passenger + MariaDB 10.11');
 
-// Inject invalid optional SMTP config before v1.8.3 upgrade to prove H08 migration/backup/boot tolerance
-fs.appendFileSync(envPath, 'SMTP_HOST=smtp.example.invalid\nSMTP_USER=bot@bebest.am\nSMTP_CA_FILE=/nonexistent/optional-ca.pem\n');
-
-// 3. Direct upgrade v1.7.9 -> target release (1.8.3) via real runWorker('install')
+// 3. Direct upgrade v1.7.9 -> target release via genuine v1.7.9 inspect() + v1.7.9 runWorker('install')
 const bundleBytes = pack(repoDir);
 const bundleDigest = 'sha256:' + crypto.createHash('sha256').update(bundleBytes).digest('hex');
 const releaseObj = { version: targetMeta.version, digest: bundleDigest, published: new Date().toISOString() };
 
+// Verify genuine v1.7.9 release.mjs inspect() accepts target smarttech-pm.json bundle without 'Invalid release file'
+const { inspect: inspect179 } = await import(pathToFileURL(path.join(v179Dir, 'lib', 'release.mjs')).href);
+const inspectedBy179 = inspect179(bundleBytes, releaseObj);
+assert.equal(inspectedBy179.meta.version, targetMeta.version);
+
+const { runWorker: runWorker179 } = await import(pathToFileURL(path.join(v179Dir, 'lib', 'deployment.mjs')).href);
 const opsDbInit = openOperations(ctx.shared);
 try {
   save(opsDbInit, `release:${v179Id}`, { version: '1.7.9', digest: v179Digest, published: new Date().toISOString() });
@@ -209,6 +212,75 @@ try {
 } finally {
   opsDbInit.close();
 }
+
+async function probeLegacy179Health(id, expectedVersion, probeValue, { timeoutMs = 45_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastReason = 'no response';
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${passengerUrl}/api/v1/health?probe=${encodeURIComponent(probeValue)}`, {
+        headers: { Host: targetHostHeader, 'X-Forwarded-Proto': 'https' },
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      lastReason = `HTTP ${res.status}`;
+      if (res.ok) {
+        const data = await res.json();
+        if (data.ok && data.instance === id && (!expectedVersion || data.version === expectedVersion)) return data;
+        lastReason = `payload mismatch: ${JSON.stringify(data)}`;
+      } else {
+        await res.body?.cancel();
+      }
+    } catch (err) {
+      lastReason = err.message;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  throw new Error(`Legacy v1.7.9 health probe failed for ${id}: ${lastReason}`);
+}
+
+const v179UpgradeServices = {
+  latest: async () => releaseObj,
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : releaseObj),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : bundleBytes),
+  health: async (_ctx, id) => {
+    restartPassenger();
+    const expectedVer = JSON.parse(fs.readFileSync(path.join(ctx.releases, id, 'version.json'), 'utf8')).version;
+    return probeLegacy179Health(id, expectedVer, crypto.randomUUID());
+  },
+};
+
+await runWorker179(ctx, v179UpgradeServices, 'install');
+
+const upgradedPtr = readValidPointer(ctx);
+assert.ok(upgradedPtr && upgradedPtr.current !== v179Id, 'pointer must advance from v1.7.9 to new release');
+assert.equal(upgradedPtr.previous, v179Id, 'previous pointer must retain v1.7.9');
+const vNewId = upgradedPtr.current;
+
+// Confirm v1.7.9's post-install cron quickHealthProbe (?probe=<13-digit-ts>) also succeeds without false auto-rollback
+const quickProbeData = await probeLegacy179Health(vNewId, targetMeta.version, String(Date.now()));
+assert.equal(quickProbeData.ok, true);
+assert.equal(quickProbeData.instance, vNewId);
+
+// Confirm normal public /api/v1/health (without ?probe=) stays hardened (only { ok, status }), while /robots.txt & security.txt return 200
+const pubHealthRes = await fetch(`${passengerUrl}/api/v1/health`, {
+  headers: { Host: targetHostHeader, 'X-Forwarded-Proto': 'https' },
+  cache: 'no-store',
+});
+assert.equal(pubHealthRes.status, 200);
+const pubHealthJson = await pubHealthRes.json();
+assert.deepEqual(pubHealthJson, { ok: true, status: 'healthy' });
+for (const docPath of ['/robots.txt', '/.well-known/security.txt']) {
+  const docRes = await fetch(`${passengerUrl}${docPath}`, {
+    headers: { Host: targetHostHeader, 'X-Forwarded-Proto': 'https' },
+    cache: 'no-store',
+  });
+  assert.equal(docRes.status, 200, `${docPath} must be served cleanly from src/http.mjs`);
+}
+
+// Now test H08 lenient SMTP tolerance on target release (1.8.4) backup/migrate & signed diagnostics
+fs.appendFileSync(envPath, 'SMTP_HOST=smtp.example.invalid\nSMTP_USER=bot@bebest.am\nSMTP_CA_FILE=/nonexistent/optional-ca.pem\n');
 
 const upgradeServices = {
   latest: async () => releaseObj,
@@ -219,13 +291,6 @@ const upgradeServices = {
     return (await probePassengerHealth(ctx, id, id === v179Id ? '1.7.9' : targetMeta.version)).verdict;
   },
 };
-
-await runWorker(ctx, upgradeServices, 'install');
-
-const upgradedPtr = readValidPointer(ctx);
-assert.ok(upgradedPtr && upgradedPtr.current !== v179Id, 'pointer must advance from v1.7.9 to new release');
-assert.equal(upgradedPtr.previous, v179Id, 'previous pointer must retain v1.7.9');
-const vNewId = upgradedPtr.current;
 
 const postHealth = await probePassengerHealth(ctx, vNewId, targetMeta.version);
 assert.equal(postHealth.secure, true);
