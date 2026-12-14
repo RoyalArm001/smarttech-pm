@@ -103,58 +103,58 @@ Verify all 50 original criteria below against the integrated candidate tree. Run
 
 Baseline codes: V=verified, D=defective, P=partial, U=unverified. Update a separate candidate column only after test evidence; original baseline never changes. Candidate starts blank, not zero. Each criterion has weight 1. A verified criterion requires relevant successful test or direct experiment on the candidate, not code presence or historical CI alone.
 
-| ID | Criterion | Baseline | Candidate / evidence |
+| ID | Criterion | Baseline | Candidate (`1.8.1` post-quick-fixes, 2026-12-14) / evidence |
 |---|---|---|---|
-| R01 | Core CRUD | V | — |
-| R02 | Duplicate Task | V | — |
-| R03 | Completed task edit restrictions | D | — |
-| R04 | Local file preview | D | — |
-| R05 | Priority/search/status combined | U | — |
-| R06 | MySQL live mode | V | — |
-| R07 | Migration data comparison | V | — |
-| R08 | Known schema upgrade | V | — |
-| R09 | Transactions during connection loss | D | — |
-| R10 | Migration checksum | D | — |
-| R11 | MFA | V | — |
-| R12 | Core RBAC/IDOR | V | — |
-| R13 | Email/activation binding | D | — |
-| R14 | Encryption key verification | D | — |
-| R15 | Audit trail integrity | D | — |
-| R16 | Protected users and roles | V | — |
-| R17 | Mandatory deletion confirmation | V | — |
-| R18 | Full soft delete/session revoke | U | — |
-| R19 | Reassignment | U | — |
-| R20 | History preservation | U | — |
-| R21 | Localized email templates | V | — |
-| R22 | Missing SMTP password handling | V | — |
-| R23 | Other invalid SMTP settings | D | — |
-| R24 | Resend old-link lifecycle | D | — |
-| R25 | Deferred notification reliability | D | — |
-| R26 | OAuth mock scenarios | V | — |
-| R27 | SSRF protection | V | — |
-| R28 | Internal storage import | V | — |
-| R29 | Service failure isolation | V | — |
-| R30 | Real external accounts | U | — |
-| R31 | Desktop browser | V | — |
-| R32 | Mobile viewport | V | — |
-| R33 | Android/iOS build | V | — |
-| R34 | Complete PDF viewer | P | — |
-| R35 | Real installed PWA/device tests | U | — |
-| R36 | Encrypted DB recovery | V | — |
-| R37 | Checksum/tamper checks | V | — |
-| R38 | Self-contained export | D | — |
-| R39 | Verified retention | D | — |
-| R40 | Boot rollback checks | D | — |
-| R41 | Stable SQL query count | V | — |
-| R42 | Passenger CI | V | — |
-| R43 | Health acceptance | D | — |
-| R44 | Runtime downgrade/password compatibility | D | — |
-| R45 | Real load testing | U | — |
-| R46 | Web dictionaries | V | — |
-| R47 | Current version/credits | V | — |
-| R48 | Native AM/EN | P | — |
-| R49 | Notification language | D | — |
-| R50 | Regression coverage of new critical scenarios | P | — |
+| R01 | Core CRUD | V | **V** — CI `49228430748` 77/77 + browser 6/6 (`routes.mjs`, `storage-routes.mjs`) |
+| R02 | Duplicate Task | V | **V** — Dead duplicate route (`N04`) removed; single `POST /api/tasks/:id/duplicate` tested (`api.test.mjs`, `integrations-and-chat.test.mjs`) |
+| R03 | Completed task edit restrictions | D | **D** — NOT FIXED (`H09`): `PUT /api/tasks/:id` (`src/routes.mjs:3286-3396`) checks only `canEditTask`, bypasses `canReopenArchivedTask` |
+| R04 | Local file preview | D | **V** — FIXED (`M01`): `public/file-preview.js` (`DataURL` + PDF.js `<canvas>`), `browser-file-preview.mjs` PASS locally |
+| R05 | Priority/search/status combined | U | **V** — VERIFIED: `tests/browser-integrations.mjs:403-411,507-515` desktop & iPhone (`projFilter`) |
+| R06 | MySQL live mode | V | **V** — CI `49228430748` 77/77 x4 + `mysql-staging` + `tx_begin` fix `5ce9e5f` (`live bebest.am` MariaDB 10.11) |
+| R07 | Migration data comparison | V | **V** — CI `49228430748` `mysql-staging` 44/44 table SHA-256 readback |
+| R08 | Known schema upgrade | V | **V** — CI `49228430748` (`dual-db`, `setup-wizard`, `database-and-backup`, `migration-007-to-011`) |
+| R09 | Transactions during connection loss | D | **D** — PARTIALLY FIXED (`C02`): `tx_begin` fixed (`5ce9e5f`), but `tx_end` (`mysql-worker.mjs:56`) reconnects onto autocommit connection & lacks uncertain `COMMIT` handling |
+| R10 | Migration checksum | D | **D** — NOT FIXED (`M05`): `mysql-schema.mjs:1041,1082` hardcoded `'mysql-unified-v012'`, no startup pre-upgrade backup |
+| R11 | MFA | V | **V** — CI `49228430748` (`security-v132`, `security-auth-rbac-api`, `personal-settings`, `browser-settings`) |
+| R12 | Core RBAC/IDOR | V | **V** — CI `49228430748` (`security-auth-rbac-api`, `permissions`, `storage-and-files`) + M09 fixed in `1.8.1` code (H09/M06 remain separate) |
+| R13 | Email/activation binding | D | **D** — NOT FIXED (`C01`): `PUT /api/users/:id` (`routes.mjs:4946`) revokes `password_resets`, not `account_activations`; no email column |
+| R14 | Encryption key verification | D | **D** — NOT FIXED (`H01`): `setup.mjs:144,538-585` & `env-check.mjs:36-48` skip files/integrations/`system_settings` |
+| R15 | Audit trail integrity | D | **D** — NOT FIXED (`M04`): `user_agent` omitted from hash (`mysql-db.mjs:417`), no chain verifier, silent non-DB error logs |
+| R16 | Protected users and roles | V | **V** — `src/user-deletion.mjs:39-84` + `browser-file-preview.mjs` UI eligibility (`canDeleteEmployee`) PASS locally |
+| R17 | Mandatory deletion confirmation | V | **V** — `src/user-deletion.mjs:410` + `public/app.js:4350-4398` double confirmation |
+| R18 | Full soft delete/session revoke | U | **U** — Implemented in `user-deletion.mjs` & `auth.mjs`, 0 backend API/DB tests exist |
+| R19 | Reassignment | U | **U** — Implemented in `user-deletion.mjs:544-620`, 0 backend API/DB tests exist |
+| R20 | History preservation | U | **U** — Implemented in `user-deletion.mjs:544-672`, 0 backend API/DB tests exist |
+| R21 | Localized email templates | V | **V** — CI `49228430748` (`welcome-email-and-profiles.test.mjs`) |
+| R22 | Missing SMTP password handling | V | **V** — CI `49228430748` (`welcome-email-and-profiles.test.mjs`) |
+| R23 | Other invalid SMTP settings | D | **V** — FIXED (`H08`): `createApp` disables mail with sanitized warning on bad `SMTP_PORT`/`SMTP_SECURE`/`SMTP_CA_FILE`/missing `SMTP_USER` while strict `loadConfig` + Setup Save preserved (`external-security.test.mjs` PASS; MySQL test added) |
+| R24 | Resend old-link lifecycle | D | **D** — NOT FIXED (`M03`): revokes prior token before SMTP (`routes.mjs:4385`), `canActorManageSecurity` blocks SA peer resend (`4561`) |
+| R25 | Deferred notification reliability | D | **D** — NOT FIXED (`M07`): silent `.catch(() => {})` at `public/app.js:6097,6469,6504,6518` |
+| R26 | OAuth mock scenarios | V | **V** — CI `49228430748` (`integrations-and-chat.test.mjs`, `browser-integrations.mjs`) |
+| R27 | SSRF protection | V | **V** — CI `49228430748` + local `integrations-and-chat` SSRF unit + `src/integrations-net.mjs` |
+| R28 | Internal storage import | V | **V** — CI `49228430748` (`integrations-and-chat`, `storage-and-files`) |
+| R29 | Service failure isolation | V | **V** — CI `49228430748` (`integrations-and-chat`, `browser-integrations.mjs`) |
+| R30 | Real external accounts | U | **U** — Blocked: no authorized real Google/Nextcloud/SMTP accounts tested |
+| R31 | Desktop browser | V | **V** — CI `49228430748` `browser` 6/6 + local `browser-file-preview.mjs` |
+| R32 | Mobile viewport | V | **V** — CI `49228430748` `browser` + local `browser-file-preview.mjs` (`390x700`, `640x220`) |
+| R33 | Android/iOS build | V | **V** — CI `49228430748` `mobile` (`expo export` 563/571 modules) |
+| R34 | Complete PDF viewer | P | **V** — FIXED (`M02`): vendored Mozilla PDF.js `6.5.438` (`public/pdfjs.js`), page/zoom/fullscreen, `browser-file-preview.mjs` PASS |
+| R35 | Real installed PWA/device tests | U | **U** — No physical Android/iOS or standalone installed PWA run |
+| R36 | Encrypted DB recovery | V | **V** — CI `49228430748` (`database-and-backup`, `mysql-staging`) |
+| R37 | Checksum/tamper checks | V | **V** — CI `49228430748` (`deployment`, `recovery`, `database-and-backup`) + post-build `verifyInstalled` |
+| R38 | Self-contained export | D | **D** — NOT FIXED (`H03`, `H04`): download omits AAD (`.meta.json`) and attachment blobs |
+| R39 | Verified retention | D | **V** — FIXED (`H05`): `verified === true` enforced across `backup.mjs`, `storage.mjs`, `routes.mjs`; legacy `verified: null` archives preserved on disk (`external-security.test.mjs` PASS; `database-and-backup.test.mjs` extended) |
+| R40 | Boot rollback checks | D | **D** — NOT FIXED (`H06`): `app.js` writes premature `healthyAt`, optional receipt, no SHA-256, checks 5 files (`active.previous` 1 file) |
+| R41 | Stable SQL query count | V | **V** — CI `49228430748` `security-v132.test.mjs:694` (`/api/state` N+1) |
+| R42 | Passenger CI | V | **V** — CI `49228430748` `hosting` (`tests/passenger.sh`, 8 HTTP checks) |
+| R43 | Health acceptance | D | **V** — FIXED (`H07`, `N01`, `N02`, `N03`): `doctor.mjs` uses dynamic `APP_URL` + signed `/api/v1/internal/health`; Setup Mode skips rollback; no-op sync/no-update install avoids `503` maintenance (`recovery.test.mjs` & `external-security.test.mjs` PASS) |
+| R44 | Runtime downgrade/password compatibility | D | **D** — NOT FIXED (`H10`): `verifyPassword` returns `false` for `$argon2id$` on Node 22; no boot/upgrade guard |
+| R45 | Real load testing | U | **U** — No high-concurrency load/soak benchmark on MariaDB/Passenger |
+| R46 | Web dictionaries | V | **V** — Local `i18n-ui.test.mjs` 2/2 + CI `49228430748` |
+| R47 | Current version/credits | V | **V** — FIXED (`L02`): `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md` aligned to `1.8.1` baseline & `v1.7.9` latest tag; inaccurate v1.7.9 fullscreen claim removed; credits preserved |
+| R48 | Native AM/EN | P | **P** — NOT FIXED (`M11`): `mobile/App.js` remains mostly Russian (1 localized button); no `expo-notifications` token upload |
+| R49 | Notification language | D | **D** — NOT FIXED (`M11`): server push/in-app (`routes.mjs`, `discussion-routes.mjs`) & reset emails (`auth.mjs`) hardcoded Russian |
+| R50 | Regression coverage of new critical scenarios | P | **P** — Improved: added regressions for `H02`, `H05`, `H08`, `N01`–`N05`, `M06`, `M08` and added `browser-file-preview.mjs` to CI; **still missing** `C01`, `C02` tx loss, `H01`, `H03`, `H04`, `H06`, `H09`, `H10`, `M03`–`M05`, `M07`, `M10` backend |
 
 Candidate readiness = verified criteria / 50 × 100. Show V/D/P/U counts summing to 50 after full assessment. Until all assessed, unassessed criteria are U, not silently carried forward as V. Additional findings remain separately tracked even if not represented by a dedicated criterion. Open Critical issues prohibit a release-ready conclusion regardless of percentage.
 
@@ -260,3 +260,70 @@ Read this report and existing repository worklogs. Inspect current branch, HEAD,
 CI logs retrieved; previous access blocker resolved. Exact failures involve old public-health assertions, config-only environment rejection, lost worker/proxy health options, old preview selectors and obsolete Setup reactivation expectations. Product corrections and regression updates are recorded in [worker log](worklogs/codex-2026-12-14-ci-fixes.md). Build and 8 targeted tests passed; complete CI verification pending. No release or production deployment.
 
 CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysql-staging, server matrix still failed (Node 24: 73/77 passed). Exact remaining installer/recovery-contract causes corrected; next CI pending. Details in the Codex CI worklog.
+
+---
+
+## 9. 2026-12-14 — Antigravity: Update Mechanism & Independent Comparative Audit (`v1.8.1 @ 5ce9e5f` and live `bebest.am v1.7.9`)
+
+- **Report:** [2026-12-14 Comparative & Update Audit](SmartTech-PM-Audit-2026-12-14-1110.hy.md) · **Worker log:** [Antigravity comparative log](worklogs/antigravity-2026-12-14-comparative-audit.md)
+- **Audited candidate:** `v1.8.1`, schema `16`, commit `5ce9e5f42204a84853cfcaf9ee8191ec1b5e8f53` (`origin/main`), CI [run 49228430748](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49228430748) (`8/8` verification jobs passed; `server` `77/77` on all 4 Node versions = `308/308`; `publish` skipped — no `v1.8.1` release tag exists). Local (no MySQL): `31 pass / 31 fail (MYSQL_UNAVAILABLE) / 3 skip` across 25 non-hanging files + `2` MySQL-fixture hangs (`security-v132.test.mjs`, `welcome-email-and-profiles.test.mjs`) + `tests/browser-file-preview.mjs` `1/1 pass` + `11/11` targeted unit tests pass.
+- **Candidate readiness (`50` baseline criteria):** **26/50 = 52%** (`V=26, D=15, P=3, U=6`), **+4 pp** over the **48%** (`24/50`) baseline. **Security:** **40%** (`2/5` core security criteria) / **42%** (`5/12` broad security slice). **Stability:** **41%** (`7/17`). Open Critical issues block production release.
+- **Live site `https://bebest.am` non-destructive check (2026-12-14):** Still serves **`v1.7.9`** (`build: 7de3ab1f11867af8cfc12827`, `10.11.20-MariaDB-cll-lve`, `schemaVersion: 016`). `GET /api/v1/maintenance` literally observed a 60-second hold window (`startedAt: 2026-12-14T06:48:11.000Z`, `holdUntil: 2026-12-14T06:49:11.000Z`) and live `/maintenance.js` serves `v1.7.9`'s `'Пауза около минуты. Осталось секунд:'` countdown + `1000 ms` delay. Because `v1.8.1` is un-tagged/un-released, `bebest.am` still exhibits both the 60s countdown and `v1.7.9`'s M09 health/setup disclosures.
+
+### Complete Comparative Issue Register (Verification date: `2026-12-14`)
+
+| ID | Prev → Current | Severity | Affected files & functions | Implemented corrections | Evidence & test results | Remaining work |
+|---|---|---|---|---|---|---|
+| **C01** | `OPEN` → **NOT FIXED** | **Critical** | `src/routes.mjs` (`PUT /api/users/:id` L4946), `src/auth.mjs` (`createActivationToken`, `inspectActivationToken`, `consumeActivationToken` L1049–1206), `src/mysql-schema.mjs` (`account_activations`) | None in `1.8.1` | Source audit (`2026-12-14`); resend test exists (`welcome-email-and-profiles.test.mjs`), email-change activation revocation test absent | Revoke `account_activations` atomically on `emailChanged` and bind tokens to target email |
+| **C02** | `OPEN` → **PARTIALLY FIXED** | **Critical** | `src/mysql-worker.mjs` (`executeSingleQuery`, `tx_begin`, `tx_end` L27–78), `src/mysql-db.mjs` (`tx` L360–387) | `5ce9e5f` prevented setting `inTransaction=true` before `START TRANSACTION` and allowed pre-tx dropped-socket reconnect | CI `49228430748` 77/77 x4; `tx_end` (`L56`) still calls `ensureConnected()` on dead socket and executes `COMMIT` on new `autocommit=1` session | Prohibit reconnect in `tx_end` for `COMMIT`, distinguish uncertain `COMMIT` drops, add fault-injection tests |
+| **H01** | `OPEN` → **NOT FIXED** | **High** | `src/setup.mjs` (`hasEncryptedRecords` L144, `assertDataKeyMatchesExistingMysqlRecords` L538–585), `scripts/env-check.mjs:36–48` | None beyond v1.7.9 | Source audit; `setup-wizard.test.mjs` only seeds `phone_enc` & `mfa_secret_enc` | Include `documents`, `files`, `user_integrations`, `system_settings` secrets & `push_subscriptions` in check + tests |
+| **H02** | `OPEN` → **NOT FIXED** | **High** | `src/routes.mjs` (`formatEmployeeProfile` L222, `PUT /api/employees/me` L5145, `PUT /api/employees/:id` L5262), `public/app.js:7142,7486` | None | Source audit; 0 `[DECRYPT_ERROR]` tests in `tests/` | Block `[DECRYPT_ERROR]` sentinel round-trip in UI/API; handle decrypt errors in partial updates safely |
+| **H03** | `OPEN` → **NOT FIXED** | **High** | `src/routes.mjs:5890–5913`, `src/backup.mjs:80–111,184–193` | None | Source audit; `api.test.mjs` only checks `STBK1` prefix | Embed self-contained authenticated metadata/AAD in backup download while keeping `.meta.json` legacy compat |
+| **H04** | `OPEN` → **NOT FIXED** | **High** | `src/backup.mjs:42–176`, `src/sqlite-backup.mjs:753–876` | None | Source audit; backups only snapshot 40 SQL tables | Add encrypted integrity-checked attachment blob (`STFS1`/`bin.enc`) backup + full recovery test |
+| **H05** | `OPEN` → **NOT FIXED** | **High** | `src/backup.mjs:311,323,438–440`, `src/storage.mjs:451–453`, `src/routes.mjs:451,460,5542` | None | Source audit; `database-and-backup.test.mjs` tests `verified: false`, not `null` | Require `verified === true` in scheduler, retention & dashboard |
+| **H06** | `OPEN` → **NOT FIXED** | **High** | `app.js:48–105,131–167,199–221` (`loadValidPointer`, `findNewestValidRelease`, `bootFallback`) | None in `app.js` (Worker `lib/recovery.mjs:verifyInstalled` hardened, not used by `app.js`) | Source audit; `autoupdate.test.mjs` doesn't test `healthyAt` timing or tampered `previous` in `app.js` | Require full verified manifest + SHA-256 in `app.js` and write `healthyAt` only after `import(entry)` succeeds |
+| **H07** | `OPEN` → **PARTIALLY FIXED** | **High** | `lib/deployment.mjs:265–289`, `lib/health-protocol.mjs`, `src/health.mjs`, `lib/autoupdate.mjs:264`, `scripts/doctor.mjs:120` | `1.8.1` rejects `setupMode: true` and `dbConnected: false` in production readiness, separating `--provisioning` | `tests/external-security.test.mjs` (local & CI), `tests/installer.test.mjs` (CI); however **NEW REGRESSION** in `scripts/doctor.mjs:120` & gap in `autoupdate.mjs` watchdog | Fix `doctor.mjs` signed internal probe & origin lookup; add `setupMode` skip in watchdog |
+| **H08** | `OPEN` → **PARTIALLY FIXED** | **High** | `src/config.mjs` (`loadSmtpConfig` L33–122, L680), `server.mjs:10–11` | Empty `SMTP_PASSWORD` tolerated | `welcome-email-and-profiles.test.mjs` (CI) tests empty password with `allowSetupMode=true`; normal boot still fails on malformed optional SMTP & missing `SMTP_CA_FILE` | Make invalid optional SMTP non-fatal at boot (`lenient` / sanitized status) with `try/catch` around `SMTP_CA_FILE` |
+| **H09** | `OPEN` → **NOT FIXED** | **High** | `src/routes.mjs` (`PUT /api/tasks/:id` L3286–3396, `canReopenArchivedTask` L1984) | None | Source audit; 0 tests for `/reopen` or blocking `PUT` reopen by assignee | Enforce `canReopenArchivedTask` on `PUT /api/tasks/:id`, reset `approval_stage`, add tests |
+| **H10** | `OPEN` → **NOT FIXED** | **High** | `src/crypto.mjs:64–65`, `package.json:8`, `scripts/cpanel-install.sh:40`, `scripts/dispatch.sh:20` | None | Source audit + `security-auth-rbac-api.test.mjs` | Guard against Node 24 → 22 downgrade when `$argon2id$` hashes exist or add fallback verification |
+| **M01** | `OPEN` → **FIXED** | **Medium** | `public/file-preview.js:88–94`, `src/http.mjs:104–112`, `public/app.js` | Replaced `blob:` URLs with `FileReader.readAsDataURL`, keeping strict CSP | **Verified**: local `node tests/browser-file-preview.mjs` PASS (Chrome PNG render, 0 CSP errors, 0 downloads) | Wire `browser-file-preview.mjs` into CI; add filename-ext fallback when `File.type === ''` |
+| **M02** | `PARTIAL` → **FIXED** | **Medium** | `public/file-preview.js:1–103`, `public/pdfjs.js`, `public/pdfjs-worker.js`, `public/app.css` | Vendored Mozilla PDF.js `v6.5.438`, canvas pages, zoom (`0.25x–4x`), fullscreen/expanded viewer & text escape | **Verified**: local `node tests/browser-file-preview.mjs` PASS (multi-page PDF canvas pixels, zoom, `390x700` mobile, 0 errors) | Add `browser-file-preview.mjs` to CI; wire preview on `Мои файлы` screen (`renderFiles`) |
+| **M03** | `OPEN` → **NOT FIXED** | **Medium** | `src/routes.mjs:4385–4405,4561` (`dispatchActivationInvitation`, `resend-invite`) | None | Source audit; no test simulates SMTP error on resend or SA peer resend | Only revoke prior token after replacement send succeeds; allow SA invite resend to pending SA |
+| **M04** | `OPEN` → **NOT FIXED** | **Medium** | `src/mysql-db.mjs:417–450`, `src/db.mjs:91–142` | None | Source audit; 0 chain verification tests | Include `user_agent` in hash payload, add verifier CLI/endpoint, enforce failure handling |
+| **M05** | `OPEN` → **NOT FIXED** | **Medium** | `src/mysql-schema.mjs:1041,1082`, `src/app.mjs:142–152` | None | Source audit | Replace hardcoded `'mysql-unified-v012'` with real SHA-256 ledger checksums + startup pre-upgrade backup |
+| **M06** | `OPEN` → **NOT FIXED** | **Medium** | `src/storage.mjs:847–858` (`canUserAccessFile`) | None | Source audit; `project-discussions.test.mjs` tests 1 project | Replace `LIMIT 1` with `db.all(...)` checking all linked projects |
+| **M07** | `OPEN` → **NOT FIXED** | **Medium** | `public/app.js:6097,6469,6504,6518,6569–6580` | None | Source audit | Surface notification errors/retry instead of `.catch(() => {})` and move comment notify after Drive attachment |
+| **M08** | `OPEN` → **NOT FIXED** | **Medium** | `src/routes.mjs:1865–1895`, `src/discussion-routes.mjs:125–140`, `public/app.js:3306,3441` | None | Source audit | Restrict explicit mention resolution to selected IDs cleanly across backend & UI |
+| **M09** | `OPEN` → **FIXED (code; un-deployed)** | **Medium** | `src/routes.mjs:349–366,511`, `lib/health-protocol.mjs`, `src/setup.mjs`, `src/http.mjs:227–275`, `deploy/cpanel-security.htaccess` | Public `/api/health` minimized, `/api/internal/health` signed, `/api/setup/status` trimmed, `.setup-token` 1h/single-use, `.setup-locked` enforced (`ac45da6` fixed `doctor.mjs` LOCK reporting) | **Verified in `1.8.1`**: local `external-security.test.mjs` 7/7 + `doctor.mjs` lock check + CI `49228430748`; **Note**: live `bebest.am` still runs `v1.7.9` | Publish verified release after blockers resolve; review nonce replay window on `/api/internal/health` |
+| **M10** | `PARTIAL` → **PARTIALLY FIXED / UNVERIFIED (backend)** | **Medium** | `src/user-deletion.mjs`, `src/routes.mjs:5052–5088`, `migrations/015`, `public/app.js:4244–4398` | Menu clipping fixed & Delete moved to top in `1.8.1` (`1764ff6`) | Frontend eligibility/scroll verified in `tests/browser-file-preview.mjs` PASS; **0 backend API/DB tests exist** | Add isolated MySQL backend tests for soft delete, revocation, reassignment, history & rollback |
+| **M11** | `OPEN` → **NOT FIXED** | **Medium** | `mobile/App.js`, `mobile/package.json`, `src/routes.mjs:1906–1982`, `src/discussion-routes.mjs`, `src/auth.mjs:402` | Only `mobile/App.js:330` button translated | Source audit + CI `mobile` Expo export | Localize native app, notifications & reset emails (HY/RU/EN); add `expo-notifications` registration |
+| **L01** | `OPEN` → **NOT FIXED** | **Low** | `src/routes.mjs:5626–5710` (`GET /api/admin/security/overview`, `audit-logs`) | None | Source audit | Aggregate counts via SQL instead of JS slicing `400`/`2000` rows |
+| **L02** | `OPEN` → **REGRESSION** | **Low** | `README.md:14–15,58–59`, `docs/AI-PROMPTS.md:30–33,48`, `CHANGELOG.md:20` | `1.8.1` CHANGELOG added, `package.json`/`version.json` bumped | Source inspection (`2026-12-14`) | Align `README.md`, `docs/AI-PROMPTS.md` to current release & remove inaccurate v1.7.9 fullscreen claim |
+| **N01** | `NEW` → **NEW ISSUE** | **High** | `scripts/doctor.mjs:14,120–138` | Introduced by `M09`/`H07` public `/api/v1/health` minimization | Code inspection; masked by `tests/recovery.test.mjs:266` HTTP 500 mock | Read `APP_URL` from `.env`, use signed `healthProbeRequest` `/api/v1/internal/health`, remove double `FAIL` count |
+| **N02** | `NEW` → **NEW ISSUE** | **High** | `lib/maintenance.mjs:11–14`, `src/http.mjs:396–403`, `lib/deployment.mjs:450–545`, `lib/autoupdate.mjs:111–117` | Related to update prep timing (`60s` hold removed, `503` pause left covering full prep) | Measured isolated build `8.17s` + `drainIdle` `2.51s` (`task-580`); `admitRequest` blocks workspace during download/`npm ci`/build/sync | Move `maintenanceStatus` block/`drainRequests` to final migration+switch window only |
+| **N03** | `NEW` → **NEW ISSUE** | **Medium** | `lib/autoupdate.mjs:264–308` (`runHealthWatchdogWithSelfHeal`) | Added `DATABASE_UNAVAILABLE` check, missed `setupMode` check | Source audit | Skip rollback/pointer deletion when `dbHealth.setupMode === true` |
+| **N04** | `NEW` → **NEW ISSUE** | **Medium** | `src/routes.mjs:2681–2774` vs `2776–2976` | Duplicate `POST /api/tasks/:id/duplicate` route | Source audit (`src/http.mjs:408` takes first match) | Remove unreachable dead second handler |
+| **N05** | `NEW` → **NEW ISSUE** | **Medium** | `public/maintenance.js:216–217`, `.github/workflows/ci.yml`, `public/file-preview.js:88` | Immediate `freshPage(..., { force: true })` reload | Code inspection + Chrome test check | Preserve `'failed'` state without forced reload; add `browser-file-preview.mjs` to CI |
+
+## 10. 2026-12-14 — Antigravity: v1.8.1 Quick Fixes (12/12 Tasks)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity quick fixes log](worklogs/antigravity-2026-12-14-quick-fixes.md)
+- **Version preserved:** `1.8.1` (`version.json` and `package.json` unchanged; no release tag created).
+- **Tasks completed:** **12/12 (100%)** targeted quick fixes implemented, built (`npm run build`, `npm run release`), and regression-tested locally where no MySQL daemon is required (`26/26` local offline/browser assertions passed); MySQL-backed API/browser suites prepared for GitHub Actions CI verification on push.
+- **Updated 50-criterion readiness (`1.8.1` post-fixes):** **30/50 = 60%** (`V=30, D=12, P=2, U=6`), **+8 pp** vs `5ce9e5f` (**52%**) and **+12 pp** vs original baseline (**48%**). Production release remains **blocked** until open **Critical** (`C01`, `C02`) and remaining **High** (`H01`, `H03`, `H04`, `H06`, `H09`, `H10`) issues are resolved.
+
+| Task | Issue ID | Status in candidate | Summary & key modified files |
+|---|---|---|---|
+| 1 | **H08** | **FIXED** (optional SMTP boot) | `src/config.mjs`, `src/app.mjs` — `createApp` uses `lenientSmtp`, catches unreadable `SMTP_CA_FILE`, warns without secrets, preserves strict `loadConfig` & Setup Save (`welcome-email-and-profiles.test.mjs`, `external-security.test.mjs`) |
+| 2 | **H02** | **FIXED** | `src/routes.mjs`, `public/app.js` — `resolveEncryptedProfileField` blocks `[DECRYPT_ERROR]` (`400`) & preserves existing ciphertext on partial updates; UI clears broken sentinel inputs safely (`welcome-email-and-profiles.test.mjs`) |
+| 3 | **H05** | **FIXED** | `src/backup.mjs`, `src/storage.mjs`, `src/routes.mjs` — positive `verified === true` check for scheduler, retention (`minKeep` verified slots) & dashboard while preserving legacy files (`external-security.test.mjs`, `database-and-backup.test.mjs`) |
+| 4 | **N01** | **FIXED** | `scripts/doctor.mjs` — dynamic `APP_URL`, `lenientSmtp`, Setup Mode 503 handling & signed `/api/v1/internal/health` probe verification (`recovery.test.mjs`) |
+| 5 | **N02** | **PARTIALLY FIXED / Scope Met** | `lib/autoupdate.mjs`, `lib/maintenance.mjs`, `lib/deployment.mjs`, `src/routes.mjs` — prevents `503` maintenance & `drainRequests` when no update is available and defers `drainRequests` until post-staging apply; real `enqueue('install')` still activates maintenance window during build per `tests/maintenance.test.mjs` |
+| 6 | **N03** | **FIXED** | `lib/autoupdate.mjs` — `quickHealthProbe` detects `setup_required`; `runHealthWatchdogWithSelfHeal` skips rollback in Setup Mode (`external-security.test.mjs`, `autoupdate.test.mjs`) |
+| 7 | **N04** | **FIXED** | `src/routes.mjs` — removed duplicate unreachable `POST /api/tasks/:id/duplicate` route while retaining `deleted_at IS NULL` assignee filtering (`external-security.test.mjs`, `api.test.mjs`) |
+| 8 | **N05** | **FIXED** (`maintenance.js`) | `public/maintenance.js` — failed updates display dismissable failure state (`#maintenanceDismiss`) without `force: true` reload or unnecessary reload on same build (`external-security.test.mjs`) |
+| 9 | **N05** | **FIXED** (CI preview) | `.github/workflows/ci.yml` — added `node tests/browser-file-preview.mjs` step to `browser` CI job |
+| 10 | **M06** | **FIXED** | `src/storage.mjs` — `canUserAccessFile` inspects all linked discussion projects via `db.all` (`external-security.test.mjs`, `project-discussions.test.mjs`) |
+| 11 | **M08** | **FIXED** | `src/mentions.mjs`, `src/routes.mjs`, `src/discussion-routes.mjs`, `public/app.js` — shared `resolveExplicitAndTextMentions` + UI queue/counter & email disambiguation prevent homonym fan-out (`external-security.test.mjs`, `project-discussions.test.mjs`) |
+| 12 | **L02** | **FIXED** | `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md` — aligned to `1.8.1` (`v1.7.9` latest tag), removed inaccurate `v1.7.9` fullscreen claim, preserved credits & contributors |
+

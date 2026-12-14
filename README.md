@@ -11,9 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.8">
-    <img alt="Release" src="https://img.shields.io/badge/release-v1.7.8-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.9">
+    <img alt="Release" src="https://img.shields.io/badge/release-v1.7.9-2f81f7?style=for-the-badge">
   </a>
+  <img alt="Source Version" src="https://img.shields.io/badge/source-1.8.1-1f6feb?style=for-the-badge">
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
   </a>
@@ -55,8 +56,8 @@
 
 | Параметр | Значение |
 |---|---|
-| Application version | **1.7.8** |
-| Published release | [v1.7.8](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.8) |
+| Application version | **1.8.1** (development baseline in `main`) |
+| Latest published release | [v1.7.9](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.9) (`v1.8.1` not tagged for production release yet) |
 | Database schema | **016** |
 | API | `v1` |
 | Live database | **MySQL / MariaDB only** |

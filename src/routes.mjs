@@ -10,6 +10,7 @@ import { registerStorageRoutes } from './storage-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
+import { resolveExplicitAndTextMentions } from './mentions.mjs';
 import {
   deletePushSubscription,
   ensureVapidKeys,
@@ -212,6 +213,22 @@ export function createRoutes(db, cfg, opts = {}) {
     }
   }
 
+  const DECRYPT_ERROR_SENTINEL = '[DECRYPT_ERROR]';
+
+  function resolveEncryptedProfileField(incoming, { max, label, existingEnc, key, aad }) {
+    if (incoming !== undefined) {
+      const value = str(incoming, label, { max });
+      if (value === DECRYPT_ERROR_SENTINEL) {
+        throw new HttpError(400, `Поле «${label}» содержит повреждённый маркер и не может быть сохранено`);
+      }
+      return encryptField(value, key, aad);
+    }
+    if (typeof existingEnc === 'string' && existingEnc.length > 0) {
+      return existingEnc;
+    }
+    return encryptField('', key, aad);
+  }
+
   function formatEmployeeProfile(userRow, profRow, actor) {
     const key = piiSubkey(cfg);
     const aad = `emp:${userRow.id}`;
@@ -219,7 +236,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const showPersonal = actor.id === userRow.id || showSensitiveHr;
     const dec = enc => {
       if (!enc) return '';
-      try { return decryptField(enc, key, aad); } catch { return '[DECRYPT_ERROR]'; }
+      try { return decryptField(enc, key, aad); } catch { return DECRYPT_ERROR_SENTINEL; }
     };
 
     const out = {
@@ -448,7 +465,7 @@ export function createRoutes(db, cfg, opts = {}) {
     if (includeDefaults) {
       try {
         const files = listBackupFiles(cfg);
-        const verified = files.filter(b => b.verified !== false);
+        const verified = files.filter(b => b.verified === true);
         const latest = files[0] || null;
         const weekly = shouldCreateWeeklyBackup(cfg);
         backupSummary = {
@@ -457,7 +474,7 @@ export function createRoutes(db, cfg, opts = {}) {
           verifiedCount: verified.length,
           latestAt: latest?.createdAt || null,
           latestKind: latest?.kind || null,
-          latestVerified: latest ? latest.verified !== false : null,
+          latestVerified: latest ? latest.verified === true : null,
           latestSizeBytes: Number(latest?.sizeBytes || 0),
           weeklyScheduleActive: true,
           weeklyDue: Boolean(weekly.needed),
@@ -990,6 +1007,21 @@ export function createRoutes(db, cfg, opts = {}) {
             userAgent,
           });
           return { id: jobId, ok: true, triggered: spawned };
+        }
+        if (action === 'install') {
+          const st = opsMod.statusOf(opsDb);
+          const hasPointer = Boolean(cfg.deploymentRoot && fs.existsSync(path.join(cfg.deploymentRoot, 'active.json')));
+          if (hasPointer && st.latest && !st.available) {
+            return {
+              id: 0,
+              ok: true,
+              skipped: true,
+              noUpdateAvailable: true,
+              reason: 'NO_UPDATE_AVAILABLE',
+              message: 'Актуальная версия уже установлена',
+              status: st,
+            };
+          }
         }
         jobId = opsMod.enqueue(opsDb, action, String(user.id));
         const workerTriggered = triggerDeploymentWorker(action === 'sync' ? 'sync' : 'cron');
@@ -1863,35 +1895,18 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   function extractMentionedUserIdsForTask(task, text, actorUserId, explicitIds = []) {
-    const explicitSet = new Set(
-      (Array.isArray(explicitIds) ? explicitIds : [])
-        .map(Number)
-        .filter(id => Number.isInteger(id) && id > 0 && id !== actorUserId)
-    );
-    if ((!text || !text.includes('@')) && !explicitSet.size) return [];
     const candidates = workDb.all(
       "SELECT id, name, email, access FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'"
     );
-    const lowerText = String(text || '').toLowerCase();
-    const matched = [];
-    for (const u of candidates) {
-      if (u.id === actorUserId) continue;
-      let hit = explicitSet.has(u.id);
-      if (!hit && lowerText.includes('@')) {
-        const email = String(u.email || '').trim().toLowerCase();
-        const emailLocal = email.split('@')[0];
-        const fullName = String(u.name || '').trim().toLowerCase();
-        const firstName = fullName.split(/\s+/)[0] || '';
-        hit = (email && lowerText.includes(`@${email}`))
-          || (emailLocal && emailLocal.length >= 3 && new RegExp(`@${emailLocal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}._-])`, 'iu').test(lowerText))
-          || (fullName && fullName.length >= 3 && lowerText.includes(`@${fullName}`))
-          || (firstName && firstName.length >= 3 && new RegExp(`@${firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu').test(lowerText));
-      }
-      if (hit && canViewTask(workDb, u, task)) {
-        matched.push(u.id);
-      }
-    }
-    return matched;
+    return resolveExplicitAndTextMentions({
+      candidates,
+      text,
+      actorUserId,
+      explicitIds,
+      canAccess: u => canViewTask(workDb, u, task),
+      allowEmail: true,
+      allowFirstName: true,
+    });
   }
 
   function parseMentionIdsField(raw, max = 20) {
@@ -2696,7 +2711,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const clean = pickAllowed(body || {}, allowed);
 
     const activeUserSet = new Set(
-      workDb.all("SELECT id FROM users WHERE active = 1 AND COALESCE(account_status, 'active') = 'active'")
+      workDb.all("SELECT id FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'")
         .map(u => Number(u.id))
     );
     const keepActiveId = uid => (uid && activeUserSet.has(Number(uid)) ? Number(uid) : null);
@@ -2771,208 +2786,6 @@ export function createRoutes(db, cfg, opts = {}) {
       ...merged, checklist, existingFileIds: fileIdsToLink,
       submitForApproval: clean.submitForApproval, deferAssignNotify: clean.deferAssignNotify,
     } }, source.id, externalLinksToCopy);
-  });
-
-  route('POST', '/api/tasks/:id/duplicate', {}, ({ user, params, body, ip, userAgent }) => {
-    if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
-    if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
-
-    const source = getTaskOrThrow(params.id);
-    if (!canViewTask(workDb, user, source)) {
-      throw new HttpError(403, 'Нет доступа к исходной задаче');
-    }
-
-    const allowed = [
-      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
-      'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId', 'checklist',
-      'existingFileIds', 'includeExternalLinkIds', 'copyAttachments', 'submitForApproval', 'deferAssignNotify',
-    ];
-    rejectUnknownFields(body || {}, allowed);
-    const clean = pickAllowed(body || {}, allowed);
-
-    const activeUserSet = new Set(
-      workDb.all("SELECT id FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'")
-        .map(u => Number(u.id))
-    );
-    const keepActiveId = uid => (uid && activeUserSet.has(Number(uid)) ? Number(uid) : null);
-
-    // Duplication resets completion status: done/approved tasks start fresh as active tasks.
-    const requestedStatus = clean.status !== undefined && clean.status !== 'done'
-      ? oneOf(clean.status, ['todo', 'progress', 'review'], 'todo', 'Статус')
-      : 'todo';
-
-    const merged = {
-      projectId: clean.projectId !== undefined ? clean.projectId : source.projectId,
-      title: clean.title !== undefined ? clean.title : `${String(source.title || '').slice(0, 191).trim()} (Копия)`.trim(),
-      description: clean.description !== undefined ? clean.description : source.description,
-      status: requestedStatus,
-      priority: clean.priority !== undefined ? clean.priority : source.priority,
-      assigneeId: clean.assigneeId !== undefined ? clean.assigneeId : keepActiveId(source.assigneeId),
-      due: clean.due !== undefined ? clean.due : source.due,
-      estimate: clean.estimate !== undefined ? clean.estimate : source.estimate,
-      coassignees: clean.coassignees !== undefined
-        ? clean.coassignees
-        : (source.coassignees || []).filter(uid => activeUserSet.has(Number(uid))),
-      watchers: clean.watchers !== undefined
-        ? clean.watchers
-        : (source.watchers || []).filter(uid => activeUserSet.has(Number(uid))),
-      workflowType: clean.workflowType !== undefined ? clean.workflowType : (source.workflowType || 'task'),
-      managerId: clean.managerId !== undefined ? clean.managerId : keepActiveId(source.managerId),
-      directorId: clean.directorId !== undefined ? clean.directorId : keepActiveId(source.directorId),
-    };
-
-    const t = validateTaskFields(merged);
-    if (!isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
-      throw new HttpError(403, 'Нельзя создавать задачи в чужом проекте');
-    }
-
-    const copyAttachments = clean.copyAttachments !== false;
-    const sourceAtts = copyAttachments ? listTaskAttachments(source.id) : { directFiles: [], platformLinks: [], nextcloud: [], googleDrive: [] };
-
-    const fileIdsToLink = clean.existingFileIds !== undefined
-      ? clean.existingFileIds
-      : (copyAttachments
-          ? [...new Set([
-              ...sourceAtts.directFiles.map(f => f.fileId),
-              ...sourceAtts.platformLinks.map(f => f.fileId),
-            ])]
-          : []);
-    const platformFilesToLink = validatePlatformAttachmentFiles(user, fileIdsToLink);
-
-    let externalLinksToCopy = [];
-    if (copyAttachments) {
-      const sourceCloudLinks = workDb.all(
-        `SELECT id, provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url, internal_file_id
-         FROM external_file_links
-         WHERE target_type = 'task' AND task_id = ? AND provider IN ('google_drive', 'nextcloud')
-         ORDER BY id ASC`,
-        source.id
-      );
-      if (clean.includeExternalLinkIds !== undefined) {
-        if (!Array.isArray(clean.includeExternalLinkIds)) {
-          throw new HttpError(400, 'includeExternalLinkIds должен быть массивом');
-        }
-        const wanted = new Set(clean.includeExternalLinkIds.map(Number).filter(n => Number.isInteger(n) && n > 0));
-        externalLinksToCopy = sourceCloudLinks.filter(l => wanted.has(Number(l.id)));
-      } else {
-        externalLinksToCopy = sourceCloudLinks;
-      }
-    }
-
-    let initialChecklist = [];
-    if (clean.checklist !== undefined) {
-      if (!Array.isArray(clean.checklist) || clean.checklist.length > 50) {
-        throw new HttpError(400, 'Чек-лист должен содержать до 50 пунктов');
-      }
-      initialChecklist = clean.checklist
-        .map(item => (typeof item === 'string' ? item : item?.title))
-        .map(s => String(s || '').trim())
-        .filter(Boolean)
-        .map(s => str(s, 'Пункт чек-листа', { required: true, max: 500 }));
-    } else {
-      try {
-        initialChecklist = listTaskChecklist(source.id)
-          .map(item => String(item.title || '').trim())
-          .filter(Boolean)
-          .slice(0, 50);
-      } catch (err) {
-        if (!isMissingSchemaError(err)) throw err;
-      }
-    }
-
-    const deferAssignNotify = Boolean(clean.deferAssignNotify);
-    const submitForApproval = Boolean(clean.submitForApproval);
-    const workflowType = submitForApproval ? 'ticket' : t.workflowType;
-    const approvalStage = submitForApproval ? 'manager_review' : 'none';
-    const managerId = (submitForApproval || workflowType === 'ticket')
-      ? pickDefaultManagerId(t.projectId, t.managerId)
-      : t.managerId;
-    if (submitForApproval && !managerId) {
-      throw new HttpError(400, 'Выберите проверяющего менеджера для отправки заявки на согласование');
-    }
-    const directorId = t.directorId ? pickDefaultDirectorId(t.directorId) : null;
-    const nowSql = utcNowSql();
-
-    const newId = workDb.tx(() => {
-      const r = workDb.run(
-        `INSERT INTO tasks (
-           project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
-           workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
-        workflowType, approvalStage, managerId, directorId, initialChecklist.length, nowSql, nowSql
-      );
-      const insertedId = Number(r.lastInsertRowid);
-      saveTaskMembers(insertedId, t);
-      for (const [idx, title] of initialChecklist.entries()) {
-        workDb.run(
-          'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
-          insertedId, idx + 1, title, user.id, nowSql
-        );
-      }
-      for (const link of externalLinksToCopy) {
-        workDb.run(
-          `INSERT INTO external_file_links (
-             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'task', ?, ?, NULL, NULL, '', ?)`,
-          link.provider,
-          link.remote_file_id,
-          link.file_name,
-          link.mime_type || 'application/octet-stream',
-          Number(link.size_bytes || 0),
-          link.web_url || '',
-          link.preview_url || '',
-          link.internal_file_id ? Number(link.internal_file_id) : null,
-          t.projectId,
-          insertedId,
-          user.id
-        );
-      }
-      return insertedId;
-    });
-
-    let linkedPlatform = [];
-    if (platformFilesToLink.length) {
-      linkedPlatform = insertPlatformFileLinks(user, { id: newId, projectId: t.projectId }, platformFilesToLink, { ip, userAgent });
-    }
-
-    db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
-      action: 'task.duplicated',
-      targetType: 'task',
-      targetId: newId,
-      status: 'success',
-      ipAddress: ip,
-      userAgent,
-      details: {
-        sourceTaskId: source.id,
-        projectId: t.projectId,
-        assigneeId: t.assigneeId,
-        status: t.status,
-        copiedAttachments: linkedPlatform.length + externalLinksToCopy.length,
-        copiedChecklist: initialChecklist.length,
-      },
-    });
-
-    if (!deferAssignNotify) {
-      const proj = workDb.get('SELECT name FROM projects WHERE id = ?', t.projectId);
-      const totalAtt = linkedPlatform.length + externalLinksToCopy.length;
-      const attNames = [...linkedPlatform.map(f => f.originalName), ...externalLinksToCopy.map(l => l.file_name)];
-      const attSuffix = formatAttachmentNotifSuffix(attNames, totalAtt);
-      sendTaskNotifications({
-        recipientIds: [t.assigneeId, ...t.coassignees, ...t.watchers, ...(submitForApproval && managerId ? [managerId] : [])],
-        type: 'task_assigned',
-        title: submitForApproval ? `Заявка менеджеру: ${t.title}` : `Назначена задача: ${t.title}`,
-        body: `${proj?.name || ''} · ${user.name}${attSuffix}`.trim(),
-        taskId: newId,
-        projectId: t.projectId,
-        actorUserId: user.id,
-      });
-    }
-
-    return getTaskOrThrow(newId);
   });
 
   route('POST', '/api/tasks/:id/notify-assigned', {}, ({ user, params }) => {
@@ -5142,11 +4955,9 @@ export function createRoutes(db, cfg, opts = {}) {
     const cur = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
     const hasContactPatch = clean.phone !== undefined || clean.address !== undefined || clean.emergencyContact !== undefined;
 
-    const phone = clean.phone !== undefined ? str(clean.phone, 'Телефон', { max: 60 }) : decryptField(cur?.phone_enc, key, aad);
-    const address = clean.address !== undefined ? str(clean.address, 'Адрес', { max: 300 }) : decryptField(cur?.address_enc, key, aad);
-    const emergency = clean.emergencyContact !== undefined
-      ? str(clean.emergencyContact, 'Экстренный контакт', { max: 200 })
-      : decryptField(cur?.emergency_contact_enc, key, aad);
+    const phoneEnc = resolveEncryptedProfileField(clean.phone, { max: 60, label: 'Телефон', existingEnc: cur?.phone_enc, key, aad });
+    const addressEnc = resolveEncryptedProfileField(clean.address, { max: 300, label: 'Адрес', existingEnc: cur?.address_enc, key, aad });
+    const emergencyEnc = resolveEncryptedProfileField(clean.emergencyContact, { max: 200, label: 'Экстренный контакт', existingEnc: cur?.emergency_contact_enc, key, aad });
 
     const nameChanged = Boolean(nextName && nextName !== curUser.name);
     const profileAttrChanged = nextGender !== (curUser.gender || 'unspecified')
@@ -5171,9 +4982,9 @@ export function createRoutes(db, cfg, opts = {}) {
            updated_by=excluded.updated_by,
            updated_at=datetime('now')`,
         user.id,
-        encryptField(phone, key, aad),
-        encryptField(address, key, aad),
-        encryptField(emergency, key, aad),
+        phoneEnc,
+        addressEnc,
+        emergencyEnc,
         user.id
       );
     }
@@ -5259,8 +5070,8 @@ export function createRoutes(db, cfg, opts = {}) {
     const cur = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', uid);
     const key = piiSubkey(cfg);
     const aad = `emp:${uid}`;
-    const decOr = (incoming, max, label, encVal) =>
-      incoming !== undefined ? str(incoming, label, { max }) : decryptField(encVal, key, aad);
+    const encOr = (incoming, max, label, encVal) =>
+      resolveEncryptedProfileField(incoming, { max, label, existingEnc: encVal, key, aad });
 
     const next = {
       department: clean.department !== undefined ? str(clean.department, 'Отдел', { max: 120 }) : (cur?.department || ''),
@@ -5268,12 +5079,12 @@ export function createRoutes(db, cfg, opts = {}) {
       employmentStatus: clean.employmentStatus !== undefined
         ? oneOf(clean.employmentStatus, EMP_STATUS, 'active', 'Статус занятости')
         : (cur?.employment_status || 'active'),
-      phone: decOr(clean.phone, 60, 'Телефон', cur?.phone_enc),
-      address: decOr(clean.address, 300, 'Адрес', cur?.address_enc),
-      nationalId: decOr(clean.nationalId, 80, 'Паспорт / ID', cur?.national_id_enc),
-      emergencyContact: decOr(clean.emergencyContact, 200, 'Экстренный контакт', cur?.emergency_contact_enc),
-      salary: decOr(clean.salary, 80, 'Оклад', cur?.salary_enc),
-      hrNotes: decOr(clean.hrNotes, 2000, 'HR-заметки', cur?.hr_notes_enc),
+      phoneEnc: encOr(clean.phone, 60, 'Телефон', cur?.phone_enc),
+      addressEnc: encOr(clean.address, 300, 'Адрес', cur?.address_enc),
+      nationalIdEnc: encOr(clean.nationalId, 80, 'Паспорт / ID', cur?.national_id_enc),
+      emergencyContactEnc: encOr(clean.emergencyContact, 200, 'Экстренный контакт', cur?.emergency_contact_enc),
+      salaryEnc: encOr(clean.salary, 80, 'Оклад', cur?.salary_enc),
+      hrNotesEnc: encOr(clean.hrNotes, 2000, 'HR-заметки', cur?.hr_notes_enc),
     };
 
     workDb.run(
@@ -5298,12 +5109,12 @@ export function createRoutes(db, cfg, opts = {}) {
       next.department,
       next.hireDate,
       next.employmentStatus,
-      encryptField(next.phone, key, aad),
-      encryptField(next.address, key, aad),
-      encryptField(next.nationalId, key, aad),
-      encryptField(next.emergencyContact, key, aad),
-      encryptField(next.salary, key, aad),
-      encryptField(next.hrNotes, key, aad),
+      next.phoneEnc,
+      next.addressEnc,
+      next.nationalIdEnc,
+      next.emergencyContactEnc,
+      next.salaryEnc,
+      next.hrNotesEnc,
       user.id
     );
 
@@ -5539,7 +5350,7 @@ export function createRoutes(db, cfg, opts = {}) {
       schemaVersion,
       sizeBytes,
       sha256,
-      verified: verified !== false,
+      verified: verified === true,
     }));
     const retentionKeep = Math.max(4, Number(cfg.backupRetentionWeeklyCount || 4));
     const verifiedWeekly = allFiles.filter(b => (b.kind === 'weekly' || b.kind === 'daily') && b.verified);

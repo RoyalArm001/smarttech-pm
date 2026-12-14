@@ -320,7 +320,7 @@ export function listBackupFiles(cfg) {
  * Checks whether an automatic 7-day weekly backup is due.
  */
 export function shouldCreateWeeklyBackup(cfg, nowMs = Date.now()) {
-  const weekly = listBackupFiles(cfg).filter(b => (b.kind === 'weekly' || b.kind === 'daily') && b.verified !== false);
+  const weekly = listBackupFiles(cfg).filter(b => (b.kind === 'weekly' || b.kind === 'daily') && b.verified === true);
   if (!weekly.length) {
     return {
       needed: true,
@@ -434,15 +434,18 @@ export function applyRetentionPolicy(
     const periodic = all.filter(b => b.kind === 'weekly' || b.kind === 'daily');
     const maxAgeMs = Math.max(7, Number(cfg.backupRetentionWeeklyDays || 28)) * 86_400_000;
     const minKeep = Math.max(WEEKLY_MIN_KEEP, Number(cfg.backupRetentionWeeklyCount || WEEKLY_MIN_KEEP));
-    // Verify at least the newest replacement is marked verified before deleting anything
+    // Require positive verification (verified === true); null/missing never counts as verified.
     const hasVerifiedReplacement = replacementBackupId
-      ? periodic.some(b => b.backupId === replacementBackupId && b.verified !== false)
-      : periodic.some(b => b.verified !== false);
+      ? periodic.some(b => b.backupId === replacementBackupId && b.verified === true)
+      : periodic.some(b => b.verified === true);
     if (!hasVerifiedReplacement) return { deleted: [], count: 0, kind };
 
     const victims = [];
-    for (let i = minKeep; i < periodic.length; i++) {
-      const item = periodic[i];
+    let verifiedSeen = 0;
+    for (const item of periodic) {
+      if (item.verified !== true) continue;
+      verifiedSeen += 1;
+      if (verifiedSeen <= minKeep) continue;
       if (item.backupId === replacementBackupId) continue;
       if (nowMs - item.mtimeMs > maxAgeMs) {
         victims.push(item);
@@ -458,10 +461,17 @@ export function applyRetentionPolicy(
 
   if (kind === 'pre_update') {
     const preUpdates = all.filter(b => b.kind === 'pre_update');
+    const hasVerifiedPreUpdate = replacementBackupId
+      ? preUpdates.some(b => b.backupId === replacementBackupId && b.verified === true)
+      : preUpdates.some(b => b.verified === true);
+    if (!hasVerifiedPreUpdate) return { deleted: [], count: 0, kind };
     const minKeep = Math.max(2, Number(cfg.backupRetentionPreUpdate || 4));
     const latestCompleted = getLatestCompletedUpdateInfo(db, cfg);
-    for (let i = minKeep; i < preUpdates.length; i++) {
-      const item = preUpdates[i];
+    let verifiedSeen = 0;
+    for (const item of preUpdates) {
+      if (item.verified !== true) continue;
+      verifiedSeen += 1;
+      if (verifiedSeen <= minKeep) continue;
       if (item.backupId === replacementBackupId) continue;
       if (latestCompleted?.backupId && item.backupId === latestCompleted.backupId) continue;
       // Never delete a pre-update backup unless a successful update completed strictly after it
@@ -474,10 +484,17 @@ export function applyRetentionPolicy(
   }
 
   const sameKind = all.filter(b => b.kind === kind);
+  const hasVerifiedSameKind = replacementBackupId
+    ? sameKind.some(b => b.backupId === replacementBackupId && b.verified === true)
+    : sameKind.some(b => b.verified === true);
+  if (!hasVerifiedSameKind) return { deleted: [], count: 0, kind };
   const keepCount = Math.max(4, Number(cfg.backupRetentionManual || 14));
   const maxAgeMs = 28 * 86_400_000;
-  for (let i = keepCount; i < sameKind.length; i++) {
-    const item = sameKind[i];
+  let verifiedSeen = 0;
+  for (const item of sameKind) {
+    if (item.verified !== true) continue;
+    verifiedSeen += 1;
+    if (verifiedSeen <= keepCount) continue;
     if (item.backupId === replacementBackupId) continue;
     if (nowMs - item.mtimeMs > maxAgeMs) {
       fs.rmSync(item.filePath, { force: true });

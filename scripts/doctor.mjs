@@ -7,11 +7,12 @@ import {fileURLToPath} from 'node:url';
 import {inspectEnvReadiness, loadConfig} from '../src/config.mjs';
 import {MysqlDatabase, wrapMysqlHelpers} from '../src/mysql-db.mjs';
 import {githubSource} from '../lib/release.mjs';
+import {healthProbeRequest,isHealthyRelease} from '../lib/health-protocol.mjs';
 import {releaseId,verifyInstalled} from '../lib/recovery.mjs';
 import {withSnapshot} from '../lib/diagnostics.mjs';
 const root=path.resolve(process.argv[2]), shared=path.join(root,'shared'), releases=path.join(root,'releases');
 const repo=fileURLToPath(new URL('../',import.meta.url));
-const origin='https://bebest.am';
+let origin=process.env.SMARTTECH_ORIGIN || process.env.APP_URL || 'https://bebest.am';
 let failures=0;
 function report(level,title,details) {
   if (level==='FAIL') failures++;
@@ -39,23 +40,26 @@ let config={},cfg,setupModeDetected=false;
 const envPath=path.join(shared,'.env');
 if (!fs.existsSync(envPath)) {
   setupModeDetected=true;
-  cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:shared,APP_URL:origin},{allowSetupMode:true});
+  cfg=loadConfig({NODE_ENV:'production',SHARED_DIR:shared,APP_URL:origin},{allowSetupMode:true,lenientSmtp:true});
+  origin=cfg.appOrigin || origin;
   report('WARN','ENV (Setup Mode)','shared/.env missing — complete System & MySQL Setup in Admin Panel (/setup) after deploy.');
 } else {
   await check('ENV',()=>{
     config=readEnv(envPath);
     const readiness=inspectEnvReadiness(config,shared);
     if(readiness.needsSetup) {
-      cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared},{allowSetupMode:true});
+      cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared},{allowSetupMode:true,lenientSmtp:true});
+      origin=cfg.appOrigin || origin;
       setupModeDetected=true;
       const details=[...readiness.placeholderKeys,...readiness.missingKeys,...readiness.invalidKeys].filter(k=>/^[A-Z_0-9]+$/.test(k)).join(', ');
       report('WARN','Setup Mode (Pending MySQL or keys)',details || 'configuration incomplete — open /setup after deploy');
       return 'Setup Mode active ('+(details || 'incomplete .env')+')';
     }
-    cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared});
-    if(cfg.appOrigin!==origin || !cfg.cookieSecure)throw Error();
+    cfg=loadConfig({...config,NODE_ENV:'production',SHARED_DIR:shared},{lenientSmtp:true});
+    origin=cfg.appOrigin || origin;
+    if(!cfg.appOrigin || (cfg.appOrigin.startsWith('https://') && !cfg.cookieSecure))throw Error();
     return 'production origin, MySQL configuration, keys and cookies validated';
-  },'Recover original key material, check APP_URL=https://bebest.am, DB_* and secure cookies. Run env-check.mjs for details.');
+  },'Recover original key material, check APP_URL, DB_* and secure cookies. Run env-check.mjs for details.');
 }
 await check('Permissions',()=>{
   if(fs.existsSync(envPath) && process.platform!=='win32' && (fs.statSync(envPath).mode & 0o077))throw Error();
@@ -119,14 +123,33 @@ await check('Startup errors / Passenger logs',()=>{
 let healthBody=null;
 await check('TLS / HTTP /api/v1/health',async()=>{
   const response=await fetch(origin+'/api/v1/health',{redirect:'error',signal:AbortSignal.timeout(12000)});
-  if(response.status!==200){report('FAIL','HTTP /api/v1/health','status '+response.status);throw Error();}
+  if(response.status!==200 && !(setupModeDetected && response.status===503)){
+    report('FAIL','HTTP /api/v1/health','status '+response.status);throw Error();
+  }
   healthBody=await response.json();
-  if(!active || !healthBody.ok || healthBody.instance!==active) throw Error();
-  return healthBody.setupMode ? 'trusted TLS, HTTP 200 (Setup Mode)' : 'trusted TLS, HTTP 200';
+  if(setupModeDetected && response.status===503) {
+    if(healthBody?.status!=='unavailable' && healthBody?.setupMode!==true) throw Error();
+    return 'trusted TLS, HTTP 503 (Setup Mode)';
+  }
+  if(!healthBody?.ok) throw Error();
+  return 'trusted TLS, HTTP 200';
 },'Verify AutoSSL, vhost, proxy headers and the Passenger process.');
+await check('Signed /api/v1/internal/health',async()=>{
+  if(!active) throw Error();
+  const probe=healthProbeRequest({shared,releases},active,origin,{...config,SHARED_DIR:shared});
+  const response=await fetch(probe.url,{headers:probe.headers,redirect:'error',signal:AbortSignal.timeout(12000)});
+  let internalBody=null;
+  try { internalBody=await response.json(); } catch {}
+  if(setupModeDetected && response.status===503 && internalBody?.status==='setup_required' && internalBody?.instance===active) {
+    return (probe.secure ? 'signed ' : '')+'probe HTTP 503 (Setup Mode instance '+active+')';
+  }
+  if(response.status!==200){report('FAIL','HTTP '+probe.url.pathname,'status '+response.status);throw Error();}
+  if(!isHealthyRelease(internalBody,active,undefined,{secure:probe.secure})) throw Error();
+  return (probe.secure ? 'signed ' : '')+'probe verified instance '+active+' (v'+(internalBody.version || '?')+')';
+},'Verify AUTH_TOKEN_SECRET / setup key, active release and MySQL health on /api/v1/internal/health.');
 await check('TLS / HTTP /',async()=>{
   const response=await fetch(origin+'/',{redirect:'manual',signal:AbortSignal.timeout(12000)});
-  if(healthBody?.setupMode && response.status===302 && response.headers.get('location')==='/setup') {
+  if((setupModeDetected || healthBody?.setupMode) && response.status===302 && response.headers.get('location')==='/setup') {
     const setupRes=await fetch(origin+'/setup',{redirect:'error',signal:AbortSignal.timeout(12000)});
     if(setupRes.status!==200){report('FAIL','HTTP /setup','status '+setupRes.status);throw Error();}
     await setupRes.body?.cancel();

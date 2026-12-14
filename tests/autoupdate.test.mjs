@@ -323,4 +323,29 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback, 
   } finally {
     mdb.close();
   }
+
+  // N02: Up-to-date cPanel sync must not activate maintenance 503
+  await runCpanelGitSync(ctx, services, { actor: 'super_admin' });
+  const opsNoop = openOperations(ctx.shared);
+  try {
+    const stNoop = statusOf(opsNoop);
+    assert.equal(stNoop.available, false);
+    assert.equal(stNoop.history[0].action, 'sync');
+    assert.equal(stNoop.history[0].state, 'done');
+  } finally {
+    opsNoop.close();
+  }
+
+  // N03: Setup Mode health response must prevent automatic rollback
+  const setupCtx = installation(path.join(home, 'setup-mode-app'));
+  fs.mkdirSync(path.join(setupCtx.releases, id2), { recursive: true });
+  fs.writeFileSync(path.join(setupCtx.releases, id2, 'version.json'), JSON.stringify({ version: nextVersion }));
+  fs.writeFileSync(path.join(setupCtx.shared, '.env'), 'NODE_ENV=production\nAPP_URL=https://bebest.am\nDB_TYPE=mysql\nDB_HOST=127.0.0.1\nDB_NAME=pending\n');
+  fs.writeFileSync(setupCtx.pointer, JSON.stringify({ current: id2, previous: id1 }));
+  const setupWd = await runHealthWatchdogWithSelfHeal(setupCtx, {
+    quickHealth: async () => ({ ok: false, setupRequired: true, status: 503 }),
+  }, 'https://bebest.am', { forceProbe: true });
+  assert.equal(setupWd.skippedRollback, true);
+  assert.equal(setupWd.reason, 'SETUP_REQUIRED');
+  assert.equal(JSON.parse(fs.readFileSync(setupCtx.pointer, 'utf8')).current, id2);
 });

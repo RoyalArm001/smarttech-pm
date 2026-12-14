@@ -118,13 +118,18 @@
     restarting: 'Перезапускаем приложение',
     verifying: 'Проверяем готовность системы',
     ready: 'Обновление завершено',
-    failed: 'Обновление не завершено. Проверяем доступную версию.',
+    failed: 'Обновление не завершено. Рабочая версия сохранена.',
     reconnecting: 'Восстанавливаем соединение с сервером',
   };
   const pendingKey = 'smarttech-update-pending';
-  let overlay, progress, detail, log, title, busy = false, inFlight = false, reloading = false;
+  let overlay, progress, detail, log, title, noteEl, actionsEl, dismissBtn, busy = false, inFlight = false, reloading = false;
   let lastEvent = '';
   const recordPending = value => { try { if (value) sessionStorage.setItem(pendingKey, '1'); else sessionStorage.removeItem(pendingKey); } catch { /* ignore */ } };
+  const closeOverlay = () => {
+    busy = false;
+    recordPending(false);
+    if (overlay?.open) overlay.close();
+  };
 
   function show(status) {
     if (!overlay) {
@@ -133,20 +138,39 @@
       overlay.className = 'maintenance-overlay';
       overlay.setAttribute('aria-labelledby', 'maintenanceTitle');
       overlay.setAttribute('aria-describedby', 'maintenanceDetail');
-      overlay.innerHTML = '<div class="maintenance-card"><div class="maintenance-orbit" aria-hidden="true"><img src="/logo.svg" alt=""></div><h2 id="maintenanceTitle"></h2><p id="maintenanceDetail" role="status"></p><progress max="100" aria-label="Update progress"></progress><ol class="maintenance-log" aria-live="polite" aria-relevant="additions"></ol><small></small></div>';
-      overlay.addEventListener('cancel', event => event.preventDefault());
+      overlay.innerHTML = '<div class="maintenance-card"><div class="maintenance-orbit" aria-hidden="true"><img src="/logo.svg" alt=""></div><h2 id="maintenanceTitle"></h2><p id="maintenanceDetail" role="status"></p><progress max="100" aria-label="Update progress"></progress><ol class="maintenance-log" aria-live="polite" aria-relevant="additions"></ol><small></small><div class="maintenance-actions" hidden><button type="button" class="btn sm" id="maintenanceDismiss"></button></div></div>';
+      overlay.addEventListener('cancel', event => {
+        if (!actionsEl?.hidden) closeOverlay();
+        else event.preventDefault();
+      });
       document.body.append(overlay);
       title = overlay.querySelector('h2'); detail = overlay.querySelector('p');
       progress = overlay.querySelector('progress'); log = overlay.querySelector('ol');
-      overlay.querySelector('small').textContent = tr('После проверки автоматически откроется актуальная версия.');
+      noteEl = overlay.querySelector('small');
+      actionsEl = overlay.querySelector('.maintenance-actions');
+      dismissBtn = overlay.querySelector('#maintenanceDismiss');
+      if (dismissBtn) {
+        dismissBtn.textContent = tr('Закрыть');
+        dismissBtn.onclick = closeOverlay;
+      }
+      noteEl.textContent = tr('После проверки автоматически откроется актуальная версия.');
     }
-    busy = true;
-    recordPending(true);
+    const phase = status.phase || 'preparing';
+    const isFailed = status.state === 'failed' || phase === 'failed';
+    busy = !isFailed;
+    recordPending(!isFailed);
     if (!overlay.open) overlay.showModal();
-    title.textContent = tr('Обновляем систему');
+    title.textContent = tr(isFailed ? 'Обновление не выполнено' : 'Обновляем систему');
+    if (noteEl) {
+      noteEl.textContent = tr(
+        isFailed
+          ? 'Предыдущая рабочая версия активна и сохранена без перезагрузки.'
+          : 'После проверки автоматически откроется актуальная версия.'
+      );
+    }
+    if (actionsEl) actionsEl.hidden = !isFailed;
     progress.value = Number(status.progress) || 0;
     progress.setAttribute('aria-label', tr('Ход обновления'));
-    const phase = status.phase || 'preparing';
     const progressValue = Math.max(0, Math.min(100, Number(status.progress) || 0));
     detail.textContent = `${tr(phases[phase] || phases.preparing)} · ${progressValue}%`;
     progress.setAttribute('aria-valuetext', `${progressValue}%`);
@@ -211,11 +235,20 @@
       if (status.active || !status.ready) {
         show(!status.ready ? { ...status, phase: 'restarting' } : status);
       } else if (busy) {
+        if (status.state === 'failed' || status.phase === 'failed') {
+          show({ ...status, state: 'failed', phase: 'failed', progress: 100 });
+          return;
+        }
         const health = await verifyReleaseReady(targetBuild);
         if (!health) throw new Error('Application not ready');
-        show({ ...status, phase: status.state === 'failed' ? 'failed' : 'ready', progress: 100 });
-        await freshPage(targetKey, { force: true });
-      } else if (buildChanged || versionChanged || legacyNoMeta) {
+        if (buildChanged || versionChanged || legacyNoMeta) {
+          show({ ...status, phase: 'ready', progress: 100 });
+          const reloaded = await freshPage(targetKey, { force: false });
+          if (!reloaded) closeOverlay();
+        } else {
+          closeOverlay();
+        }
+      } else if (status.state !== 'failed' && (buildChanged || versionChanged || legacyNoMeta)) {
         const health = await verifyReleaseReady(targetBuild);
         if (!health) return;
         if (window.SmartTechPwaUpdate?.notifyAvailable) {

@@ -398,6 +398,80 @@ test('Employee registration sends localized welcome emails, preserves on SMTP fa
     assert.equal(regFail.json.inviteStatus, 'failed');
     assert.equal(regFail.json.welcomeEmail.delivered, false);
     assert.ok(app.db.get("SELECT id FROM users WHERE email = 'offline@bebest.am'"));
+
+    // H02: Decryption error sentinel must never overwrite valid/unreadable PII ciphertexts or return 500
+    const brokenCid = 'v1:invalid-cipher-blob';
+    app.db.run(
+      `INSERT INTO employee_profiles (user_id, phone_enc, address_enc, emergency_contact_enc, updated_by, updated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET address_enc = excluded.address_enc`,
+      reg1.json.id, '', brokenCid, '', reg1.json.id
+    );
+    const corruptedRead = await reqJson(base, '/api/v1/employees/me', { cookie: e1Cookie });
+    assert.equal(corruptedRead.status, 200, corruptedRead.text);
+    assert.equal(corruptedRead.json.address, '[DECRYPT_ERROR]');
+
+    // Direct submission of '[DECRYPT_ERROR]' must be rejected with HTTP 400
+    const blockedSentinel = await reqJson(base, '/api/v1/employees/me', {
+      method: 'PUT',
+      cookie: e1Cookie,
+      headers: { 'X-CSRF-Token': e1Csrf },
+      body: { address: '[DECRYPT_ERROR]' },
+    });
+    assert.equal(blockedSentinel.status, 400);
+
+    // Updating another field while omitting unreadable address succeeds and keeps original ciphertext
+    const safeSelfUpdate = await reqJson(base, '/api/v1/employees/me', {
+      method: 'PUT',
+      cookie: e1Cookie,
+      headers: { 'X-CSRF-Token': e1Csrf },
+      body: { phone: '+374 91 000111' },
+    });
+    assert.equal(safeSelfUpdate.status, 200, safeSelfUpdate.text);
+    assert.equal(safeSelfUpdate.json.phone, '+374 91 000111');
+    assert.equal(app.db.get('SELECT address_enc FROM employee_profiles WHERE user_id = ?', reg1.json.id).address_enc, brokenCid);
+
+    const safeAdminUpdate = await reqJson(base, `/api/v1/employees/${reg1.json.id}`, {
+      method: 'PUT',
+      cookie,
+      headers: { 'X-CSRF-Token': csrf },
+      body: { department: 'Engineering', phone: '+374 91 000222' },
+    });
+    assert.equal(safeAdminUpdate.status, 200, safeAdminUpdate.text);
+    assert.equal(safeAdminUpdate.json.phone, '+374 91 000222');
+    assert.equal(app.db.get('SELECT address_enc FROM employee_profiles WHERE user_id = ?', reg1.json.id).address_enc, brokenCid);
+
+    // H08: createApp boots cleanly in live HTTP + MySQL mode even with invalid optional SMTP_* env
+    const mysqlH08 = createTestMysqlDb('h08');
+    const dirH08 = fs.mkdtempSync(path.join(os.tmpdir(), 'sm-h08-live-'));
+    const appH08 = createApp({
+      NODE_ENV: 'test',
+      HOST: '127.0.0.1',
+      PORT: '0',
+      APP_URL: 'https://bebest.am',
+      SMARTTECH_DATA_DIR: dirH08,
+      ...mysqlH08.env,
+      DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+      BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      ADMIN_EMAIL: 'admin@bebest.am',
+      ADMIN_PASSWORD: adminPass,
+      SMTP_HOST: 'mail.invalid',
+      SMTP_PORT: '70000',
+      SMTP_SECURE: 'broken',
+      SMTP_CA_FILE: path.join(dirH08, 'missing-ca.pem'),
+    });
+    try {
+      await appH08.start(0, '127.0.0.1');
+      const h08Port = appH08.server.address().port;
+      const h08Health = await reqJson(`http://127.0.0.1:${h08Port}`, '/api/v1/health');
+      assert.equal(h08Health.status, 200);
+      assert.equal(h08Health.json.ok, true);
+    } finally {
+      await appH08.stop().catch(() => {});
+      mysqlH08.drop();
+      fs.rmSync(dirH08, { recursive: true, force: true });
+    }
   } finally {
     await app?.stop().catch(() => {});
     await smtp.close().catch(() => {});

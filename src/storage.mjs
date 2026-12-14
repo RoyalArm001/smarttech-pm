@@ -449,7 +449,7 @@ export function runStorageCleanup(db, cfg, { reason = 'scheduled' } = {}) {
   const existingBackups = listBackupFiles(cfg);
   for (const kind of ['weekly', 'daily', 'pre_update', 'pre_migrate', 'pre_restore', 'manual']) {
     const hasVerifiedReplacement = existingBackups.some(b =>
-      (b.kind === kind || (kind === 'weekly' && b.kind === 'daily')) && b.verified !== false
+      (b.kind === kind || (kind === 'weekly' && b.kind === 'daily')) && b.verified === true
     );
     report.removedOldBackups += applyRetentionPolicy(cfg, kind, {
       db,
@@ -844,15 +844,17 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
   } catch (err) {
     if (!isMissingSchemaError(err)) throw err;
   }
-  // v013: a file attached to a project suggestion/discussion is readable by everyone who can open that project.
+  // v013: a file attached to a project suggestion/discussion is readable by everyone who can open any linked project.
   try {
-    const att = db.get(
-      `SELECT d.project_id AS projectId FROM project_discussion_attachments a
+    const atts = db.all(
+      `SELECT DISTINCT d.project_id AS projectId FROM project_discussion_attachments a
        JOIN project_discussions d ON d.id = a.discussion_id
-       WHERE a.file_id = ? LIMIT 1`,
+       WHERE a.file_id = ?`,
       file.id
     );
-    if (att && canAccessProject(db, user, att.projectId)) return true;
+    for (const att of atts) {
+      if (canAccessProject(db, user, att.projectId)) return true;
+    }
   } catch (err) {
     if (!isMissingSchemaError(err)) throw err;
   }

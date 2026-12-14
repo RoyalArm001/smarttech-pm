@@ -8,6 +8,7 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 - [Shared audit and remediation register](audit/WORK-REPORT.md): issue IDs, original 50 criteria, coordination rules and reporting templates. Phase prompts do not authorize work outside the user's current request.
 - [Original v1.7.9 audit, 2026-12-13](audit/SmartTech-PM-Audit-2026-12-13.hy.md): preserved findings and verification limits for commit `f9df20467afd997c154e278ea896881df7b09776`.
+- [Update mechanism & comparative audit, 2026-12-14](audit/SmartTech-PM-Audit-2026-12-14-1110.hy.md): independent comparison against `5ce9e5f42204a84853cfcaf9ee8191ec1b5e8f53` (`1.8.1`) and live `bebest.am` (`v1.7.9`).
 - [Worker logs](audit/worklogs/): actual work and evidence. The release-status table below is an earlier historical snapshot; consult the dated audit and current source before making current-status claims.
 
 ## Status legend
@@ -27,17 +28,19 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 ## Current release status
 
-Current published release: [v1.7.8](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.8)
+Current published release: [v1.7.9](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.7.9)
 
-Application version: `1.7.8`
+Application version (`main` baseline): `1.8.1` (not yet tagged for production release)
 Database schema: `016`
 
 | Requirement | Status | Repository evidence |
 |---|---|---|
-| Editable task duplication, combined project filters, physical cloud imports | ✅ | Focused release v1.7.8. Existing local implementation reviewed and corrected with Codex. Hardware and live-provider acceptance remains unverified. |
+| Safe staged updates, internal health probe, immediate maintenance reload (`v1.8.1`) | 🟡 | `lib/deployment.mjs`, `lib/health-protocol.mjs`, `public/maintenance.js`, `docs/audit/WORK-REPORT.md` (12 quick fixes applied; remaining audit items tracked separately) |
+| Internal PDF/image/text modal preview (`v1.7.9`) | ✅ | `public/file-preview.js`, `tests/browser-file-preview.mjs` (fullscreen mode not present; modal zoom/paging verified) |
+| Editable task duplication, combined project filters, physical cloud imports | ✅ | `v1.7.8` release (`src/routes.mjs`, `src/storage.mjs`) |
 | Passwordless employee activation | ✅ | `v1.7.7` commit and `src/auth.mjs` / `src/routes.mjs` |
 | Invitation preview, history and resend | ✅ | `v1.7.7` commit and welcome-email routes |
-| Employee mentions | ✅ | `v1.7.7` commit and comment/discussion routes |
+| Employee mentions & homonym-safe selection | ✅ | `v1.7.7`, `1.8.1` (`src/mentions.mjs`, `src/routes.mjs`, `src/discussion-routes.mjs`, `public/app.js`) |
 | Task attachments and completed archive | ✅ | `v1.7.5` commit and task routes |
 | Project suggestions and discussions | ✅ | `v1.7.0` commit and `src/discussion-routes.mjs` |
 | Nextcloud Talk and Files | ✅ | `v1.5.6`, `v1.6.2` and integration routes |
@@ -45,7 +48,7 @@ Database schema: `016`
 | PWA automatic updates and push | ✅ | `v1.7.1` commit and PWA/Service Worker files |
 | Desktop/mobile responsive navigation | ✅ | `v1.7.7`, `v1.7.1`, `v1.4.9` |
 | Armenian/Russian/English UI | ✅ | `v1.4.3`, `v1.7.7` and `public/i18n.js` |
-| Delete User / soft deletion / reassignment | ⏳ | Not implemented in published `v1.7.7`; no published delete-user endpoint |
+| Delete User / soft deletion / reassignment | 🟡 | Implemented in `src/routes.mjs`, `migrations/015_user_soft_delete.sql`, `public/app.js` in `v1.7.9`; dedicated automated DELETE-user test suite pending |
 | MariaDB 10.11 runtime verification | ❓ | Source targets MariaDB, but current CI uses MySQL 8.4 |
 | Direct release asset verification | ❓ | CI publish evidence exists; direct independent asset download was unavailable during the audit |
 
@@ -55,6 +58,9 @@ The table below combines changelog entries, commit subjects and repository docum
 
 | Version / date | Requirement or work | Result | AI/tool evidence |
 |---|---|---|---|
+| **v1.8.1** — 2026-12-13..14 | Staged update, signed health probes, internal file preview, audit hardening & 12 quick fixes (`H08`, `H02`, `H05`, `N01`–`N05`, `M06`, `M08`, `L02`) | 🟡 In verification (version kept at `1.8.1`, untagged) | Repository worklogs (`docs/audit/worklogs/`) |
+| **v1.7.9** — 2026-12-12 | Delete User (`migration 015`), internal PDF/image/text modal preview, migration-count fixes | ✅ Published (`v1.7.9`) | Git history & `docs/audit/` |
+| **v1.7.8** — 2026-12-12 | Task duplication, combined project filters, physical cloud attachment import | ✅ Published | Reviewed and corrected with Codex |
 | **v1.7.7** — 2026-12-11 | Header notifications, scroll-collapse controls, mobile notification indicator, email activation links, invitation manager, employee mentions, fixed nationalities and alignment fixes | ✅ Completed | Commit body explicitly says “Co-developed with Gemini (Antigravity) / Codex / Claude Code” |
 | **v1.7.6** — 2026-12-11 | Browser settings, Nextcloud UTC expiry, SMTP test reliability | ✅ Completed | Commit subject only; AI tool not documented |
 | **v1.7.5** — 2026-12-11 | MySQL strict-mode 1364 fix, task archive/attachments, welcome emails and avatars | ✅ Completed | Commit subject only; AI tool not documented |

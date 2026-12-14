@@ -121,6 +121,21 @@ test('web, mobile API v1, 5-role RBAC, encrypted backups and SPA', async t => {
   assert.equal(bkBuf.subarray(0, 5).toString('ascii'), 'STBK1');
   assert.equal(bkBuf.includes('SQLite format 3'), false);
 
+  // N04: Single duplicate task handler resets done->todo and drops inactive/deleted assignees
+  const dupProj = await (await request('/api/projects', 'POST', { name: 'DupProj', client: 'Co', status: 'active' }, cookie, csrf)).json();
+  const delEmpRes = await request('/api/users', 'POST', { name: 'Removed Worker', email: 'removed@example.invalid', access: 'employee' }, cookie, csrf);
+  const delEmp = await delEmpRes.json();
+  const srcTaskRes = await request('/api/tasks', 'POST', {
+    projectId: dupProj.id, title: 'Finished source task', status: 'done', priority: 'high', assigneeId: delEmp.id,
+  }, cookie, csrf);
+  const srcTask = await srcTaskRes.json();
+  assert.equal((await request(`/api/users/${delEmp.id}`, 'PUT', { active: false }, cookie, csrf)).status, 200);
+  const dupTaskRes = await request(`/api/tasks/${srcTask.id}/duplicate`, 'POST', {}, cookie, csrf);
+  assert.equal(dupTaskRes.status, 200);
+  const dupTask = await dupTaskRes.json();
+  assert.equal(dupTask.status, 'todo');
+  assert.equal(dupTask.assigneeId, null);
+
   await call(server.url, 'logout', { token: refreshed.accessToken, method: 'POST' });
   await assert.rejects(call(server.url, 'state', { token: refreshed.accessToken }), e => e.status === 401);
   assert.equal((await request('/.env')).status, 403);

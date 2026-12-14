@@ -97,15 +97,27 @@ export function loadSmtpConfig(env, { lenient = false } = {}) {
   const rawPassword = String(env.SMTP_PASSWORD ?? '');
   const password = isPlaceholderValue(rawPassword) ? '' : rawPassword;
   const passwordMissing = Boolean(user) && !password;
-  if (!user && password && !lenient) {
+  const userMissing = !user && Boolean(password);
+  if (userMissing && !lenient) {
     throw new Error('SMTP_USER must be set when SMTP_PASSWORD is provided');
   }
   let ca = null;
-  if (env.SMTP_CA_FILE) ca = fs.readFileSync(path.resolve(env.SMTP_CA_FILE), 'utf8');
-  const configured = !passwordMissing && !(!user && Boolean(password));
+  if (env.SMTP_CA_FILE) {
+    try {
+      ca = fs.readFileSync(path.resolve(env.SMTP_CA_FILE), 'utf8');
+    } catch (err) {
+      const msg = `SMTP_CA_FILE could not be read: ${err?.code || 'ERR_READ'}`;
+      if (!lenient) throw new Error(msg);
+      return { configured: false, host, port, security, user, from, fromEmail, fromName, error: msg };
+    }
+  }
+  const configured = !passwordMissing && !userMissing;
+  const smtpError = passwordMissing
+    ? (isPlaceholderValue(rawPassword) ? 'SMTP_PASSWORD contains a placeholder' : 'SMTP_PASSWORD is not configured')
+    : (userMissing ? 'SMTP_USER must be set when SMTP_PASSWORD is provided' : null);
   const smtp = {
     configured,
-    ...(passwordMissing ? { error: isPlaceholderValue(rawPassword) ? 'SMTP_PASSWORD contains a placeholder' : 'SMTP_PASSWORD is not configured' } : {}),
+    ...(smtpError ? { error: smtpError } : {}),
     host,
     port,
     security,
@@ -384,7 +396,7 @@ function loadIntegrationsConfig(env, { nodeEnv, appOrigin }) {
   };
 }
 
-export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
+export function loadConfig(env = process.env, { allowSetupMode = false, lenientSmtp = allowSetupMode } = {}) {
   const nodeEnv = (env.NODE_ENV || 'development').trim().toLowerCase();
   const isProduction = nodeEnv === 'production';
   const isTest = nodeEnv === 'test';
@@ -677,7 +689,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false } = {}) {
     httpsRedirect: env.HTTPS_REDIRECT !== '0',
     hostingDiskQuotaBytes,
     simulatedDiskStats,
-    smtp: loadSmtpConfig(env, { lenient: Boolean(allowSetupMode) }),
+    smtp: loadSmtpConfig(env, { lenient: Boolean(lenientSmtp || allowSetupMode) }),
     integrations: loadIntegrationsConfig(env, { nodeEnv, appOrigin }),
     webPush: (() => {
       const wp = {

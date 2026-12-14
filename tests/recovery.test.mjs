@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {createHash,randomBytes} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {withSnapshot} from '../lib/diagnostics.mjs';
@@ -281,4 +281,72 @@ test('doctor.mjs runs strictly read-only, reports missing active.json & placehol
   assert.equal(res.stdout.includes(kAuth),false);
   assert.equal(res.stdout.includes(kBackup),false);
   assert.deepEqual(walk(ctx.root),before,'doctor.mjs must remain strictly read-only');
+});
+
+test('N01: doctor.mjs verifies dynamic APP_URL via signed /api/v1/internal/health in Setup Mode', t => {
+  const ctx = installation(temp());
+  t.after(() => fs.rmSync(ctx.root, { force: true, recursive: true }));
+  const kAuth = key();
+  const relId = randomUUID();
+  const relDir = path.join(ctx.releases, relId);
+  fs.mkdirSync(path.join(relDir, 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'lib', 'health-protocol.mjs'), path.join(relDir, 'lib', 'health-protocol.mjs'));
+  fs.writeFileSync(path.join(relDir, 'server.mjs'), '// test stub\n');
+  fs.writeFileSync(path.join(ctx.root, 'active.json'), JSON.stringify({ current: relId }));
+
+  const envFile = path.join(ctx.shared, '.env');
+  fs.writeFileSync(envFile, [
+    'APP_URL=https://pm.example.test',
+    'DB_TYPE=mysql',
+    'DB_HOST=',
+    'DB_PORT=3307',
+    'DB_NAME=',
+    'DB_USER=',
+    'DB_PASSWORD=',
+    'DATA_ENCRYPTION_KEY=' + key(),
+    'AUTH_TOKEN_SECRET=' + kAuth,
+    'BACKUP_ENCRYPTION_KEY=' + key(),
+  ].join('\n'), { mode: 0o600 });
+  const ops = openOperations(ctx.shared);
+  ops.close();
+
+  const hookDir = temp();
+  t.after(() => fs.rmSync(hookDir, { force: true, recursive: true }));
+  const mockHook = path.join(hookDir, 'doctor-fetch.mjs');
+  fs.writeFileSync(mockHook, `
+    import { verifyHealthProbe } from ${JSON.stringify(pathToFileURL(path.join(root, 'lib', 'health-protocol.mjs')).href)};
+    import { parseKeyMaterial } from ${JSON.stringify(pathToFileURL(path.join(root, 'src', 'config.mjs')).href)};
+    const authKey = parseKeyMaterial(${JSON.stringify(kAuth)}, 'AUTH_TOKEN_SECRET');
+    globalThis.fetch = async (u, init = {}) => {
+      const url = new URL(String(u));
+      if (url.origin !== 'https://pm.example.test') throw new Error('Unexpected origin: ' + url.origin);
+      if (url.pathname === '/api/v1/health') {
+        // Public health never exposes instance ID; Setup Mode returns 503
+        return new Response(JSON.stringify({ ok: false, status: 'unavailable' }), { status: 503 });
+      }
+      if (url.pathname === '/api/v1/internal/health') {
+        const lowerHeaders = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]));
+        const okSig = verifyHealthProbe(authKey, { method: 'GET', headers: lowerHeaders }, url);
+        if (!okSig) return new Response('unauthorized', { status: 401 });
+        return new Response(JSON.stringify({ ok: false, status: 'setup_required', setupMode: true, instance: ${JSON.stringify(relId)} }), { status: 503 });
+      }
+      if (url.pathname === '/') {
+        return new Response('', { status: 302, headers: { location: '/setup' } });
+      }
+      if (url.pathname === '/setup') {
+        return new Response('setup page', { status: 200 });
+      }
+      throw new Error('Unexpected URL: ' + url.href);
+    };
+  `);
+
+  const res = spawnSync(process.execPath, [path.join(root, 'scripts/doctor.mjs'), ctx.root], {
+    encoding: 'utf8',
+    env: { ...process.env, SMARTTECH_DOCROOT: path.join(ctx.root, 'docroot'), NODE_OPTIONS: '--import=' + pathToFileURL(mockHook).href },
+  });
+  assert.match(res.stdout, /PASS TLS \/ HTTP \/api\/v1\/health — trusted TLS, HTTP 503 \(Setup Mode\)/);
+  assert.match(res.stdout, /PASS Signed \/api\/v1\/internal\/health — signed probe HTTP 503 \(Setup Mode instance /);
+  assert.match(res.stdout, /PASS TLS \/ HTTP \/ — trusted TLS, redirects to \/setup \(HTTP 200\)/);
+  assert.doesNotMatch(res.stdout, /FAIL TLS \/ HTTP/);
+  assert.doesNotMatch(res.stdout, /FAIL Signed \/api\/v1\/internal\/health/);
 });

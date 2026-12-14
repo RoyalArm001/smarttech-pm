@@ -1,6 +1,7 @@
 import { utcNowSql } from './db.mjs';
 import { canAccessProject, hasPermission, isAdminOrAbove, isMissingSchemaError } from './rbac.mjs';
 import { HttpError, dateStr, oneOf, pickAllowed, rejectUnknownFields, str } from './validation.mjs';
+import { resolveExplicitAndTextMentions } from './mentions.mjs';
 
 /*
  * Project «Suggestions & Discussions» (schema v013).
@@ -123,20 +124,22 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
 
   /** Extracts additional @Name mentions typed directly in discussion/reply text for accessible users. */
   function extractTextMentionsForProject(projectId, text, actorUserId, existingIds = []) {
-    const out = new Set(existingIds.map(Number));
+    const cleanExisting = [...new Set((Array.isArray(existingIds) ? existingIds : []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
     const lowerText = String(text || '').toLowerCase();
-    if (!lowerText.includes('@')) return [...out];
+    if (!lowerText.includes('@')) return cleanExisting.slice(0, MAX_MENTIONS);
     const rows = workDb.all(
       "SELECT id, name, access FROM users WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'"
     );
-    for (const u of rows) {
-      if (u.id === actorUserId || out.has(u.id)) continue;
-      const fullName = String(u.name || '').trim().toLowerCase();
-      if (fullName.length >= 3 && lowerText.includes(`@${fullName}`) && canAccessProject(workDb, { id: u.id, access: u.access }, projectId)) {
-        out.add(Number(u.id));
-      }
-    }
-    return [...out].slice(0, MAX_MENTIONS);
+    return resolveExplicitAndTextMentions({
+      candidates: rows,
+      text,
+      actorUserId,
+      explicitIds: cleanExisting,
+      canAccess: u => canAccessProject(workDb, { id: u.id, access: u.access }, projectId),
+      allowEmail: false,
+      allowFirstName: false,
+      max: MAX_MENTIONS,
+    });
   }
 
   /** Only the author's own active uploads can be attached (attaching grants project members read access). */

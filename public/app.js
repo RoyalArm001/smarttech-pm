@@ -3306,28 +3306,44 @@ function escapeRegExp(s) {
 function renderMentionBodyHtml(text, mentionIds = [], extraUsers = []) {
   for (const u of extraUsers) cacheMentionUser(u);
   const raw = String(text || '');
-  const targets = new Map();
+  const extraById = new Map();
+  const targetsByName = new Map();
+  const pushTarget = (id, name) => {
+    if (!id || !name) return;
+    const key = name.toLowerCase();
+    const list = targetsByName.get(key) || [];
+    if (!list.some(entry => entry.id === id)) list.push({ id, name });
+    targetsByName.set(key, list);
+  };
   for (const u of extraUsers) {
     const id = Number(u?.id || u?.userId);
     const name = u?.name || '';
-    if (id && name) targets.set(name.toLowerCase(), { id, name });
+    if (id && name) extraById.set(id, { id, name });
   }
   for (const rawId of mentionIds) {
     const id = Number(rawId);
-    const name = personName(id);
-    if (id && name && !targets.has(name.toLowerCase())) targets.set(name.toLowerCase(), { id, name });
+    const name = extraById.get(id)?.name || personName(id);
+    pushTarget(id, name);
   }
-  if (!targets.size) return esc(raw).replace(/\n/g, '<br>');
+  for (const u of extraById.values()) pushTarget(u.id, u.name);
+  if (!targetsByName.size) return esc(raw).replace(/\n/g, '<br>');
 
-  const sorted = [...targets.values()].sort((a, b) => b.name.length - a.name.length);
+  const sorted = [...targetsByName.values()]
+    .map(list => list[0])
+    .sort((a, b) => b.name.length - a.name.length);
   const pattern = sorted.map(x => '@' + escapeRegExp(x.name)).join('|');
   const re = new RegExp(`(${pattern})(?![\\p{L}\\p{N}_])`, 'giu');
+  const nameCursor = new Map();
   let out = '';
   let last = 0;
   for (const match of raw.matchAll(re)) {
     const idx = match.index ?? 0;
     const hit = match[0];
-    const entry = targets.get(hit.slice(1).toLowerCase());
+    const key = hit.slice(1).toLowerCase();
+    const list = targetsByName.get(key) || [];
+    const usedIdx = nameCursor.get(key) || 0;
+    const entry = list.length ? list[Math.min(usedIdx, list.length - 1)] : null;
+    if (entry) nameCursor.set(key, usedIdx + 1);
     out += esc(raw.slice(last, idx)).replace(/\n/g, '<br>');
     if (entry) {
       out += `<button type="button" class="mention mention-tag" data-mention-uid="${entry.id}" data-no-translate>@${esc(entry.name)}</button>`;
@@ -3441,9 +3457,21 @@ function attachMentionAutocomplete({ textarea, chipsEl = null, getCandidates, on
   const syncFromText = () => {
     const val = textarea.value || '';
     let changed = false;
-    for (const [id, name] of [...selected.entries()]) {
-      if (!val.includes(`@${name}`)) {
-        selected.delete(id);
+    const byName = new Map();
+    for (const [id, name] of selected.entries()) {
+      const key = String(name || '').toLowerCase();
+      if (!byName.has(key)) byName.set(key, []);
+      byName.get(key).push({ id, name });
+    }
+    for (const group of byName.values()) {
+      const needle = `@${group[0].name}`;
+      const matches = needle.length > 1
+        ? val.match(new RegExp(escapeRegExp(needle), 'g'))
+        : null;
+      const count = matches ? matches.length : 0;
+      while (group.length > count) {
+        const extra = group.pop();
+        selected.delete(extra.id);
         changed = true;
       }
     }
@@ -3511,15 +3539,24 @@ function attachMentionAutocomplete({ textarea, chipsEl = null, getCandidates, on
       return;
     }
     if (activeIdx >= filtered.length) activeIdx = 0;
-    menu.innerHTML = filtered.map((u, idx) => `
+    const nameCounts = new Map();
+    for (const u of (cachedList || filtered)) {
+      const k = String(u.name || '').trim().toLowerCase();
+      nameCounts.set(k, (nameCounts.get(k) || 0) + 1);
+    }
+    menu.innerHTML = filtered.map((u, idx) => {
+      const isDup = (nameCounts.get(String(u.name || '').trim().toLowerCase()) || 0) > 1;
+      const subParts = [u.title || '', isDup ? (u.email || `#${u.id}`) : ''].filter(Boolean);
+      return `
       <button type="button" class="mention-opt ${idx === activeIdx ? 'is-active' : ''}" role="option" aria-selected="${idx === activeIdx}" data-m-idx="${idx}">
         ${avatarHtml(u, 'xs')}
         <span class="mention-opt-main">
           <b data-no-translate>${esc(u.name)}</b>
-          ${u.title ? `<small data-no-translate>${esc(u.title)}</small>` : ''}
+          ${subParts.length ? `<small data-no-translate>${esc(subParts.join(' · '))}</small>` : ''}
         </span>
         ${flagHtml(u, { size: 12 })}
-      </button>`).join('');
+      </button>`;
+    }).join('');
     menu.hidden = false;
     menu.querySelectorAll('[data-m-idx]').forEach(btn => {
       btn.addEventListener('pointerdown', ev => ev.preventDefault());
@@ -7141,22 +7178,33 @@ async function openHrProfile(userId) {
   try {
     const prof = await api('GET', `/api/employees/${userId}`);
     const hrUser = user(userId) || { id: userId, name: prof.name, gender: prof.gender, nationality: prof.nationality, avatarVersion: 0 };
+    const PII_FIELDS = ['phone', 'address', 'nationalId', 'emergencyContact', 'salary', 'hrNotes'];
+    const brokenPii = new Set(PII_FIELDS.filter(k => prof[k] === '[DECRYPT_ERROR]'));
+    const cleanValues = { ...prof };
+    for (const k of brokenPii) cleanValues[k] = '';
+    const brokenPh = k => (brokenPii.has(k) ? tr('Не удалось расшифровать — введите новое значение или оставьте пустым') : '');
     openForm({
       title: `HR-профиль: ${prof.name}`,
       headerHtml: `<div class="user-preview-head">${avatarHtml(hrUser)}<div class="user-preview-meta"><b>${esc(prof.name)} ${flagHtml(hrUser, { size: 14 })}</b><span class="sub">${esc(prof.email || '')}</span></div></div>`,
-      values: prof,
+      values: cleanValues,
       fields: [
         {name:'department', label:'Отдел'},
         {name:'hireDate', label:'Дата найма', type:'date'},
         {name:'employmentStatus', label:'Статус', type:'select', options:opts(EMP_STATUS)},
-        {name:'phone', label:'Телефон (зашифр.)'},
-        {name:'address', label:'Адрес (зашифр.)', full:true},
-        {name:'nationalId', label:'Паспорт / ID (зашифр.)'},
-        {name:'emergencyContact', label:'Экстренный контакт (зашифр.)'},
-        {name:'salary', label:'Оклад (зашифр.)'},
-        {name:'hrNotes', label:'HR-заметки (зашифр.)', type:'textarea', full:true},
+        {name:'phone', label:'Телефон (зашифр.)', placeholder: brokenPh('phone')},
+        {name:'address', label:'Адрес (зашифр.)', full:true, placeholder: brokenPh('address')},
+        {name:'nationalId', label:'Паспорт / ID (зашифр.)', placeholder: brokenPh('nationalId')},
+        {name:'emergencyContact', label:'Экстренный контакт (зашифр.)', placeholder: brokenPh('emergencyContact')},
+        {name:'salary', label:'Оклад (зашифр.)', placeholder: brokenPh('salary')},
+        {name:'hrNotes', label:'HR-заметки (зашифр.)', type:'textarea', full:true, hint: brokenPh('hrNotes')},
       ],
-      onSave: d => api('PUT', `/api/employees/${userId}`, d),
+      onSave: d => {
+        const payload = { ...d };
+        for (const k of brokenPii) {
+          if (!String(payload[k] ?? '').trim()) delete payload[k];
+        }
+        return api('PUT', `/api/employees/${userId}`, payload);
+      },
       extra: `<div class="sec-block"><h3>Документы сотрудника (зашифрованы)</h3><div id="empDocs">Загрузка…</div>
         <div class="hdr-actions mt-12">
           <input type="file" id="hrDocFile">
@@ -7483,9 +7531,9 @@ async function renderSettings(section) {
                 ${WELCOME_LANG_OPTS.map(o => `<option value="${esc(o.value)}" ${(prof.preferredLanguage || '') === o.value ? 'selected' : ''}>${tr(o.label)}</option>`).join('')}
               </select>
             </label>
-            <label>${tr('Личный телефон')}<input name="phone" maxlength="60" autocomplete="tel" inputmode="tel" value="${esc(prof.phone || '')}"></label>
-            <label>${tr('Экстренный контакт')}<input name="emergencyContact" maxlength="200" value="${esc(prof.emergencyContact || '')}"></label>
-            <label class="full">${tr('Адрес проживания')}<input name="address" maxlength="300" autocomplete="street-address" value="${esc(prof.address || '')}"></label>
+            <label>${tr('Личный телефон')}<input name="phone" maxlength="60" autocomplete="tel" inputmode="tel" value="${esc(prof.phone === '[DECRYPT_ERROR]' ? '' : (prof.phone || ''))}"${prof.phone === '[DECRYPT_ERROR]' ? ` placeholder="${esc(tr('Не удалось расшифровать — оставьте пустым для сохранения'))}"` : ''}></label>
+            <label>${tr('Экстренный контакт')}<input name="emergencyContact" maxlength="200" value="${esc(prof.emergencyContact === '[DECRYPT_ERROR]' ? '' : (prof.emergencyContact || ''))}"${prof.emergencyContact === '[DECRYPT_ERROR]' ? ` placeholder="${esc(tr('Не удалось расшифровать — оставьте пустым для сохранения'))}"` : ''}></label>
+            <label class="full">${tr('Адрес проживания')}<input name="address" maxlength="300" autocomplete="street-address" value="${esc(prof.address === '[DECRYPT_ERROR]' ? '' : (prof.address || ''))}"${prof.address === '[DECRYPT_ERROR]' ? ` placeholder="${esc(tr('Не удалось расшифровать — оставьте пустым для сохранения'))}"` : ''}></label>
             <div class="full actions"><span class="settings-saved left" id="profSaved"></span><button type="submit" class="btn primary">${tr('Сохранить')}</button></div>
           </form>
         </section>`);
@@ -7543,16 +7591,17 @@ async function renderSettings(section) {
         const f = e.target, btn = f.querySelector('button[type=submit]');
         btn.disabled = true;
         try {
-          const savedProf = await api('PUT', '/api/employees/me', {
+          const profPayload = {
             firstName: f.firstName.value.trim(),
             lastName: f.lastName.value.trim(),
             gender: f.gender?.value || 'unspecified',
             nationality: f.nationality?.value || '',
             preferredLanguage: f.preferredLanguage?.value || '',
-            phone: f.phone.value,
-            emergencyContact: f.emergencyContact.value,
-            address: f.address.value,
-          });
+          };
+          if (prof.phone !== '[DECRYPT_ERROR]' || f.phone.value.trim()) profPayload.phone = f.phone.value;
+          if (prof.emergencyContact !== '[DECRYPT_ERROR]' || f.emergencyContact.value.trim()) profPayload.emergencyContact = f.emergencyContact.value;
+          if (prof.address !== '[DECRYPT_ERROR]' || f.address.value.trim()) profPayload.address = f.address.value;
+          const savedProf = await api('PUT', '/api/employees/me', profPayload);
           if (savedProf) {
             if (savedProf.name) S.me.name = savedProf.name;
             S.me.gender = savedProf.gender || 'unspecified';

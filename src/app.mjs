@@ -120,8 +120,12 @@ export function bootstrapInitialData(db, cfg) {
  * When Setup Mode is active without MySQL credentials configured yet, uses an isolated in-memory setup handle
  * (never creating or falling back to a live SQLite database).
  */
-export function createApp(env = process.env, { allowSetupMode = false } = {}) {
-  const cfg = loadConfig(env, { allowSetupMode });
+export function createApp(env = process.env, { allowSetupMode = false, strictSmtp = false } = {}) {
+  const cfg = loadConfig(env, { allowSetupMode, lenientSmtp: !strictSmtp });
+
+  if (!cfg.isTest && cfg.smtp?.error) {
+    console.warn(`[SMTP WARNING] Некорректная необязательная конфигурация SMTP: ${cfg.smtp.error}. Приложение продолжит работу с отключённой почтой.`);
+  }
 
   if (cfg.setupMode) {
     const token = ensureSetupToken(cfg);

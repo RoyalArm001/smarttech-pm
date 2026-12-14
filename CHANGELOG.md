@@ -2,6 +2,14 @@
 
 ## 1.8.1 — 2026-12-13
 
+- **v1.8.1 Quick Fixes & Audit Hardening — 2026-12-14 (`src/`, `lib/`, `public/`, `scripts/`, `.github/`):**
+  - Keep startup resilient to invalid optional `SMTP_*` values while preserving strict validation on Setup Save (`H08`).
+  - Block saving `[DECRYPT_ERROR]` sentinels to PII columns, preserve existing unreadable ciphertext when omitted, and clear broken values safely in profile modals (`H02`).
+  - Require positive `verified === true` confirmation for backup retention and weekly scheduling while preserving existing backup archives on disk (`H05`).
+  - Verify live health in `scripts/doctor.mjs` against dynamic `APP_URL` and signed `/api/v1/internal/health` probes (`N01`).
+  - Avoid maintenance `503` downtime and `drainRequests` when Git/Release updates are not available (`N02`), skip automatic rollback during Setup Mode (`N03`), and remove the duplicate `POST /api/tasks/:id/duplicate` route handler (`N04`).
+  - Prevent forced reloads on `public/maintenance.js` failed-update UI (offering a clean close control) and run `tests/browser-file-preview.mjs` in GitHub Actions CI (`N05`).
+  - Check all linked discussion projects in `canUserAccessFile` (`M06`), respect explicit employee selection across duplicate display names (`M08`), and update `README.md`, `CHANGELOG.md`, and `docs/AI-PROMPTS.md` (`L02`).
 - **Safe update and zero unnecessary delay (`lib/deployment.mjs`, `lib/recovery.mjs`, `lib/maintenance.mjs`, `public/maintenance.js`):**
   - Download update bundles into an isolated staging directory, verify SHA-256 metadata and exact required files, install dependencies/build in staging, and activate only after complete validation.
   - Keep the current working release operational during preparation, reject missing/corrupted/incompatible files atomically, and preserve automatic rollback and the last verified working release.
@@ -17,7 +25,7 @@
 
 ## 1.7.9 — 2026-12-12
 
-- Restore direct internal PDF/image/text preview in SmartTech PM with same-origin preview headers, fullscreen viewing, and optional downloads while preserving global security protections.
+- Restore direct internal PDF/image/text preview in SmartTech PM with same-origin preview headers, modal viewer zoom/page controls, and optional downloads while preserving global security protections.
 - Add the Super Admin-only Delete User action with confirmation, unfinished-task/project reassignment, safe soft deletion, session revocation, and protected primary/self deletion.
 - Correct migration-count assertions and keep `/api/state` query count constant after adding archived-user support.
 
