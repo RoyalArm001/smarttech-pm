@@ -16,6 +16,7 @@ import {
   registerMonitoringAndIncidentRoutes,
   runIntegrationMonitoringSweep,
 } from './monitoring-and-incidents.mjs';
+import { buildBackupCenterData, registerSystemAdminRoutes } from './system-admin-routes.mjs';
 import {
   registerDepartmentRoutes,
   registerPositionRoutes,
@@ -6353,16 +6354,18 @@ export function createRoutes(db, cfg, opts = {}) {
               verified_at AS verifiedAt, notes
        FROM backup_history ORDER BY id DESC LIMIT 50`
     );
-    const groups = buildBackupGroups();
+    const center = buildBackupCenterData(db, cfg, buildBackupGroups);
     return {
       history,
-      files: groups.allFiles,
-      featuredWeekly: groups.featuredWeekly,
-      historyFiles: groups.historyFiles,
-      lastSuccessfulAt: groups.lastSuccessfulAt,
+      files: center.allFiles,
+      featuredWeekly: center.featuredWeekly,
+      historyFiles: center.historyFiles,
+      entries: center.entries,
+      summary: center.summary,
+      lastSuccessfulAt: center.lastSuccessfulAt,
       backupFormat: 'sqlite_encrypted',
-      weeklySchedule: groups.weeklySchedule,
-      retentionPolicy: groups.retentionPolicy,
+      weeklySchedule: center.weeklySchedule,
+      retentionPolicy: center.retentionPolicy,
     };
   });
 
@@ -6547,6 +6550,16 @@ export function createRoutes(db, cfg, opts = {}) {
   registerIntegrationRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerPositionRoutes(route, { db, workDb });
   registerDepartmentRoutes(route, { db, workDb });
+  registerSystemAdminRoutes(route, {
+    db,
+    cfg,
+    readAppVersionInfo,
+    setupStatusPayload,
+    buildBackupGroups,
+    loadOpsModule,
+    loadGitModule,
+    triggerDeploymentWorker,
+  });
 
   route('GET', '/api/admin/reminders/settings', { roles: ['super_admin', 'admin'] }, () => {
     return getReminderSettings(workDb);

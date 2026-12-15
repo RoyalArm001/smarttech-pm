@@ -2868,3 +2868,28 @@ dialog.emp-center-dlg{width:min(920px,96vw);max-height:90vh;border:1px solid var
 .prob-kpi.is-warn strong{color:#d97706}
 .prob-kpi.is-ok strong{color:#16a34a}
 @media(max-width:720px){.emp-card-grid{grid-template-columns:1fr}.prob-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}dialog.emp-center-dlg{padding:12px}}
+
+/* System Administration & Update Center */
+.sys-center-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
+.sys-center-tabs .btn{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.sys-failure-box{border-color:var(--bad);background:var(--panel-alt)}
+.sys-stages{border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--panel-alt)}
+.sys-stage-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:8px}
+.sys-stage-item{display:flex;align-items:center;gap:8px;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel);font-size:13px;font-weight:500}
+.sys-stage-dot{width:9px;height:9px;border-radius:999px;flex:none;background:var(--muted)}
+.sys-stage-item.is-done{border-color:var(--ok)}
+.sys-stage-item.is-done .sys-stage-dot{background:var(--ok)}
+.sys-stage-item.is-active{border-color:var(--accent);background:var(--accent-weak);font-weight:650}
+.sys-stage-item.is-active .sys-stage-dot{background:var(--accent)}
+.sys-stage-item.is-failed{border-color:var(--bad);color:var(--bad);font-weight:650}
+.sys-stage-item.is-failed .sys-stage-dot{background:var(--bad)}
+.sys-stage-item.is-pending,.sys-stage-item.is-idle{opacity:.78}
+.sys-danger-zone{border-color:var(--warn)}
+.sys-log-entry{padding:12px 14px;margin-bottom:10px;display:flex;flex-direction:column;gap:6px}
+.sys-log-entry pre.code-box{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;max-width:100%}
+.sys-table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+@media(max-width:760px){
+  .sys-center-tabs{gap:6px;padding:6px}
+  .sys-center-tabs .btn{flex:1 1 calc(50% - 6px);justify-content:flex-start;padding:8px 10px;font-size:12.5px}
+  .sys-stage-list{grid-template-columns:minmax(0,1fr)}
+}

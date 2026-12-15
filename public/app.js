@@ -1442,7 +1442,9 @@ $('#activateAccountForm')?.addEventListener('submit', async e => {
 
 async function refresh() {
   const prevPrefs = S.me?.preferences, seqAtStart = prefsWriteSeq;
-  S = await api('GET', '/api/state');
+  const nextState = await api('GET', '/api/state');
+  for (const key of Object.keys(S)) delete S[key];
+  Object.assign(S, nextState);
   if (!Array.isArray(S.workLogs)) S.workLogs = [];
   if (S.me?.csrfToken) csrfToken = S.me.csrfToken;
   if (S.me?.id) lastSeenNotifId = Math.max(lastSeenNotifId, Number(localStorage.getItem(lastNotifKey()) || 0));
@@ -2247,7 +2249,12 @@ function canOpenView(name) {
   if (base === 'task') return hasPerm('board') || hasPerm('projects');
   if (base === 'archive') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
-  if (['setup', 'system'].includes(base)) return isSuperAdmin();
+  if (base === 'system') {
+    const sub = name.split('/')[1] || '';
+    if (['backups', 'logs'].includes(sub)) return isAdmin();
+    return isSuperAdmin();
+  }
+  if (base === 'setup') return isSuperAdmin();
   if (base === 'problems') return isAdmin();
   if (base === 'admin') return ['users', 'problems', 'storage', 'security', 'setup', 'system'].some(canOpenView);
   if (base === 'users') return canManageUsers() && hasPerm('team');
@@ -2413,7 +2420,7 @@ function render() {
     $('#view').innerHTML = '<section class="panel"><p>' + esc(AppI18n.translate('Нет доступных разделов. Обратитесь к администратору.')) + '</p></section>';
     return;
   }
-  if (base === 'system') return renderSystem();
+  if (base === 'system') return renderSystem(arg);
   if (base === 'setup') return renderSetup();
   if (INFO_VIEWS.has(base)) return renderInfoView(base, arg);
   if (base === 'project') return renderProject(Number(arg), view.split('/').slice(2));
@@ -2464,10 +2471,14 @@ function renderAdmin() {
     ['problems', '🚨', 'Проблемы сотрудников', 'Инциденты, интеграции и заявки'],
     ['support', '💬', 'Поддержка сотрудников', 'Обращения и архив заявок'],
     ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
-    ['security', '🛡', 'Безопасность', 'Журнал действий и резервные копии'],
+    ['security', '🛡', 'Безопасность', '2FA, инциденты безопасности и аудит'],
     ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
-    ['setup', '⚙', 'Настройка системы', 'Подключение базы данных и параметры приложения'],
-    ['system', '↻', 'Обновления', 'Версии приложения и история обновлений'],
+    ['system/overview', '📊', 'Обзор системы', 'Состояние сервера, БД, обновлений, копий и ошибок'],
+    ['setup', '⚙', 'БД и конфигурация', 'Подключение MySQL/MariaDB, ключи, SSL, SMTP и интеграции'],
+    ['system', '↻', 'Центр обновлений', 'Релизы, прогресс установки и автообновление'],
+    ['system/backups', '🗄', 'Резервные копии', 'Зашифрованные копии SQLite (AES-256-GCM), проверка и скачивание'],
+    ['system/recovery', '🛟', 'Восстановление и откат', 'Защищённый откат релизов и восстановление БД'],
+    ['system/logs', '📜', 'Системные журналы', 'Журналы обновлений, сборки, миграций, БД, сервера и интеграций'],
   ].filter(([name]) => name.startsWith('settings') || name === 'support' || canOpenView(name));
   const tr = text => esc(AppI18n.translate(text));
   $('#view').innerHTML = `<section class="admin-intro"><h2>${tr('Управление системой')}</h2><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
@@ -2491,496 +2502,277 @@ function renderReleaseVersions(info) {
     <ul>${[...versions].map(([version, date]) => `<li><a href="${releasesUrl}/tag/v${encodeURIComponent(version)}" target="_blank" rel="noopener noreferrer"><strong>v${esc(version)}</strong>${date ? `<time datetime="${esc(date)}">${esc(date)}</time>` : ''}<span>${tr('Подробнее на GitHub')} ↗</span></a></li>`).join('')}</ul>
     <a class="sub" href="${releasesUrl}" target="_blank" rel="noopener noreferrer">${tr('Все версии на GitHub')} ↗</a></div>`;
 }
-async function renderSystem() {
-  if (view !== 'system') return;
-  const isCurrent = beginPageLoad('system');
+async function renderSystem(sub = 'updates') {
+  if (view.split('/')[0] !== 'system') return;
+  const activeTab = ['overview', 'updates', 'config', 'backups', 'recovery', 'logs'].includes(sub) ? sub : 'updates';
+  if (!canOpenView(`system/${activeTab}`)) { go('dashboard'); return; }
+  if (window.SmartTechSystemAdmin) {
+    return window.SmartTechSystemAdmin.renderCenter({
+      activeTab,
+      isCurrentFn: beginPageLoad(view),
+    });
+  }
+  const isCurrent = beginPageLoad(view);
   if (!isSuperAdmin()) { go('dashboard'); return; }
-  setHeader('Обновления системы · Git · cPanel');
+  setHeader('Обновления и администрирование');
   try {
     const info = await api('GET', '/api/system');
-    if (!isCurrent() || !isSuperAdmin()) return;
-    const pending = info.history.find(job => ['queued', 'running'].includes(job.state));
-    const parseStamp = stamp => {
-      if (!stamp) return null;
-      const norm = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(stamp) ? stamp.replace(' ', 'T') + 'Z' : stamp;
-      const d = new Date(norm);
-      return Number.isNaN(d.getTime()) ? null : d;
-    };
-    const when = stamp => {
-      const d = parseStamp(stamp);
-      return d ? esc(d.toLocaleString(AppI18n.locale, { dateStyle: 'short', timeStyle: 'medium' })) : '—';
-    };
-    const localTzOffsetMin = -new Date().getTimezoneOffset();
-    const tzSign = localTzOffsetMin >= 0 ? '+' : '-';
-    const absOff = Math.abs(localTzOffsetMin);
-    const tzLabel = `${Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local'} (UTC${tzSign}${Math.floor(absOff / 60)}${absOff % 60 ? ':' + String(absOff % 60).padStart(2, '0') : ''})`;
-    const button = (action, label, disabled, cls = '') => `<button class="btn ${cls}" data-act="system-action" data-action="${action}" ${disabled ? 'disabled' : ''}>${label}</button>`;
-    const logsOpen = document.getElementById('systemLogs')?.open;
-    const git = info.git;
-    const au = info.autoUpdate || {};
-    const rec = info.recovery;
-    const hourOpts = ['<option value="">Любой час</option>', ...Array.from({ length: 24 }, (_, h) => {
-      const hh = String(h).padStart(2, '0') + ':00';
-      return `<option value="${h}" ${au.preferredHourLocal === h ? 'selected' : ''}>${hh} — ${String((h + 1) % 24).padStart(2, '0')}:00</option>`;
-    })].join('');
+    if (!isCurrent()) return;
+    $('#view').innerHTML = `<section class="panel"><h2>v${esc(info.current || '')}</h2></section>`;
+  } catch (error) { if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
+}
 
-    $('#view').innerHTML = `
-      <section class="panel"><h2>Версии, Git и cPanel обновление</h2>
-        <div class="grid2 mt-8">
-          <div class="card">
-            <div class="sub">GitHub Releases (проверенный пакет)</div>
-            <p class="mt-4">Установлена <b>${esc(info.current)}</b> · Последний релиз <b>${esc(info.latest?.version || 'не проверен')}</b></p>
-            <p class="sub"><span>Дата выпуска:</span> ${when(info.latest?.published)} · <span>Проверка:</span> ${when(info.checkedAt)}</p>
-            <p class="mt-4">${info.available ? badge('Доступно обновление v' + esc(info.latest.version), 'b-ok') : info.latest ? badge('Релиз актуален', 'b-ok') : badge('Нажмите «Проверить»', 'b-warn')}</p>
-          </div>
-          <div class="card">
-            <div class="sub">cPanel Git-репозиторий</div>
-            ${git?.available ? `
-              <p class="mt-4"><span>Ветка</span> <b>${esc(git.branch)}</b>${git.detached ? ' ' + badge('Detached HEAD', 'b-warn') : ''} · <span>Коммит</span> <code>${esc(git.headSha || '—')}</code> → <code>${esc(git.remoteSha || '—')}</code></p>
-              <p class="sub"><span>Тег:</span> <b>${esc(git.latestTag || '—')}</b> · <span>Коммитов впереди:</span> <b>${Number(git.commitsAhead || 0)}</b> · <span>Время:</span> ${when(git.remoteHeadAt)}</p>
-              ${git.remoteHeadMessage ? `<p class="sub"><span>Коммит:</span> ${esc(git.remoteHeadMessage)}</p>` : ''}
-              <p class="mt-4">${git.updateAvailable ? badge('Git имеет обновления (+' + Number(git.commitsAhead) + ')', 'b-warn') : badge('Git синхронизирован', 'b-ok')} ${git.dirty ? badge('Есть незафиксированные правки', 'b-bad') : ''}</p>
-              ${git.fetchError ? `<p class="sub mt-4">Fetch: ${esc(git.fetchError)}</p>` : ''}
-            ` : `<p class="sub mt-4">${esc(git?.reason || 'Нажмите «Проверить Git и релизы» для опроса cPanel Git')}</p>`}
-          </div>
+function renderSmtpAndIntegrationsPanels(info, intDiag) {
+  const d = info?.defaults || {};
+  const smtp = info?.smtp || {};
+  const smtpReady = Boolean(smtp.ready);
+  const secLabel = smtp.security === 'tls' ? 'TLS (465)' : smtp.security === 'starttls' ? 'STARTTLS (587)' : (smtp.security || '—');
+  const ncDiag = intDiag?.nextcloud || {};
+  const gDiag = intDiag?.google || {};
+  const ncUsers = Number(ncDiag.connectedUsers || 0);
+  const gUsers = Number(gDiag.connectedUsers || 0);
+  return `
+    <section class="panel" id="smtpAdminPanel">
+      <div class="sec-panel-head">
+        <div>
+          <h2>${tr('Почтовый сервер (SMTP)')}</h2>
+          <p class="sub">${tr('Параметры считываются из конфигурации сервера без хранения секретов в базе данных')}</p>
         </div>
-        ${renderReleaseVersions(info)}
-        <p class="mt-8"><span>Проверенная копия базы:</span> ${when(info.backup?.at)} ${info.backup?.encrypted ? badge('AES-256-GCM', 'b-ok') : ''} ${info.backup?.filename ? `<code>${esc(info.backup.filename)}</code>` : ''} ${info.backup?.status === 'failed' ? '· <span>' + esc(AppI18n.translate('Последняя попытка не удалась:')) + '</span> ' + when(info.backup.failedAt) : ''}</p>
-        <p>Версия для отката: <code>${esc(info.previous || '—')}</code></p>
-        ${rec ? `<p class="mt-4"><span>Самовосстановление</span> (${when(rec.at)}): ${rec.ok ? badge(esc(rec.kind || 'Восстановлено'), 'b-ok') : badge('Ошибка восстановления', 'b-bad')} · ${esc(rec.reason || '')}</p>` : ''}
-        <div class="hdr-actions mt-12">
-          ${button('check', 'Проверить Git и релизы', pending)}
-          ${button('sync', 'Обновить через cPanel (Git + Релиз)', pending, 'primary')}
-          ${button('install', 'Установить релиз', pending || !info.available)}
-          ${button('backup', 'Создать копию', pending)}
-          ${button('rollback', 'Откатить версию', pending || !info.previous)}
-          ${button('recover', 'Самовосстановление', pending)}
-          ${button('logs', 'Посмотреть журнал', false)}
+        ${smtpReady ? badge(AppI18n.translate('Настроен и готов'), 'b-ok') : badge(AppI18n.translate(smtp.configured ? 'Не завершена настройка' : 'Не настроен'), 'b-warn')}
+      </div>
+      <div class="ro-grid">
+        <div><span>${tr('Сервер SMTP')}</span>${smtp.host ? `<code>${esc(smtp.host)}:${esc(String(smtp.port || 0))}</code>` : '—'}</div>
+        <div><span>${tr('Шифрование')}</span>${esc(secLabel)}</div>
+        <div><span>${tr('Отправитель (SMTP_FROM_EMAIL)')}</span>${esc(smtp.fromEmail || '—')}</div>
+        <div><span>${tr('Имя отправителя')}</span>${esc(smtp.fromName || '—')}</div>
+        <div><span>${tr('Логин (SMTP_USER)')}</span>${smtp.userConfigured ? badge(AppI18n.translate('Указан'), 'b-ok') : badge(AppI18n.translate('Не задан'), 'b-mute')}</div>
+        <div><span>${tr('Пароль (SMTP_PASSWORD)')}</span>${smtp.passwordConfigured ? badge(AppI18n.translate('Сохранён'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-warn')}</div>
+      </div>
+      ${smtp.error ? `<div class="alert-banner alert-warn mt-12">${esc(smtp.error)}</div>` : ''}
+      <div class="smtp-test-row">
+        <button type="button" class="btn sm" id="btnVerifySmtp">${tr('Проверить SMTP')}</button>
+        <input type="email" id="smtpTestEmailInp" value="${esc(S.me?.email || d.adminEmail || '')}" placeholder="admin@bebest.am" autocomplete="email">
+        <button type="button" class="btn sm primary" id="btnSendSmtpTest" ${smtpReady ? '' : 'disabled'}>${tr('Отправить тестовое письмо')}</button>
+      </div>
+      <div id="smtpTestOut" class="mt-8" hidden></div>
+    </section>
+    <section class="panel" id="integrationsAdminPanel">
+      <div class="sec-panel-head">
+        <div>
+          <h2>${tr('Внешние интеграции и live-диагностика')}</h2>
+          <p class="sub">${tr('Проверка подключения к Nextcloud, Google Drive и SMTP без сохранения секретов в ответах API')}</p>
         </div>
-        ${pending ? `<p class="mt-12" role="status"><progress class="pbar" max="100" value="${Number(pending.progress)}"></progress> ${esc(pending.step)}</p>` : ''}
-      </section>
-      <section class="panel">
-        <h2>Расписание автообновления и защита от сбоев</h2>
-        <p class="sub">Часовой пояс: <b>${esc(tzLabel)}</b> · Локальное время: <b>${when(info.serverTimeUtc)}</b> · Сервер (UTC): <code>${esc(info.serverTimeUtc || '')}</code></p>
-        <p class="sub mt-4"><span>Последняя автопроверка:</span> ${when(au.lastCheckAt)} · <span>Последнее автообновление:</span> ${when(au.lastAutoUpdateAt)}</p>
-        <form id="autoUpdateForm" class="mt-12">
-          <div class="grid2">
-            <label><input type="checkbox" id="auEnabled" ${au.enabled ? 'checked' : ''}> Включить автопроверку обновлений (cPanel Cron)</label>
-            <label><input type="checkbox" id="auAutoInstall" ${au.autoInstall ? 'checked' : ''}> Автоматически устанавливать обновления в выбранное время</label>
-            <label><input type="checkbox" id="auSyncGit" ${au.syncGit !== false ? 'checked' : ''}> Синхронизировать Git cPanel при обновлении</label>
-            <label><input type="checkbox" id="auSelfHeal" ${au.selfHeal !== false ? 'checked' : ''}> Автоматическое самовосстановление при сбое / HTTP 500</label>
-            <div class="field"><label for="auInterval">Интервал проверки (мин.)</label><input id="auInterval" type="number" min="5" max="1440" value="${Number(au.intervalMinutes || 60)}"></div>
-            <div class="field"><label for="auHour"><span>Час автоустановки</span> (${esc(tzLabel)})</label><select id="auHour">${hourOpts}</select></div>
-          </div>
-          <div class="hdr-actions mt-8"><button type="submit" class="btn primary">Сохранить расписание</button></div>
-        </form>
-      </section>
-      <section class="panel"><h2>История операций</h2><table><tr><th>Дата и время</th><th>Операция</th><th class="col-emp">Инициатор</th><th>Результат</th></tr>
-      ${info.history.map(j => `<tr><td class="sub" title="${esc(j.created || '')}">${when(j.created)}</td><td>${esc(j.action)}</td><td class="col-emp">${j.actor ? `<span class="who-text" title="${esc(j.actor)}">${esc(j.actor)}</span>` : '<span class="muted">—</span>'}</td><td>${esc(j.state)} · ${esc(j.step)}</td></tr>`).join('')}</table></section>
-      <details class="panel" id="systemLogs" ${logsOpen ? 'open' : ''}><summary>Журнал обновлений (локальное время)</summary><pre class="code-box">${info.logs.map(e => `${when(e.at)} #${e.job} ${esc(e.message)}`).join('\n')}</pre></details>`;
-    const auForm = document.getElementById('autoUpdateForm');
-    if (auForm) {
-      auForm.onsubmit = async ev => {
-        ev.preventDefault();
+        <button type="button" class="btn sm primary" id="btnTestAllIntegrations">${tr('Проверить все интеграции')}</button>
+      </div>
+      <div class="ro-grid">
+        <div><span>${tr('Nextcloud (сервер)')}</span>${ncDiag.defaultBaseUrl ? `<code>${esc(ncDiag.defaultBaseUrl)}</code>` : badge(AppI18n.translate('Не задан'), 'b-mute')}</div>
+        <div><span>${tr('Nextcloud (подключения)')}</span>${ncUsers ? badge(`${ncUsers}`, 'b-ok') : badge('0', 'b-mute')}</div>
+        <div><span>${tr('Google Drive OAuth')}</span>${gDiag.configured ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Не настроен'), 'b-warn')}</div>
+        <div><span>${tr('Google Drive (подключения)')}</span>${gUsers ? badge(`${gUsers}`, 'b-ok') : badge('0', 'b-mute')}</div>
+      </div>
+      <div id="integrationsDiagOut" class="mt-8" hidden></div>
+      ${isSuperAdmin() ? `<details class="sec-expand mt-12" id="ncUsersProvisionWrap">
+        <summary>${tr('Доступ сотрудников к Nextcloud (предварительная настройка)')}</summary>
+        <div class="sec-panel-head mt-8">
+          <p class="sub">${tr('Логины и пароли сохраняются в зашифрованном виде даже до снятия ограничений на сервере Nextcloud. После настройки нажмите «Проверить все».')}</p>
+          <button type="button" class="btn sm" id="btnVerifyAllNcUsers">${tr('Проверить все')}</button>
+        </div>
+        <div id="ncAdminUsersList" class="mt-8 sub">${tr('Загрузка…')}</div>
+      </details>` : ''}
+    </section>`;
+}
+
+function bindSmtpAndIntegrationsHandlers({ isCurrent }) {
+  if ($('#btnTestAllIntegrations')) {
+    $('#btnTestAllIntegrations').onclick = async () => {
+      const btn = $('#btnTestAllIntegrations');
+      const out = $('#integrationsDiagOut');
+      btn.disabled = true;
+      try {
+        const [smtpRes, intRes] = await Promise.all([
+          api('GET', '/api/admin/smtp/status?verify=1').catch(err => ({ verified: false, verifyError: err.message })),
+          api('POST', '/api/admin/integrations/self-test', { probeRemote: true }).catch(err => ({ ok: false, error: err.message })),
+        ]);
+        if (!isCurrent() || !out) return;
+        const smtpLabel = smtpRes.verified
+          ? `${AppI18n.translate('SMTP: OK')} (${smtpRes.smtp?.host || ''})`
+          : `${AppI18n.translate('SMTP: ошибка')} (${smtpRes.verifyError || AppI18n.translate('не настроен')})`;
+        const nc = intRes.nextcloud || {};
+        const ncLabel = !nc.baseUrl
+          ? AppI18n.translate('Nextcloud: адрес не задан')
+          : nc.reachable
+            ? `${AppI18n.translate('Nextcloud: OK')}${nc.version ? ` v${nc.version}` : ''}`
+            : `${AppI18n.translate('Nextcloud: ошибка')} (${nc.error ? AppI18n.translate(nc.error) : AppI18n.translate('Сервер недоступен')})`;
+        const g = intRes.google || {};
+        const gLabel = g.reachable
+          ? `${AppI18n.translate('Google OAuth: OK')}${g.configured ? '' : ' (' + AppI18n.translate('OAuth Client не настроен') + ')'}`
+          : `${AppI18n.translate('Google OAuth: ошибка')} (${g.error ? AppI18n.translate(g.error) : AppI18n.translate('Сервер недоступен')})`;
+        const allOk = Boolean((smtpRes.verified || !smtpRes.smtp?.configured) && intRes.ok);
+        out.hidden = false;
+        out.className = `alert-banner mt-8 ${allOk ? 'alert-ok' : 'alert-bad'}`;
+        out.textContent = [smtpLabel, ncLabel, gLabel].join(' · ');
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+  if (isSuperAdmin() && $('#ncUsersProvisionWrap')) {
+    const renderNcBadge = row => {
+      if (row.connected) return badge(AppI18n.translate('Подключён'), 'b-ok');
+      if (row.configured && row.status === 'needs_reauth') return badge(AppI18n.translate('Требуется вход в Cloud'), 'b-warn');
+      if (row.configured) return badge(AppI18n.translate('Отклонён сервером'), 'b-bad');
+      return badge(AppI18n.translate('Не задан'), 'b-mute');
+    };
+    const loadNcUsersList = async () => {
+      const box = $('#ncAdminUsersList');
+      if (!box) return;
+      try {
+        const res = await api('GET', '/api/admin/integrations/nextcloud/users');
+        if (!isCurrent() || !$('#ncAdminUsersList')) return;
+        const rows = Array.isArray(res?.users) ? res.users : [];
+        if (!rows.length) {
+          box.innerHTML = `<div class="empty">${esc(AppI18n.translate('Нет сотрудников'))}</div>`;
+          return;
+        }
+        box.innerHTML = `<table>
+          <tr><th>${esc(AppI18n.translate('Сотрудник'))}</th><th>${esc(AppI18n.translate('Логин Nextcloud'))}</th><th>${esc(AppI18n.translate('Пароль Nextcloud'))}</th><th>${esc(AppI18n.translate('Статус'))}</th><th></th></tr>
+          ${rows.map(r => `<tr data-nc-uid="${Number(r.userId)}">
+            <td><b>${esc(r.name || r.email)}</b><div class="sub" data-no-translate>${esc(r.email)}</div></td>
+            <td><input type="text" class="nc-row-login" value="${esc(r.loginName || r.email || '')}" placeholder="${esc(r.email || '')}" autocomplete="off"></td>
+            <td><input type="password" class="nc-row-pass" value="" placeholder="${esc(r.configured ? AppI18n.translate('Пароль сохранён (введите для замены)') : AppI18n.translate('Пароль Nextcloud'))}" autocomplete="new-password"></td>
+            <td><div class="nc-row-badge">${renderNcBadge(r)}</div>${r.lastError ? `<div class="sub">${esc(AppI18n.translate(r.lastError))}</div>` : ''}</td>
+            <td class="hdr-actions">
+              <button type="button" class="btn sm primary" data-nc-save="${Number(r.userId)}">${esc(AppI18n.translate('Сохранить'))}</button>
+              <button type="button" class="btn sm" data-nc-verify="${Number(r.userId)}" ${r.configured ? '' : 'disabled'}>${esc(AppI18n.translate('Проверить'))}</button>
+            </td>
+          </tr>`).join('')}
+        </table>`;
+        box.querySelectorAll('[data-nc-save]').forEach(btn => {
+          btn.onclick = async () => {
+            const uid = Number(btn.dataset.ncSave);
+            const trEl = btn.closest('tr');
+            const loginName = String(trEl?.querySelector('.nc-row-login')?.value || '').trim();
+            const password = String(trEl?.querySelector('.nc-row-pass')?.value || '').trim();
+            if (!password) { toast('Введите пароль Nextcloud', true); return; }
+            btn.disabled = true;
+            try {
+              const resSave = await api('PUT', `/api/admin/integrations/nextcloud/users/${uid}`, {
+                ...(loginName ? { loginName } : {}),
+                password,
+              });
+              if (resSave?.connected) toast('Пароль Nextcloud сохранён и подключение активно');
+              else toast(`${AppI18n.translate('Пароль сохранён, но требуется проверка Nextcloud')}: ${AppI18n.translate(resSave?.message || 'Сервер недоступен')}`, true);
+              await loadNcUsersList();
+            } catch (err) { toast(err.message, true); }
+            finally { btn.disabled = false; }
+          };
+        });
+        box.querySelectorAll('[data-nc-verify]').forEach(btn => {
+          btn.onclick = async () => {
+            const uid = Number(btn.dataset.ncVerify);
+            btn.disabled = true;
+            try {
+              const resVer = await api('POST', `/api/admin/integrations/nextcloud/users/${uid}/verify`, {});
+              if (resVer?.connected) toast('Подключение Nextcloud активно');
+              else toast(resVer?.message || 'Требуется вход в Nextcloud и выдача доступа', true);
+              await loadNcUsersList();
+            } catch (err) { toast(err.message, true); }
+            finally { btn.disabled = false; }
+          };
+        });
+      } catch (err) { box.textContent = err.message; }
+    };
+    let ncListLoaded = false;
+    $('#ncUsersProvisionWrap').addEventListener('toggle', () => {
+      if ($('#ncUsersProvisionWrap')?.open && !ncListLoaded) {
+        ncListLoaded = true;
+        loadNcUsersList();
+      }
+    });
+    if ($('#btnVerifyAllNcUsers')) {
+      $('#btnVerifyAllNcUsers').onclick = async () => {
+        const btn = $('#btnVerifyAllNcUsers');
+        if (!$('#ncUsersProvisionWrap').open) $('#ncUsersProvisionWrap').open = true;
+        btn.disabled = true;
         try {
-          await api('PUT', '/api/system/settings', {
-            enabled: document.getElementById('auEnabled').checked,
-            autoInstall: document.getElementById('auAutoInstall').checked,
-            syncGit: document.getElementById('auSyncGit').checked,
-            selfHeal: document.getElementById('auSelfHeal').checked,
-            intervalMinutes: Number(document.getElementById('auInterval').value || 60),
-            preferredHourLocal: document.getElementById('auHour').value === '' ? null : Number(document.getElementById('auHour').value),
-            timezoneOffsetMin: localTzOffsetMin,
-          });
-          toast('Расписание автообновления сохранено');
-          await renderSystem();
+          const list = await api('GET', '/api/admin/integrations/nextcloud/users');
+          const configured = (list?.users || []).filter(x => x.configured);
+          let okCount = 0;
+          let failCount = 0;
+          for (const row of configured) {
+            try {
+              const r = await api('POST', `/api/admin/integrations/nextcloud/users/${row.userId}/verify`, {});
+              if (r?.connected) okCount++; else failCount++;
+            } catch { failCount++; }
+          }
+          await loadNcUsersList();
+          toast(`${AppI18n.translate('Проверено')}: OK=${okCount}, ${AppI18n.translate('Требуют внимания')}=${failCount}`, failCount > 0);
         } catch (err) { toast(err.message, true); }
+        finally { btn.disabled = false; }
       };
     }
-    clearTimeout(window.__sysPollTimer);
-    if (pending) {
-      window.__sysPollTimer = setTimeout(() => { if (view === 'system' && isSuperAdmin()) renderSystem(); }, 1800);
-    }
-  } catch (error) { if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
+  }
+  const showSmtpOut = (ok, msg) => {
+    const out = $('#smtpTestOut');
+    if (!out) return;
+    out.hidden = false;
+    out.className = `alert-banner mt-8 ${ok ? 'alert-ok' : 'alert-bad'}`;
+    out.textContent = msg;
+  };
+  if ($('#btnVerifySmtp')) {
+    $('#btnVerifySmtp').onclick = async () => {
+      const btn = $('#btnVerifySmtp');
+      btn.disabled = true;
+      try {
+        const res = await api('GET', '/api/admin/smtp/status?verify=1');
+        if (res.verified) showSmtpOut(true, `${AppI18n.translate('Соединение с SMTP успешно установлено')} (${res.smtp?.host}:${res.smtp?.port})`);
+        else showSmtpOut(false, res.verifyError || AppI18n.translate('SMTP недоступен'));
+      } catch (err) { showSmtpOut(false, err.message); }
+      finally { btn.disabled = false; }
+    };
+  }
+  if ($('#btnSendSmtpTest')) {
+    $('#btnSendSmtpTest').onclick = async () => {
+      const btn = $('#btnSendSmtpTest');
+      const to = $('#smtpTestEmailInp')?.value?.trim() || '';
+      btn.disabled = true;
+      try {
+        const res = await api('POST', '/api/admin/smtp/test', { to });
+        showSmtpOut(true, `${AppI18n.translate('Тестовое письмо отправлено на')} ${res.to}`);
+      } catch (err) { showSmtpOut(false, err.message); }
+      finally { btn.disabled = false; }
+    };
+  }
 }
 
 async function renderSetup({ editing = false } = {}) {
   if (view !== 'setup') return;
   const isCurrent = beginPageLoad('setup');
   if (!isSuperAdmin()) { go('dashboard'); return; }
+  if (window.SmartTechSystemAdmin) {
+    return window.SmartTechSystemAdmin.renderCenter({
+      activeTab: 'config',
+      isCurrentFn: isCurrent,
+      editingConfig: editing,
+    });
+  }
+  await renderSetupWizardForm({ isCurrentFn: isCurrent, editing });
+}
+
+async function renderSetupWizardForm({ isCurrentFn, editing = false } = {}) {
+  const isCurrent = isCurrentFn || (() => true);
   setHeader('Настройка системы');
   $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`;
   try {
-    const [info, intDiag] = await Promise.all([
-      api('GET', '/api/setup/config'),
-      api('GET', '/api/admin/integrations/diagnostics').catch(() => null),
-    ]);
+    const info = await api('GET', '/api/setup/config');
     if (!isCurrent()) return;
     setupStatus = info;
     const d = info.defaults || {};
     const dbInfo = info.database || {};
     const enc = info.encryption || {};
     const encRec = enc.encryptedRecords || info.encryptedSummary || {};
-    const bk = info.backup || {};
+    const needKeyConfirm = Boolean(encRec?.any && !info.hasValidDataKey);
     const isInitialSetup = Boolean(info.setupMode || S.setupMode);
-    const isEditMode = isInitialSetup || Boolean(editing);
-    const appVer = info.appVersion || appVersionLabel || '—';
-
-    // Default read-only System Status Dashboard once MySQL configuration is permanently saved & locked.
-    if (!isEditMode) {
-      setHeader('Настройка системы', `<div class="hdr-actions">
-        <button type="button" class="btn sm" id="btnTestDbConn">${tr('Проверить подключение')}</button>
-        <button type="button" class="btn sm primary" id="btnEditSysConfig">${tr('Редактировать конфигурацию')}</button>
-      </div>`);
-
-      const schemaUpToDate = Boolean(dbInfo.schemaVersion && (!dbInfo.targetSchemaVersion || dbInfo.schemaVersion >= dbInfo.targetSchemaVersion));
-      const encCountTotal = Number(encRec.mfaUsers || 0) + Number(encRec.profiles || 0) + Number(encRec.integrations || 0);
-      const latestBkLabel = bk.latestAt ? fmtDateTime(bk.latestAt) : AppI18n.translate('Не создавались');
-
-      $('#view').innerHTML = `
-        <div class="alert-banner ${dbInfo.connected ? 'alert-ok' : 'alert-bad'}">
-          ${dbInfo.connected
-            ? tr('Система работает на постоянной базе данных MySQL/MariaDB. Конфигурация сохранена и закреплена; SQLite используется только для зашифрованных резервных копий.')
-            : tr('Нет подключения к базе данных MySQL/MariaDB. Проверьте доступность сервера или измените параметры подключения.')}
-        </div>
-        <div id="setupTestResult" hidden></div>
-        <div class="sys-status-grid">
-          <section class="panel sys-status-card">
-            <div class="sys-card-head">
-              <h3>${tr('Подключение MySQL')}</h3>
-              ${dbInfo.connected ? badge(AppI18n.translate('Подключено'), 'b-ok') : badge(AppI18n.translate('Недоступно'), 'b-bad')}
-            </div>
-            <div class="sys-card-val">${esc(dbInfo.serverVersion || 'MySQL / MariaDB')}</div>
-            <div class="sub">${esc(dbInfo.host || d.dbHost || 'localhost')}:${esc(String(dbInfo.port || d.dbPort || 3306))}</div>
-          </section>
-          <section class="panel sys-status-card">
-            <div class="sys-card-head">
-              <h3>${tr('Инициализация базы данных')}</h3>
-              ${dbInfo.initialized ? badge(AppI18n.translate('Инициализирована'), 'b-ok') : badge(AppI18n.translate('Ожидает'), 'b-warn')}
-            </div>
-            <div class="sys-card-val"><code>${esc(dbInfo.database || d.dbName || '—')}</code></div>
-            <div class="sub">${dbInfo.initializedAt ? `${tr('Дата инициализации')}: ${esc(fmtDateTime(dbInfo.initializedAt))}` : tr('Существующая база MySQL распознана автоматически')}</div>
-          </section>
-          <section class="panel sys-status-card">
-            <div class="sys-card-head">
-              <h3>${tr('Версия схемы БД')}</h3>
-              ${schemaUpToDate ? badge(AppI18n.translate('Актуальна'), 'b-ok') : badge(AppI18n.translate('Обновляется'), 'b-warn')}
-            </div>
-            <div class="sys-card-val">${dbInfo.schemaVersion ? `v${esc(dbInfo.schemaVersion)}` : '—'}</div>
-            <div class="sub">${tr('Автоматические безопасные обновления схемы активны')}</div>
-          </section>
-          <section class="panel sys-status-card">
-            <div class="sys-card-head">
-              <h3>${tr('Статус конфигурации')}</h3>
-              ${info.configurationLocked || dbInfo.setupLocked ? badge(AppI18n.translate('Сохранена и закреплена'), 'b-ok') : badge(AppI18n.translate('Открыта'), 'b-warn')}
-            </div>
-            <div class="sys-card-val">${tr('Только MySQL')}</div>
-            <div class="sub">${dbInfo.setupCompletedAt ? `${tr('Закреплено')}: ${esc(fmtDateTime(dbInfo.setupCompletedAt))}` : tr('Постоянная конфигурация защищена от сброса')}</div>
-          </section>
-          <section class="panel sys-status-card">
-            <div class="sys-card-head">
-              <h3>${tr('Шифрование данных')}</h3>
-              ${enc.configured ? badge(AppI18n.translate('Настроено'), 'b-ok') : badge(AppI18n.translate('Требует проверки'), 'b-warn')}
-            </div>
-            <div class="sys-card-val">AES-256-GCM</div>
-            <div class="sub">${tr('Ключи хранятся отдельно от базы данных')}${encCountTotal ? ` · ${tr('Защищённых записей')}: ${encCountTotal}` : ''}</div>
-          </section>
-          <section class="panel sys-status-card">
-            <div class="sys-card-head">
-              <h3>${tr('Резервное копирование')}</h3>
-              ${bk.verifiedCount > 0 ? badge(AppI18n.translate('Проверено'), 'b-ok') : badge(AppI18n.translate('Копий пока нет'), 'b-warn')}
-            </div>
-            <div class="sys-card-val">${Number(bk.verifiedCount || 0)} · SQLite (AES-256-GCM)</div>
-            <div class="sub">${tr('Последняя копия')}: ${esc(latestBkLabel)}</div>
-            <div class="mt-8"><button type="button" class="btn sm" data-act="nav" data-view="security">${tr('Открыть резервные копии')}</button></div>
-          </section>
-          <section class="panel sys-status-card">
-            <div class="sys-card-head">
-              <h3>${tr('Текущая версия приложения')}</h3>
-              ${badge(`v${appVer}`, 'b-ok')}
-            </div>
-            <div class="sys-card-val">Smart Tech PM v${esc(appVer)}</div>
-            <div class="sub">${esc(d.appUrl || location.origin)}</div>
-            <div class="mt-8"><button type="button" class="btn sm" data-act="nav" data-view="system">${tr('Открыть обновления')}</button></div>
-          </section>
-        </div>
-        <section class="panel">
-          <h2>${tr('Сохранённые параметры подключения')}</h2>
-          <div class="ro-grid">
-            <div><span>${tr('Адрес приложения (URL)')}</span>${esc(d.appUrl || location.origin)}</div>
-            <div><span>${tr('Движок базы данных')}</span>MySQL / MariaDB</div>
-            <div><span>${tr('Хост MySQL')}</span>${esc(dbInfo.host || d.dbHost || 'localhost')}</div>
-            <div><span>${tr('Порт MySQL')}</span>${esc(String(dbInfo.port || d.dbPort || 3306))}</div>
-            <div><span>${tr('Имя базы данных')}</span><code>${esc(dbInfo.database || d.dbName || '—')}</code></div>
-            <div><span>${tr('Пользователь MySQL')}</span><code>${esc(dbInfo.user || d.dbUser || '—')}</code></div>
-            <div><span>${tr('Пароль MySQL')}</span>${badge(AppI18n.translate('Сохранён и зашифрован'), 'b-ok')}</div>
-            <div><span>${tr('Сертификат SSL CA')}</span>${d.dbSslCaFile ? `<code>${esc(d.dbSslCaFile)}</code>` : tr('Не используется')}</div>
-            <div><span>${tr('Ключ шифрования данных')}</span>${enc.dataKey ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-bad')}</div>
-            <div><span>${tr('Секретный ключ авторизации')}</span>${enc.authSecret ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-bad')}</div>
-            <div><span>${tr('Ключ шифрования резервных копий')}</span>${enc.backupKey ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-bad')}</div>
-            <div><span>${tr('Эл. почта главного администратора')}</span>${esc(S.me?.email || d.adminEmail || '—')}</div>
-          </div>
-        </section>
-        ${(() => {
-          const smtp = info.smtp || {};
-          const smtpReady = Boolean(smtp.ready);
-          const secLabel = smtp.security === 'tls' ? 'TLS (465)' : smtp.security === 'starttls' ? 'STARTTLS (587)' : (smtp.security || '—');
-          return `<section class="panel" id="smtpAdminPanel">
-            <div class="sec-panel-head">
-              <div>
-                <h2>${tr('Почтовый сервер (SMTP)')}</h2>
-                <p class="sub">${tr('Параметры считываются из конфигурации сервера без хранения секретов в базе данных')}</p>
-              </div>
-              ${smtpReady ? badge(AppI18n.translate('Настроен и готов'), 'b-ok') : badge(AppI18n.translate(smtp.configured ? 'Не завершена настройка' : 'Не настроен'), 'b-warn')}
-            </div>
-            <div class="ro-grid">
-              <div><span>${tr('Сервер SMTP')}</span>${smtp.host ? `<code>${esc(smtp.host)}:${esc(String(smtp.port || 0))}</code>` : '—'}</div>
-              <div><span>${tr('Шифрование')}</span>${esc(secLabel)}</div>
-              <div><span>${tr('Отправитель (SMTP_FROM_EMAIL)')}</span>${esc(smtp.fromEmail || '—')}</div>
-              <div><span>${tr('Имя отправителя')}</span>${esc(smtp.fromName || '—')}</div>
-              <div><span>${tr('Логин (SMTP_USER)')}</span>${smtp.userConfigured ? badge(AppI18n.translate('Указан'), 'b-ok') : badge(AppI18n.translate('Не задан'), 'b-mute')}</div>
-              <div><span>${tr('Пароль (SMTP_PASSWORD)')}</span>${smtp.passwordConfigured ? badge(AppI18n.translate('Сохранён'), 'b-ok') : badge(AppI18n.translate('Отсутствует'), 'b-warn')}</div>
-            </div>
-            ${smtp.error ? `<div class="alert-banner alert-warn mt-12">${esc(smtp.error)}</div>` : ''}
-            <div class="smtp-test-row">
-              <button type="button" class="btn sm" id="btnVerifySmtp">${tr('Проверить SMTP')}</button>
-              <input type="email" id="smtpTestEmailInp" value="${esc(S.me?.email || d.adminEmail || '')}" placeholder="admin@bebest.am" autocomplete="email">
-              <button type="button" class="btn sm primary" id="btnSendSmtpTest" ${smtpReady ? '' : 'disabled'}>${tr('Отправить тестовое письмо')}</button>
-            </div>
-            <div id="smtpTestOut" class="mt-8" hidden></div>
-          </section>`;
-        })()}
-        ${(() => {
-          const ncDiag = intDiag?.nextcloud || {};
-          const gDiag = intDiag?.google || {};
-          const ncUsers = Number(ncDiag.connectedUsers || 0);
-          const gUsers = Number(gDiag.connectedUsers || 0);
-          return `<section class="panel" id="integrationsAdminPanel">
-            <div class="sec-panel-head">
-              <div>
-                <h2>${tr('Внешние интеграции и live-диагностика')}</h2>
-                <p class="sub">${tr('Проверка подключения к Nextcloud, Google Drive и SMTP без сохранения секретов в ответах API')}</p>
-              </div>
-              <button type="button" class="btn sm primary" id="btnTestAllIntegrations">${tr('Проверить все интеграции')}</button>
-            </div>
-            <div class="ro-grid">
-              <div><span>${tr('Nextcloud (сервер)')}</span>${ncDiag.defaultBaseUrl ? `<code>${esc(ncDiag.defaultBaseUrl)}</code>` : badge(AppI18n.translate('Не задан'), 'b-mute')}</div>
-              <div><span>${tr('Nextcloud (подключения)')}</span>${ncUsers ? badge(`${ncUsers}`, 'b-ok') : badge('0', 'b-mute')}</div>
-              <div><span>${tr('Google Drive OAuth')}</span>${gDiag.configured ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Не настроен'), 'b-warn')}</div>
-              <div><span>${tr('Google Drive (подключения)')}</span>${gUsers ? badge(`${gUsers}`, 'b-ok') : badge('0', 'b-mute')}</div>
-            </div>
-            <div id="integrationsDiagOut" class="mt-8" hidden></div>
-            ${isSuperAdmin() ? `<details class="sec-expand mt-12" id="ncUsersProvisionWrap">
-              <summary>${tr('Доступ сотрудников к Nextcloud (предварительная настройка)')}</summary>
-              <div class="sec-panel-head mt-8">
-                <p class="sub">${tr('Логины и пароли сохраняются в зашифрованном виде даже до снятия ограничений на сервере Nextcloud. После настройки нажмите «Проверить все».')}</p>
-                <button type="button" class="btn sm" id="btnVerifyAllNcUsers">${tr('Проверить все')}</button>
-              </div>
-              <div id="ncAdminUsersList" class="mt-8 sub">${tr('Загрузка…')}</div>
-            </details>` : ''}
-          </section>`;
-        })()}`;
-
-      if ($('#btnTestAllIntegrations')) {
-        $('#btnTestAllIntegrations').onclick = async () => {
-          const btn = $('#btnTestAllIntegrations');
-          const out = $('#integrationsDiagOut');
-          btn.disabled = true;
-          try {
-            const [smtpRes, intRes] = await Promise.all([
-              api('GET', '/api/admin/smtp/status?verify=1').catch(err => ({ verified: false, verifyError: err.message })),
-              api('POST', '/api/admin/integrations/self-test', { probeRemote: true }).catch(err => ({ ok: false, error: err.message })),
-            ]);
-            if (!isCurrent() || !out) return;
-            const smtpLabel = smtpRes.verified
-              ? `${AppI18n.translate('SMTP: OK')} (${smtpRes.smtp?.host || ''})`
-              : `${AppI18n.translate('SMTP: ошибка')} (${smtpRes.verifyError || AppI18n.translate('не настроен')})`;
-            const nc = intRes.nextcloud || {};
-            const ncLabel = !nc.baseUrl
-              ? AppI18n.translate('Nextcloud: адрес не задан')
-              : nc.reachable
-                ? `${AppI18n.translate('Nextcloud: OK')}${nc.version ? ` v${nc.version}` : ''}`
-                : `${AppI18n.translate('Nextcloud: ошибка')} (${nc.error ? AppI18n.translate(nc.error) : AppI18n.translate('Сервер недоступен')})`;
-            const g = intRes.google || {};
-            const gLabel = g.reachable
-              ? `${AppI18n.translate('Google OAuth: OK')}${g.configured ? '' : ' (' + AppI18n.translate('OAuth Client не настроен') + ')'}`
-              : `${AppI18n.translate('Google OAuth: ошибка')} (${g.error ? AppI18n.translate(g.error) : AppI18n.translate('Сервер недоступен')})`;
-            const allOk = Boolean((smtpRes.verified || !smtpRes.smtp?.configured) && intRes.ok);
-            out.hidden = false;
-            out.className = `alert-banner mt-8 ${allOk ? 'alert-ok' : 'alert-bad'}`;
-            out.textContent = [smtpLabel, ncLabel, gLabel].join(' · ');
-          } finally {
-            btn.disabled = false;
-          }
-        };
-      }
-
-      if (isSuperAdmin() && $('#ncUsersProvisionWrap')) {
-        const renderNcBadge = row => {
-          if (row.connected) return badge(AppI18n.translate('Подключён'), 'b-ok');
-          if (row.configured && row.status === 'needs_reauth') return badge(AppI18n.translate('Требуется вход в Cloud'), 'b-warn');
-          if (row.configured) return badge(AppI18n.translate('Отклонён сервером'), 'b-bad');
-          return badge(AppI18n.translate('Не задан'), 'b-mute');
-        };
-        const loadNcUsersList = async () => {
-          const box = $('#ncAdminUsersList');
-          if (!box) return;
-          try {
-            const res = await api('GET', '/api/admin/integrations/nextcloud/users');
-            if (!isCurrent() || !$('#ncAdminUsersList')) return;
-            const rows = Array.isArray(res?.users) ? res.users : [];
-            if (!rows.length) {
-              box.innerHTML = `<div class="empty">${esc(AppI18n.translate('Нет сотрудников'))}</div>`;
-              return;
-            }
-            box.innerHTML = `<table>
-              <tr><th>${esc(AppI18n.translate('Сотрудник'))}</th><th>${esc(AppI18n.translate('Логин Nextcloud'))}</th><th>${esc(AppI18n.translate('Пароль Nextcloud'))}</th><th>${esc(AppI18n.translate('Статус'))}</th><th></th></tr>
-              ${rows.map(r => `<tr data-nc-uid="${Number(r.userId)}">
-                <td><b>${esc(r.name || r.email)}</b><div class="sub" data-no-translate>${esc(r.email)}</div></td>
-                <td><input type="text" class="nc-row-login" value="${esc(r.loginName || r.email || '')}" placeholder="${esc(r.email || '')}" autocomplete="off"></td>
-                <td><input type="password" class="nc-row-pass" value="" placeholder="${esc(r.configured ? AppI18n.translate('Пароль сохранён (введите для замены)') : AppI18n.translate('Пароль Nextcloud'))}" autocomplete="new-password"></td>
-                <td><div class="nc-row-badge">${renderNcBadge(r)}</div>${r.lastError ? `<div class="sub">${esc(AppI18n.translate(r.lastError))}</div>` : ''}</td>
-                <td class="hdr-actions">
-                  <button type="button" class="btn sm primary" data-nc-save="${Number(r.userId)}">${esc(AppI18n.translate('Сохранить'))}</button>
-                  <button type="button" class="btn sm" data-nc-verify="${Number(r.userId)}" ${r.configured ? '' : 'disabled'}>${esc(AppI18n.translate('Проверить'))}</button>
-                </td>
-              </tr>`).join('')}
-            </table>`;
-            box.querySelectorAll('[data-nc-save]').forEach(btn => {
-              btn.onclick = async () => {
-                const uid = Number(btn.dataset.ncSave);
-                const trEl = btn.closest('tr');
-                const loginName = String(trEl?.querySelector('.nc-row-login')?.value || '').trim();
-                const password = String(trEl?.querySelector('.nc-row-pass')?.value || '').trim();
-                if (!password) { toast('Введите пароль Nextcloud', true); return; }
-                btn.disabled = true;
-                try {
-                  const resSave = await api('PUT', `/api/admin/integrations/nextcloud/users/${uid}`, {
-                    ...(loginName ? { loginName } : {}),
-                    password,
-                  });
-                  if (resSave?.connected) toast('Пароль Nextcloud сохранён и подключение активно');
-                  else toast(`${AppI18n.translate('Пароль сохранён, но требуется проверка Nextcloud')}: ${AppI18n.translate(resSave?.message || 'Сервер недоступен')}`, true);
-                  await loadNcUsersList();
-                } catch (err) { toast(err.message, true); }
-                finally { btn.disabled = false; }
-              };
-            });
-            box.querySelectorAll('[data-nc-verify]').forEach(btn => {
-              btn.onclick = async () => {
-                const uid = Number(btn.dataset.ncVerify);
-                btn.disabled = true;
-                try {
-                  const resVer = await api('POST', `/api/admin/integrations/nextcloud/users/${uid}/verify`, {});
-                  if (resVer?.connected) toast('Подключение Nextcloud активно');
-                  else toast(resVer?.message || 'Требуется вход в Nextcloud и выдача доступа', true);
-                  await loadNcUsersList();
-                } catch (err) { toast(err.message, true); }
-                finally { btn.disabled = false; }
-              };
-            });
-          } catch (err) {
-            box.textContent = err.message;
-          }
-        };
-        let ncListLoaded = false;
-        $('#ncUsersProvisionWrap').addEventListener('toggle', () => {
-          if ($('#ncUsersProvisionWrap')?.open && !ncListLoaded) {
-            ncListLoaded = true;
-            loadNcUsersList();
-          }
-        });
-        if ($('#btnVerifyAllNcUsers')) {
-          $('#btnVerifyAllNcUsers').onclick = async () => {
-            const btn = $('#btnVerifyAllNcUsers');
-            if (!$('#ncUsersProvisionWrap').open) $('#ncUsersProvisionWrap').open = true;
-            btn.disabled = true;
-            try {
-              const list = await api('GET', '/api/admin/integrations/nextcloud/users');
-              const configured = (list?.users || []).filter(x => x.configured);
-              let okCount = 0;
-              let failCount = 0;
-              for (const row of configured) {
-                try {
-                  const r = await api('POST', `/api/admin/integrations/nextcloud/users/${row.userId}/verify`, {});
-                  if (r?.connected) okCount++; else failCount++;
-                } catch { failCount++; }
-              }
-              await loadNcUsersList();
-              toast(`${AppI18n.translate('Проверено')}: OK=${okCount}, ${AppI18n.translate('Требуют внимания')}=${failCount}`, failCount > 0);
-            } catch (err) { toast(err.message, true); }
-            finally { btn.disabled = false; }
-          };
-        }
-      }
-
-      const showSmtpOut = (ok, msg) => {
-        const out = $('#smtpTestOut');
-        if (!out) return;
-        out.hidden = false;
-        out.className = `alert-banner mt-8 ${ok ? 'alert-ok' : 'alert-bad'}`;
-        out.textContent = msg;
-      };
-      if ($('#btnVerifySmtp')) {
-        $('#btnVerifySmtp').onclick = async () => {
-          const btn = $('#btnVerifySmtp');
-          btn.disabled = true;
-          try {
-            const res = await api('GET', '/api/admin/smtp/status?verify=1');
-            if (res.verified) showSmtpOut(true, `${AppI18n.translate('Соединение с SMTP успешно установлено')} (${res.smtp?.host}:${res.smtp?.port})`);
-            else showSmtpOut(false, res.verifyError || AppI18n.translate('SMTP недоступен'));
-          } catch (err) {
-            showSmtpOut(false, err.message);
-          } finally {
-            btn.disabled = false;
-          }
-        };
-      }
-      if ($('#btnSendSmtpTest')) {
-        $('#btnSendSmtpTest').onclick = async () => {
-          const btn = $('#btnSendSmtpTest');
-          const to = $('#smtpTestEmailInp')?.value?.trim() || '';
-          btn.disabled = true;
-          try {
-            const res = await api('POST', '/api/admin/smtp/test', { to });
-            showSmtpOut(true, `${AppI18n.translate('Тестовое письмо отправлено на')} ${res.to}`);
-          } catch (err) {
-            showSmtpOut(false, err.message);
-          } finally {
-            btn.disabled = false;
-          }
-        };
-      }
-
-      const showStatusBox = (ok, msg) => {
-        if (!isCurrent()) return;
-        const box = $('#setupTestResult');
-        if (!box) return;
-        box.hidden = false;
-        box.className = `alert-banner ${ok ? 'alert-ok' : 'alert-bad'}`;
-        box.textContent = msg;
-      };
-
-      $('#btnTestDbConn').onclick = async () => {
-        const btn = $('#btnTestDbConn');
-        btn.disabled = true;
-        try {
-          const res = await api('POST', '/api/setup/test-db', {});
-          const ver = res.serverVersion ? ` (${res.serverVersion})` : '';
-          showStatusBox(true, `${AppI18n.translate('Подключение к MySQL успешно')}${ver}`);
-        } catch (err) {
-          showStatusBox(false, err.message);
-        } finally {
-          btn.disabled = false;
-        }
-      };
-
-      $('#btnEditSysConfig').onclick = () => renderSetup({ editing: true });
-      return;
-    }
-
-    // Explicit Edit Configuration Mode (Super Admin only) OR Initial First-Time Setup Mode.
-    const needKeyConfirm = Boolean(encRec.any && !info.hasValidDataKey);
     setHeader(
       isInitialSetup ? 'Первичная настройка системы' : 'Редактирование конфигурации системы',
       !isInitialSetup ? `<div class="hdr-actions"><button type="button" class="btn sm" id="btnCancelSysEditTop">${tr('Назад к статусу системы')}</button></div>` : ''
@@ -5288,8 +5080,8 @@ async function renderSecurity(sub) {
   const isCurrent = beginPageLoad(view);
   setHeader('Безопасность', isAdmin() ? `
     <div class="hdr-actions">
-      <button type="button" class="btn sm" id="runWeeklyBk">${tr('Создать недельную копию')}</button>
-      <button type="button" class="btn sm primary" data-act="download-backup">⬇ ${tr('Скачать зашифр. копию')}</button>
+      <button type="button" class="btn sm" id="secOpenBackups">${tr('Резервные копии')}</button>
+      <button type="button" class="btn sm" id="secOpenLogs">${tr('Системные журналы')}</button>
     </div>` : '');
   $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`;
 
@@ -5302,9 +5094,6 @@ async function renderSecurity(sub) {
     const mfa = ov.mfa || {};
     const bk = ov.backups || {};
     const ws = bk.weeklySchedule || {};
-    const pol = bk.retentionPolicy || { weeklyDays: 28, weeklyKeepCount: 4, preUpdateKeepCount: 4 };
-    const featuredWeekly = bk.featuredWeekly || [];
-    const historyFiles = bk.historyFiles || [];
     const sys = ov.system || null;
 
     const statusMeta = ov.status === 'critical'
@@ -5312,18 +5101,6 @@ async function renderSecurity(sub) {
       : ov.status === 'attention'
         ? { label: 'Требует внимания', cls: 'b-warn' }
         : { label: 'Защищено', cls: 'b-ok' };
-
-    const backupRow = b => `<tr>
-      <td>${esc(fmtDateTime(b.createdAt))}<div class="sub"><code>${esc(b.backupId)}</code></div></td>
-      <td>${badge(AppI18n.translate(BACKUP_KIND_LABELS[b.kind] || b.kind), b.kind === 'weekly' || b.kind === 'daily' ? 'b-ok' : '')}</td>
-      <td>${b.verified !== false ? badge(AppI18n.translate('Проверена'), 'b-ok') : badge(AppI18n.translate('Не проверена'), 'b-warn')}</td>
-      <td>v${esc(b.schemaVersion ?? '—')}</td>
-      <td>${esc(fmtBytes(b.sizeBytes || 0))}</td>
-      <td class="row-actions">
-        <button type="button" class="btn sm" data-verify-bk="${esc(b.backupId)}">${tr('Проверить')}</button>
-        ${isSuperAdmin() ? `<button type="button" class="btn sm" data-restore-bk="${esc(b.backupId)}">${tr('Восстановить')}</button>` : ''}
-      </td>
-    </tr>`;
 
     $('#view').innerHTML = `
       <div class="sys-status-grid">
@@ -5347,21 +5124,14 @@ async function renderSecurity(sub) {
         </section>
         <section class="panel sys-status-card">
           <div class="sys-card-head">
-            <h3>${tr('Статус резервного копирования')}</h3>
+            <h3>${tr('Резервное копирование')}</h3>
             ${bk.verifiedCount > 0 && !ws.due
               ? badge(AppI18n.translate('Проверено'), 'b-ok')
               : badge(AppI18n.translate(ws.due ? 'Требуется копия' : 'Копий пока нет'), 'b-warn')}
           </div>
-          <div class="sys-card-val">${Number(featuredWeekly.length)} / ${Number(pol.weeklyKeepCount || 4)} · AES-256-GCM</div>
-          <div class="sub">${tr('Хранение')}: ${Math.round(Number(pol.weeklyDays || 28) / 7)} ${tr('нед.')} · ${tr('Всего копий')}: ${Number(bk.totalCount || 0)}</div>
-        </section>
-        <section class="panel sys-status-card">
-          <div class="sys-card-head">
-            <h3>${tr('Расписание копирования')}</h3>
-            ${badge(AppI18n.translate('Каждые 7 дней'), ws.due ? 'b-warn' : 'b-ok')}
-          </div>
+          <div class="sys-card-val">${Number(bk.verifiedCount || 0)} / ${Number(bk.totalCount || 0)} · AES-256-GCM</div>
           <div class="sub">${tr('Последняя успешная')}: <b>${bk.lastSuccessfulAt ? esc(fmtDateTime(bk.lastSuccessfulAt)) : tr('Не создавались')}</b></div>
-          <div class="sub">${tr('Следующая по расписанию')}: <b>${ws.nextScheduledAt ? esc(fmtDateTime(ws.nextScheduledAt)) : '—'}</b></div>
+          ${isAdmin() ? `<div class="mt-8"><button type="button" class="btn sm" id="secGoBackupCenter">${tr('Открыть центр копий')}</button></div>` : ''}
         </section>
       </div>
 
@@ -5385,29 +5155,6 @@ async function renderSecurity(sub) {
         </table>` : `<div class="alert-banner alert-ok mb-0">${tr('Проблем безопасности не обнаружено.')}</div>`}
       </section>
 
-      <section class="panel">
-        <div class="sec-panel-head">
-          <div>
-            <h2>${tr('Зашифрованные еженедельные копии')} (${featuredWeekly.length})</h2>
-            <p class="sub">${tr('По умолчанию показаны последние 4 проверенные еженедельные копии SQLite (AES-256-GCM). Устаревшие копии удаляются только после успешной проверки новой копии.')}</p>
-          </div>
-          ${isAdmin() ? `<button type="button" class="btn sm" id="runManualBk">${tr('Создать копию сейчас')}</button>` : ''}
-        </div>
-        ${featuredWeekly.length ? `<table>
-          <tr><th>${tr('Создана')}</th><th>${tr('Тип')}</th><th>${tr('Проверка')}</th><th>${tr('Схема')}</th><th>${tr('Размер')}</th><th></th></tr>
-          ${featuredWeekly.map(backupRow).join('')}
-        </table>` : `<div class="empty">${tr('Проверенных еженедельных копий пока нет')}</div>`}
-        ${historyFiles.length ? `
-          <details class="sec-expand mt-12">
-            <summary>${tr('История резервных копий')} (${historyFiles.length})</summary>
-            <p class="sub mt-8">${tr('Более ранние копии, а также обязательные копии перед обновлением и восстановлением.')}</p>
-            <table class="mt-8">
-              <tr><th>${tr('Создана')}</th><th>${tr('Тип')}</th><th>${tr('Проверка')}</th><th>${tr('Схема')}</th><th>${tr('Размер')}</th><th></th></tr>
-              ${historyFiles.map(backupRow).join('')}
-            </table>
-          </details>` : ''}
-      </section>
-
       ${sys ? `
         <details class="panel sec-expand">
           <summary>${tr('Технические сведения безопасности')}</summary>
@@ -5425,55 +5172,9 @@ async function renderSecurity(sub) {
       auditViewState.page = 1;
       go('security/audit');
     };
-    if ($('#runWeeklyBk')) {
-      $('#runWeeklyBk').onclick = async () => {
-        const btn = $('#runWeeklyBk');
-        btn.disabled = true;
-        try {
-          const res = await api('POST', '/api/admin/backups/run', { kind: 'weekly' });
-          toast(`Backup ${res.backupId} создан и проверен`);
-          renderSecurity();
-        } catch (err) { toast(err.message, true); btn.disabled = false; }
-      };
-    }
-    if ($('#runManualBk')) {
-      $('#runManualBk').onclick = async () => {
-        const btn = $('#runManualBk');
-        btn.disabled = true;
-        try {
-          const res = await api('POST', '/api/admin/backups/run', { kind: 'manual' });
-          toast(`Backup ${res.backupId} создан и проверен`);
-          renderSecurity();
-        } catch (err) { toast(err.message, true); btn.disabled = false; }
-      };
-    }
-    document.querySelectorAll('[data-verify-bk]').forEach(btn => btn.onclick = async () => {
-      try {
-        const r = await api('POST', '/api/admin/backups/verify', { backupId: btn.dataset.verifyBk });
-        toast(r.ok ? `Целостность OK (пользователей: ${r.counts.users})` : `Ошибка: ${r.error}`, !r.ok);
-      } catch (err) { toast(err.message, true); }
-    });
-    document.querySelectorAll('[data-restore-bk]').forEach(btn => btn.onclick = () => {
-      const backupId = btn.dataset.restoreBk;
-      openForm({
-        title: `${AppI18n.translate('Восстановление в MySQL')}: ${backupId}`,
-        fields: [
-          { name: 'currentPassword', label: 'Текущий пароль главного администратора', type: 'password', required: true, full: true, autocomplete: 'current-password' },
-          { name: 'confirm', label: 'Подтверждение', type: 'select', options: [{ value: 'yes', label: 'Создать защитную копию и восстановить MySQL из SQLite' }], default: 'yes', full: true },
-          { name: 'forceOverwrite', label: 'При наличии новых сотрудников', type: 'select', options: [{ value: '0', label: 'Блокировать перезапись (безопасно)' }, { value: '1', label: 'Принудительно перезаписать данные MySQL' }], default: '0', full: true },
-        ],
-        onSave: async d => {
-          const r = await api('POST', '/api/admin/backups/restore', {
-            backupId,
-            confirm: d.confirm === 'yes',
-            forceOverwrite: d.forceOverwrite === '1',
-            currentPassword: d.currentPassword,
-          });
-          toast(`${AppI18n.translate('База данных восстановлена')}: ${backupId} (${r.safetyBackupId})`);
-          renderSecurity();
-        },
-      });
-    });
+    if ($('#secOpenBackups')) $('#secOpenBackups').onclick = () => go('system/backups');
+    if ($('#secOpenLogs')) $('#secOpenLogs').onclick = () => go('system/logs');
+    if ($('#secGoBackupCenter')) $('#secGoBackupCenter').onclick = () => go('system/backups');
   } catch (err) {
     if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
   }
@@ -8713,10 +8414,10 @@ document.addEventListener('click', async e => {
   switch (act) {
     case 'system-action': {
       const action = el.dataset.action;
-      if (action === 'logs') { document.getElementById('systemLogs').open = true; document.getElementById('systemLogs').scrollIntoView(); break; }
+      if (action === 'logs') { go('system/logs'); break; }
       if (['install', 'rollback', 'sync', 'recover'].includes(action) && !confirm(AppI18n.translate(el.textContent + '?'))) break;
       el.disabled = true;
-      try { await api('POST', '/api/system/' + action, {}); await renderSystem(); }
+      try { await api('POST', '/api/system/' + action, {}); await renderSystem(view.split('/')[1] || 'updates'); }
       catch (err) { toast(err.message, true); el.disabled = false; }
       break;
     }
@@ -8901,6 +8602,22 @@ window.addEventListener('pageshow', event => {
   setTimeout(restorePwaDrafts, 250);
 });
 
+window.SmartTechSystemAdmin?.init({
+  api,
+  S,
+  esc,
+  badge,
+  setHeader,
+  go,
+  toast,
+  fmtBytes,
+  openForm,
+  renderReleaseVersions,
+  renderSetupWizardForm,
+  renderSmtpAndIntegrationsPanels,
+  bindSmtpAndIntegrationsHandlers,
+  downloadEncryptedBackup,
+});
 window.SmartTechDirectory?.init({
   api,
   S,

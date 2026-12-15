@@ -59,16 +59,22 @@ test('EN/AM/RU i18n dictionary has zero duplicate keys and translates UI & dynam
   }
 
   const missing = [];
-  for (const rel of ['../public/app.js', '../public/integrations.js', '../public/maintenance.js', '../public/file-preview.js', '../public/employee-monitoring.js']) {
+  for (const rel of ['../public/app.js', '../public/integrations.js', '../public/maintenance.js', '../public/file-preview.js', '../public/employee-monitoring.js', '../public/system-admin.js']) {
     const code = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
     for (const m of code.matchAll(/\b(?:tr|AppI18n\.translate)\(\s*'((?:\\'|[^'])*)'/g)) {
       const k = m[1].replace(/\\'/g, "'").trim();
       if (k.length > 1 && !seen.has(k)) missing.push(`${rel}: ${k}`);
     }
-    if (rel === '../public/app.js' || rel === '../public/employee-monitoring.js') {
+    if (rel === '../public/app.js' || rel === '../public/employee-monitoring.js' || rel === '../public/system-admin.js') {
       for (const m of code.matchAll(/\b(?:toast|setHeader)\(\s*'((?:\\'|[^'])*)'/g)) {
         const k = m[1].replace(/\\'/g, "'").trim();
         if (/[А-Яа-яЁё]/.test(k) && !seen.has(k)) missing.push(`${rel}: ${k}`);
+      }
+    }
+    if (rel === '../public/system-admin.js') {
+      for (const m of code.matchAll(/'((?:\\'|[^'\r\n])*[А-Яа-яЁё](?:\\'|[^'\r\n])*)'/g)) {
+        const k = m[1].replace(/\\'/g, "'").trim();
+        if (!seen.has(k)) missing.push(`${rel} (literal): ${k}`);
       }
     }
   }

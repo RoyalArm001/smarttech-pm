@@ -26,6 +26,33 @@ export function isBackupValidFormat(filePath) {
   return fs.existsSync(filePath) && fs.statSync(filePath).size > 33;
 }
 
+export function readBackupDiskStatus(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return { exists: false, completeHeader: false };
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size <= 33) return { exists: true, completeHeader: false, sizeBytes: st.size };
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const head = Buffer.alloc(13);
+      const readBytes = fs.readSync(fd, head, 0, 13, 0);
+      if (readBytes < 13 || !head.subarray(0, 5).equals(BACKUP_MAGIC)) {
+        return { exists: true, completeHeader: false, sizeBytes: st.size };
+      }
+      if (head.subarray(5, 9).equals(BUNDLE_MAGIC)) {
+        const hdrLen = head.readUInt32BE(9);
+        if (hdrLen < 2 || hdrLen > 1048576 || 13 + hdrLen + 28 >= st.size) {
+          return { exists: true, completeHeader: false, sizeBytes: st.size };
+        }
+      }
+      return { exists: true, completeHeader: true, sizeBytes: st.size };
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { exists: false, completeHeader: false };
+  }
+}
+
 function readMeta(metaPath) {
   if (!fs.existsSync(metaPath)) return {};
   try {

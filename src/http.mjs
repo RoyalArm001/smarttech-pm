@@ -548,7 +548,7 @@ export function createRequestHandler({ db, cfg, routes }) {
       } else {
         const setupStaticAllow = new Set([
           '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/countries-flags.js', '/matrix.js',
-          '/qr.js', '/integrations.js', '/info.js', '/support.js', '/employee-monitoring.js', '/maintenance.js', '/sw.js', '/logo.svg',
+          '/qr.js', '/integrations.js', '/info.js', '/support.js', '/employee-monitoring.js', '/system-admin.js', '/maintenance.js', '/sw.js', '/logo.svg',
           '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
           '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
           '/manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',

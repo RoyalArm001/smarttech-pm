@@ -494,3 +494,26 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - **Employee Card Grid & Multilingual UI (`public/employee-monitoring.js`, `public/app.js`, `public/app.css`, `public/index.html`, `public/sw.js`, `public/i18n.js`):** Paginated searchable/filterable card grid separating account status from real-time session online presence, direct icon navigation, `#support` and `#problems` views, and complete HY/RU/EN dictionary parity.
 - **Verification Scope:** Local `npm run build`, `npm --prefix mobile run build`, `npm run release`, and 45 non-MySQL/offline tests (`employee-support-monitoring`, `migration-007-to-011`, `task-reminders-and-positions`, `i18n-ui`, `support-report`, `external-security`, `health`, `qr`) verified locally; MySQL/MariaDB live E2E (`tests/mysql-dual-ci.mjs`), Playwright UI suites, and Hosting Passenger/Apache checks verified via GitHub Actions CI.
 
+---
+
+## 21. 2026-12-15 — Antigravity: System Administration & Update Center Redesign (Section 23)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity System Admin Redesign log](worklogs/antigravity-2026-12-15-system-admin-redesign.md)
+- **Baseline:** `957117c` (`1.8.5`, `main`, CI run `49504757118` passed 8/8 validation jobs). Kept version at `1.8.5` pending CI validation.
+- **Database Schema:** Unchanged (`018` — no destructive changes; MySQL remains live DB, SQLite exclusively for encrypted backup/recovery).
+- **Key Functionality Implemented (23.1–23.9):**
+  - **23.1 System Overview (`GET /api/admin/system/overview`, `#system/overview`):** 11 live status metrics (installed version, latest release, server health, DB connectivity, schema version, Node.js version, uptime, last successful update, last verified backup, auto-update status, unresolved errors) strictly from backend data.
+  - **23.2 Update Center (`#system` / `#system/updates`):** 8-stage real update progress (`downloading`, `verifying`, `dependencies`, `building`, `backup`, `migration`, `health`, `completed`), Node/schema/SHA-256 compatibility checks, sanitized failure diagnostics (error, affected stage, rollback result, recommended action, redacted stderr tail), release notes toggle, update history, auto-update window config, and zero artificial countdown timers.
+  - **23.3 Database & Configuration (`#setup` / `#system/config`):** Dedicated DB/App/SSL/Encryption/Setup Lock view with secrets masked by default, `#btnTestDbConn`, password-gated configuration edit (`#btnEditSysConfig`), and SMTP/integrations diagnostics panels.
+  - **23.4 Backup Center (`GET /api/admin/backups`, `GET /api/admin/backups/:backupId/download`, `#system/backups`):** Classifies `verified`, `unverified`, `failed`, and `incomplete` (`.tmp`/`.partial`/truncated) backups (`readBackupDiskStatus` in `src/backup.mjs`), shows `statfsSync` storage stats, and separates create/verify/per-backup download cleanly from destructive restore operations.
+  - **23.5 Recovery & Rollback (`POST /api/admin/recovery/{rollback,recover}`, `#system/recovery`):** Isolated protected section enforcing `super_admin`, explicit confirmation, and live password verification (`verifyPassword`), displaying local releases + schema compatibility, watchdog auto-recovery state, and historical recovery incidents distinct from active system errors.
+  - **23.6 System Logs (`GET /api/admin/system/logs`, `#system/logs`):** Aggregates & sanitizes deployment jobs/events, `system_updates`, `backup_history`, `employee_incidents`, and `audit_logs` across all 8 components with date/severity/component/status/operation/search filters, repeated-error grouping (`group=1`), expandable details, pagination, and secret redaction.
+  - **23.7–23.8 UI Cleanup, RBAC, PWA, Setup Allowlist & Translations (`public/app.js`, `public/app.css`, `public/i18n.js`, `public/sw.js`, `src/http.mjs`, `lib/release.mjs`, `scripts/build.mjs`):** Deduplicated `#security` (`renderSecurity`), preserved `S` state reference on `refresh()`, restored `needKeyConfirm` in `renderSetupWizardForm`, added `/system-admin.js` to `setupStaticAllow` & SW/release bundles, and added full HY/RU/EN dictionary parity.
+- **Actual Verification Results (Pre-Push Local):**
+  - `npm run build` PASS, `npm run release` PASS (`smarttech-pm.json`).
+  - `tests/system-admin-center.test.mjs`: 4/4 PASS (Overview RBAC & redaction, Backup classification & download, Protected Rollback/Recover auth/audit, Logs filtering/grouping/redaction).
+  - Offline/SQLite unit suite (`audit-v148`, `employee-support-monitoring`, `external-security`, `health`, `i18n-ui`, `installer` [skipped on Windows], `migration-007-to-011`, `qr`, `support-report`, `system-admin-center`, `task-reminders-and-positions`): **50 pass, 0 fail, 1 skipped**.
+  - Headless Chrome Playwright suites: `tests/browser-system-admin.mjs` PASS (all 6 tabs + `#admin` + `#security`, EN/AM zero-Russian check, Dark/Light themes, `1366/1024/800/390px` zero overflow, `super_admin` & `admin` RBAC, `#btnEditSysConfig` -> `#setupConfigForm`), `tests/browser-support.mjs` PASS, `tests/browser-ui-local.mjs` PASS, and core 5-role Chrome navigation matrix PASS.
+  - MySQL/MariaDB live server, mobile Expo, and Passenger CI jobs queued for GitHub Actions verification upon push to `main`.
+
+
