@@ -2243,7 +2243,7 @@ function canOpenView(name) {
   if (base === 'help' || base === 'legal' || base === 'security-info') return true; // help & legal: every signed-in user
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
   if (base === 'settings') return true; // personal settings: every signed-in user
-  if (base === 'support') return true; // internal support & suggestions: every signed-in user
+  if (base === 'support') return isAdmin() || ['dashboard', 'projects', 'board', 'mine', 'worklogs', 'files', 'team'].some(hasPerm); // internal support & suggestions when workspace access is enabled
   if (base === 'task') return hasPerm('board') || hasPerm('projects');
   if (base === 'archive') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
