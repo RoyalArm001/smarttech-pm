@@ -14,9 +14,10 @@ import { registerSupportRoutes } from './support-routes.mjs';
 import { registerPositionRoutes, resolvePositionForUser, validateHierarchyLinks } from './positions.mjs';
 import {
   bumpTaskReminderVersion,
+  DEFAULT_REMINDER_TIMEZONE,
+  evaluateDeadlineWindow,
   getReminderSettings,
   runTaskRemindersSweep,
-  summarizeTaskReminderStatus,
   updateReminderSettings,
 } from './task-reminders.mjs';
 import { resolveExplicitAndTextMentions } from './mentions.mjs';
@@ -142,12 +143,21 @@ const TASK_COLS = `id, project_id AS projectId, title, description, status, prio
   director_approved_by AS directorApprovedBy, director_approved_at AS directorApprovedAt,
   COALESCE(approval_note, '') AS approvalNote, checklist_total AS checklistTotal, checklist_done AS checklistDone,
   COALESCE(reminder_version, 1) AS reminderVersion,
+  COALESCE((SELECT 1 FROM task_reminder_logs trl WHERE trl.task_id = tasks.id AND trl.due_date = tasks.due_date AND trl.reminder_version = COALESCE(tasks.reminder_version, 1) AND trl.recipient_role = 'manager' LIMIT 1), 0) AS managerNotified,
+  COALESCE((SELECT 1 FROM task_reminder_logs trl WHERE trl.task_id = tasks.id AND trl.due_date = tasks.due_date AND trl.reminder_version = COALESCE(tasks.reminder_version, 1) AND trl.recipient_role IN ('director','escalation') LIMIT 1), 0) AS directorNotified,
+  COALESCE((SELECT timezone FROM reminder_settings WHERE id = 1), 'Asia/Yerevan') AS reminderTz,
   created_at AS createdAt, updated_at AS updatedAt`;
 const LEGACY_TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
   due_date AS due, estimate, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
 
 function hydrateTaskDefaults(t) {
-  return t ? {
+  if (!t) return t;
+  const { reminderTz, ...rest } = t;
+  const doneOrCancelled = rest.status === 'done' || rest.status === 'cancelled' || rest.approvalStage === 'approved';
+  const win = doneOrCancelled || !rest.due
+    ? { state: 'none', overdueDays: 0 }
+    : evaluateDeadlineWindow(rest.due, Date.now(), reminderTz || DEFAULT_REMINDER_TIMEZONE);
+  return {
     workflowType: 'task',
     approvalStage: 'none',
     managerId: null,
@@ -160,12 +170,16 @@ function hydrateTaskDefaults(t) {
     checklistTotal: 0,
     checklistDone: 0,
     reminderVersion: 1,
-    ...t,
-    approvalNote: t.approvalNote || '',
-    checklistTotal: Number(t.checklistTotal || 0),
-    checklistDone: Number(t.checklistDone || 0),
-    reminderVersion: Number(t.reminderVersion || 1),
-  } : t;
+    ...rest,
+    approvalNote: rest.approvalNote || '',
+    checklistTotal: Number(rest.checklistTotal || 0),
+    checklistDone: Number(rest.checklistDone || 0),
+    reminderVersion: Number(rest.reminderVersion || 1),
+    managerNotified: Boolean(rest.managerNotified),
+    directorNotified: Boolean(rest.directorNotified),
+    deadlineState: win.state,
+    overdueDays: win.overdueDays,
+  };
 }
 
 export function createRoutes(db, cfg, opts = {}) {
@@ -1414,19 +1428,27 @@ export function createRoutes(db, cfg, opts = {}) {
     let extras = true;
     let includesArchived = false;
     try {
-      const sql = userSql
-        .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
-        .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
-      rawUsers = workDb.all(sql, ...placeholders(sql));
+      const sql017 = userSql
+        .replace('{X}', ", u.position_id AS positionId, COALESCE(u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id")
+        .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
+      rawUsers = workDb.all(sql017, ...placeholders(sql017));
       includesArchived = fullUsers || allowTeam;
     } catch {
-      extras = false;
-      const basicSql = fullUsers
-        ? 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
-        : allowTeam
-          ? 'SELECT u.id, u.name, u.title, CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
-          : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u WHERE u.id = ?';
-      rawUsers = workDb.all(basicSql, ...placeholders(basicSql));
+      try {
+        const sql = userSql
+          .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
+          .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
+        rawUsers = workDb.all(sql, ...placeholders(sql));
+        includesArchived = fullUsers || allowTeam;
+      } catch {
+        extras = false;
+        const basicSql = fullUsers
+          ? 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
+          : allowTeam
+            ? 'SELECT u.id, u.name, u.title, CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
+            : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u WHERE u.id = ?';
+        rawUsers = workDb.all(basicSql, ...placeholders(basicSql));
+      }
     }
     let archivedUsers = [];
     if (includesArchived) {
@@ -1462,30 +1484,14 @@ export function createRoutes(db, cfg, opts = {}) {
     }
       const meRow = rawUsers.find(u => Number(u.id) === Number(user.id));
       const myPrefs = extras && meRow ? settings.prefsFromRow(meRow) : settings.readPrefsRow(user.id);
-      const posByUser = new Map();
-      let jobPositions = [];
-      try {
-        jobPositions = workDb.all('SELECT id, name, department, active FROM job_positions ORDER BY active DESC, name');
-        const pRows = workDb.all(
-          `SELECT u.id, u.position_id AS positionId, COALESCE(u.department, '') AS department,
-                  u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName
-           FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id`
-        );
-        for (const pr of pRows) posByUser.set(Number(pr.id), pr);
-      } catch (err) {
-        if (!isMissingSchemaError(err)) throw err;
-      }
-      const enrichHierarchy = row => {
-        const pInfo = posByUser.get(Number(row.id));
-        return {
-          ...row,
-          positionId: pInfo?.positionId ? Number(pInfo.positionId) : null,
-          positionName: pInfo?.positionName || '',
-          department: pInfo?.department || '',
-          managerId: pInfo?.managerId ? Number(pInfo.managerId) : null,
-          directorId: pInfo?.directorId ? Number(pInfo.directorId) : null,
-        };
-      };
+      const enrichHierarchy = row => ({
+        ...row,
+        positionId: row.positionId ? Number(row.positionId) : null,
+        positionName: row.positionName || '',
+        department: row.department || '',
+        managerId: row.managerId ? Number(row.managerId) : null,
+        directorId: row.directorId ? Number(row.directorId) : null,
+      });
       archivedUsers = archivedUsers.map(enrichHierarchy);
       rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, deletedAt: _d, ...u }) => enrichHierarchy({ ...u, avatarVersion: Number(av || 0) }));
       const users = rawUsers.map(u => (fullUsers
@@ -1548,17 +1554,6 @@ export function createRoutes(db, cfg, opts = {}) {
         }
       }
 
-      try {
-        const rSettings = getReminderSettings(workDb);
-        const statusMap = summarizeTaskReminderStatus(workDb, tasks, { timezone: rSettings.timezone });
-        tasks = tasks.map(t => {
-          const st = statusMap.get(Number(t.id));
-          return st ? { ...t, ...st } : { ...t, deadlineState: 'none', overdueDays: 0, managerNotified: false, directorNotified: false };
-        });
-      } catch (err) {
-        if (!isMissingSchemaError(err)) throw err;
-      }
-
       if (!hasPermission(user, 'worklogs')) {
         workLogs = [];
       } else if (isAdminOrAbove(user)) {
@@ -1609,7 +1604,6 @@ export function createRoutes(db, cfg, opts = {}) {
         projects,
         tasks,
         workLogs,
-        positions: jobPositions,
         dbEngine: 'mysql',
         setupLocked: Boolean(cfg.setupLocked),
       };

@@ -7448,6 +7448,18 @@ function editUser(id) {
       const titleInp = $('#dlgForm [name=title]');
       const deptInp = $('#dlgForm [name=department]');
       if (posSel) {
+        if (!Array.isArray(S.positions) || !S.positions.length) {
+          api('GET', '/api/positions').then(posRes => {
+            const rows = posRes?.positions || (Array.isArray(posRes) ? posRes : []);
+            S.positions = rows;
+            if (!$('#dlg')?.open || !posSel.isConnected) return;
+            const curVal = posSel.value || (u?.positionId ? String(u.positionId) : '');
+            const list = rows.filter(p => p.active || (curVal && String(p.id) === String(curVal)));
+            posSel.innerHTML = `<option value="">${esc(AppI18n.translate('— Не выбрана —'))}</option>`
+              + list.map(p => `<option value="${esc(String(p.id))}">${esc(p.department ? `${p.name} (${p.department})` : p.name)}</option>`).join('');
+            if (curVal) posSel.value = String(curVal);
+          }).catch(() => {});
+        }
         posSel.addEventListener('change', () => {
           const picked = (S.positions || []).find(p => String(p.id) === String(posSel.value));
           if (picked) {

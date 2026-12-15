@@ -367,12 +367,12 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
     body: { name: 'QA Lead', department: 'Quality' },
   });
-  assert.equal(posCreate.status, 200, posCreate.text);
+  assert.equal(posCreate.status, 201, posCreate.text);
   const qaPosId = posCreate.json.position.id;
 
-  const empAssign = await reqJson(url, `/api/v1/users/${empId}`, {
+  const empAssign = await reqJson(url, `/api/v1/users/${empRes.json.id}`, {
     method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
-    body: { positionId: qaPosId, directorId: adminId },
+    body: { positionId: qaPosId, directorId: 1 },
   });
   assert.equal(empAssign.status, 200, empAssign.text);
   assert.equal(empAssign.json.positionId, qaPosId);
@@ -381,7 +381,7 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
 
   const dueTask = await reqJson(url, '/api/v1/tasks', {
     method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
-    body: { projectId: proj.json.id, title: 'MySQL Overdue Check', status: 'progress', priority: 'high', assigneeId: empId, due: '2026-12-10' },
+    body: { projectId: projNew.json.id, title: 'MySQL Overdue Check', status: 'progress', priority: 'high', assigneeId: empRes.json.id, due: '2026-12-10' },
   });
   assert.equal(dueTask.status, 200, dueTask.text);
 
