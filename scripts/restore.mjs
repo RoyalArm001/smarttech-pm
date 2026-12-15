@@ -14,7 +14,7 @@ if (!backupPath) {
 }
 
 const cfg = loadConfig(process.env);
-const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));
+const db = wrapMysqlHelpers(new MysqlDatabase({ ...cfg.mysqlConfig, queryTimeoutMs: 120000 }));
 initializeMysqlSchema(db, cfg.mysqlConfig.database);
 try {
   const res = restoreEncryptedBackup(backupPath, cfg, {

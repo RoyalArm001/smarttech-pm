@@ -2,10 +2,11 @@ import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db.mjs';
-import { initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
+import { exportMysqlToSqliteSnapshot, initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { hashPasswordSync } from '../src/crypto.mjs';
 import { createEncryptedBackup } from '../src/backup.mjs';
@@ -13,6 +14,8 @@ import { createRoutes } from '../src/routes.mjs';
 import { registerSystemAdminRoutes } from '../src/system-admin-routes.mjs';
 import { HttpError } from '../src/validation.mjs';
 import { openOperations, enqueue, save as saveSetting } from '../lib/operations.mjs';
+import { connectMysqlWire, MAX_WIRE_RESPONSE_BYTES } from '../src/mysql-wire.mjs';
+import { runCpanelGitSync } from '../lib/autoupdate.mjs';
 
 function mkFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-sysadmin-'));
@@ -241,7 +244,7 @@ test('Protected Recovery & Rollback endpoints enforce Super Admin role, confirma
     registerSystemAdminRoutes(route, {
       db: fx.db,
       cfg: mockCfg,
-      readAppVersionInfo: () => ({ version: '1.9.0', schema: { target: 18 } }),
+      readAppVersionInfo: () => ({ version: '1.9.1', schema: { target: 18 } }),
       setupStatusPayload: () => ({ setupLocked: true, database: { connected: true, schemaVersion: 18 } }),
       buildBackupGroups: () => ({ history: [], files: [], featuredWeekly: [], historyFiles: [], lastSuccessfulAt: null, weeklySchedule: {} }),
       loadOpsModule: async () => await import('../lib/operations.mjs'),
@@ -346,6 +349,166 @@ test('System Logs aggregates multi-component logs, filters, groups repeated erro
     });
     assert.equal(critOnly.items.length, 1);
     assert.equal(critOnly.items[0].component, 'integration');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('MySQL wire reader streams >32MB multi-row responses without dropping connection & snapshot exports batched keyset pages', async () => {
+  assert.ok(MAX_WIRE_RESPONSE_BYTES >= 256 * 1024 * 1024);
+
+  const pkt = (seq, payload) => {
+    const hdr = Buffer.allocUnsafe(4);
+    hdr.writeUIntLE(payload.length, 0, 3);
+    hdr[3] = seq & 0xff;
+    return Buffer.concat([hdr, payload]);
+  };
+  const lenStr = s => {
+    const b = Buffer.from(s, 'utf8');
+    if (b.length < 251) return Buffer.concat([Buffer.from([b.length]), b]);
+    const h = Buffer.allocUnsafe(4);
+    h[0] = 0xfd;
+    h.writeUIntLE(b.length, 1, 3);
+    return Buffer.concat([h, b]);
+  };
+
+  let queryStage = 0;
+  const server = net.createServer(sock => {
+    const ver = Buffer.from('8.4.0\0');
+    const greet = Buffer.concat([
+      Buffer.from([10]),
+      ver,
+      Buffer.from([1, 0, 0, 0]),
+      Buffer.alloc(8, 1),
+      Buffer.from([0]),
+      Buffer.from([0x0f, 0xa2]), // CLIENT_LONG_PASSWORD | LONG_FLAG | CONNECT_WITH_DB | PROTOCOL_41 | TRANSACTIONS | SECURE_CONNECTION
+      Buffer.from([45]),
+      Buffer.from([0x02, 0x00]),
+      Buffer.from([0x08, 0x00]), // CLIENT_PLUGIN_AUTH
+      Buffer.from([21]),
+      Buffer.alloc(10, 0),
+      Buffer.alloc(13, 2),
+      Buffer.from('mysql_native_password\0'),
+    ]);
+    sock.write(pkt(0, greet));
+
+    let inBuf = Buffer.alloc(0);
+    sock.on('data', chunk => {
+      inBuf = Buffer.concat([inBuf, chunk]);
+      while (inBuf.length >= 4) {
+        const l = inBuf.readUIntLE(0, 3);
+        if (inBuf.length < 4 + l) break;
+        const seq = inBuf[3];
+        const body = inBuf.subarray(4, 4 + l);
+        inBuf = inBuf.subarray(4 + l);
+        if (queryStage === 0) {
+          queryStage = 1;
+          sock.write(pkt(seq + 1, Buffer.from([0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00])));
+        } else if (body[0] === 0x03) {
+          const sql = body.subarray(1).toString('utf8');
+          if (sql.includes('SELECT val FROM big')) {
+            const colDef = Buffer.concat([
+              lenStr('def'), lenStr('d'), lenStr('big'), lenStr('big'), lenStr('val'), lenStr('val'),
+              Buffer.from([0x0c, 0x2d, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00]),
+            ]);
+            const eof = Buffer.from([0xfe, 0x00, 0x00, 0x02, 0x00]);
+            sock.write(pkt(1, Buffer.from([1])));
+            sock.write(pkt(2, colDef));
+            sock.write(pkt(3, eof));
+            const nineMb = 'X'.repeat(9 * 1024 * 1024);
+            for (let r = 0; r < 4; r++) sock.write(pkt(4 + r, lenStr(nineMb)));
+            sock.write(pkt(8, eof)); // 36 MB total > previous 32 MB limit
+          } else {
+            sock.write(pkt(1, Buffer.from([0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00])));
+          }
+        }
+      }
+    });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  try {
+    const wire = await connectMysqlWire({ host: '127.0.0.1', port: server.address().port, user: 'root', database: 'd' });
+    const rows = await wire.query('SELECT val FROM big', 20000);
+    assert.equal(rows.length, 4);
+    assert.equal(rows[3].val.length, 9 * 1024 * 1024);
+    await wire.close();
+  } finally {
+    server.close();
+  }
+
+  // Verify keyset batching inside exportMysqlToSqliteSnapshot across >30 audit_logs & documents rows (batch size 25)
+  const fx = mkFixture();
+  try {
+    const users = seedUsers(fx.db);
+    for (let i = 0; i < 32; i++) {
+      fx.db.appendAuditLog({
+        actorUserId: users.sa.id,
+        actorRole: 'super_admin',
+        action: `batch.test.${i}`,
+        status: 'success',
+        details: { idx: i },
+      });
+    }
+    const sqOut = path.join(fx.dir, 'batched-snap.db');
+    const seenBatchSql = [];
+    const runMapped = (sql, params = []) => {
+      if (sql.includes('information_schema.tables')) {
+        return fx.db.all("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", params[0]);
+      }
+      if (sql.includes('information_schema.columns')) {
+        return fx.db.all(`PRAGMA table_info("${String(params[0]).replace(/"/g, '')}")`);
+      }
+      return fx.db.all(sql.replace(/`/g, '"'), ...params);
+    };
+    const mockMysql = {
+      engine: 'mysql',
+      tx: fn => fx.db.tx(fn),
+      get: (sql, ...p) => runMapped(sql, p)[0],
+      all: (sql, ...p) => runMapped(sql, p),
+      raw: {
+        query(sql, cleanParams = []) {
+          if (sql.includes('audit_logs') && sql.includes('LIMIT 25')) seenBatchSql.push(sql);
+          return runMapped(sql, cleanParams);
+        },
+      },
+    };
+    const res = exportMysqlToSqliteSnapshot(mockMysql, sqOut);
+    assert.equal(res.tableCounts.audit_logs, 32);
+    assert.ok(seenBatchSql.length >= 2, `Expected multiple keyset batches for 32 audit_logs rows, got ${seenBatchSql.length}`);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('runCpanelGitSync reports quarantined failedRelease accurately instead of claiming no updates', async () => {
+  const fx = mkFixture();
+  try {
+    const relDir = path.join(fx.dir, 'releases', '00000000-0000-4000-8000-000000000001');
+    fs.mkdirSync(relDir, { recursive: true });
+    fs.writeFileSync(path.join(relDir, 'version.json'), JSON.stringify({ version: '1.8.5', api: 1, schema: { target: 18, min: 11, max: 18 } }));
+    fs.writeFileSync(path.join(fx.dir, 'active.json'), JSON.stringify({ current: '00000000-0000-4000-8000-000000000001', previous: null }));
+
+    const digest = 'sha256:' + 'b'.repeat(64);
+    const opsDb = openOperations(fx.dir);
+    try {
+      saveSetting(opsDb, 'failedRelease', { version: '9.9.9', digest, reason: 'MySQL transaction connection lost' });
+    } finally {
+      opsDb.close();
+    }
+
+    await runCpanelGitSync(
+      { root: fx.dir, shared: fx.dir, releases: path.join(fx.dir, 'releases'), pointer: path.join(fx.dir, 'active.json') },
+      { latest: async () => ({ version: '9.9.9', digest, published: '2026-12-15T12:00:00Z', notes: '' }) },
+      { actor: '1' }
+    );
+
+    const checkDb = openOperations(fx.dir);
+    try {
+      const latestJob = checkDb.prepare('SELECT step FROM jobs ORDER BY id DESC LIMIT 1').get();
+      assert.match(latestJob?.step || '', /Релиз v9\.9\.9 пропущен \(карантин после сбоя\)/);
+    } finally {
+      checkDb.close();
+    }
   } finally {
     fx.cleanup();
   }

@@ -177,6 +177,7 @@ export class MysqlDatabase {
     this.closed = false;
     this.txDepth = 0;
     this.auditDb = auditDb;
+    this.defaultTimeoutMs = Math.max(4000, Number(config.queryTimeoutMs || 15000));
     this.config = {
       host: String(config.host || '127.0.0.1').trim(),
       port: Number(config.port) || 3306,
@@ -225,7 +226,7 @@ export class MysqlDatabase {
     }
   }
 
-  query(sql, params = [], operation = 'query', timeoutMs = 15000) {
+  query(sql, params = [], operation = 'query', timeoutMs = this.defaultTimeoutMs) {
     if (this.closed) {
       throw Object.assign(new Error('MySQL connection is closed'), { code: 'MYSQL_UNAVAILABLE' });
     }

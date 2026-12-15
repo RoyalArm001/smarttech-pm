@@ -28,9 +28,9 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 ## Current release status
 
-Current published release: [v1.9.0](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.9.0)
+Current published release: [v1.9.1](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.9.1)
 
-Application version (`main` baseline): `1.9.0`
+Application version (`main` baseline): `1.9.1`
 Database schema: `018`
 
 | Requirement | Status | Repository evidence |
@@ -58,6 +58,7 @@ The table below combines changelog entries, commit subjects and repository docum
 
 | Version / date | Requirement or work | Result | AI/tool evidence |
 |---|---|---|---|
+| **v1.9.1** — 2026-12-15 | Fix `MySQL transaction connection lost; transaction aborted` during large pre-update/manual backups (O(N) MySQL wire packet queue raising buffer cap to 256 MB + TCP keepalive, keyset-paginated `exportMysqlToSqliteSnapshot` batches, 120s snapshot/migration timeout), accurate quarantined-release messaging in `sync`, and unified CI `publish` checks on `main` pushes | ✅ Released (`v1.9.1`) | Antigravity (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/`) |
 | **v1.9.0** — 2026-12-15 | Persistent task deadline reminders & manager/director escalation (`017`), configurable job positions & departments directory (`017`/`018`), Employee Card Grid with integration monitoring/sanitized incidents/internal support/centralized Problems Dashboard (`018`), and 6-tab System Administration & Update Center redesign (`Section 23`) | ✅ Released (`v1.9.0`) | Co-developed with Antigravity (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/`) |
 | **v1.8.5** — 2026-12-15 | Super Admin Nextcloud pre-setup (create/edit/bulk verify + encrypted persistence & auto-connect), Help Center employee problem-report emails to Super Admins, R30/R35 live diagnostics & mobile/PWA push test, UI `data-no-translate`/preview fixes & complete HY/RU/EN dictionary parity guard | ✅ Published (`v1.8.5`) | Co-developed with Codex / Copilot / Antigravity (`docs/audit/worklogs/`) |
 | **v1.8.4** — 2026-12-14 | Full `v1.7.9` worker backward compatibility (`Invalid release file` fix via `src/http.mjs` `robots.txt`/`security.txt`, 120s legacy `health()`/`quickHealthProbe()` transition window) verified end-to-end with genuine `v1.7.9` worker on MariaDB 10.11 + Apache/Passenger | ✅ Published (`v1.8.4`) | GitHub Actions [Run 49348231579](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49348231579) (`9/9`) & `docs/audit/worklogs/` |

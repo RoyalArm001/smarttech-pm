@@ -482,7 +482,7 @@ export function registerSystemAdminRoutes(route, deps) {
       if (!status.git && cfg.repoRoot) {
         const gitMod = await loadGitModule().catch(() => null);
         if (gitMod?.inspectGitRepository) {
-          status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false }).catch(() => null);
+          status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false, cacheMs: 15000 }).catch(() => null);
         }
       }
       return { opsMod, status };

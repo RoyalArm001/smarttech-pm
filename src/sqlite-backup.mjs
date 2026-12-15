@@ -906,6 +906,15 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
       // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
       sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings;');
 
+      const snapshotAll = (sql, params = [], timeoutMs = 120000) => {
+        if (mysqlDb?.raw?.query) {
+          const clean = params.map(v => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : v));
+          const rows = mysqlDb.raw.query(sql, clean, 'query', timeoutMs);
+          return Array.isArray(rows) ? rows : [...rows];
+        }
+        return mysqlDb.all(sql, ...params);
+      };
+
       for (const spec of TABLE_SPECS) {
         const hasMysqlTable = Boolean(
           mysqlDb.get(
@@ -926,8 +935,6 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
         const presentCols = spec.cols.filter(c => availCols.has(c));
         const orderBy = spec.pk.map(c => mysqlIdentifier(c)).join(', ');
         const qCols = presentCols.map(c => mysqlIdentifier(c)).join(', ');
-        const rawRows = mysqlDb.all(`SELECT ${qCols} FROM ${mysqlIdentifier(spec.table)} ORDER BY ${orderBy}`);
-        const rows = spec.sortRows ? spec.sortRows(rawRows) : rawRows;
 
         const sqNotNullCols = new Set(
           sdb.prepare(`PRAGMA table_info("${spec.table}")`).all().filter(c => c.notnull === 1).map(c => c.name)
@@ -935,23 +942,51 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
         const sqColsSql = spec.cols.map(c => `"${c}"`).join(', ');
         const phSql = spec.cols.map(() => '?').join(', ');
         const insStmt = sdb.prepare(`INSERT OR REPLACE INTO "${spec.table}" (${sqColsSql}) VALUES (${phSql})`);
-
-        for (const r of rows) {
-          const vals = spec.cols.map(col => {
-            if (Object.hasOwn(r, col) && r[col] !== undefined) {
-              const v = sqliteValueForCell(r[col]);
-              if (v === null && sqNotNullCols.has(col) && spec.defaults && spec.defaults[col] !== undefined && spec.defaults[col] !== null) {
-                return spec.defaults[col];
+        const writeRows = rowsList => {
+          for (const r of rowsList) {
+            const vals = spec.cols.map(col => {
+              if (Object.hasOwn(r, col) && r[col] !== undefined) {
+                const v = sqliteValueForCell(r[col]);
+                if (v === null && sqNotNullCols.has(col) && spec.defaults && spec.defaults[col] !== undefined && spec.defaults[col] !== null) {
+                  return spec.defaults[col];
+                }
+                return v;
               }
-              return v;
-            }
-            if (spec.defaults && Object.hasOwn(spec.defaults, col)) return spec.defaults[col];
-            return null;
-          });
-          insStmt.run(...vals);
+              if (spec.defaults && Object.hasOwn(spec.defaults, col)) return spec.defaults[col];
+              return null;
+            });
+            insStmt.run(...vals);
+          }
+        };
+
+        let exportedCount = 0;
+        const canKeysetBatch = !spec.sortRows
+          && spec.pk.length === 1
+          && (spec.autoInc || spec.pk[0] === 'id' || spec.pk[0] === 'user_id');
+
+        if (canKeysetBatch) {
+          const pkCol = spec.pk[0];
+          const qPk = mysqlIdentifier(pkCol);
+          const batchSize = ['documents', 'user_avatars', 'audit_logs'].includes(spec.table) ? 25 : 250;
+          let lastPk = null;
+          while (true) {
+            const batch = lastPk === null
+              ? snapshotAll(`SELECT ${qCols} FROM ${mysqlIdentifier(spec.table)} ORDER BY ${qPk} ASC LIMIT ${batchSize}`, [], 120000)
+              : snapshotAll(`SELECT ${qCols} FROM ${mysqlIdentifier(spec.table)} WHERE ${qPk} > ? ORDER BY ${qPk} ASC LIMIT ${batchSize}`, [lastPk], 120000);
+            if (!batch.length) break;
+            writeRows(batch);
+            exportedCount += batch.length;
+            if (batch.length < batchSize) break;
+            lastPk = batch[batch.length - 1][pkCol];
+          }
+        } else {
+          const rawRows = snapshotAll(`SELECT ${qCols} FROM ${mysqlIdentifier(spec.table)} ORDER BY ${orderBy}`, [], 120000);
+          const rows = spec.sortRows ? spec.sortRows(rawRows) : rawRows;
+          writeRows(rows);
+          exportedCount = rows.length;
         }
 
-        if (spec.autoInc && rows.length > 0) {
+        if (spec.autoInc && exportedCount > 0) {
           const maxRow = sdb.prepare(`SELECT COALESCE(MAX(id), 0) AS m FROM "${spec.table}"`).get();
           const maxId = Number(maxRow?.m || 0);
           if (maxId > 0) {
@@ -963,10 +998,10 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
         }
 
         const sqCount = Number(sdb.prepare(`SELECT COUNT(*) AS n FROM "${spec.table}"`).get()?.n || 0);
-        if (sqCount !== rows.length) {
-          throw new Error(`SQLite backup count mismatch on ${spec.table}: expected ${rows.length}, got ${sqCount}`);
+        if (sqCount !== exportedCount) {
+          throw new Error(`SQLite backup count mismatch on ${spec.table}: expected ${exportedCount}, got ${sqCount}`);
         }
-        tableCounts[spec.table] = rows.length;
+        tableCounts[spec.table] = exportedCount;
       }
 
       // Sync schema_migrations from MySQL if present
@@ -974,7 +1009,7 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
         mysqlDb.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'schema_migrations'")
       );
       if (hasMig) {
-        const mRows = mysqlDb.all('SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version');
+        const mRows = snapshotAll('SELECT version, name, checksum, applied_at FROM schema_migrations ORDER BY version', [], 120000);
         const mIns = sdb.prepare('INSERT OR REPLACE INTO schema_migrations (version, name, checksum, applied_at) VALUES (?, ?, ?, ?)');
         for (const m of mRows) {
           mIns.run(String(m.version), String(m.name), String(m.checksum || ''), String(m.applied_at || ''));

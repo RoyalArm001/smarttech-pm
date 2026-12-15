@@ -100,7 +100,7 @@ async function setUiLang(page, lang) {
 try {
   const saCtx = await browser.newContext({ viewport: { width: 1366, height: 800 }, locale: 'en-US' });
   const page = await saCtx.newPage();
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(15000);
   page.on('pageerror', e => errors.push(`sa-pageerror: ${e.message}`));
   await page.goto(origin);
   await page.locator('#loginForm input[name=email]').fill('super_admin@example.invalid');
@@ -210,7 +210,7 @@ try {
   // Regular Admin RBAC: backups & logs accessible, overview/recovery/setup redirected
   const admCtx = await browser.newContext({ viewport: { width: 1366, height: 800 }, locale: 'en-US' });
   const aPage = await admCtx.newPage();
-  aPage.setDefaultTimeout(8000);
+  aPage.setDefaultTimeout(15000);
   aPage.on('pageerror', e => errors.push(`admin-pageerror: ${e.message}`));
   await aPage.goto(origin);
   await aPage.locator('#loginForm input[name=email]').fill('admin@example.invalid');

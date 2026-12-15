@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.1 — 2026-12-15
+
+- **Pre-Update Backup & MySQL Wire Streaming Stability Fix (`src/mysql-wire.mjs`, `src/mysql-db.mjs`, `src/sqlite-backup.mjs`, `lib/deployment.mjs`, `scripts/backup.mjs`, `scripts/migrate.mjs`, `scripts/restore.mjs`):**
+  - Eliminated `MySQL transaction connection lost; transaction aborted` during pre-update/manual MySQL->SQLite snapshots caused by quadratic `Buffer.concat` chunk copying, the 32 MB receive-buffer socket destroy limit, and unbounded single-query table exports (`15s` timeout).
+  - Upgraded `createPacketReader` in `src/mysql-wire.mjs` to frame complete packets immediately into a FIFO queue (O(N) memory, 256 MB response cap, TCP keepalive enabled), added configurable `queryTimeoutMs` (`120s` for backup/migration/restore maintenance connections), and implemented keyset-paginated batch export inside `exportMysqlToSqliteSnapshot` while preserving single-transaction `REPEATABLE READ` consistency.
+- **Quarantined Update Diagnostics & Unified CI Publish (`lib/autoupdate.mjs`, `.github/workflows/ci.yml`):**
+  - Updated `runCpanelGitSync` to report quarantined releases transparently (`Релиз vX.Y.Z пропущен (карантин после сбоя)`) instead of displaying `"Обновлений нет"`.
+  - Enabled `publish` verification / automated tag-and-release publication cleanly on verified `main` pushes (`9/9` checks green, zero skipped jobs).
+
 ## 1.9.0 — 2026-12-15
 
 - **System Administration & Update Center Redesign — Section 23 (`src/system-admin-routes.mjs`, `src/backup.mjs`, `src/routes.mjs`, `src/http.mjs`, `public/system-admin.js`, `public/app.js`, `public/app.css`, `public/i18n.js`, `tests/system-admin-center.test.mjs`, `tests/browser-system-admin.mjs`):**

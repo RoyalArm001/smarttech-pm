@@ -106,44 +106,69 @@ function parseErrPacket(payload) {
   return err;
 }
 
+export const MAX_WIRE_RESPONSE_BYTES = 256 * 1024 * 1024;
+
 function createPacketReader(getSocket) {
   let buf = Buffer.alloc(0);
+  const incomingChunks = [];
+  let incomingBytes = 0;
+  const readyPackets = [];
+  let queuedBytes = 0;
   const waiters = [];
   let closedErr = null;
   let attached = null;
 
+  const compactIncoming = () => {
+    if (!incomingChunks.length) return;
+    buf = buf.length ? Buffer.concat([buf, ...incomingChunks]) : Buffer.concat(incomingChunks);
+    incomingChunks.length = 0;
+    incomingBytes = 0;
+  };
+
   const tryDrain = () => {
-    while (waiters.length && buf.length >= 4) {
-      let scan = 0;
+    compactIncoming();
+    let scan = 0;
+    while (buf.length - scan >= 4) {
+      let localScan = scan;
       const chunks = [];
       let complete = false;
       let lastSeq = 0;
-      while (buf.length - scan >= 4) {
-        const len = buf.readUIntLE(scan, 3);
+      while (buf.length - localScan >= 4) {
+        const len = buf.readUIntLE(localScan, 3);
         if (len > 16 * 1024 * 1024) {
           closedErr = new Error('Unexpected packet size from host (not a MySQL server)');
           getSocket().destroy(closedErr);
           return;
         }
-        if (buf.length - scan < 4 + len) break;
-        lastSeq = buf[scan + 3];
-        chunks.push(buf.subarray(scan + 4, scan + 4 + len));
-        scan += 4 + len;
+        if (buf.length - localScan < 4 + len) break;
+        lastSeq = buf[localScan + 3];
+        chunks.push(buf.subarray(localScan + 4, localScan + 4 + len));
+        localScan += 4 + len;
         if (len < 0xffffff) {
           complete = true;
           break;
         }
       }
-      if (!complete) return;
-      buf = buf.subarray(scan);
+      if (!complete) break;
+      scan = localScan;
       const payload = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
-      waiters.shift().resolve({ seq: lastSeq, payload });
+      if (waiters.length) {
+        waiters.shift().resolve({ seq: lastSeq, payload });
+      } else {
+        queuedBytes += payload.length;
+        readyPackets.push({ seq: lastSeq, payload });
+      }
+    }
+    if (scan > 0) {
+      // Copy remaining tail so sliced views don't pin giant network buffers
+      buf = scan >= buf.length ? Buffer.alloc(0) : Buffer.from(buf.subarray(scan));
     }
   };
 
   const onData = chunk => {
-    buf = Buffer.concat([buf, chunk]);
-    if (buf.length > 32 * 1024 * 1024) {
+    incomingChunks.push(chunk);
+    incomingBytes += chunk.length;
+    if (buf.length + incomingBytes + queuedBytes > MAX_WIRE_RESPONSE_BYTES) {
       getSocket().destroy(new Error('MySQL response buffer limit exceeded'));
       return;
     }
@@ -178,6 +203,11 @@ function createPacketReader(getSocket) {
   return {
     attachSocket,
     nextPacket(timeoutMs = 15000) {
+      if (readyPackets.length) {
+        const pkt = readyPackets.shift();
+        queuedBytes = Math.max(0, queuedBytes - pkt.payload.length);
+        return Promise.resolve(pkt);
+      }
       return new Promise((resolve, reject) => {
         if (closedErr) return reject(closedErr);
         let timer = null;
@@ -353,6 +383,7 @@ export async function connectMysqlWire({
     ]);
 
     const greet = await reader.nextPacket(timeoutMs);
+    socket.setKeepAlive?.(true, 10000);
     const hs = parseInitialHandshake(greet.payload);
     let seq = greet.seq + 1;
 

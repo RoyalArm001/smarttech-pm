@@ -195,10 +195,11 @@
       let backupData = null;
 
       if (resolvedTab === 'updates') {
-        // Trigger /api/system first so Playwright route mocks on **/api/v1/system reliably capture it
-        sysInfo = await api('GET', '/api/system');
-        if (!isCurrent()) return;
-        overview = await api('GET', '/api/admin/system/overview').catch(() => null);
+        // Trigger both endpoints in parallel so Playwright mocks on **/api/v1/system capture cleanly while minimizing latency
+        [sysInfo, overview] = await Promise.all([
+          api('GET', '/api/system'),
+          api('GET', '/api/admin/system/overview').catch(() => null),
+        ]);
       } else if (resolvedTab === 'config') {
         [setupInfo, intDiag] = await Promise.all([
           api('GET', '/api/setup/config'),

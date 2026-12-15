@@ -950,7 +950,7 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!status.git && cfg.repoRoot) {
       const gitMod = await loadGitModule().catch(() => null);
       if (gitMod?.inspectGitRepository) {
-        status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false }).catch(() => null);
+        status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false, cacheMs: 15000 }).catch(() => null);
       }
     }
     return status;
@@ -995,7 +995,7 @@ export function createRoutes(db, cfg, opts = {}) {
       } else if (!status.git && cfg.repoRoot) {
         const gitMod = await loadGitModule().catch(() => null);
         if (gitMod?.inspectGitRepository) {
-          status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false }).catch(() => null);
+          status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false, cacheMs: 15000 }).catch(() => null);
         }
       }
       return {

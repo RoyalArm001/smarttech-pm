@@ -527,5 +527,19 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - **Updated Release Metadata:** `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `README.md`, `docs/AI-PROMPTS.md`, `CHANGELOG.md`, `tests/external-security.test.mjs`, `tests/system-admin-center.test.mjs`.
 - **Database & Security Integrity:** Zero schema changes beyond existing verified additive `018`; MySQL remains live DB, SQLite remains encrypted backup/recovery format only, `.env` and production configuration untouched.
 
+---
+
+## 23. 2026-12-15 — Antigravity: `v1.9.1` MySQL Transaction Connection-Loss Fix, Batched Backup Export & Quarantine Diagnostics
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.1 MySQL Backup Fix log](worklogs/antigravity-2026-12-15-v191-mysql-backup-fix.md)
+- **Production Issue Investigated:** Upgrade from `v1.8.5 -> v1.9.0` failed during `pre_update` MySQL->SQLite backup with `MySQL transaction connection lost; transaction aborted`, quarantining `v1.9.0` (`failedRelease`) so subsequent `cPanel sync` runs reported `"Обновлений нет · Актуальная версия v1.8.5"`.
+- **Implemented Corrections:**
+  - `src/mysql-wire.mjs`: Incremental O(N) packet framing FIFO queue + `MAX_WIRE_RESPONSE_BYTES = 256 MB` + TCP keepalive (`10s`), eliminating premature `MySQL response buffer limit exceeded` socket resets (`PROTOCOL_CONNECTION_LOST`) inside transactions.
+  - `src/mysql-db.mjs`, `src/sqlite-backup.mjs`, `lib/deployment.mjs`, `scripts/{backup,migrate,restore}.mjs`: Keyset-paginated batch export inside `exportMysqlToSqliteSnapshot`'s `REPEATABLE READ` transaction (`LIMIT 25/250`) and `120s` maintenance query timeout.
+  - `lib/autoupdate.mjs`: `runCpanelGitSync` reports quarantined releases explicitly instead of claiming `"Обновлений нет"`.
+  - `lib/git.mjs`, `public/system-admin.js`: Added optional `15s` `cacheMs` & in-flight deduplication for read-only `{ fetch: false }` Git repository checks and parallelized Update Center endpoint fetches (`browser-system-admin.mjs` runtime reduced from ~129s to ~15s).
+- **Verification Scope:** `npm run build` PASS, `npm run release` PASS, `tests/system-admin-center.test.mjs` (6/6 PASS including 36 MB wire stream & 32-row keyset batching & quarantine sync test), 52/52 offline unit tests PASS (1 skipped on Windows), and `tests/browser-system-admin.mjs` PASS verified locally before pushing `v1.9.1`.
+
+
 
 
