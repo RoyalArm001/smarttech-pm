@@ -242,6 +242,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
   let startupBackupTimer = null;
   let reminderTimer = null;
   let startupReminderTimer = null;
+  let monitoringTimer = null;
   const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
   if (!cfg.isTest) {
     // On cPanel/Passenger where workers recycle when idle, check the 7-day weekly backup schedule shortly after boot.
@@ -265,12 +266,19 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     reminderTimer = setInterval(triggerReminders, 300_000);
     reminderTimer.unref();
 
+    monitoringTimer = setInterval(() => {
+      if (cfg.setupMode || !currentDb.isConnected()) return;
+      routes.runIntegrationMonitoringSweep().catch(() => { /* non-fatal */ });
+    }, 60_000);
+    monitoringTimer.unref();
+
     cleanupTimer = setInterval(() => {
       try {
         if (cfg.setupMode || !currentDb.isConnected()) return;
         cleanupExpiredAuthState(dbProxy);
         cleanupExpiredIntegrationStates(dbProxy);
         runStorageCleanup(dbProxy, cfg, { reason: 'hourly_maintenance' });
+        routes.cleanupExpiredIncidents();
         ensureWeeklyBackup(dbProxy, cfg);
       } catch { /* non-fatal periodic sweep when DB temporarily down */ }
     }, 3600_000);
@@ -306,6 +314,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
       if (startupBackupTimer) clearTimeout(startupBackupTimer);
       if (startupReminderTimer) clearTimeout(startupReminderTimer);
       if (reminderTimer) clearInterval(reminderTimer);
+      if (monitoringTimer) clearInterval(monitoringTimer);
       if (cleanupTimer) clearInterval(cleanupTimer);
       return new Promise(resolve => {
         server.close(() => {

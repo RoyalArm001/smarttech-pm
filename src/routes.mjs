@@ -10,8 +10,19 @@ import { registerStorageRoutes } from './storage-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
-import { registerSupportRoutes } from './support-routes.mjs';
-import { registerPositionRoutes, resolvePositionForUser, validateHierarchyLinks } from './positions.mjs';
+import { registerInternalSupportRoutes, registerSupportRoutes } from './support-routes.mjs';
+import {
+  cleanupExpiredIncidents,
+  registerMonitoringAndIncidentRoutes,
+  runIntegrationMonitoringSweep,
+} from './monitoring-and-incidents.mjs';
+import {
+  registerDepartmentRoutes,
+  registerPositionRoutes,
+  resolveDepartmentForUser,
+  resolvePositionForUser,
+  validateHierarchyLinks,
+} from './positions.mjs';
 import {
   bumpTaskReminderVersion,
   DEFAULT_REMINDER_TIMEZONE,
@@ -1428,26 +1439,34 @@ export function createRoutes(db, cfg, opts = {}) {
     let extras = true;
     let includesArchived = false;
     try {
-      const sql017 = userSql
-        .replace('{X}', ", u.position_id AS positionId, COALESCE(u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id")
-        .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
-      rawUsers = workDb.all(sql017, ...placeholders(sql017));
+      const sql018 = userSql
+        .replace('{X}', ", u.position_id AS positionId, u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id")
+        .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
+      rawUsers = workDb.all(sql018, ...placeholders(sql018));
       includesArchived = fullUsers || allowTeam;
     } catch {
       try {
-        const sql = userSql
-          .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
-          .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
-        rawUsers = workDb.all(sql, ...placeholders(sql));
+        const sql017 = userSql
+          .replace('{X}', ", u.position_id AS positionId, COALESCE(u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id")
+          .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
+        rawUsers = workDb.all(sql017, ...placeholders(sql017));
         includesArchived = fullUsers || allowTeam;
       } catch {
-        extras = false;
-        const basicSql = fullUsers
-          ? 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
-          : allowTeam
-            ? 'SELECT u.id, u.name, u.title, CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
-            : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u WHERE u.id = ?';
-        rawUsers = workDb.all(basicSql, ...placeholders(basicSql));
+        try {
+          const sql = userSql
+            .replace('{X}', ', COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id')
+            .replace('{J}', ' LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
+          rawUsers = workDb.all(sql, ...placeholders(sql));
+          includesArchived = fullUsers || allowTeam;
+        } catch {
+          extras = false;
+          const basicSql = fullUsers
+            ? 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
+            : allowTeam
+              ? 'SELECT u.id, u.name, u.title, CASE WHEN u.id = ? THEN u.email ELSE NULL END AS email, u.access, u.active FROM users u ORDER BY u.active DESC, u.name'
+              : 'SELECT u.id, u.name, u.title, u.email, u.access, u.active FROM users u WHERE u.id = ?';
+          rawUsers = workDb.all(basicSql, ...placeholders(basicSql));
+        }
       }
     }
     let archivedUsers = [];
@@ -1488,6 +1507,7 @@ export function createRoutes(db, cfg, opts = {}) {
         ...row,
         positionId: row.positionId ? Number(row.positionId) : null,
         positionName: row.positionName || '',
+        departmentId: row.departmentId ? Number(row.departmentId) : null,
         department: row.department || '',
         managerId: row.managerId ? Number(row.managerId) : null,
         directorId: row.directorId ? Number(row.directorId) : null,
@@ -4575,6 +4595,7 @@ export function createRoutes(db, cfg, opts = {}) {
       activatedAt: row.activatedAt || null,
       positionId: row.positionId ? Number(row.positionId) : null,
       positionName: row.positionName || '',
+      departmentId: row.departmentId ? Number(row.departmentId) : null,
       department: row.department || '',
       managerId: row.managerId ? Number(row.managerId) : null,
       directorId: row.directorId ? Number(row.directorId) : null,
@@ -4714,7 +4735,7 @@ export function createRoutes(db, cfg, opts = {}) {
 
   route('POST', '/api/users', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, body, ip, userAgent }) => {
     const allowed = [
-      'name', 'title', 'email', 'access', 'password', 'department', 'hireDate', 'permissions',
+      'name', 'title', 'email', 'access', 'password', 'department', 'departmentId', 'hireDate', 'permissions',
       'gender', 'nationality', 'preferredLanguage', 'positionId', 'managerId', 'directorId',
     ];
     rejectUnknownFields(body, allowed);
@@ -4742,10 +4763,18 @@ export function createRoutes(db, cfg, opts = {}) {
     const emailLang = resolveWelcomeLanguage({ preferredLanguage, nationality });
 
     const hierarchy = validateHierarchyLinks(db, 0, clean.managerId, clean.directorId);
+    const deptResolved = resolveDepartmentForUser(db, {
+      departmentId: clean.departmentId,
+      department: str(clean.department, 'Отдел', { max: 120 }),
+    });
     const posResolved = resolvePositionForUser(db, {
       positionId: clean.positionId,
       title: str(clean.title, 'Должность'),
-      department: str(clean.department, 'Отдел', { max: 120 }),
+      department: deptResolved.department,
+    });
+    const finalDept = resolveDepartmentForUser(db, {
+      departmentId: clean.departmentId !== undefined ? deptResolved.departmentId : undefined,
+      department: posResolved.department,
     });
 
     const u = {
@@ -4753,10 +4782,11 @@ export function createRoutes(db, cfg, opts = {}) {
       title: str(posResolved.title, 'Должность'),
       email,
       access: desiredRole,
-      department: str(posResolved.department, 'Отдел', { max: 120 }),
+      departmentId: finalDept.departmentId,
+      department: str(finalDept.department, 'Отдел', { max: 120 }),
       positionId: posResolved.positionId,
-      managerId: hierarchy.managerId,
-      directorId: hierarchy.directorId,
+      managerId: hierarchy.managerId || deptResolved.headUserId || null,
+      directorId: hierarchy.directorId || deptResolved.headUserId || null,
       hireDate: dateStr(clean.hireDate, 'Дата найма'),
       permissionsJson: permInput.provided ? permInput.json : null,
       gender,
@@ -4774,25 +4804,39 @@ export function createRoutes(db, cfg, opts = {}) {
       try {
         r = db.run(
           `INSERT INTO users (
-             name, title, position_id, department, manager_id, director_id, email, password_hash, access, permissions_json, must_change_password,
+             name, title, position_id, department_id, department, manager_id, director_id, email, password_hash, access, permissions_json, must_change_password,
              gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
              account_status, activated_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
-          u.name, u.title, u.positionId, u.department, u.managerId, u.directorId,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
+          u.name, u.title, u.positionId, u.departmentId, u.department, u.managerId, u.directorId,
           u.email, pendingSentinel, u.access, u.permissionsJson,
           u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
         );
       } catch (err) {
         if (!isMissingSchemaError(err)) throw err;
-        r = db.run(
-          `INSERT INTO users (
-             name, title, email, password_hash, access, permissions_json, must_change_password,
-             gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
-             account_status, activated_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
-          u.name, u.title, u.email, pendingSentinel, u.access, u.permissionsJson,
-          u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
-        );
+        try {
+          r = db.run(
+            `INSERT INTO users (
+               name, title, position_id, department, manager_id, director_id, email, password_hash, access, permissions_json, must_change_password,
+               gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
+               account_status, activated_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
+            u.name, u.title, u.positionId, u.department, u.managerId, u.directorId,
+            u.email, pendingSentinel, u.access, u.permissionsJson,
+            u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
+          );
+        } catch (err2) {
+          if (!isMissingSchemaError(err2)) throw err2;
+          r = db.run(
+            `INSERT INTO users (
+               name, title, email, password_hash, access, permissions_json, must_change_password,
+               gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
+               account_status, activated_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
+            u.name, u.title, u.email, pendingSentinel, u.access, u.permissionsJson,
+            u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
+          );
+        }
       }
       const insertedId = Number(r.lastInsertRowid);
       db.run(
@@ -4844,8 +4888,8 @@ export function createRoutes(db, cfg, opts = {}) {
                 u.invite_error AS inviteError, u.must_change_password AS mustChangePassword,
                 COALESCE(u.account_status, 'active') AS accountStatus, u.activated_at AS activatedAt,
                 u.position_id AS positionId, COALESCE(jp.name, '') AS positionName,
-                COALESCE(u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId
-         FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id WHERE u.id = ?`,
+                u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId
+         FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id WHERE u.id = ?`,
         newId
       );
     } catch (err) {
@@ -5145,7 +5189,7 @@ export function createRoutes(db, cfg, opts = {}) {
     let cur;
     try {
       cur = db.get(
-        `SELECT id, name, title, position_id, COALESCE(department, '') AS department, manager_id, director_id,
+        `SELECT id, name, title, position_id, department_id, COALESCE(department, '') AS department, manager_id, director_id,
                 email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at,
                 COALESCE(account_status, 'active') AS account_status
          FROM users WHERE id = ?`,
@@ -5153,10 +5197,21 @@ export function createRoutes(db, cfg, opts = {}) {
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
-      cur = db.get(
-        "SELECT id, name, title, email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
-        uid
-      );
+      try {
+        cur = db.get(
+          `SELECT id, name, title, position_id, COALESCE(department, '') AS department, manager_id, director_id,
+                  email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at,
+                  COALESCE(account_status, 'active') AS account_status
+           FROM users WHERE id = ?`,
+          uid
+        );
+      } catch (err2) {
+        if (!isMissingSchemaError(err2)) throw err2;
+        cur = db.get(
+          "SELECT id, name, title, email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
+          uid
+        );
+      }
     }
     if (!cur) throw new HttpError(404, 'Сотрудник не найден');
     if (isDeletedUser(cur)) {
@@ -5176,7 +5231,7 @@ export function createRoutes(db, cfg, opts = {}) {
 
     const allowed = [
       'name', 'title', 'email', 'access', 'active', 'password', 'permissions',
-      'gender', 'nationality', 'preferredLanguage', 'positionId', 'department', 'managerId', 'directorId',
+      'gender', 'nationality', 'preferredLanguage', 'positionId', 'departmentId', 'department', 'managerId', 'directorId',
     ];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -5242,16 +5297,27 @@ export function createRoutes(db, cfg, opts = {}) {
       ? (positionChanged && clean.title === cur.title ? '' : str(clean.title, 'Должность'))
       : (positionChanged ? '' : cur.title);
     const rawDeptInput = clean.department !== undefined ? str(clean.department, 'Отдел', { max: 120 }) : (cur.department || '');
+    const deptResolved = resolveDepartmentForUser(db, {
+      departmentId: clean.departmentId,
+      currentDepartmentId: cur.department_id ?? null,
+      department: rawDeptInput,
+    });
     const posResolved = resolvePositionForUser(db, {
       positionId: nextPosIdInput,
       currentPositionId: cur.position_id ?? null,
       title: rawTitleInput,
-      department: rawDeptInput,
+      department: deptResolved.department,
+    });
+    const finalDept = resolveDepartmentForUser(db, {
+      departmentId: clean.departmentId !== undefined ? deptResolved.departmentId : (cur.department_id ?? deptResolved.departmentId),
+      currentDepartmentId: cur.department_id ?? null,
+      department: posResolved.department,
     });
     const u = {
       name: clean.name !== undefined ? str(clean.name, 'Имя', { required: true }) : cur.name,
       title: str(posResolved.title, 'Должность'),
-      department: str(posResolved.department, 'Отдел', { max: 120 }),
+      departmentId: finalDept.departmentId,
+      department: str(finalDept.department, 'Отдел', { max: 120 }),
       positionId: posResolved.positionId,
       managerId: hierarchy.managerId,
       directorId: hierarchy.directorId,
@@ -5285,18 +5351,29 @@ export function createRoutes(db, cfg, opts = {}) {
     db.tx(() => {
       try {
         db.run(
-          'UPDATE users SET name=?, title=?, position_id=?, department=?, manager_id=?, director_id=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
-          u.name, u.title, u.positionId, u.department, u.managerId, u.directorId, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
+          'UPDATE users SET name=?, title=?, position_id=?, department_id=?, department=?, manager_id=?, director_id=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
+          u.name, u.title, u.positionId, u.departmentId, u.department, u.managerId, u.directorId, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
         );
-        if (clean.department !== undefined || positionChanged) {
+        if (clean.department !== undefined || clean.departmentId !== undefined || positionChanged) {
           db.run('UPDATE employee_profiles SET department = ?, updated_at = ? WHERE user_id = ?', u.department, nowSql, uid);
         }
       } catch (err) {
         if (!isMissingSchemaError(err)) throw err;
-        db.run(
-          'UPDATE users SET name=?, title=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
-          u.name, u.title, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
-        );
+        try {
+          db.run(
+            'UPDATE users SET name=?, title=?, position_id=?, department=?, manager_id=?, director_id=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
+            u.name, u.title, u.positionId, u.department, u.managerId, u.directorId, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
+          );
+          if (clean.department !== undefined || positionChanged) {
+            db.run('UPDATE employee_profiles SET department = ?, updated_at = ? WHERE user_id = ?', u.department, nowSql, uid);
+          }
+        } catch (err2) {
+          if (!isMissingSchemaError(err2)) throw err2;
+          db.run(
+            'UPDATE users SET name=?, title=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
+            u.name, u.title, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
+          );
+        }
       }
       if (nextPwHash) {
         db.run(
@@ -5349,8 +5426,8 @@ export function createRoutes(db, cfg, opts = {}) {
                 u.invite_error AS inviteError, u.must_change_password AS mustChangePassword,
                 COALESCE(u.account_status, 'active') AS accountStatus, u.activated_at AS activatedAt,
                 u.position_id AS positionId, COALESCE(jp.name, '') AS positionName,
-                COALESCE(u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId
-         FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id WHERE u.id = ?`,
+                u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId
+         FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id WHERE u.id = ?`,
         uid
       );
     } catch (err) {
@@ -5483,6 +5560,8 @@ export function createRoutes(db, cfg, opts = {}) {
     }
     return res;
   });
+
+  registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
 
   /* ==================== Employee Personal & HR Profiles (Encrypted PII in Workspace DB) ==================== */
   route('GET', '/api/employees', { roles: ['super_admin', 'admin', 'hr'] }, ({ user }) => {
@@ -6463,9 +6542,11 @@ export function createRoutes(db, cfg, opts = {}) {
 
   registerStorageRoutes(route, workDb, cfg);
   registerSupportRoutes(route, { db: workDb, cfg });
+  registerInternalSupportRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
-  registerIntegrationRoutes(route, { db, workDb, cfg });
+  registerIntegrationRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerPositionRoutes(route, { db, workDb });
+  registerDepartmentRoutes(route, { db, workDb });
 
   route('GET', '/api/admin/reminders/settings', { roles: ['super_admin', 'admin'] }, () => {
     return getReminderSettings(workDb);
@@ -6548,5 +6629,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   routes.sendTaskNotifications = sendTaskNotifications;
+  routes.runIntegrationMonitoringSweep = () => runIntegrationMonitoringSweep(workDb, cfg, { notify: sendTaskNotifications });
+  routes.cleanupExpiredIncidents = () => cleanupExpiredIncidents(workDb);
   return routes;
 }

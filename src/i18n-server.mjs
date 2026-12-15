@@ -334,6 +334,47 @@ export function renderServerNotification(lang = 'ru', key, p = {}) {
       const parts = [p.projectName || '', p.responsibleNames ? `${respLbl}: ${p.responsibleNames}` : '', p.dueDate ? `${dueLbl}: ${p.dueDate}` : '', ovText].filter(Boolean);
       return { title: titles[l] || titles.ru, body: parts.join(' · ') };
     }
+    case 'support_new_request': {
+      const titles = {
+        hy: `Նոր դիմում աջակցման (${p.requestCode || ''})՝ ${p.subject || p.title || ''}`,
+        en: `New support request (${p.requestCode || ''}): ${p.subject || p.title || ''}`,
+        ru: `Новое обращение в поддержку (${p.requestCode || ''}): ${p.subject || p.title || ''}`,
+      };
+      return { title: titles[l] || titles.ru, body: [p.employeeName || p.actorName || '', p.categoryLabel || p.category || '', p.priorityLabel || p.priority || ''].filter(Boolean).join(' · ') };
+    }
+    case 'support_reply': {
+      const titles = {
+        hy: `Պատասխան դիմումի վերաբերյալ (${p.requestCode || ''})՝ ${p.subject || p.title || ''}`,
+        en: `Reply on support request (${p.requestCode || ''}): ${p.subject || p.title || ''}`,
+        ru: `Ответ по обращению (${p.requestCode || ''}): ${p.subject || p.title || ''}`,
+      };
+      return { title: titles[l] || titles.ru, body: [p.actorName || '', p.snippet || p.body || ''].filter(Boolean).join(': ') };
+    }
+    case 'support_resolved': {
+      const titles = {
+        hy: `Դիմումը լուծված է 100% (${p.requestCode || ''})՝ ${p.subject || p.title || ''}`,
+        en: `Support request resolved 100% (${p.requestCode || ''}): ${p.subject || p.title || ''}`,
+        ru: `Обращение решено на 100% (${p.requestCode || ''}): ${p.subject || p.title || ''}`,
+      };
+      const byLbl = ({ hy: 'Կատարող', en: 'Resolved by', ru: 'Решил(а)' })[l];
+      return { title: titles[l] || titles.ru, body: [p.actorName ? `${byLbl}: ${p.actorName}` : '', p.resolutionDescription || p.body || ''].filter(Boolean).join(' · ') };
+    }
+    case 'integration_failure': {
+      const titles = {
+        hy: `Ինտեգրացիայի խնդիր (${p.providerLabel || p.provider || ''})՝ ${p.employeeName || ''}`,
+        en: `Integration error (${p.providerLabel || p.provider || ''}): ${p.employeeName || ''}`,
+        ru: `Ошибка интеграции (${p.providerLabel || p.provider || ''}): ${p.employeeName || ''}`,
+      };
+      return { title: titles[l] || titles.ru, body: String(p.error || p.body || '') };
+    }
+    case 'integration_recovered': {
+      const titles = {
+        hy: `Ինտեգրացիան վերականգնված է՝ ${p.providerLabel || p.provider || ''}`,
+        en: `Integration connection restored: ${p.providerLabel || p.provider || ''}`,
+        ru: `Подключение интеграции восстановлено: ${p.providerLabel || p.provider || ''}`,
+      };
+      return { title: titles[l] || titles.ru, body: String(p.employeeName || p.body || '') };
+    }
     default:
       return { title: String(p.title || ''), body: String(p.body || '') };
   }

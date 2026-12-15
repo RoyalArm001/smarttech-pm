@@ -27,7 +27,7 @@ export const TABLE_SPECS = [
       'gender', 'nationality', 'preferred_language',
       'invite_status', 'invite_lang', 'invite_sent_at', 'invite_error',
       'account_status', 'activated_at', 'deleted_at', 'deleted_by', 'original_email',
-      'position_id', 'department', 'manager_id', 'director_id',
+      'position_id', 'department_id', 'department', 'manager_id', 'director_id',
       'created_at', 'updated_at',
     ],
     defaults: {
@@ -57,6 +57,7 @@ export const TABLE_SPECS = [
       deleted_by: null,
       original_email: null,
       position_id: null,
+      department_id: null,
       department: '',
       manager_id: null,
       director_id: null,
@@ -70,6 +71,15 @@ export const TABLE_SPECS = [
     datetimeCols: new Set(['created_at', 'updated_at']),
     cols: ['id', 'name', 'department', 'active', 'created_by', 'created_at', 'updated_at'],
     defaults: { department: '', active: 1, created_by: null },
+  },
+  {
+    table: 'departments',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['name']],
+    datetimeCols: new Set(['created_at', 'updated_at']),
+    cols: ['id', 'name', 'description', 'head_user_id', 'active', 'created_by', 'created_at', 'updated_at'],
+    defaults: { description: '', head_user_id: null, active: 1, created_by: null },
   },
   {
     table: 'sessions',
@@ -252,16 +262,20 @@ export const TABLE_SPECS = [
     pk: ['id'],
     autoInc: true,
     uniqueKeys: [['user_id', 'provider']],
-    datetimeCols: new Set(['token_expires_at', 'last_checked_at', 'connected_at', 'updated_at']),
+    datetimeCols: new Set(['token_expires_at', 'last_checked_at', 'last_attempt_at', 'last_sync_at', 'next_retry_after', 'connected_at', 'updated_at']),
     cols: [
       'id', 'user_id', 'provider', 'base_url', 'auth_type', 'account_id', 'login_name',
       'account_email', 'account_name', 'access_secret_enc', 'refresh_secret_enc', 'token_expires_at',
-      'scopes_json', 'capabilities_json', 'status', 'last_error', 'last_checked_at', 'connected_at', 'updated_at',
+      'scopes_json', 'capabilities_json', 'status', 'files_status', 'talk_status', 'last_error',
+      'last_checked_at', 'last_attempt_at', 'last_sync_at', 'error_count', 'consecutive_failures',
+      'next_retry_after', 'connected_at', 'updated_at',
     ],
     defaults: {
       base_url: '', auth_type: 'oauth2', account_id: '', login_name: '', account_email: '',
       account_name: '', access_secret_enc: null, refresh_secret_enc: null, token_expires_at: null,
-      scopes_json: '[]', capabilities_json: '{}', status: 'connected', last_error: '', last_checked_at: null,
+      scopes_json: '[]', capabilities_json: '{}', status: 'connected', files_status: 'unknown', talk_status: 'unknown',
+      last_error: '', last_checked_at: null, last_attempt_at: null, last_sync_at: null,
+      error_count: 0, consecutive_failures: 0, next_retry_after: null,
     },
   },
   {
@@ -638,6 +652,90 @@ export const TABLE_SPECS = [
     cols: ['id', 'task_id', 'stage_key', 'due_date', 'reminder_version', 'assignee_scope', 'recipient_user_id', 'recipient_role', 'channels_json', 'status', 'sent_at'],
     defaults: { reminder_version: 1, assignee_scope: '', channels_json: '[]', status: 'sent' },
   },
+  {
+    table: 'integration_monitoring_settings',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'id', 'enabled', 'check_interval_seconds', 'request_timeout_ms', 'retry_backoff_seconds',
+      'max_retries', 'notify_super_admin_on_failure', 'incident_retention_days', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      enabled: 1, check_interval_seconds: 300, request_timeout_ms: 5000, retry_backoff_seconds: 120,
+      max_retries: 2, notify_super_admin_on_failure: 1, incident_retention_days: 90, updated_by: null,
+    },
+  },
+  {
+    table: 'integration_connection_history',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['checked_at', 'succeeded_at']),
+    cols: [
+      'id', 'user_id', 'provider', 'status', 'files_ok', 'talk_ok', 'drive_ok',
+      'sanitized_error', 'error_code', 'checked_at', 'succeeded_at', 'duration_ms', 'trigger_source',
+    ],
+    defaults: {
+      files_ok: null, talk_ok: null, drive_ok: null, sanitized_error: '', error_code: '',
+      succeeded_at: null, duration_ms: 0, trigger_source: 'manual',
+    },
+  },
+  {
+    table: 'support_requests',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['request_code']],
+    datetimeCols: new Set(['read_by_admin_at', 'read_by_employee_at', 'resolved_at', 'archived_at', 'last_activity_at', 'created_at', 'updated_at']),
+    cols: [
+      'id', 'request_code', 'employee_id', 'subject', 'description', 'category', 'priority', 'status', 'progress',
+      'unread_by_admin', 'unread_by_employee', 'read_by_admin_at', 'read_by_employee_at',
+      'resolution_description', 'resolved_by', 'resolved_at', 'archived_at', 'converted_task_id',
+      'linked_incident_id', 'last_activity_at', 'created_at', 'updated_at',
+    ],
+    defaults: {
+      priority: 'medium', status: 'new', progress: 0, unread_by_admin: 1, unread_by_employee: 0,
+      read_by_admin_at: null, read_by_employee_at: null, resolution_description: '', resolved_by: null,
+      resolved_at: null, archived_at: null, converted_task_id: null, linked_incident_id: null,
+    },
+  },
+  {
+    table: 'support_request_messages',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'request_id', 'author_user_id', 'message_type', 'body', 'progress_value', 'status_value', 'created_at'],
+    defaults: { author_user_id: null, message_type: 'reply', body: '', progress_value: null, status_value: null },
+  },
+  {
+    table: 'support_request_attachments',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: ['id', 'request_id', 'message_id', 'file_id', 'uploaded_by', 'created_at'],
+    defaults: { message_id: null, uploaded_by: null },
+  },
+  {
+    table: 'employee_incidents',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['incident_code']],
+    datetimeCols: new Set(['first_seen_at', 'last_seen_at', 'resolved_at', 'created_at', 'updated_at']),
+    cols: [
+      'id', 'incident_code', 'employee_id', 'component', 'category', 'severity', 'sanitized_message',
+      'error_code', 'correlation_id', 'occurrences', 'first_seen_at', 'last_seen_at', 'status', 'dedupe_key',
+      'investigation_notes', 'resolution_notes', 'resolved_by', 'resolved_at', 'converted_task_id',
+      'linked_request_id', 'created_at', 'updated_at',
+    ],
+    defaults: {
+      employee_id: null, severity: 'medium', sanitized_message: '', error_code: '', correlation_id: '',
+      occurrences: 1, status: 'new', dedupe_key: '', investigation_notes: '', resolution_notes: '',
+      resolved_by: null, resolved_at: null, converted_task_id: null, linked_request_id: null,
+    },
+  },
 ];
 
 export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {
@@ -806,7 +904,7 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     // Export inside a MySQL transaction so child/parent row sets are point-in-time consistent
     mysqlDb.tx(() => {
       // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
-      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings;');
+      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings;');
 
       for (const spec of TABLE_SPECS) {
         const hasMysqlTable = Boolean(

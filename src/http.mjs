@@ -5,6 +5,7 @@ import { admitRequest, readMaintenance } from '../lib/maintenance.mjs';
 import { version } from '../lib/operations.mjs';
 import { authenticateRequest, verifyCookieCsrf } from './auth.mjs';
 import { isLoopbackHost, normalizeIp } from './config.mjs';
+import { recordEmployeeIncident } from './monitoring-and-incidents.mjs';
 import { HttpError } from './validation.mjs';
 
 const MIME = {
@@ -372,6 +373,8 @@ export function createRequestHandler({ db, cfg, routes }) {
 
   return async (req, res) => {
     let releaseRequest;
+    let activeAuthCtx = null;
+    let parsedPath = '';
     const corsOk = applySecurityHeaders(cfg, req, res);
     const ip = getClientIp(cfg, req);
 
@@ -386,6 +389,7 @@ export function createRequestHandler({ db, cfg, routes }) {
 
     try {
       const url = new URL(req.url || '/', 'http://localhost');
+      parsedPath = url.pathname;
 
       if (cfg.isProduction && cfg.appOrigin) {
         // Host Header Injection: only the configured origin (plus loopback for on-server probes) is served.
@@ -451,6 +455,7 @@ export function createRequestHandler({ db, cfg, routes }) {
         let authCtx = null;
         try {
           authCtx = matched.skipAuth ? null : authenticateRequest(db, cfg, req);
+        activeAuthCtx = authCtx;
         } catch (authErr) {
           if (authErr instanceof HttpError) throw authErr;
           if (['MYSQL_UNAVAILABLE', 'DATABASE_UNAVAILABLE', 'ECONNREFUSED', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST'].includes(authErr?.code)) {
@@ -543,7 +548,7 @@ export function createRequestHandler({ db, cfg, routes }) {
       } else {
         const setupStaticAllow = new Set([
           '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/countries-flags.js', '/matrix.js',
-          '/qr.js', '/integrations.js', '/info.js', '/support.js', '/maintenance.js', '/sw.js', '/logo.svg',
+          '/qr.js', '/integrations.js', '/info.js', '/support.js', '/employee-monitoring.js', '/maintenance.js', '/sw.js', '/logo.svg',
           '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
           '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
           '/manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',
@@ -566,6 +571,27 @@ export function createRequestHandler({ db, cfg, routes }) {
       const status = httpErr instanceof HttpError ? httpErr.status : 500;
       if (status === 500) {
         console.error('[SERVER_ERROR]', err);
+      }
+      if (!cfg.setupMode && activeAuthCtx?.user?.id && (status >= 500 || (status === 502 || status === 503 || status === 504 || status === 507))) {
+        const cleanApi = parsedPath.replace(/^\/api\/v1(?=\/|$)/, '/api');
+        const comp = cleanApi.includes('/chat/talk') ? 'nextcloud_talk'
+          : cleanApi.includes('/integrations/nextcloud/files') ? 'nextcloud_files'
+          : cleanApi.includes('/integrations/nextcloud') ? 'nextcloud'
+          : cleanApi.includes('/integrations/google') ? 'google_drive'
+          : (cleanApi.includes('/files') || cleanApi.includes('/documents') || cleanApi.includes('/attachments')) ? 'files'
+          : cleanApi.includes('/tasks') ? 'tasks'
+          : cleanApi.includes('/projects') ? 'projects'
+          : (cleanApi.includes('/notifications') || cleanApi.includes('/push')) ? 'notifications'
+          : cleanApi.includes('/auth') ? 'auth'
+          : 'api';
+        recordEmployeeIncident(db, {
+          employeeId: activeAuthCtx.user.id,
+          component: comp,
+          category: status === 507 ? 'storage_full' : 'server_error',
+          severity: status >= 500 ? 'high' : 'medium',
+          message: httpErr?.message || 'Ошибка сервера',
+          errorCode: httpErr?.code || String(status),
+        });
       }
       if (httpErr instanceof HttpError && httpErr.retryAfterSec && !res.headersSent) {
         res.setHeader('Retry-After', String(httpErr.retryAfterSec));

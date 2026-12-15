@@ -605,6 +605,7 @@ export function softDeleteEmployee(db, cfg, {
       const nextHierId = replacement?.id ? Number(replacement.id) : null;
       db.run('UPDATE users SET manager_id = ? WHERE manager_id = ? AND deleted_at IS NULL AND id <> ?', nextHierId, uid, nextHierId || 0);
       db.run('UPDATE users SET director_id = ? WHERE director_id = ? AND deleted_at IS NULL AND id <> ?', nextHierId, uid, nextHierId || 0);
+      db.run('UPDATE departments SET head_user_id = ? WHERE head_user_id = ?', nextHierId, uid);
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
     }

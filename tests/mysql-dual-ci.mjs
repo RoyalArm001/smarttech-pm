@@ -399,4 +399,31 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   });
   assert.equal(sweepDup.status, 200, sweepDup.text);
   assert.equal(sweepDup.json.sent, 0);
+
+  // v018 Departments, Card Directory, Support Lifecycle & Problems Dashboard live MySQL E2E
+  const deptCreate = await reqJson(url, '/api/v1/departments', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { name: 'Engineering QA' },
+  });
+  assert.equal(deptCreate.status, 201, deptCreate.text);
+
+  const empDir = await reqJson(url, '/api/v1/employees/directory?page=1&pageSize=24', { headers: hdr, cookie });
+  assert.equal(empDir.status, 200, empDir.text);
+  assert.ok(empDir.json.total >= 2);
+
+  const supCreate = await reqJson(url, '/api/v1/support/requests', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { subject: 'MySQL Support E2E', description: 'Live verification check', category: 'technical_problem', priority: 'high' },
+  });
+  assert.equal(supCreate.status, 201, supCreate.text);
+  const supResolve = await reqJson(url, `/api/v1/support/requests/${supCreate.json.request.id}`, {
+    method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { progress: 100, resolutionDescription: 'Verified on MySQL staging' },
+  });
+  assert.equal(supResolve.status, 200, supResolve.text);
+  assert.equal(supResolve.json.request.status, 'resolved');
+
+  const probDash = await reqJson(url, '/api/v1/admin/problems/dashboard', { headers: hdr, cookie });
+  assert.equal(probDash.status, 200, probDash.text);
+  assert.ok(probDash.json.stats.totalEmployees >= 2);
 });

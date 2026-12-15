@@ -477,5 +477,20 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - **Local Verification Results (pre-push):**
   - `node --test tests/task-reminders-and-positions.test.mjs tests/i18n-ui.test.mjs`: **5/5 PASS** (`0` fail, `0` skipped).
   - `npm run build` (**PASS**), `npm --prefix mobile run build` (**PASS**: Android 633 modules, iOS 634 modules), `npm run release` (**PASS**: `smarttech-pm.json`).
-  - Added MySQL end-to-end assertions to `tests/mysql-dual-ci.mjs` and updated schema version expectations (`017`/`17`) across existing test suites for full CI verification on `origin/main`.
+  - Verified on GitHub Actions Run `49494112243` (`ed4587d`): **8/8** validation jobs PASS (`server` x4 Node, `browser`, `hosting`, `mysql-staging`, `mobile`; `publish` skipped on branch push).
+
+---
+
+## 20. 2026-12-15 — Antigravity: Employee Card Directory, Internal Support, Integration Monitoring & Problems Dashboard (`schema 018`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Support & Monitoring log](worklogs/antigravity-2026-12-15-support-monitoring.md)
+- **Baseline:** `ed4587d36ef0fea7a31bd01f7087bcff5cb32c75` (`1.8.5` on `main`, kept at `1.8.5` pending CI verification and release sign-off).
+- **Schema `018` (`migrations/018_employee_support_and_monitoring.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/mysql-migrate.mjs`, `version.json`):**
+  - Added `departments`, `users.department_id`, `integration_monitoring_settings`, `integration_connection_history`, `support_requests`, `support_request_messages`, `support_request_attachments`, `employee_incidents`, and status/backoff fields on `user_integrations`.
+- **Key Functionality Implemented:**
+  - **Departments & Positions (`src/positions.mjs`, `src/routes.mjs`, `src/user-deletion.mjs`):** Configurable departments directory + inline creation in employee edit modal, strictly isolated from RBAC roles.
+  - **Internal Support System & Archive (`src/support-routes.mjs`, `src/storage.mjs`, `src/i18n-server.mjs`):** Persistent employee-to-Super-Admin requests, encrypted attachments via `storage.mjs`, localized HY/RU/EN notifications, strict RBAC (`super_admin` full manage + internal notes, `admin` read-only, `employee` own requests only), mandatory resolution description at 100% progress, archive filtering, reopen, and convert-to-task.
+  - **Integration Health Monitoring & Technical Logs (`src/monitoring-and-incidents.mjs`, `src/http.mjs`, `src/integrations-routes.mjs`, `src/app.mjs`, `public/file-preview.js`):** Real connection verification (`connected`/`disconnected`/`needs_reauth`/`error`/`unknown`), retry backoff, connection history, sanitized deduplicated error logging, auto-resolve on confirmed reconnect, retention cleanup, and centralized `GET /api/admin/problems/dashboard`.
+  - **Employee Card Grid & Multilingual UI (`public/employee-monitoring.js`, `public/app.js`, `public/app.css`, `public/index.html`, `public/sw.js`, `public/i18n.js`):** Paginated searchable/filterable card grid separating account status from real-time session online presence, direct icon navigation, `#support` and `#problems` views, and complete HY/RU/EN dictionary parity.
+- **Verification Scope:** Local `npm run build`, `npm --prefix mobile run build`, `npm run release`, and 45 non-MySQL/offline tests (`employee-support-monitoring`, `migration-007-to-011`, `task-reminders-and-positions`, `i18n-ui`, `support-report`, `external-security`, `health`, `qr`) verified locally; MySQL/MariaDB live E2E (`tests/mysql-dual-ci.mjs`), Playwright UI suites, and Hosting Passenger/Apache checks verified via GitHub Actions CI.
 

@@ -122,7 +122,7 @@ let S = {me:null, users:[], projects:[], tasks:[]};
 let view = location.hash.slice(1) || 'dashboard';
 let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
-const adminViews = new Set(['admin', 'users', 'storage', 'security', 'setup', 'system']);
+const adminViews = new Set(['admin', 'users', 'problems', 'storage', 'security', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
 const boardFilter = {project:'', assignee:'', approval:'', q:''};
 const projFilter = {status:'', priority:'', q:''};
@@ -1887,6 +1887,8 @@ const DOCK_ICONS = {
   security: '<rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.8" r="1.2"/>',
   setup: '<path d="M4 20v-6"/><path d="M4 10V4"/><path d="M12 20v-8"/><path d="M12 8V4"/><path d="M20 20v-4"/><path d="M20 12V4"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/>',
   system: '<path d="M20.5 4.5v5h-5"/><path d="M3.5 19.5v-5h5"/><path d="M19.8 14a8 8 0 0 1-14 2.5L3.5 14.5"/><path d="M4.2 10a8 8 0 0 1 14-2.5l2.3 2"/>',
+  support: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  problems: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   notifications: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   backup: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
@@ -2065,6 +2067,7 @@ function openMobileSheet({ preserveScroll = false } = {}) {
         canOpenView('dashboard') && { key: 'dashboard', label: 'Обзор', icon: 'dashboard', active: curBase === 'dashboard' },
         canOpenView('worklogs') && { key: 'worklogs', label: 'Учёт времени', icon: 'worklogs', active: curBase === 'worklogs' },
         canOpenView('team') && { key: 'team', label: 'Команда', icon: 'team', active: curBase === 'team' },
+        canOpenView('support') && { key: 'support', label: 'Мои обращения', icon: 'support', active: curBase === 'support' },
       ].filter(Boolean),
     },
     {
@@ -2116,6 +2119,7 @@ function openMobileSheet({ preserveScroll = false } = {}) {
       items: [
         canOpenView('admin') && { key: 'admin', label: 'Админ-панель', icon: 'admin', active: curBase === 'admin' },
         canOpenView('users') && { key: 'users', label: 'Сотрудники и доступ', icon: 'users', active: curBase === 'users' },
+        canOpenView('problems') && { key: 'problems', label: 'Проблемы сотрудников', icon: 'problems', active: curBase === 'problems' },
         canOpenView('storage') && { key: 'storage', label: 'Хранилище', icon: 'storage', active: curBase === 'storage' },
         canOpenView('security') && { key: 'security', label: 'Безопасность', icon: 'security', active: curBase === 'security' },
         canOpenView('setup') && { key: 'setup', label: 'Настройка системы', icon: 'setup', active: curBase === 'setup' },
@@ -2239,11 +2243,13 @@ function canOpenView(name) {
   if (base === 'help' || base === 'legal' || base === 'security-info') return true; // help & legal: every signed-in user
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
   if (base === 'settings') return true; // personal settings: every signed-in user
+  if (base === 'support') return true; // internal support & suggestions: every signed-in user
   if (base === 'task') return hasPerm('board') || hasPerm('projects');
   if (base === 'archive') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
   if (['setup', 'system'].includes(base)) return isSuperAdmin();
-  if (base === 'admin') return ['users', 'storage', 'security', 'setup', 'system'].some(canOpenView);
+  if (base === 'problems') return isAdmin();
+  if (base === 'admin') return ['users', 'problems', 'storage', 'security', 'setup', 'system'].some(canOpenView);
   if (base === 'users') return canManageUsers() && hasPerm('team');
   if (base === 'storage') return isAdmin() || hasPerm('storage_view');
   if (base === 'security') return isAdmin() || hasPerm('security_view');
@@ -2430,18 +2436,37 @@ function render() {
     return window.SmartTechIntegrations.renderChat(roomToken);
   }
   if (base === 'security') return renderSecurity(arg);
+  if (base === 'support' && window.SmartTechDirectory) {
+    return window.SmartTechDirectory.renderSupportWorkspace({
+      requestIdParam: arg ? Number(arg) : null,
+      isCurrentFn: beginPageLoad(view),
+    });
+  }
+  if (base === 'problems' && window.SmartTechDirectory) {
+    return window.SmartTechDirectory.renderProblemsDashboard({
+      isCurrentFn: beginPageLoad(view),
+    });
+  }
   ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, archive:renderArchive, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage}[base] || renderDashboard)();
+  if (base === 'users' && arg && window.SmartTechDirectory) {
+    const [targetUid, targetTab] = view.split('/').slice(1);
+    if (Number(targetUid) > 0) {
+      window.SmartTechDirectory.openEmployeeCenterModal(Number(targetUid), { initialTab: targetTab || 'overview' });
+    }
+  }
 }
 function renderAdmin() {
   setHeader('Админ-панель');
   const cards = [
     ['users', '👥', 'Сотрудники и доступ', 'Учётные записи, роли и HR-профили'],
+    ['problems', '🚨', 'Проблемы сотрудников', 'Инциденты, интеграции и заявки'],
+    ['support', '💬', 'Поддержка сотрудников', 'Обращения и архив заявок'],
     ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
     ['security', '🛡', 'Безопасность', 'Журнал действий и резервные копии'],
     ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
     ['setup', '⚙', 'Настройка системы', 'Подключение базы данных и параметры приложения'],
     ['system', '↻', 'Обновления', 'Версии приложения и история обновлений'],
-  ].filter(([name]) => name.startsWith('settings') || canOpenView(name));
+  ].filter(([name]) => name.startsWith('settings') || name === 'support' || canOpenView(name));
   const tr = text => esc(AppI18n.translate(text));
   $('#view').innerHTML = `<section class="admin-intro"><h2>${tr('Управление системой')}</h2><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
     <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${icon}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span aria-hidden="true">→</span></button>`).join('')}</div>`;
@@ -5079,10 +5104,21 @@ function openPositionsDirectoryModal({ onUpdated } = {}) {
 /* ---------- Команда ---------- */
 function renderTeam() {
   closeEmpActionMenu();
+  const isCurrent = beginPageLoad(view);
   const managing = view === 'users' && canManageUsers();
+  const tr = s => esc(AppI18n.translate(s));
   setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing
-    ? `<div class="hdr-actions"><button type="button" class="btn" id="btnManagePositions">${esc(AppI18n.translate('Справочник должностей'))}</button><button class="btn primary" data-act="new-user">+ ${esc(AppI18n.translate('Сотрудник'))}</button></div>`
+    ? `<div class="hdr-actions">${isAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="problems">${tr('Проблемы сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="support">${tr('Поддержка и архив')}</button>` : ''}<button type="button" class="btn sm" id="btnManageDepartments">${tr('Отделы')}</button><button type="button" class="btn sm" id="btnManagePositions">${tr('Должности')}</button><button class="btn primary" data-act="new-user">+ ${tr('Сотрудник')}</button></div>`
     : '');
+  if (window.SmartTechDirectory) {
+    $('#view').innerHTML = '<div id="empDirHost"></div>';
+    window.SmartTechDirectory.renderDirectory({
+      targetEl: $('#empDirHost'),
+      managing,
+      isCurrentFn: isCurrent,
+    });
+    return;
+  }
   const showEmails = canManageUsers();
   $('#view').innerHTML = `<div class="panel"><table>
     <tr><th class="col-emp">Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Роль</th>${managing ? '<th>Статус / Приглашение</th>' : ''}<th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
@@ -7251,7 +7287,14 @@ function editUser(id) {
       <b id="userModalPreviewName"><span class="who-name" title="${esc(u?.name || AppI18n.translate('Новый сотрудник'))}">${esc(u?.name || AppI18n.translate('Новый сотрудник'))}</span>${flagHtml({ nationality: draftNat }, { size: 14 })}</b>
       <span class="sub" id="userModalPreviewSub">${esc(u?.email || AppI18n.translate('На указанный email будет отправлена одноразовая ссылка для активации и создания пароля (24 часа).'))}</span>
     </div>
-  </div>`;
+  </div>${u ? `<div class="filters tabs mb-8" id="userModalQuickTabs">
+    <button type="button" class="btn sm primary">${esc(AppI18n.translate('Профиль и доступ'))}</button>
+    <button type="button" class="btn sm" data-uqt="overview">${esc(AppI18n.translate('Проекты и задачи'))}</button>
+    ${isAdmin() ? `<button type="button" class="btn sm" data-uqt="support">${esc(AppI18n.translate('Обращения'))}</button>
+    <button type="button" class="btn sm" data-uqt="integrations">${esc(AppI18n.translate('Интеграции'))}</button>
+    <button type="button" class="btn sm" data-uqt="incidents">${esc(AppI18n.translate('Проблемы и логи'))}</button>` : ''}
+    ${hasPerm('hr') || isAdmin() ? `<button type="button" class="btn sm" id="userModalGoHr">${esc(AppI18n.translate('HR-профиль'))}</button>` : ''}
+  </div>` : ''}`;
 
   const renderInviteBoxHtml = target => {
     const isPending = String(target?.accountStatus || 'active') === 'pending_activation';
@@ -7278,6 +7321,11 @@ function editUser(id) {
     { value: '', label: AppI18n.translate('— Не выбрана —') },
     ...activePositions.map(p => ({ value: String(p.id), label: p.department ? `${p.name} (${p.department})` : p.name })),
   ];
+  const activeDepts = (Array.isArray(S.departments) ? S.departments : []).filter(d => d.active || (u?.departmentId && Number(d.id) === Number(u.departmentId)));
+  const deptOpts = [
+    { value: '', label: AppI18n.translate('— Не выбран —') },
+    ...activeDepts.map(d => ({ value: String(d.id), label: d.name })),
+  ];
   const hierarchyOpts = (curVal, roleLabel = '') => {
     const curId = Number(curVal || 0);
     return [
@@ -7294,6 +7342,7 @@ function editUser(id) {
           ...u,
           active: u.active ? '1' : '0',
           positionId: u.positionId ? String(u.positionId) : '',
+          departmentId: u.departmentId ? String(u.departmentId) : '',
           department: u.department || '',
           managerId: u.managerId ? String(u.managerId) : '',
           directorId: u.directorId ? String(u.directorId) : '',
@@ -7301,7 +7350,7 @@ function editUser(id) {
           nationality: draftNat,
           preferredLanguage: u.preferredLanguage || '',
         }
-      : { access: 'employee', active: '1', positionId: '', department: '', managerId: '', directorId: '', gender: 'unspecified', nationality: '', preferredLanguage: initialLang },
+      : { access: 'employee', active: '1', positionId: '', departmentId: '', department: '', managerId: '', directorId: '', gender: 'unspecified', nationality: '', preferredLanguage: initialLang },
     successToast: saved => {
       if (saved?.__ncWarning) {
         return saved.__ncWarning;
@@ -7330,6 +7379,18 @@ function editUser(id) {
         </div>`,
       },
       {name:'title', label:'Отображаемая должность'},
+      {
+        name:'departmentId',
+        label:'Отдел из справочника',
+        type:'select',
+        options:deptOpts,
+        actionBtn:{ id:'btnInlineNewDept', label:'+ Новый отдел' },
+        extraHtml:`<div id="inlineNewDeptBox" class="inline-pos-box" hidden>
+          <input type="text" id="inlineDeptName" placeholder="${esc(AppI18n.translate('Название отдела'))}" maxlength="120">
+          <button type="button" class="btn sm primary" id="btnSaveInlineDept">${esc(AppI18n.translate('Создать'))}</button>
+          <button type="button" class="btn sm" id="btnCancelInlineDept">${esc(AppI18n.translate('Отмена'))}</button>
+        </div>`,
+      },
       {name:'department', label:'Отдел / подразделение'},
       {name:'email', label:'Email (логин)', type:'email', required:true, autocomplete:'off'},
       {name:'managerId', label:'Непосредственный руководитель', type:'select', options:hierarchyOpts(u?.managerId), userPreview:true},
@@ -7404,6 +7465,7 @@ function editUser(id) {
       }
       if (u && !d.password) delete d.password;
       d.positionId = d.positionId ? Number(d.positionId) : null;
+      d.departmentId = d.departmentId ? Number(d.departmentId) : null;
       d.managerId = d.managerId ? Number(d.managerId) : null;
       d.directorId = d.directorId ? Number(d.directorId) : null;
       if (d.access === 'super_admin' || useDefaultPerms) {
@@ -7444,9 +7506,76 @@ function editUser(id) {
       <div id="userAdminOut"></div>
     </div>` : ''}`,
     afterOpen: () => {
+      document.querySelectorAll('#userModalQuickTabs [data-uqt]').forEach(btn => {
+        btn.onclick = () => {
+          const tab = btn.dataset.uqt;
+          $('#dlg').close();
+          window.SmartTechDirectory?.openEmployeeCenterModal(u.id, { initialTab: tab });
+        };
+      });
+      $('#userModalGoHr')?.addEventListener('click', () => { $('#dlg').close(); openHrProfile(u.id); });
       const posSel = $('#dlgForm [name=positionId]');
+      const deptSel = $('#dlgForm [name=departmentId]');
       const titleInp = $('#dlgForm [name=title]');
       const deptInp = $('#dlgForm [name=department]');
+      if (deptSel) {
+        if (!Array.isArray(S.departments) || !S.departments.length) {
+          api('GET', '/api/departments').then(dRes => {
+            const rows = dRes?.departments || [];
+            S.departments = rows;
+            if (!$('#dlg')?.open || !deptSel.isConnected) return;
+            const curVal = deptSel.value || (u?.departmentId ? String(u.departmentId) : '');
+            const list = rows.filter(d => d.active || (curVal && String(d.id) === String(curVal)));
+            deptSel.innerHTML = `<option value="">${esc(AppI18n.translate('— Не выбран —'))}</option>`
+              + list.map(d => `<option value="${esc(String(d.id))}">${esc(d.name)}</option>`).join('');
+            if (curVal) deptSel.value = String(curVal);
+          }).catch(() => {});
+        }
+        deptSel.addEventListener('change', () => {
+          const picked = (S.departments || []).find(d => String(d.id) === String(deptSel.value));
+          if (picked && deptInp) {
+            deptInp.value = picked.name;
+            if (picked.headUserId && !$('#dlgForm [name=directorId]')?.value) {
+              const dirSel = $('#dlgForm [name=directorId]');
+              if (dirSel) dirSel.value = String(picked.headUserId);
+            }
+          }
+        });
+      }
+      if ($('#btnInlineNewDept')) {
+        $('#btnInlineNewDept').onclick = () => {
+          const box = $('#inlineNewDeptBox');
+          if (!box) return;
+          box.hidden = !box.hidden;
+          if (!box.hidden) $('#inlineDeptName')?.focus();
+        };
+      }
+      if ($('#btnCancelInlineDept')) {
+        $('#btnCancelInlineDept').onclick = () => { const box = $('#inlineNewDeptBox'); if (box) box.hidden = true; };
+      }
+      if ($('#btnSaveInlineDept')) {
+        $('#btnSaveInlineDept').onclick = async () => {
+          const dName = $('#inlineDeptName')?.value?.trim() || '';
+          if (!dName) { toast('Введите название отдела', true); return; }
+          try {
+            const res = await api('POST', '/api/departments', { name: dName });
+            const createdDept = res.department || res;
+            const dRes = await api('GET', '/api/departments');
+            S.departments = dRes?.departments || [];
+            if (deptSel && createdDept?.id) {
+              const opt = document.createElement('option');
+              opt.value = String(createdDept.id);
+              opt.textContent = createdDept.name;
+              deptSel.appendChild(opt);
+              deptSel.value = String(createdDept.id);
+            }
+            if (deptInp && createdDept?.name) deptInp.value = createdDept.name;
+            $('#inlineDeptName').value = '';
+            $('#inlineNewDeptBox').hidden = true;
+            toast('Отдел создан');
+          } catch (err) { toast(err.message, true); }
+        };
+      }
       if (posSel) {
         if (!Array.isArray(S.positions) || !S.positions.length) {
           api('GET', '/api/positions').then(posRes => {
@@ -8770,6 +8899,26 @@ window.addEventListener('pageshow', event => {
   setTimeout(restorePwaDrafts, 250);
 });
 
+window.SmartTechDirectory?.init({
+  api,
+  S,
+  esc,
+  tr: text => AppI18n.translate(text),
+  toast,
+  fmtDateTime,
+  avatarHtml,
+  flagHtml,
+  badge,
+  setHeader,
+  go,
+  refresh,
+  ACCESS,
+  editUser,
+  openEmpActionMenu,
+  openPositionsDirectoryModal,
+  dlg: $('#dlg'),
+  dlgForm: $('#dlgForm'),
+});
 window.SmartTechIntegrations?.init({
   api,
   esc,

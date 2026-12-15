@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '017';
+export const MYSQL_SCHEMA_VERSION = '018';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -97,6 +97,7 @@ export const UNIFIED_TABLES_DDL = [
     deleted_by BIGINT NULL DEFAULT NULL,
     original_email VARCHAR(191) NULL DEFAULT NULL,
     position_id BIGINT NULL DEFAULT NULL,
+    department_id BIGINT NULL DEFAULT NULL,
     department VARCHAR(120) NOT NULL DEFAULT '',
     manager_id BIGINT NULL DEFAULT NULL,
     director_id BIGINT NULL DEFAULT NULL,
@@ -105,6 +106,7 @@ export const UNIFIED_TABLES_DDL = [
     KEY idx_users_deleted_at (deleted_at),
     KEY idx_users_account_status (account_status),
     KEY idx_users_position (position_id),
+    KEY idx_users_department_id (department_id),
     KEY idx_users_manager (manager_id),
     KEY idx_users_director (director_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
@@ -309,8 +311,15 @@ export const UNIFIED_TABLES_DDL = [
     scopes_json MEDIUMTEXT NULL,
     capabilities_json MEDIUMTEXT NULL,
     status VARCHAR(32) NOT NULL DEFAULT 'connected',
+    files_status VARCHAR(32) NOT NULL DEFAULT 'unknown',
+    talk_status VARCHAR(32) NOT NULL DEFAULT 'unknown',
     last_error VARCHAR(512) NOT NULL DEFAULT '',
     last_checked_at DATETIME NULL DEFAULT NULL,
+    last_attempt_at DATETIME NULL DEFAULT NULL,
+    last_sync_at DATETIME NULL DEFAULT NULL,
+    error_count INT NOT NULL DEFAULT 0,
+    consecutive_failures INT NOT NULL DEFAULT 0,
+    next_retry_after DATETIME NULL DEFAULT NULL,
     connected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_ui_user_provider (user_id, provider),
@@ -836,6 +845,148 @@ export const UNIFIED_TABLES_DDL = [
     CONSTRAINT fk_trl_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
     CONSTRAINT fk_trl_recipient FOREIGN KEY (recipient_user_id) REFERENCES users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  // v018: departments, internal employee support, integration monitoring/history & technical incidents
+  `CREATE TABLE IF NOT EXISTS departments (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(160) NOT NULL UNIQUE,
+    description VARCHAR(500) NOT NULL DEFAULT '',
+    head_user_id BIGINT NULL DEFAULT NULL,
+    active TINYINT NOT NULL DEFAULT 1,
+    created_by BIGINT NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_dept_head FOREIGN KEY (head_user_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_dept_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS integration_monitoring_settings (
+    id TINYINT NOT NULL PRIMARY KEY,
+    enabled TINYINT NOT NULL DEFAULT 1,
+    check_interval_seconds INT NOT NULL DEFAULT 300,
+    request_timeout_ms INT NOT NULL DEFAULT 5000,
+    retry_backoff_seconds INT NOT NULL DEFAULT 120,
+    max_retries INT NOT NULL DEFAULT 2,
+    notify_super_admin_on_failure TINYINT NOT NULL DEFAULT 1,
+    incident_retention_days INT NOT NULL DEFAULT 90,
+    updated_by BIGINT NULL DEFAULT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS integration_connection_history (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    provider VARCHAR(40) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    files_ok TINYINT NULL DEFAULT NULL,
+    talk_ok TINYINT NULL DEFAULT NULL,
+    drive_ok TINYINT NULL DEFAULT NULL,
+    sanitized_error VARCHAR(512) NOT NULL DEFAULT '',
+    error_code VARCHAR(64) NOT NULL DEFAULT '',
+    checked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    succeeded_at DATETIME NULL DEFAULT NULL,
+    duration_ms INT NOT NULL DEFAULT 0,
+    trigger_source VARCHAR(32) NOT NULL DEFAULT 'manual',
+    KEY idx_ich_user_provider (user_id, provider, checked_at, id),
+    KEY idx_ich_checked_at (checked_at),
+    CONSTRAINT fk_ich_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS support_requests (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    request_code VARCHAR(32) NOT NULL UNIQUE,
+    employee_id BIGINT NOT NULL,
+    subject VARCHAR(200) NOT NULL,
+    description TEXT NOT NULL,
+    category VARCHAR(48) NOT NULL,
+    priority VARCHAR(24) NOT NULL DEFAULT 'medium',
+    status VARCHAR(32) NOT NULL DEFAULT 'new',
+    progress INT NOT NULL DEFAULT 0,
+    unread_by_admin TINYINT NOT NULL DEFAULT 1,
+    unread_by_employee TINYINT NOT NULL DEFAULT 0,
+    read_by_admin_at DATETIME NULL DEFAULT NULL,
+    read_by_employee_at DATETIME NULL DEFAULT NULL,
+    resolution_description TEXT NOT NULL,
+    resolved_by BIGINT NULL DEFAULT NULL,
+    resolved_at DATETIME NULL DEFAULT NULL,
+    archived_at DATETIME NULL DEFAULT NULL,
+    converted_task_id BIGINT NULL DEFAULT NULL,
+    linked_incident_id BIGINT NULL DEFAULT NULL,
+    last_activity_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_sr_employee_status (employee_id, status, id),
+    KEY idx_sr_status_unread (status, unread_by_admin, id),
+    KEY idx_sr_category_priority (category, priority),
+    KEY idx_sr_created (created_at),
+    KEY idx_sr_resolved (resolved_at),
+    CONSTRAINT fk_sr_employee FOREIGN KEY (employee_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_sr_resolver FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_sr_task FOREIGN KEY (converted_task_id) REFERENCES tasks(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS support_request_messages (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    request_id BIGINT NOT NULL,
+    author_user_id BIGINT NULL DEFAULT NULL,
+    message_type VARCHAR(24) NOT NULL DEFAULT 'reply',
+    body TEXT NOT NULL,
+    progress_value INT NULL DEFAULT NULL,
+    status_value VARCHAR(32) NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_srm_request (request_id, id),
+    CONSTRAINT fk_srm_request FOREIGN KEY (request_id) REFERENCES support_requests(id) ON DELETE CASCADE,
+    CONSTRAINT fk_srm_author FOREIGN KEY (author_user_id) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS support_request_attachments (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    request_id BIGINT NOT NULL,
+    message_id BIGINT NULL DEFAULT NULL,
+    file_id BIGINT NOT NULL,
+    uploaded_by BIGINT NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_sra_request (request_id, id),
+    KEY idx_sra_file (file_id),
+    CONSTRAINT fk_sra_request FOREIGN KEY (request_id) REFERENCES support_requests(id) ON DELETE CASCADE,
+    CONSTRAINT fk_sra_message FOREIGN KEY (message_id) REFERENCES support_request_messages(id) ON DELETE SET NULL,
+    CONSTRAINT fk_sra_file FOREIGN KEY (file_id) REFERENCES files(id) ON DELETE CASCADE,
+    CONSTRAINT fk_sra_uploader FOREIGN KEY (uploaded_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS employee_incidents (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    incident_code VARCHAR(32) NOT NULL UNIQUE,
+    employee_id BIGINT NULL DEFAULT NULL,
+    component VARCHAR(48) NOT NULL,
+    category VARCHAR(48) NOT NULL,
+    severity VARCHAR(24) NOT NULL DEFAULT 'medium',
+    sanitized_message VARCHAR(1000) NOT NULL DEFAULT '',
+    error_code VARCHAR(64) NOT NULL DEFAULT '',
+    correlation_id VARCHAR(64) NOT NULL DEFAULT '',
+    occurrences INT NOT NULL DEFAULT 1,
+    first_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    status VARCHAR(32) NOT NULL DEFAULT 'new',
+    dedupe_key VARCHAR(64) NOT NULL DEFAULT '',
+    investigation_notes TEXT NOT NULL,
+    resolution_notes TEXT NOT NULL,
+    resolved_by BIGINT NULL DEFAULT NULL,
+    resolved_at DATETIME NULL DEFAULT NULL,
+    converted_task_id BIGINT NULL DEFAULT NULL,
+    linked_request_id BIGINT NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_ei_emp_status (employee_id, status, last_seen_at),
+    KEY idx_ei_severity_status (severity, status),
+    KEY idx_ei_component (component, category),
+    KEY idx_ei_dedupe (dedupe_key, status),
+    KEY idx_ei_last_seen (last_seen_at),
+    CONSTRAINT fk_ei_emp FOREIGN KEY (employee_id) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_ei_resolver FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_ei_task FOREIGN KEY (converted_task_id) REFERENCES tasks(id) ON DELETE SET NULL,
+    CONSTRAINT fk_ei_request FOREIGN KEY (linked_request_id) REFERENCES support_requests(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -858,6 +1009,7 @@ const SCHEMA_LEDGER = [
   ['015', '015_user_soft_delete.sql'],
   ['016', '016_internal_attachment_storage.sql'],
   ['017', '017_task_reminders_and_positions.sql'],
+  ['018', '018_employee_support_and_monitoring.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1151,6 +1303,7 @@ export function upgradeMysqlSchema(db) {
   }
   db.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
   db.raw.query("INSERT IGNORE INTO reminder_settings (id, escalation_user_ids_json) VALUES (1, '[]')");
+  db.raw.query('INSERT IGNORE INTO integration_monitoring_settings (id) VALUES (1)');
 
   // Upgrade pre-existing tables non-destructively with any missing columns
   const userAdditions = [
@@ -1177,6 +1330,7 @@ export function upgradeMysqlSchema(db) {
     ['deleted_by', 'BIGINT NULL DEFAULT NULL'],
     ['original_email', 'VARCHAR(191) NULL DEFAULT NULL'],
     ['position_id', 'BIGINT NULL DEFAULT NULL'],
+    ['department_id', 'BIGINT NULL DEFAULT NULL'],
     ['department', "VARCHAR(120) NOT NULL DEFAULT ''"],
     ['manager_id', 'BIGINT NULL DEFAULT NULL'],
     ['director_id', 'BIGINT NULL DEFAULT NULL'],
@@ -1187,9 +1341,23 @@ export function upgradeMysqlSchema(db) {
   ensureIndex(db, 'users', 'idx_users_deleted_at', 'deleted_at');
   ensureIndex(db, 'users', 'idx_users_account_status', 'account_status');
   ensureIndex(db, 'users', 'idx_users_position', 'position_id');
+  ensureIndex(db, 'users', 'idx_users_department_id', 'department_id');
   ensureIndex(db, 'users', 'idx_users_manager', 'manager_id');
   ensureIndex(db, 'users', 'idx_users_director', 'director_id');
   if (ensureColumn(db, 'comments', 'mentions_json', 'MEDIUMTEXT NULL')) changed = true;
+
+  const userIntAdditions = [
+    ['files_status', "VARCHAR(32) NOT NULL DEFAULT 'unknown'"],
+    ['talk_status', "VARCHAR(32) NOT NULL DEFAULT 'unknown'"],
+    ['last_attempt_at', 'DATETIME NULL DEFAULT NULL'],
+    ['last_sync_at', 'DATETIME NULL DEFAULT NULL'],
+    ['error_count', 'INT NOT NULL DEFAULT 0'],
+    ['consecutive_failures', 'INT NOT NULL DEFAULT 0'],
+    ['next_retry_after', 'DATETIME NULL DEFAULT NULL'],
+  ];
+  for (const [col, def] of userIntAdditions) {
+    if (ensureColumn(db, 'user_integrations', col, def)) changed = true;
+  }
 
   const taskAdditions = [
     ['workflow_type', "VARCHAR(16) NOT NULL DEFAULT 'task'"],
@@ -1264,6 +1432,7 @@ export function initializeMysqlSchema(db, dbName = '') {
     }
     db.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
     db.raw.query("INSERT IGNORE INTO reminder_settings (id, escalation_user_ids_json) VALUES (1, '[]')");
+    db.raw.query('INSERT IGNORE INTO integration_monitoring_settings (id) VALUES (1)');
 
     upgradeMysqlSchema(db);
     verifyAndRecordMysqlLedgerChecksums(db);

@@ -7,6 +7,25 @@
     if (u.origin !== location.origin || !u.pathname.startsWith('/api/')) throw new Error('Invalid preview address');
     return u.href;
   };
+  const reportPreviewIncident = (message, code = 'PREVIEW_ERROR') => {
+    try {
+      const m = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+      const headers = { 'Content-Type': 'application/json' };
+      if (m?.[1]) headers['X-CSRF-Token'] = decodeURIComponent(m[1]);
+      fetch('/api/v1/incidents/client-report', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({
+          component: 'preview',
+          category: 'preview_error',
+          severity: 'medium',
+          message: String(message || 'File preview failed').slice(0, 300),
+          errorCode: String(code || 'PREVIEW_ERROR').slice(0, 64),
+        }),
+      }).catch(() => {});
+    } catch { /* ignore */ }
+  };
   async function open({ name = '', mimeType = '', url = '', file = null, download = null }) {
     currentClose?.();
     const dialog = document.createElement('dialog');
@@ -150,7 +169,12 @@
         }
       } else renderUnsupported();
       previous.disabled = !pdf || page <= 1; next.disabled = !pdf || page >= pdf.numPages;
-    } catch (e) { if (!closed) status.textContent = tr('Не удалось открыть файл для просмотра.'); }
+    } catch (e) {
+      if (!closed) {
+        status.textContent = tr('Не удалось открыть файл для просмотра.');
+        reportPreviewIncident(e?.message || 'File preview open failed', 'PREVIEW_OPEN_ERROR');
+      }
+    }
   }
   window.SmartTechFilePreview = { open };
 })();

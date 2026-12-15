@@ -69,6 +69,7 @@ import {
 } from './rbac.mjs';
 import { handleStreamingUpload } from './storage.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
+import { recordEmployeeIncident } from './monitoring-and-incidents.mjs';
 
 function wrapSchemaGuard(fn) {
   return async ctx => {
@@ -189,13 +190,21 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return conn;
   }
 
-  async function withNextcloudGuard(userId, fn) {
+  async function withNextcloudGuard(userId, fn, component = 'nextcloud') {
     try {
       return await fn();
     } catch (err) {
       if (err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED') {
         try { updateIntegrationStatus(db, userId, 'nextcloud', 'needs_reauth', err.message); } catch { /* ignore */ }
       }
+      recordEmployeeIncident(workDb || db, {
+        employeeId: userId,
+        component,
+        category: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'auth_expired' : 'integration_error',
+        severity: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'high' : 'medium',
+        message: err?.message || 'Ошибка Nextcloud',
+        errorCode: err?.code || String(err?.status || ''),
+      });
       throw err;
     }
   }
@@ -221,6 +230,14 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       if (err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED') {
         try { updateIntegrationStatus(db, userId, 'google_drive', 'needs_reauth', err.message); } catch { /* ignore */ }
       }
+      recordEmployeeIncident(workDb || db, {
+        employeeId: userId,
+        component: 'google_drive',
+        category: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'auth_expired' : 'integration_error',
+        severity: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'high' : 'medium',
+        message: err?.message || 'Ошибка Google Drive',
+        errorCode: err?.code || String(err?.status || ''),
+      });
       throw err;
     }
   }

@@ -22,6 +22,8 @@ const filesToCheck = [
   'public/sw.js',
   'public/integrations.js',
   'public/info.js',
+  'public/support.js',
+  'public/employee-monitoring.js',
   'public/app.js',
   'public/maintenance.js',
 ];

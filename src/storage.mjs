@@ -858,6 +858,19 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
   } catch (err) {
     if (!isMissingSchemaError(err)) throw err;
   }
+  // v018: a file attached to a support request is readable by the request owner (and admins/super_admins handled above).
+  try {
+    const sAtt = db.get(
+      `SELECT sr.employee_id AS employeeId
+       FROM support_request_attachments sra
+       JOIN support_requests sr ON sr.id = sra.request_id
+       WHERE sra.file_id = ? LIMIT 1`,
+      file.id
+    );
+    if (sAtt && Number(sAtt.employeeId) === user.id) return true;
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+  }
   return false;
 }
 
