@@ -499,11 +499,11 @@ test('Schema 16 (v1.8.5) -> Schema 18 (v1.9.2) upgrade & backup/restore preserve
 
   // Seed schema-18 records (support request, incident, notification) and verify full backup + restore round-trip
   const reqId = Number(db.run(
-    "INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, progress) VALUES ('SUP-192T', ?, 'Nextcloud preconfig check', 'Verify upgrade preservation', 'nextcloud_problem', 'high', 'in_progress', 50)",
+    "INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, progress, resolution_description) VALUES ('SUP-192T', ?, 'Nextcloud preconfig check', 'Verify upgrade preservation', 'nextcloud_problem', 'high', 'in_progress', 50, '')",
     emp.id
   ).lastInsertRowid);
   db.run(
-    "INSERT INTO employee_incidents (incident_code, employee_id, component, category, severity, sanitized_message, error_code, status, linked_request_id) VALUES ('INC-192T', ?, 'nextcloud', 'auth_expired', 'medium', 'Waiting for login', 'NC_401', 'investigating', ?)",
+    "INSERT INTO employee_incidents (incident_code, employee_id, component, category, severity, sanitized_message, error_code, status, investigation_notes, resolution_notes, linked_request_id) VALUES ('INC-192T', ?, 'nextcloud', 'auth_expired', 'medium', 'Waiting for login', 'NC_401', 'investigating', '', '', ?)",
     emp.id, reqId
   );
   db.run(

@@ -449,11 +449,11 @@ try {
     status: 'disconnected',
   });
   const reqId = Number(mariaSeedDb.run(
-    "INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, progress) VALUES ('SUP-MDB1', ?, 'MariaDB support test', 'Preserved across backup restore', 'nextcloud_problem', 'medium', 'new', 0)",
+    "INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, progress, resolution_description) VALUES ('SUP-MDB1', ?, 'MariaDB support test', 'Preserved across backup restore', 'nextcloud_problem', 'medium', 'new', 0, '')",
     adminUser.id
   ).lastInsertRowid);
   mariaSeedDb.run(
-    "INSERT INTO employee_incidents (incident_code, employee_id, component, category, severity, sanitized_message, error_code, status, linked_request_id) VALUES ('INC-MDB1', ?, 'nextcloud', 'auth_expired', 'medium', 'Sample MariaDB incident', 'NC_401', 'new', ?)",
+    "INSERT INTO employee_incidents (incident_code, employee_id, component, category, severity, sanitized_message, error_code, status, investigation_notes, resolution_notes, linked_request_id) VALUES ('INC-MDB1', ?, 'nextcloud', 'auth_expired', 'medium', 'Sample MariaDB incident', 'NC_401', 'new', '', '', ?)",
     adminUser.id, reqId
   );
   mariaSeedDb.run(
@@ -464,7 +464,7 @@ try {
   const bk = createEncryptedBackup(mariaSeedDb, sharedCfg, { kind: 'manual', createdBy: adminUser.id, verifyAfter: true });
   assert.equal(bk.verified, true);
   assert.equal(verifyEncryptedBackup(bk.filePath, sharedCfg).ok, true);
-  const isolatedCopy = path.join(mfixture, 'mariadb-preconf-restore.db.gz.enc');
+  const isolatedCopy = path.join(fixture, 'mariadb-preconf-restore.db.gz.enc');
   fs.copyFileSync(bk.filePath, isolatedCopy);
 
   mariaSeedDb.run('DELETE FROM employee_incidents');
