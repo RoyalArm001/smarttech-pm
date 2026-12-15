@@ -20,6 +20,10 @@ try {
     backup: backup ? backup.backupId : null,
     ...res,
   }, null, 2));
+} catch (err) {
+  const codeTag = err?.code ? ` [${err.code}]` : '';
+  console.error(`[MIGRATE_ERROR]${codeTag} ${err?.message || String(err)}`);
+  process.exitCode = 1;
 } finally {
   db.close();
 }

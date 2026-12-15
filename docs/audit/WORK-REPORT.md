@@ -588,6 +588,17 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Added offline, MySQL 8.4 (schema 16 -> schema 18 upgrade + backup/restore with encrypted `admin_preconfigured` Nextcloud creds), and MariaDB 10.11 regression suites (`tests/system-admin-center.test.mjs`, `tests/database-and-backup.test.mjs`, `tests/mariadb-upgrade-ci.mjs`).
 - **Operational Note for Live `v1.8.5` Upgrade:** Because the already-running `v1.8.5` release contains the pre-fix `011` SQLite CHECK in its own runtime folder, initiating deployment via cPanel Git sync / `scripts/deploy.mjs` (`v1.9.2` repository) runs the `v1.9.2` worker so `pre_update` backup succeeds cleanly while preserving all encrypted `admin_preconfigured` employee Nextcloud credentials without deletion or conversion.
 
+---
+
+## 27. 2026-12-15 — Antigravity: `v1.9.3` Critical Migration `012` Checksum Fix, Virtual-Ledger Decoupling & Migration Diagnostics
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.3 Migration Checksum Fix log](worklogs/antigravity-2026-12-15-v193-migration-checksum-fix.md)
+- **Production Issue Investigated:** Upgrading `v1.8.5` (schema `016`) to `v1.9.2` failed with `MIGRATION_CHECKSUM_MISMATCH` on `012_unified_mysql_exclusive.sql` because virtual migration `012` previously hashed mutable `UNIFIED_TABLES_DDL` (`38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c` in `v1.8.2`–`v1.8.5` vs `e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff` in `v1.9.0`–`v1.9.2`), while `summarizeSubprocessOutput` displayed the trailing `Node.js v22.23.5` line instead of the real migration error.
+- **Implemented Corrections:**
+  - `src/mysql-schema.mjs`: Added verified `v1.8.2`–`v1.8.5` digest `38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c` to `HISTORICAL_MIGRATION_CHECKSUMS['012']` and permanently decoupled virtual ledger checksums from mutable `UNIFIED_TABLES_DDL` via `VIRTUAL_MIGRATION_CHECKSUMS['012']`, preserving strict tampering rejection on both `schema_migrations` and `work_schema_migrations`.
+  - `lib/deployment.mjs` & `scripts/migrate.mjs`: Fixed `summarizeSubprocessOutput` and `scripts/migrate.mjs` error handling so actual error messages and error codes are reported instead of the Node.js version banner.
+  - `tests/external-security.test.mjs`, `tests/database-and-backup.test.mjs`, `tests/mariadb-upgrade-ci.mjs`: Added unit, MySQL 8.4, and MariaDB 10.11 upgrade tests verifying `012` historical checksum acceptance/normalization on both ledgers, strict tamper rejection, `admin_preconfigured` Nextcloud backup/restore compatibility, and real error extraction.
+
 
 
 

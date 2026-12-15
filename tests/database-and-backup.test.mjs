@@ -430,7 +430,7 @@ test('H03 & H04: self-contained MySQL backup download restores both DB records a
   assert.ok(fs.existsSync(path.join(cfg.uploadsDir, restoredDocRow.stored_name)));
 });
 
-test('Schema 16 (v1.8.5) -> Schema 18 (v1.9.2) upgrade & backup/restore preserve admin_preconfigured Nextcloud credentials and support/monitoring data', t => {
+test('Schema 16 (v1.8.5) -> Schema 18 (v1.9.3) upgrade & backup/restore preserve admin_preconfigured Nextcloud credentials, 012 historical checksum & support/monitoring data', t => {
   const dir = mkTempDir('v185-to-v192');
   const { db, cleanup } = openTestMysqlDb({ prefix: 'u192' });
   t.after(() => {
@@ -455,6 +455,11 @@ test('Schema 16 (v1.8.5) -> Schema 18 (v1.9.2) upgrade & backup/restore preserve
     db.run(`DROP TABLE IF EXISTS ${tbl}`);
   }
   db.run("DELETE FROM schema_migrations WHERE CAST(version AS UNSIGNED) > 16");
+  db.run("DELETE FROM work_schema_migrations WHERE CAST(version AS UNSIGNED) > 16");
+  // Seed genuine v1.8.2-v1.8.5 historical checksum for 012_unified_mysql_exclusive.sql in both ledgers
+  const v185Hist012 = '38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c';
+  db.run("UPDATE schema_migrations SET checksum = ? WHERE version = '012'", v185Hist012);
+  db.run("UPDATE work_schema_migrations SET checksum = ? WHERE version = '012'", v185Hist012);
   db.run('SET FOREIGN_KEY_CHECKS = 1');
 
   db.run(
@@ -489,9 +494,17 @@ test('Schema 16 (v1.8.5) -> Schema 18 (v1.9.2) upgrade & backup/restore preserve
   const preBk = createEncryptedBackup(db, cfg, { kind: 'pre_update', createdBy: emp.id, verifyAfter: true });
   assert.equal(preBk.verified, true);
 
-  // Direct upgrade schema 16 -> schema 18 (v1.9.2)
+  // Direct upgrade schema 16 -> schema 18 (v1.9.3)
   initializeMysqlSchema(db, liveDbName);
   assert.equal(Number(db.get('SELECT MAX(CAST(version AS UNSIGNED)) AS v FROM schema_migrations')?.v), Number(MYSQL_SCHEMA_VERSION));
+  assert.equal(
+    db.get("SELECT checksum FROM schema_migrations WHERE version = '012'")?.checksum,
+    'e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff'
+  );
+  assert.equal(
+    db.get("SELECT checksum FROM work_schema_migrations WHERE version = '012'")?.checksum,
+    'e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff'
+  );
 
   const ncAfterUpgrade = getIntegrationWithSecrets(db, cfg, emp.id, 'nextcloud');
   assert.equal(ncAfterUpgrade?.authType, 'admin_preconfigured');

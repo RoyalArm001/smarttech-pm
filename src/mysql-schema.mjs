@@ -1156,8 +1156,17 @@ function execUnifiedDdl(db, ddl) {
 
 const LEGACY_UNIFIED_CHECKSUM = 'mysql-unified-v012';
 
-// SHA-256 digests from prior published releases whose SQL files were later extended additively (e.g., 016 in v1.7.8 -> v1.7.9).
+// Fixed canonical checksums for virtual ledger entries that do not have a standalone .sql file.
+// Permanently decoupled from mutable UNIFIED_TABLES_DDL so future additive tables never invalidate historical rows.
+const VIRTUAL_MIGRATION_CHECKSUMS = Object.freeze({
+  '012': 'e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff', // canonical v1.9.0+ ledger digest
+});
+
+// SHA-256 digests from prior published releases whose SQL files or virtual ledgers were later extended additively.
 const HISTORICAL_MIGRATION_CHECKSUMS = Object.freeze({
+  '012': new Set([
+    '38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c', // v1.8.2-v1.8.5 (schema 016)
+  ]),
   '016': new Set([
     '1ced16b51a02a02afc12d052ae59bcfb22278c620021f0b8c2258ea36832c8e7', // v1.7.8 (LF)
     '3124dc6f50df15dc5a5477dc2854a6e962fc11749665d36c998060181f87505b', // v1.7.8 (CRLF)
@@ -1169,7 +1178,11 @@ export function computeMysqlLedgerChecksum(ver, name, migrationsDir = MIGRATIONS
   if (fs.existsSync(migPath) && fs.statSync(migPath).isFile()) {
     return sha256Hex(fs.readFileSync(migPath, 'utf8'));
   }
-  return sha256Hex(`mysql-ledger|${ver}|${name}|${UNIFIED_TABLES_DDL.join('\n')}`);
+  const key = String(ver);
+  if (Object.hasOwn(VIRTUAL_MIGRATION_CHECKSUMS, key)) {
+    return VIRTUAL_MIGRATION_CHECKSUMS[key];
+  }
+  return sha256Hex(`mysql-ledger|${ver}|${name}`);
 }
 
 export function computeAcceptedMysqlLedgerChecksums(ver, name, migrationsDir = MIGRATIONS_DIR) {

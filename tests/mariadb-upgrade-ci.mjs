@@ -178,6 +178,9 @@ try {
     adminUser.id
   );
   seedDb.run("UPDATE schema_migrations SET checksum = ? WHERE version = '016'", v178Digest016);
+  const v185Digest012 = '38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c';
+  seedDb.run("UPDATE schema_migrations SET checksum = ? WHERE version = '012'", v185Digest012);
+  seedDb.run("UPDATE work_schema_migrations SET checksum = ? WHERE version = '012'", v185Digest012);
   if (seedDb.get("SELECT version FROM work_schema_migrations WHERE version = '006'")) {
     seedDb.run(
       "UPDATE work_schema_migrations SET name = '006_workspace_baseline.sql', checksum = ? WHERE version = '006'",
@@ -305,6 +308,10 @@ const verifyDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig));
 try {
   const row16 = verifyDb.get("SELECT checksum FROM schema_migrations WHERE version = '016'");
   assert.equal(row16?.checksum, computeMysqlLedgerChecksum('016', '016_internal_attachment_storage.sql'));
+  const row12 = verifyDb.get("SELECT checksum FROM schema_migrations WHERE version = '012'");
+  assert.equal(row12?.checksum, 'e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff');
+  const work12 = verifyDb.get("SELECT checksum FROM work_schema_migrations WHERE version = '012'");
+  assert.equal(work12?.checksum, 'e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff');
   const work06 = verifyDb.get("SELECT name, checksum FROM work_schema_migrations WHERE version = '006'");
   if (work06) {
     assert.equal(work06.name, '006_dual_database_and_work_logs.sql');

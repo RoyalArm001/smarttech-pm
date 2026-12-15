@@ -34,7 +34,7 @@ import { applyRetentionPolicy, createEncryptedBackup, decryptBackupToBuffer, sho
 import { canUserAccessFile } from '../src/storage.mjs';
 import { resolveExplicitAndTextMentions } from '../src/mentions.mjs';
 import { runCpanelGitSync, runHealthWatchdogWithSelfHeal, quickHealthProbe } from '../lib/autoupdate.mjs';
-import { installation, redactDeploymentSecrets } from '../lib/deployment.mjs';
+import { installation, redactDeploymentSecrets, summarizeSubprocessOutput } from '../lib/deployment.mjs';
 import { admitRequest, drainRequests } from '../lib/maintenance.mjs';
 import { openOperations, statusOf } from '../lib/operations.mjs';
 import { inspect, pack, verifyInstalledDependencies } from '../lib/release.mjs';
@@ -852,25 +852,25 @@ test('Security Hardening: configured HTML strips setup/recovery DOM, public asse
 
   // Configured site strips dormant Setup & Recovery DOM while Setup Mode serves it
   const configuredRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.2', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.3', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
   assert.equal(configuredRes.out.status, 200);
   assert.doesNotMatch(configuredRes.out.body, /setupBootstrapForm|setupRecoverForm|openSetupRecoverBtn/);
 
   const setupRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.9.2', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
+  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.9.3', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
   assert.equal(setupRes.out.status, 200);
   assert.match(setupRes.out.body, /setupBootstrapForm/);
   assert.match(setupRes.out.body, /setupRecoverForm/);
 
   // robots.txt & RFC 9116 /.well-known/security.txt work while sensitive dotfiles stay 403
   const robotsRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.2' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.3' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
   assert.equal(robotsRes.out.status, 200);
   assert.match(robotsRes.out.body, /^User-agent: \*\s+Disallow: \//);
   assert.doesNotMatch(robotsRes.out.body, /\/api\/|\/setup|\/admin|\/backups/);
 
   const secRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.2' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.3' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
   assert.equal(secRes.out.status, 200);
   assert.match(secRes.out.body, /Contact: https:\/\/github\.com\/RoyalArm001\/smarttech-pm\/security\/advisories/);
 
@@ -906,7 +906,7 @@ test('v1.7.9 legacy health transition window reveals instance/version only durin
 
   const cfg = {
     authSecret: randomBytes(32),
-    appVersion: '1.9.2',
+    appVersion: '1.9.3',
     releaseInstance: newId,
     deploymentRoot: root,
     sharedDir: root,
@@ -926,11 +926,11 @@ test('v1.7.9 legacy health transition window reveals instance/version only durin
   // v1.7.9 UUID health() & 13-digit quickHealthProbe() receive instance + version during active transition
   assert.deepEqual(invoke(`/api/health?probe=${randomUUID()}`), {
     status: 200,
-    body: { ok: true, status: 'healthy', instance: newId, version: '1.9.2' },
+    body: { ok: true, status: 'healthy', instance: newId, version: '1.9.3' },
   });
   assert.deepEqual(invoke(`/api/health?probe=${Date.now()}`), {
     status: 200,
-    body: { ok: true, status: 'healthy', instance: newId, version: '1.9.2' },
+    body: { ok: true, status: 'healthy', instance: newId, version: '1.9.3' },
   });
   // After 120s cutover window expires, even ?probe= strips instance & version permanently
   const oldMs = (Date.now() - 180_000) / 1000;
@@ -938,12 +938,21 @@ test('v1.7.9 legacy health transition window reveals instance/version only durin
   assert.deepEqual(invoke(`/api/health?probe=${randomUUID()}`), { status: 200, body: { ok: true, status: 'healthy' } });
 });
 
-test('Upgrade Resilience: legacy v1.7.8/v1.4.x migration checksums upgrade cleanly, tampered fail, secrets redact & locked setup env tolerated', () => {
+test('Upgrade Resilience: legacy v1.7.8/v1.4.x/v1.8.5 migration checksums upgrade cleanly, tampered fail, secrets redact, diagnostics hide Node trailer & locked setup env tolerated', () => {
+  const hist12 = '38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c';
+  const exp12 = computeMysqlLedgerChecksum('012', '012_unified_mysql_exclusive.sql');
+  assert.equal(exp12, 'e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff');
   const hist16 = '1ced16b51a02a02afc12d052ae59bcfb22278c620021f0b8c2258ea36832c8e7';
   const exp16 = computeMysqlLedgerChecksum('016', '016_internal_attachment_storage.sql');
   const exp06 = computeMysqlLedgerChecksum('006', '006_dual_database_and_work_logs.sql');
-  const mainRows = [{ version: '016', name: '016_internal_attachment_storage.sql', checksum: hist16 }];
-  const workRows = [{ version: '006', name: '006_workspace_baseline.sql', checksum: 'dead0000'.repeat(8) }];
+  const mainRows = [
+    { version: '012', name: '012_unified_mysql_exclusive.sql', checksum: hist12 },
+    { version: '016', name: '016_internal_attachment_storage.sql', checksum: hist16 },
+  ];
+  const workRows = [
+    { version: '006', name: '006_workspace_baseline.sql', checksum: 'dead0000'.repeat(8) },
+    { version: '012', name: '012_unified_mysql_exclusive.sql', checksum: hist12 },
+  ];
   const updates = [];
   const fakeDb = {
     engine: 'mysql',
@@ -952,12 +961,35 @@ test('Upgrade Resilience: legacy v1.7.8/v1.4.x migration checksums upgrade clean
     run: (sql, ...args) => { if (sql.startsWith('UPDATE ')) updates.push({ sql, args }); },
   };
   verifyAndRecordMysqlLedgerChecksums(fakeDb);
+  assert.ok(updates.some(u => u.sql.includes('schema_migrations') && u.args.includes(exp12) && u.args.includes('012')));
+  assert.ok(updates.some(u => u.sql.includes('work_schema_migrations') && u.args.includes(exp12) && u.args.includes('012')));
   assert.ok(updates.some(u => u.sql.includes('schema_migrations') && u.args.includes(exp16) && u.args.includes('016')));
   assert.ok(updates.some(u => u.sql.includes('work_schema_migrations') && u.args.includes(exp06) && u.args.includes('006_dual_database_and_work_logs.sql')));
 
-  // Arbitrarily tampered checksums must still be rejected
+  // Arbitrarily tampered checksums must still be rejected on BOTH schema_migrations and work_schema_migrations
   mainRows[0].checksum = 'deadbeef'.repeat(8);
   assert.throws(() => verifyAndRecordMysqlLedgerChecksums(fakeDb), e => e.code === 'MIGRATION_CHECKSUM_MISMATCH');
+  mainRows[0].checksum = hist12;
+  workRows[1].checksum = 'cafebabe'.repeat(8);
+  assert.throws(() => verifyAndRecordMysqlLedgerChecksums(fakeDb), e => e.code === 'MIGRATION_CHECKSUM_MISMATCH');
+  workRows[1].checksum = hist12;
+
+  // Subprocess diagnostics must surface the real migration error headline instead of "Node.js v22.23.5"
+  const rawNodeStderr = [
+    'file:///home/cpanel/app/src/mysql-schema.mjs:1234',
+    '      const err = new Error("mismatch");',
+    '                  ^',
+    'Error: Migration checksum mismatch for schema_migrations v012 (012_unified_mysql_exclusive.sql): expected e7b1, got dead',
+    '    at verifyAndRecordMysqlLedgerChecksums (file:///home/cpanel/app/src/mysql-schema.mjs:1234:19)',
+    "  code: 'MIGRATION_CHECKSUM_MISMATCH'",
+    '}',
+    '',
+    'Node.js v22.23.5',
+  ].join('\n');
+  const diag = summarizeSubprocessOutput('', rawNodeStderr, []);
+  assert.doesNotMatch(diag.lastLine, /^Node\.js v/i);
+  assert.match(diag.lastLine, /Migration checksum mismatch/);
+  assert.match(diag.lastLine, /MIGRATION_CHECKSUM_MISMATCH/);
 
   // Redaction strips inline secrets, Bearer tokens, credentials URLs, and 64-char hex keys
   const rawErr = 'Error connecting mysql://user:TopSecretPass99@host/db Bearer tok_xyz_secret DATA_ENCRYPTION_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -1108,7 +1140,7 @@ test('R35: Standalone PWA diagnostics & mobile Expo Push test endpoint localize 
     dataKey: randomBytes(32),
     backupKey: randomBytes(32),
     sharedDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sm-r35-')),
-    appVersion: '1.9.2',
+    appVersion: '1.9.3',
     expoPushUrl: `http://127.0.0.1:${expoSrv.address().port}/push`,
     webPush: { configured: false, publicKey: '', subject: 'mailto:admin@bebest.am' },
   };

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.3 — 2026-12-15
+
+- **Critical `v1.8.2`–`v1.8.5` → `v1.9.3` Migration Checksum Fix & Permanent Virtual-Ledger Decoupling (`src/mysql-schema.mjs`):**
+  - Added the independently verified `v1.8.2`–`v1.8.5` historical digest for `012_unified_mysql_exclusive.sql` (`38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c`) to `HISTORICAL_MIGRATION_CHECKSUMS['012']`, eliminating `MIGRATION_CHECKSUM_MISMATCH` on both `schema_migrations` and `work_schema_migrations` during upgrades from schema `016` while normalizing valid rows to the canonical `v1.9.0+` digest (`e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff`).
+  - Permanently decoupled virtual ledger checksums (`VIRTUAL_MIGRATION_CHECKSUMS`) from mutable `UNIFIED_TABLES_DDL` so future additive schema changes never invalidate historical migration `012` checksums, while preserving strict tampering rejection across both migration ledgers.
+- **Migration & Subprocess Failure Diagnostics (`lib/deployment.mjs`, `scripts/migrate.mjs`):**
+  - Updated `summarizeSubprocessOutput` and `scripts/migrate.mjs` error handling so failed migration/build subprocesses surface the real error headline and error code (e.g. `[MIGRATE_ERROR] [MIGRATION_CHECKSUM_MISMATCH] ...`) instead of Node.js's trailing version line (`Node.js v22.23.5`).
+- **Regression Verification (`tests/external-security.test.mjs`, `tests/database-and-backup.test.mjs`, `tests/mariadb-upgrade-ci.mjs`):**
+  - Added unit, MySQL 8.4, and MariaDB 10.11 upgrade tests verifying `012` historical checksum acceptance & canonical normalization on both ledgers, strict tamper rejection, `admin_preconfigured` Nextcloud backup/restore preservation, and real subprocess error extraction.
+
 ## 1.9.2 — 2026-12-15
 
 - **SQLite Backup & Recovery Compatibility with `admin_preconfigured` & Expanded Integration Statuses (`src/sqlite-backup.mjs`, `tests/system-admin-center.test.mjs`, `tests/database-and-backup.test.mjs`, `tests/mariadb-upgrade-ci.mjs`):**

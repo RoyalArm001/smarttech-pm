@@ -250,7 +250,7 @@ test('Protected Recovery & Rollback endpoints enforce Super Admin role, confirma
     registerSystemAdminRoutes(route, {
       db: fx.db,
       cfg: mockCfg,
-      readAppVersionInfo: () => ({ version: '1.9.2', schema: { target: 18 } }),
+      readAppVersionInfo: () => ({ version: '1.9.3', schema: { target: 18 } }),
       setupStatusPayload: () => ({ setupLocked: true, database: { connected: true, schemaVersion: 18 } }),
       buildBackupGroups: () => ({ history: [], files: [], featuredWeekly: [], historyFiles: [], lastSuccessfulAt: null, weeklySchedule: {} }),
       loadOpsModule: async () => await import('../lib/operations.mjs'),
@@ -756,7 +756,7 @@ test('SQLite backup accepts admin_preconfigured & expanded integration statuses 
     currentPacked.files['public/robots.txt'] = Buffer.from('User-agent: *\nDisallow: /\n').toString('base64');
     const badCurrentBytes = Buffer.from(JSON.stringify(currentPacked));
     const badCurrentDigest = 'sha256:' + crypto.createHash('sha256').update(badCurrentBytes).digest('hex');
-    assert.throws(() => inspect(badCurrentBytes, { version: '1.9.2', digest: badCurrentDigest }, { requireCurrentManifest: true }), /Invalid release file/);
+    assert.throws(() => inspect(badCurrentBytes, { version: '1.9.3', digest: badCurrentDigest }, { requireCurrentManifest: true }), /Invalid release file/);
 
     const opsDb = openOperations(retCtx.shared);
     try {

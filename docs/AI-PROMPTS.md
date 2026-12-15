@@ -28,9 +28,9 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 ## Current release status
 
-Current published release: [v1.9.2](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.9.2)
+Current published release: [v1.9.3](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.9.3)
 
-Application version (`main` baseline): `1.9.2`
+Application version (`main` baseline): `1.9.3`
 Database schema: `018`
 
 | Requirement | Status | Repository evidence |
@@ -58,6 +58,7 @@ The table below combines changelog entries, commit subjects and repository docum
 
 | Version / date | Requirement or work | Result | AI/tool evidence |
 |---|---|---|---|
+| **v1.9.3** — 2026-12-15 | Fix `MIGRATION_CHECKSUM_MISMATCH` on `012_unified_mysql_exclusive.sql` when upgrading from `v1.8.2`–`v1.8.5` (`schema 016`) by adding verified historical checksum `38279c98...` to `HISTORICAL_MIGRATION_CHECKSUMS` and permanently decoupling virtual ledger checksums from mutable `UNIFIED_TABLES_DDL`, plus fix migration/subprocess error diagnostics to surface actual error instead of `Node.js vX.Y.Z` | ✅ Released (`v1.9.3`) | Antigravity (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/`) |
 | **v1.9.2** — 2026-12-15 | Fix SQLite backup/recovery `user_integrations` CHECK constraint compatibility with `admin_preconfigured` & expanded integration statuses across schemas 16–18 without touching historical migrations, harden retained release SHA-256/manifest verification without deleting releases, and verify `v1.8.5` (schema 16) -> `v1.9.2` (schema 18) upgrade, backup & restore on MySQL 8.4 and MariaDB 10.11 | ✅ Released (`v1.9.2`) | Antigravity (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/`) |
 | **v1.9.1** — 2026-12-15 | Fix `MySQL transaction connection lost; transaction aborted` during large pre-update/manual backups (O(N) MySQL wire packet queue raising buffer cap to 256 MB + TCP keepalive, keyset-paginated `exportMysqlToSqliteSnapshot` batches, 120s snapshot/migration timeout), accurate quarantined-release messaging in `sync`, and unified CI `publish` checks on `main` pushes | ✅ Released (`v1.9.1`) | Antigravity (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/`) |
 | **v1.9.0** — 2026-12-15 | Persistent task deadline reminders & manager/director escalation (`017`), configurable job positions & departments directory (`017`/`018`), Employee Card Grid with integration monitoring/sanitized incidents/internal support/centralized Problems Dashboard (`018`), and 6-tab System Administration & Update Center redesign (`Section 23`) | ✅ Released (`v1.9.0`) | Co-developed with Antigravity (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/`) |
