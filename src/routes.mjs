@@ -136,19 +136,19 @@ const APPROVAL_ACTIONS = ['submit_manager', 'manager_approve', 'director_approve
 
 const PROJECT_COLS = `id, name, client, description, status, priority, start_date AS start, deadline,
   owner_id AS ownerId, budget, created_at AS createdAt, updated_at AS updatedAt`;
-const TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
-  due_date AS due, estimate, created_by AS createdBy, workflow_type AS workflowType,
-  approval_stage AS approvalStage, manager_id AS managerId, director_id AS directorId,
-  manager_approved_by AS managerApprovedBy, manager_approved_at AS managerApprovedAt,
-  director_approved_by AS directorApprovedBy, director_approved_at AS directorApprovedAt,
-  COALESCE(approval_note, '') AS approvalNote, checklist_total AS checklistTotal, checklist_done AS checklistDone,
-  COALESCE(reminder_version, 1) AS reminderVersion,
-  COALESCE((SELECT 1 FROM task_reminder_logs trl WHERE trl.task_id = tasks.id AND trl.due_date = tasks.due_date AND trl.reminder_version = COALESCE(tasks.reminder_version, 1) AND trl.recipient_role = 'manager' LIMIT 1), 0) AS managerNotified,
-  COALESCE((SELECT 1 FROM task_reminder_logs trl WHERE trl.task_id = tasks.id AND trl.due_date = tasks.due_date AND trl.reminder_version = COALESCE(tasks.reminder_version, 1) AND trl.recipient_role IN ('director','escalation') LIMIT 1), 0) AS directorNotified,
+const TASK_COLS = `t.id, t.project_id AS projectId, t.title, t.description, t.status, t.priority, t.assignee_id AS assigneeId,
+  t.due_date AS due, t.estimate, t.created_by AS createdBy, t.workflow_type AS workflowType,
+  t.approval_stage AS approvalStage, t.manager_id AS managerId, t.director_id AS directorId,
+  t.manager_approved_by AS managerApprovedBy, t.manager_approved_at AS managerApprovedAt,
+  t.director_approved_by AS directorApprovedBy, t.director_approved_at AS directorApprovedAt,
+  COALESCE(t.approval_note, '') AS approvalNote, t.checklist_total AS checklistTotal, t.checklist_done AS checklistDone,
+  COALESCE(t.reminder_version, 1) AS reminderVersion,
+  COALESCE((SELECT 1 FROM task_reminder_logs trl WHERE trl.task_id = t.id AND trl.due_date = t.due_date AND trl.reminder_version = COALESCE(t.reminder_version, 1) AND trl.recipient_role = 'manager' LIMIT 1), 0) AS managerNotified,
+  COALESCE((SELECT 1 FROM task_reminder_logs trl WHERE trl.task_id = t.id AND trl.due_date = t.due_date AND trl.reminder_version = COALESCE(t.reminder_version, 1) AND trl.recipient_role IN ('director','escalation') LIMIT 1), 0) AS directorNotified,
   COALESCE((SELECT timezone FROM reminder_settings WHERE id = 1), 'Asia/Yerevan') AS reminderTz,
-  created_at AS createdAt, updated_at AS updatedAt`;
-const LEGACY_TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
-  due_date AS due, estimate, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
+  t.created_at AS createdAt, t.updated_at AS updatedAt`;
+const LEGACY_TASK_COLS = `t.id, t.project_id AS projectId, t.title, t.description, t.status, t.priority, t.assignee_id AS assigneeId,
+  t.due_date AS due, t.estimate, t.created_by AS createdBy, t.created_at AS createdAt, t.updated_at AS updatedAt`;
 
 function hydrateTaskDefaults(t) {
   if (!t) return t;
@@ -224,10 +224,10 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!Number.isInteger(tid) || tid <= 0) throw new HttpError(400, 'Некорректный ID задачи');
     let t;
     try {
-      t = workDb.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, tid);
+      t = workDb.get(`SELECT ${TASK_COLS} FROM tasks t WHERE t.id = ?`, tid);
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
-      t = workDb.get(`SELECT ${LEGACY_TASK_COLS} FROM tasks WHERE id = ?`, tid);
+      t = workDb.get(`SELECT ${LEGACY_TASK_COLS} FROM tasks t WHERE t.id = ?`, tid);
     }
     if (!t) throw new HttpError(404, 'Задача не найдена');
     return withMembers([hydrateTaskDefaults(t)])[0];
