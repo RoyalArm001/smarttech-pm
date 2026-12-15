@@ -7,10 +7,10 @@ import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath, resolveLiveSmtpConfig } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
-import { registerSupportRoutes } from './support-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
+import { registerSupportRoutes } from './support-routes.mjs';
 import { resolveExplicitAndTextMentions } from './mentions.mjs';
 import { verifyAuditLogChain } from './audit-integrity.mjs';
 import { formatAttachmentSuffixLocalized, normalizeServerLang, renderServerNotification } from './i18n-server.mjs';
@@ -1945,6 +1945,61 @@ export function createRoutes(db, cfg, opts = {}) {
     return ids;
   }
 
+  async function dispatchExpoPushBatch(expoBatch, expoTokenUsers = []) {
+    const out = { sent: 0, cleaned: 0, ticketStatus: '', errors: [] };
+    if (!expoBatch.length || typeof fetch !== 'function') return out;
+    const customExpoUrl = cfg.expoPushUrl || process.env.EXPO_PUSH_URL || '';
+    if (cfg.isTest && !customExpoUrl) {
+      return { sent: expoBatch.length, cleaned: 0, ticketStatus: 'test_skipped', errors: [] };
+    }
+    const expoUrl = String(customExpoUrl || 'https://exp.host/--/api/v2/push/send');
+    try {
+      const res = await fetch(expoUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(expoBatch),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        out.errors.push(`Expo HTTP ${res.status}`);
+        console.error('[PUSH_DELIVERY_ERROR] expo HTTP', res.status);
+        return out;
+      }
+      const payload = await res.json().catch(() => null);
+      const tickets = Array.isArray(payload?.data) ? payload.data : [];
+      for (let i = 0; i < tickets.length; i++) {
+        const ticket = tickets[i];
+        if (ticket?.status === 'ok') {
+          out.sent++;
+          if (!out.ticketStatus) out.ticketStatus = 'ok';
+        } else if (ticket?.status === 'error') {
+          const code = ticket.details?.error || ticket.message || 'ticket_error';
+          out.ticketStatus = out.ticketStatus || code;
+          out.errors.push(String(code).slice(0, 120));
+          console.error('[PUSH_DELIVERY_ERROR] expo ticket:', code);
+          if (ticket.details?.error === 'DeviceNotRegistered' && expoTokenUsers[i]) {
+            try {
+              workDb.run(
+                'UPDATE notification_preferences SET mobile_push_token = NULL, updated_at = ? WHERE user_id = ? AND mobile_push_token = ?',
+                utcNowSql(), expoTokenUsers[i].userId, expoTokenUsers[i].token
+              );
+              out.cleaned++;
+            } catch { /* ignore cleanup on schema mismatch */ }
+          }
+        }
+      }
+      if (!tickets.length && expoBatch.length) {
+        out.sent = expoBatch.length;
+        out.ticketStatus = 'accepted';
+      }
+    } catch (err) {
+      const msg = String(err?.message || 'expo_network_error').slice(0, 120);
+      out.errors.push(msg);
+      console.error('[PUSH_DELIVERY_ERROR] expo:', msg);
+    }
+    return out;
+  }
+
   function sendTaskNotifications({
     recipientIds = [],
     type = 'task_assigned',
@@ -2054,7 +2109,7 @@ export function createRoutes(db, cfg, opts = {}) {
           discussionId,
         });
         summary.webPushQueued++;
-        if (!cfg.isTest && r.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(r.mobilePushToken)) {
+        if ((!cfg.isTest || cfg.expoPushUrl || process.env.EXPO_PUSH_URL) && r.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(r.mobilePushToken)) {
           expoTokenUsers.push({ userId: r.id, token: r.mobilePushToken });
           expoBatch.push({
             to: r.mobilePushToken,
@@ -2072,35 +2127,7 @@ export function createRoutes(db, cfg, opts = {}) {
         });
       }
       if (expoBatch.length && typeof fetch === 'function') {
-        fetch('https://exp.host/--/api/v2/push/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(expoBatch),
-          signal: AbortSignal.timeout(5000),
-        }).then(async res => {
-          if (!res.ok) {
-            console.error('[PUSH_DELIVERY_ERROR] expo HTTP', res.status);
-            return;
-          }
-          const payload = await res.json().catch(() => null);
-          const tickets = Array.isArray(payload?.data) ? payload.data : [];
-          for (let i = 0; i < tickets.length; i++) {
-            const ticket = tickets[i];
-            if (ticket?.status === 'error') {
-              console.error('[PUSH_DELIVERY_ERROR] expo ticket:', ticket.details?.error || ticket.message);
-              if (ticket.details?.error === 'DeviceNotRegistered' && expoTokenUsers[i]) {
-                try {
-                  workDb.run(
-                    'UPDATE notification_preferences SET mobile_push_token = NULL, updated_at = ? WHERE user_id = ? AND mobile_push_token = ?',
-                    utcNowSql(), expoTokenUsers[i].userId, expoTokenUsers[i].token
-                  );
-                } catch { /* ignore cleanup on schema mismatch */ }
-              }
-            }
-          }
-        }).catch(err => {
-          console.error('[PUSH_DELIVERY_ERROR] expo:', err?.message || err);
-        });
+        dispatchExpoPushBatch(expoBatch, expoTokenUsers).catch(() => {});
       }
     } catch (err) {
       if (!isMissingSchemaError(err)) {
@@ -4167,6 +4194,40 @@ export function createRoutes(db, cfg, opts = {}) {
     return { ok: res.delivered > 0, ...res };
   });
 
+  route('GET', '/api/push/status', {}, ({ user }) => {
+    const vapid = ensureVapidKeys(db, cfg);
+    const webSubscriptionsCount = getUserPushSubscriptionCount(workDb, user.id);
+    const prefs = getNotifPrefs(user.id);
+    const mobileRegistered = Boolean(prefs.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]{6,200}\]$/.test(prefs.mobilePushToken));
+    return {
+      webPushEnabled: Boolean(vapid?.configured),
+      webSubscriptionsCount,
+      webActive: webSubscriptionsCount > 0,
+      mobileRegistered,
+      mobilePlatform: mobileRegistered ? (prefs.mobilePlatform || '') : '',
+      notifEnabled: Boolean(prefs.enabled),
+      notifyAssigned: Boolean(prefs.notifyAssigned),
+      notifyUpdated: Boolean(prefs.notifyUpdated),
+    };
+  });
+
+  route('POST', '/api/push/mobile/test', { maxBodyBytes: 4 * 1024 }, async ({ user, body }) => {
+    rejectUnknownFields(body || {}, []);
+    const prefs = getNotifPrefs(user.id);
+    if (!prefs.mobilePushToken || !/^Expo(nent)?PushToken\[[^\]]{6,200}\]$/.test(prefs.mobilePushToken)) {
+      throw new HttpError(409, 'Нативное мобильное устройство ещё не зарегистрировано для push-уведомлений');
+    }
+    const msg = renderServerNotification(user.preferredLanguage, 'push_test', {});
+    const res = await dispatchExpoPushBatch([{
+      to: prefs.mobilePushToken,
+      sound: 'default',
+      title: msg.title,
+      body: msg.body,
+      data: { type: 'push_test', url: '/#settings/notifications' },
+    }], [{ userId: user.id, token: prefs.mobilePushToken }]);
+    return { ok: res.sent > 0 && res.errors.length === 0, platform: prefs.mobilePlatform || '', ...res };
+  });
+
   route('PUT', '/api/notifications/preferences', {}, ({ user, body }) => {
     const allowed = ['enabled', 'notifyAssigned', 'notifyUpdated', 'mobilePushToken', 'mobilePlatform'];
     rejectUnknownFields(body, allowed);
@@ -6165,7 +6226,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   registerStorageRoutes(route, workDb, cfg);
-  registerSupportRoutes(route, {db:workDb,cfg});
+  registerSupportRoutes(route, { db: workDb, cfg });
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg });
 

@@ -721,6 +721,46 @@ test('Exclusive Nextcloud Talk, Nextcloud Files, and read-only Google Drive inte
     });
     assert.equal(removedAppPw.status, 404);
 
+    // Super Admin can preconfigure a Nextcloud password for an employee.
+    // The password is validated immediately, encrypted at rest and never returned.
+    const preconfigured = await admin.req('PUT', `/api/v1/admin/integrations/nextcloud/users/${bob.id}`, {
+      password: 'nc-app-bob-secret-password',
+    });
+    assert.equal(preconfigured.status, 200, preconfigured.text);
+    assert.equal(preconfigured.json.ok, true);
+    assert.equal(preconfigured.json.integration.authType, 'admin_preconfigured');
+    assert.equal(preconfigured.json.integration.connected, true);
+    assert.equal(preconfigured.text.includes('nc-app-bob-secret-password'), false);
+
+    const preconfiguredStatus = await admin.req('GET', `/api/v1/admin/integrations/nextcloud/users/${bob.id}`);
+    assert.equal(preconfiguredStatus.status, 200);
+    assert.equal(preconfiguredStatus.json.configured, true);
+    assert.equal(preconfiguredStatus.json.connected, true);
+    assert.equal(preconfiguredStatus.json.authType, 'admin_preconfigured');
+    assert.equal(preconfiguredStatus.text.includes('nc-app-bob-secret-password'), false);
+
+    const bobPreconfigured = await bob.client.req('GET', '/api/v1/integrations');
+    assert.equal(bobPreconfigured.status, 200);
+    assert.equal(bobPreconfigured.json.nextcloud.connected, true);
+    assert.equal(bobPreconfigured.json.nextcloud.authType, 'admin_preconfigured');
+
+    const employeeDenied = await bob.client.req('PUT', `/api/v1/admin/integrations/nextcloud/users/${alice.id}`, {
+      password: 'nc-app-alice-secret-password',
+    });
+    assert.equal(employeeDenied.status, 403);
+    assert.equal((await bob.client.req('GET', `/api/v1/admin/integrations/nextcloud/users/${alice.id}`)).status, 403);
+
+    const rawBobNc = app.db.get(
+      "SELECT access_secret_enc FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'",
+      bob.id
+    );
+    assert.ok(rawBobNc.access_secret_enc.startsWith('enc:v1:'));
+    assert.equal(rawBobNc.access_secret_enc.includes('nc-app-bob-secret-password'), false);
+
+    // Disconnecting a Super Admin-preconfigured account must not revoke the employee's Nextcloud password.
+    assert.equal((await bob.client.req('DELETE', '/api/v1/integrations/nextcloud')).status, 200);
+    assert.equal(nc.state.revokedUsers.includes('bob'), false);
+
     // Bob connects independently via official Nextcloud Login Flow v2; admin stays disconnected
     const bobFlow2 = await bob.client.req('POST', '/api/v1/integrations/nextcloud/login/start', {});
     assert.equal(bobFlow2.status, 200, bobFlow2.text);

@@ -31,17 +31,22 @@ function loadI18n() {
 
 test('EN/AM/RU i18n dictionary has zero duplicate keys and translates UI & dynamic MB/hours strings', () => {
   const { src, i18n } = loadI18n();
+  const entriesBlock = src.split('const entries = [')[1].split('  ];')[0];
   const seen = new Set();
-  for (const m of src.matchAll(/^\s+\['((?:\\.|[^'])*)',/gm)) {
-    assert.equal(seen.has(m[1]), false, `Duplicate i18n key: ${m[1]}`);
-    seen.add(m[1]);
+  for (const m of entriesBlock.matchAll(/^\s+\['((?:\\.|[^'])*)',/gm)) {
+    const key = m[1].replace(/\\'/g, "'").trim();
+    assert.equal(seen.has(key), false, `Duplicate i18n key: ${key}`);
+    seen.add(key);
   }
 
   for (const [sample, expectEn, expectAm] of [
+    ['Б', 'B', 'Բ'],
     ['Роль', 'Role', 'Դեր'],
     ['⚙ Админ-панель', '⚙ Admin panel', '⚙ Ադմին վահանակ'],
     ['👥 Сотрудники и доступ', '👥 People and access', '👥 Աշխատակիցներ և հասանելիություն'],
     ['Права', 'Permission', 'Թույլտվություն'],
+    ['Удалить сотрудника', 'Delete Employee', 'Ջնջել աշխատակցին'],
+    ['Обновление не выполнено', 'Update failed', 'Թարմացումը չհաջողվեց'],
     ['Быстрая загрузка и передача файлов', 'Fast upload and file transfer', 'Ֆայլերի արագ վերբեռնում և փոխանցում'],
     ['12.5 ч', '12.5 h', '12.5 ժ'],
     ['500.0 МБ', '500.0 MB', '500.0 ՄԲ'],
@@ -52,6 +57,22 @@ test('EN/AM/RU i18n dictionary has zero duplicate keys and translates UI & dynam
     i18n.setLanguage('am');
     assert.equal(i18n.translate(sample), expectAm);
   }
+
+  const missing = [];
+  for (const rel of ['../public/app.js', '../public/integrations.js', '../public/maintenance.js', '../public/file-preview.js']) {
+    const code = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    for (const m of code.matchAll(/\b(?:tr|AppI18n\.translate)\(\s*'((?:\\'|[^'])*)'/g)) {
+      const k = m[1].replace(/\\'/g, "'").trim();
+      if (k.length > 1 && !seen.has(k)) missing.push(`${rel}: ${k}`);
+    }
+    if (rel === '../public/app.js') {
+      for (const m of code.matchAll(/\b(?:toast|setHeader)\(\s*'((?:\\'|[^'])*)'/g)) {
+        const k = m[1].replace(/\\'/g, "'").trim();
+        if (/[А-Яа-яЁё]/.test(k) && !seen.has(k)) missing.push(`${rel}: ${k}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, [], `Missing translations in public/i18n.js:\n${missing.join('\n')}`);
 });
 
 test('Matrix animation, PWA manifest/SW, update offer, notifications and easy file transfer assets exist cleanly without inline scripts or styles', () => {

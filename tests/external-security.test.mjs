@@ -15,7 +15,9 @@ import { normalizeServerLang, renderPasswordResetEmail, renderServerNotification
 import { tMobile } from '../mobile/i18n.mjs';
 import { ensureSetupToken, verifySetupToken, consumeSetupToken, SETUP_TOKEN_TTL_MS } from '../src/setup.mjs';
 import { serveStaticFile } from '../src/http.mjs';
+import http from 'node:http';
 import { createRoutes } from '../src/routes.mjs';
+import { registerIntegrationRoutes } from '../src/integrations-routes.mjs';
 import { inspectEnvReadiness, loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import {
@@ -977,4 +979,346 @@ test('Upgrade Resilience: legacy v1.7.8/v1.4.x migration checksums upgrade clean
     DB_PASSWORD: 'MyStrongDbPass#2026',
   }, null);
   assert.equal(ready.needsSetup, false);
+});
+
+test('R30: Admin integration diagnostics & live self-test probes Nextcloud/Google cleanly without secrets', async t => {
+  const srv = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/status.php') {
+      res.end(JSON.stringify({ installed: true, versionstring: '29.0.5', productname: 'Nextcloud' }));
+      return;
+    }
+    if (req.url === '/.well-known/openid-configuration') {
+      res.end(JSON.stringify({
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://oauth2.googleapis.com/token',
+      }));
+      return;
+    }
+    res.statusCode = 404;
+    res.end('{}');
+  });
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => srv.close());
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+
+  const dataKey = randomBytes(32);
+  const cfg = {
+    isTest: true,
+    isProduction: false,
+    dataKey,
+    dataRoot: os.tmpdir(),
+    integrations: {
+      allowLocalInTest: true,
+      nextcloud: { defaultBaseUrl: baseUrl, allowedHosts: ['127.0.0.1'], lockLoginName: false, lockBaseUrl: false },
+      google: {
+        configured: true,
+        clientId: 'client-id-123',
+        clientSecret: 'super-secret-oauth-client-secret',
+        apiKey: '',
+        appId: '',
+        pickerEnabled: false,
+        redirectUri: 'https://bebest.am/api/v1/integrations/google/callback',
+        oauthDiscoveryUrl: `${baseUrl}/.well-known/openid-configuration`,
+      },
+    },
+  };
+  const registered = [];
+  const rawRoute = (method, pattern, opts, handler) => registered.push({ method, pattern, opts, handler });
+  const stubDb = {
+    all: sql => (sql.includes('user_integrations') ? [{ provider: 'nextcloud', status: 'connected', cnt: 2 }] : []),
+    get: () => undefined,
+    run: () => ({ changes: 0 }),
+    appendAuditLog: () => {},
+  };
+  registerIntegrationRoutes(rawRoute, { db: stubDb, workDb: stubDb, cfg });
+
+  const diagRoute = registered.find(r => r.method === 'GET' && r.pattern === '/api/admin/integrations/diagnostics');
+  const testRoute = registered.find(r => r.method === 'POST' && r.pattern === '/api/admin/integrations/self-test');
+  assert.ok(diagRoute && testRoute);
+  assert.deepEqual(diagRoute.opts.roles, ['super_admin', 'admin']);
+  assert.deepEqual(testRoute.opts.roles, ['super_admin', 'admin']);
+
+  const adminUser = { id: 1, access: 'super_admin', email: 'admin@bebest.am' };
+  const diag = await diagRoute.handler({ req: { headers: { host: 'bebest.am' } }, user: adminUser });
+  assert.equal(diag.nextcloud.defaultBaseUrl, baseUrl);
+  assert.equal(diag.nextcloud.connectedUsers, 2);
+  assert.equal(diag.google.configured, true);
+  assert.doesNotMatch(JSON.stringify(diag), /super-secret-oauth-client-secret/);
+
+  const res = await testRoute.handler({
+    req: { headers: { host: 'bebest.am' } },
+    user: adminUser,
+    body: { probeRemote: true },
+    ip: '127.0.0.1',
+    userAgent: 'test',
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.nextcloud.reachable, true);
+  assert.equal(res.nextcloud.installed, true);
+  assert.equal(res.nextcloud.version, '29.0.5');
+  assert.equal(res.google.reachable, true);
+  assert.doesNotMatch(JSON.stringify(res), /super-secret-oauth-client-secret/);
+});
+
+test('R35: Standalone PWA diagnostics & mobile Expo Push test endpoint localize and enforce token state', async t => {
+  let receivedBatch = null;
+  let nextMode = 'ok';
+  const expoSrv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      receivedBatch = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.setHeader('Content-Type', 'application/json');
+      if (nextMode === 'unregistered') {
+        res.end(JSON.stringify({ data: [{ status: 'error', details: { error: 'DeviceNotRegistered' } }] }));
+      } else {
+        res.end(JSON.stringify({ data: [{ status: 'ok', id: 'ticket-1' }] }));
+      }
+    });
+  });
+  await new Promise(resolve => expoSrv.listen(0, '127.0.0.1', resolve));
+  t.after(() => expoSrv.close());
+
+  let storedToken = null;
+  let storedPlat = null;
+  const mockDb = {
+    get(sql) {
+      if (sql.includes('FROM notification_preferences')) {
+        return storedToken
+          ? { userId: 7, enabled: 1, notifyAssigned: 1, notifyUpdated: 1, mobilePushToken: storedToken, mobilePlatform: storedPlat }
+          : null;
+      }
+      if (sql.includes('COUNT(*) AS c FROM push_subscriptions')) return { c: 1 };
+      return null;
+    },
+    all: () => [],
+    run(sql) {
+      if (sql.includes('SET mobile_push_token = NULL')) {
+        storedToken = null;
+      }
+      return { changes: 1 };
+    },
+    tx: fn => fn(),
+    appendAuditLog: () => {},
+  };
+  const cfg = {
+    isTest: true,
+    authSecret: randomBytes(32),
+    dataKey: randomBytes(32),
+    backupKey: randomBytes(32),
+    sharedDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sm-r35-')),
+    appVersion: '1.8.4',
+    expoPushUrl: `http://127.0.0.1:${expoSrv.address().port}/push`,
+    webPush: { configured: false, publicKey: '', subject: 'mailto:admin@bebest.am' },
+  };
+  t.after(() => fs.rmSync(cfg.sharedDir, { recursive: true, force: true }));
+  const { createRoutes } = await import('../src/routes.mjs');
+  const routes = createRoutes(mockDb, cfg);
+  const statusRoute = routes.find(r => r.method === 'GET' && r.re.test('/api/push/status'));
+  const mobileTestRoute = routes.find(r => r.method === 'POST' && r.re.test('/api/push/mobile/test'));
+  assert.ok(statusRoute && mobileTestRoute);
+
+  const user = { id: 7, access: 'employee', preferredLanguage: 'hy' };
+  const s0 = statusRoute.handler({ user });
+  assert.equal(s0.mobileRegistered, false);
+  await assert.rejects(() => mobileTestRoute.handler({ user, body: {} }), err => err.status === 409);
+
+  storedToken = 'ExponentPushToken[AbCdEf1234567890]';
+  storedPlat = 'android';
+  const s1 = statusRoute.handler({ user });
+  assert.equal(s1.mobileRegistered, true);
+  assert.equal(s1.mobilePlatform, 'android');
+  assert.doesNotMatch(JSON.stringify(s1), /ExponentPushToken/);
+
+  const testOk = await mobileTestRoute.handler({ user, body: {} });
+  assert.equal(testOk.ok, true);
+  assert.equal(testOk.sent, 1);
+  assert.equal(receivedBatch?.[0]?.title, 'Smart Tech PM');
+  assert.equal(receivedBatch?.[0]?.body, renderServerNotification('hy', 'push_test', {}).body);
+
+  // DeviceNotRegistered prunes stale Expo token cleanly
+  nextMode = 'unregistered';
+  const testClean = await mobileTestRoute.handler({ user, body: {} });
+  assert.equal(testClean.ok, false);
+  assert.equal(testClean.cleaned, 1);
+  assert.equal(storedToken, null);
+
+  // Verify web UI & mobile dictionary wiring
+  const appJs = fs.readFileSync(path.resolve('public/app.js'), 'utf8');
+  for (const snippet of ['beforeinstallprompt', 'isStandalonePwa', 'btnInstallPwa', 'btnTestMobilePush', 'btnTestAllIntegrations']) {
+    assert.ok(appJs.includes(snippet), `public/app.js missing ${snippet}`);
+  }
+  for (const lang of ['hy', 'ru', 'en']) {
+    for (const k of ['pushTestBtn', 'pushTestOk', 'pushTestFail']) {
+      assert.ok(tMobile(lang, k) !== k, `mobile/i18n.mjs missing ${lang}.${k}`);
+    }
+  }
+});
+
+test('Nextcloud admin pre-setup stores encrypted credentials even when upstream rejects and auto-connects once unblocked', async t => {
+  const { registerIntegrationRoutes } = await import('../src/integrations-routes.mjs');
+  let ncMode = 'auth_fail'; // 'auth_fail' | 'server_block' | 'ok'
+  const ncSrv = http.createServer((req, res) => {
+    if (ncMode === 'server_block') {
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '5' });
+      return res.end(JSON.stringify({ message: 'Brute force throttle' }));
+    }
+    if (ncMode === 'auth_fail') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ocs: { meta: { statuscode: 401, message: 'Login required' } } }));
+    }
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url.includes('/ocs/v2.php/cloud/user')) {
+      return res.end(JSON.stringify({ ocs: { data: { id: 'nc_armen', 'display-name': 'Armen', email: 'armen@bebest.am' } } }));
+    }
+    if (req.url.includes('/ocs/v2.php/cloud/capabilities')) {
+      return res.end(JSON.stringify({ ocs: { data: { version: { string: '29.0.5' }, capabilities: { spreed: { features: ['conversation-v4'] }, files: true, files_sharing: { api_enabled: true } } } } }));
+    }
+    if (req.url.includes('/ocs/v2.php/apps/spreed/api/v4/room')) {
+      return res.end(JSON.stringify({ ocs: { data: [{ token: 'room1', type: 2, displayName: 'Support', unreadMessages: 0, lastActivity: 1700000000 }] } }));
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => ncSrv.listen(0, '127.0.0.1', resolve));
+  t.after(() => ncSrv.close());
+
+  const baseUrl = `http://127.0.0.1:${ncSrv.address().port}`;
+  const storedRows = new Map();
+  const mockUsers = [
+    { id: 1, name: 'Super Admin', email: 'admin@bebest.am', access: 'super_admin', active: 1, accountStatus: 'active' },
+    { id: 2, name: 'Armen', email: 'armen@bebest.am', access: 'employee', active: 1, accountStatus: 'active' },
+  ];
+  const mockDb = {
+    tx: fn => fn(),
+    get(sql, ...args) {
+      if (sql.includes('FROM users WHERE id = ?')) {
+        return mockUsers.find(u => u.id === Number(args[0])) || null;
+      }
+      if (sql.includes('FROM user_integrations') && sql.includes('user_id = ?')) {
+        const row = storedRows.get(Number(args[0]));
+        if (!row) return null;
+        return {
+          ...row,
+          has_password: row.access_secret_enc ? 1 : 0,
+        };
+      }
+      return null;
+    },
+    all(sql) {
+      if (sql.includes('FROM users') && sql.includes('id != ?')) {
+        return [];
+      }
+      if (sql.includes('FROM users')) {
+        return mockUsers;
+      }
+      if (sql.includes('FROM user_integrations')) {
+        return [...storedRows.values()].map(r => ({ ...r, has_password: r.access_secret_enc ? 1 : 0 }));
+      }
+      return [];
+    },
+    run(sql, ...args) {
+      if (sql.startsWith('INSERT INTO user_integrations')) {
+        const [userId, provider, bUrl, authType, accountId, loginName, accountEmail, accountName, accessEnc, refreshEnc, tokenExpiresAt, scopesJson, capsJson, status, lastError, lastCheckedAt, connectedAt, updatedAt] = args;
+        storedRows.set(Number(userId), {
+          id: userId, user_id: userId, provider, base_url: bUrl, auth_type: authType,
+          account_id: accountId, login_name: loginName, account_email: accountEmail, account_name: accountName,
+          access_secret_enc: accessEnc, refresh_secret_enc: refreshEnc, token_expires_at: tokenExpiresAt,
+          scopes_json: scopesJson, capabilities_json: capsJson, status, last_error: lastError,
+          last_checked_at: lastCheckedAt, connected_at: connectedAt, updated_at: updatedAt,
+        });
+      } else if (sql.startsWith('UPDATE user_integrations') && args.length >= 16) {
+        const userId = Number(args[15]);
+        const prev = storedRows.get(userId) || {};
+        storedRows.set(userId, {
+          ...prev,
+          base_url: args[0], auth_type: args[1], account_id: args[2], login_name: args[3],
+          account_email: args[4], account_name: args[5], access_secret_enc: args[6],
+          refresh_secret_enc: args[7], token_expires_at: args[8], scopes_json: args[9],
+          capabilities_json: args[10], status: args[11], last_error: args[12],
+          last_checked_at: args[13], updated_at: args[14],
+        });
+      } else if (sql.startsWith('UPDATE user_integrations')) {
+        const hasCaps = sql.includes('capabilities_json');
+        const userId = Number(args[hasCaps ? 5 : 4]);
+        const prev = storedRows.get(userId) || {};
+        storedRows.set(userId, {
+          ...prev,
+          status: args[0],
+          last_error: args[1],
+          ...(hasCaps ? { capabilities_json: args[2], last_checked_at: args[3], updated_at: args[4] } : { last_checked_at: args[2], updated_at: args[3] }),
+        });
+      }
+      return { changes: 1 };
+    },
+    appendAuditLog: () => {},
+  };
+  const cfg = {
+    isTest: true,
+    isProduction: false,
+    authSecret: randomBytes(32),
+    dataKey: randomBytes(32),
+    backupKey: randomBytes(32),
+    dataRoot: os.tmpdir(),
+    integrations: {
+      allowLocalInTest: true,
+      nextcloud: { defaultBaseUrl: baseUrl, allowedHosts: ['127.0.0.1'], lockLoginName: true, lockBaseUrl: true },
+      google: { configured: false, clientId: '', clientSecret: '', apiKey: '', appId: '', pickerEnabled: false, redirectUri: '', scopes: [] },
+    },
+  };
+  const registered = [];
+  registerIntegrationRoutes((method, pattern, opts, handler) => registered.push({ method, pattern, opts, handler }), { db: mockDb, workDb: mockDb, cfg });
+
+  const putUserNc = registered.find(r => r.method === 'PUT' && r.pattern === '/api/admin/integrations/nextcloud/users/:id');
+  const getUsersNc = registered.find(r => r.method === 'GET' && r.pattern === '/api/admin/integrations/nextcloud/users');
+  const verifyUserNc = registered.find(r => r.method === 'POST' && r.pattern === '/api/admin/integrations/nextcloud/users/:id/verify');
+  const chatRooms = registered.find(r => r.method === 'GET' && r.pattern === '/api/chat/talk/rooms');
+  assert.ok(putUserNc && getUsersNc && verifyUserNc && chatRooms);
+
+  const admin = mockUsers[0];
+  const emp = mockUsers[1];
+  const saveBlocked = await putUserNc.handler({
+    user: admin,
+    params: { id: String(emp.id) },
+    body: { loginName: 'nc_armen', password: 'PreSavedNcSecret!2026' },
+    ip: '127.0.0.1',
+    userAgent: 'test',
+  });
+  assert.equal(saveBlocked.ok, true);
+  assert.equal(saveBlocked.connected, false);
+  assert.equal(saveBlocked.needsCloudApproval, true);
+  assert.equal(saveBlocked.integration.status, 'needs_reauth');
+  assert.doesNotMatch(JSON.stringify(saveBlocked), /PreSavedNcSecret!2026/);
+  assert.ok(storedRows.get(emp.id)?.access_secret_enc?.startsWith('enc:v1:'));
+
+  // Admin list shows configured without leaking secrets
+  const listRes = await getUsersNc.handler({ user: admin });
+  const empRow = listRes.users.find(u => u.userId === emp.id);
+  assert.equal(empRow.configured, true);
+  assert.equal(empRow.connected, false);
+  assert.equal(empRow.loginName, 'nc_armen');
+  assert.doesNotMatch(JSON.stringify(listRes), /PreSavedNcSecret!2026/);
+
+  // Simulate upstream 429 rate-limit / brute-force rejection before Nextcloud is unblocked
+  ncMode = 'server_block';
+  const verBlocked = await verifyUserNc.handler({
+    user: admin,
+    params: { id: String(emp.id) },
+    body: {},
+    ip: '127.0.0.1',
+    userAgent: 'test',
+  });
+  assert.equal(verBlocked.ok, true);
+  assert.equal(verBlocked.connected, false);
+  assert.equal(verBlocked.reasonCode, 'UPSTREAM_RATE_LIMIT');
+  assert.equal(storedRows.get(emp.id)?.status, 'error');
+
+  // Once Nextcloud allows bebest, employee opening Chat auto-connects using stored encrypted credentials
+  ncMode = 'ok';
+  storedRows.get(emp.id).last_checked_at = '2020-01-01 00:00:00';
+  const roomsRes = await chatRooms.handler({ user: emp, url: new URL('http://127.0.0.1/api/chat/talk/rooms') });
+  assert.equal(roomsRes.connected, true);
+  assert.equal(roomsRes.available, true);
+  assert.equal(roomsRes.rooms.length, 1);
+  assert.equal(roomsRes.rooms[0].title, 'Support');
 });

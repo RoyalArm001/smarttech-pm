@@ -12,32 +12,35 @@
     const dialog = document.createElement('dialog');
     dialog.className = 'file-preview-dialog';
     const title = document.createElement('h3'); title.textContent = name;
+    title.setAttribute('data-no-translate', '');
+    title.id = 'filePreviewTitle'; dialog.setAttribute('aria-labelledby', title.id);
     const toolbar = document.createElement('div'); toolbar.className = 'file-preview-toolbar';
     const stage = document.createElement('div'); stage.className = 'file-preview-content';
     const status = document.createElement('p'); status.setAttribute('role', 'status');
     dialog.append(title, toolbar, status, stage); document.body.append(dialog);
     const controller = new AbortController();
     let closed = false, task, pdf, page = 1, scale = 1, rendering = null, revision = 0;
-    const button = (label, fn) => {
+    const button = (label, fn, description = label) => {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'btn sm';
-      b.textContent = tr(label); b.setAttribute('aria-label', tr(label)); b.onclick = fn; toolbar.append(b); return b;
+      b.textContent = tr(label); b.setAttribute('aria-label', tr(description)); b.title = tr(description); b.onclick = fn; toolbar.append(b); return b;
     };
     const label = document.createElement('span');
-    const previous = button('←', () => { if (page > 1) { page--; render(); } });
+    const previous = button('←', () => { if (page > 1) { page--; render(); } }, 'Предыдущая страница');
     toolbar.append(label);
-    const next = button('→', () => { if (pdf && page < pdf.numPages) { page++; render(); } });
-    button('−', () => { scale = Math.max(.25, scale / 1.25); render(); });
-    button('+', () => { scale = Math.min(4, scale * 1.25); render(); });
+    const next = button('→', () => { if (pdf && page < pdf.numPages) { page++; render(); } }, 'Следующая страница');
+    button('−', () => { scale = Math.max(.25, scale / 1.25); render(); }, 'Уменьшить');
+    button('+', () => { scale = Math.min(4, scale * 1.25); render(); }, 'Увеличить');
     button('⛶', async () => {
       // CSS expansion is also available on devices without the Fullscreen API.
       dialog.classList.toggle('file-preview-expanded');
       try { if (document.fullscreenElement) await document.exitFullscreen(); else await dialog.requestFullscreen?.(); } catch { /* expanded dialog remains usable */ }
-    });
+    }, 'Полноэкранный просмотр');
     if (download) button('Скачать', () => { if (typeof download === 'function') download(); else { const a=document.createElement('a'); a.href=safeUrl(download); a.download=''; a.click(); } });
     button('Закрыть', () => dialog.close());
     const cleanup = () => {
       if (closed) return; closed = true; controller.abort(); rendering?.cancel();
       window.removeEventListener('resize', onResize);
+      clearTimeout(resizeTimer);
       task?.destroy()?.catch(() => {}); dialog.remove();
       if (currentClose === close) currentClose = null;
     };
@@ -73,7 +76,7 @@
         rendering = p.render({canvasContext:canvas.getContext('2d'),viewport});
         await rendering.promise;
         if (!closed && id === revision) status.textContent = '';
-      } catch (e) { if (!closed && e.name !== 'RenderingCancelledException') status.textContent = e.message; }
+      } catch (e) { if (!closed && e.name !== 'RenderingCancelledException') status.textContent = tr('Не удалось открыть файл для просмотра.'); }
     }
     let resizeTimer = null;
     const onResize = () => {
@@ -90,6 +93,7 @@
       msg.textContent = hint || tr('Предпросмотр для этого формата недоступен. Откройте или скачайте файл.');
       const meta = document.createElement('p');
       meta.className = 'sub';
+      meta.setAttribute('data-no-translate', '');
       meta.textContent = [name, mimeType || null].filter(Boolean).join(' · ');
       box.append(msg, meta);
       if (download) {
@@ -130,6 +134,7 @@
         reader.onload = () => {
           if (closed) return;
           image.onload = () => { if (!closed) fitImage(); };
+          image.onerror = () => { if (!closed) renderUnsupported(tr('Не удалось открыть файл для просмотра.')); };
           image.src = reader.result;
           stage.replaceChildren(image);
           status.textContent = '';
@@ -137,11 +142,15 @@
         reader.onerror = () => renderUnsupported();
         reader.readAsDataURL(blob);
       } else if (/^text\//.test(effectiveMime) || effectiveMime === 'application/json' || /\.(txt|csv|json|md|log)$/i.test(name)) {
-        const pre = document.createElement('pre'); pre.textContent = await blob.slice(0,65536).text();
-        if (!closed) { stage.replaceChildren(pre); status.textContent=''; }
+        const pre = document.createElement('pre'); pre.setAttribute('data-no-translate', '');
+        pre.textContent = await blob.slice(0,65536).text();
+        if (!closed) {
+          stage.replaceChildren(pre);
+          status.textContent = blob.size > 65536 ? tr('Показаны только первые 64 КБ текста.') : '';
+        }
       } else renderUnsupported();
       previous.disabled = !pdf || page <= 1; next.disabled = !pdf || page >= pdf.numPages;
-    } catch (e) { if (!closed) status.textContent = e.message; }
+    } catch (e) { if (!closed) status.textContent = tr('Не удалось открыть файл для просмотра.'); }
   }
   window.SmartTechFilePreview = { open };
 })();

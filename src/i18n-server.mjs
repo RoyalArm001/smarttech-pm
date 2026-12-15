@@ -265,6 +265,14 @@ export function renderServerNotification(lang = 'ru', key, p = {}) {
       };
       return { title: `${p.title || ''}: ${labels[l] || labels.ru}`, body: p.actorName || '' };
     }
+    case 'push_test': {
+      const bodies = {
+        hy: 'Սարքի push-ծանուցումները ճիշտ են աշխատում։',
+        en: 'Push notifications on this device are working properly.',
+        ru: 'Push-уведомления на этом устройстве работают корректно.',
+      };
+      return { title: 'Smart Tech PM', body: bodies[l] || bodies.ru };
+    }
     default:
       return { title: String(p.title || ''), body: String(p.body || '') };
   }

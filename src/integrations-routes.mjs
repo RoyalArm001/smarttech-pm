@@ -21,6 +21,7 @@ import {
   saveCentralGoogleConfig,
 } from './integrations-google.mjs';
 import {
+  safeOutboundRequest,
   sanitizeContentDispositionFilename,
   SingleFlight,
   TtlLruCache,
@@ -351,6 +352,434 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return saved;
   });
 
+  function readIntegrationDiagnosticsSummary(req, user) {
+    syncCentralGoogleConfig();
+    let fallbackUri = '';
+    try {
+      const proto = isHttpsRequest(cfg, req) ? 'https' : 'http';
+      const host = getRequestHost(cfg, req);
+      if (host) fallbackUri = `${proto}://${host}/api/v1/integrations/google/callback`;
+    } catch { /* ignore */ }
+    const googleAdmin = getPublicAdminGoogleConfig(db, cfg, fallbackUri);
+    const counts = {
+      nextcloud: { connected: 0, error: 0 },
+      google_drive: { connected: 0, error: 0 },
+    };
+    try {
+      for (const row of db.all('SELECT provider, status, COUNT(*) AS cnt FROM user_integrations GROUP BY provider, status')) {
+        const bucket = counts[row.provider];
+        if (!bucket) continue;
+        const n = Number(row.cnt || 0);
+        if (row.status === 'connected') bucket.connected += n;
+        else bucket.error += n;
+      }
+    } catch { /* ignore if schema incomplete */ }
+    const myInt = listPublicIntegrations(db, user.id);
+    const ncCfg = cfg.integrations?.nextcloud || {};
+    return {
+      google: {
+        configured: Boolean(googleAdmin.configured),
+        pickerEnabled: Boolean(googleAdmin.pickerEnabled),
+        source: googleAdmin.source || 'none',
+        redirectUri: googleAdmin.redirectUri || '',
+        connectedUsers: counts.google_drive.connected,
+        errorUsers: counts.google_drive.error,
+        adminAccount: myInt.google_drive || null,
+      },
+      nextcloud: {
+        defaultBaseUrl: ncCfg.defaultBaseUrl || '',
+        allowedHosts: Array.isArray(ncCfg.allowedHosts) ? ncCfg.allowedHosts : [],
+        lockLoginName: Boolean(ncCfg.lockLoginName),
+        lockBaseUrl: Boolean(ncCfg.lockBaseUrl),
+        connectedUsers: counts.nextcloud.connected,
+        errorUsers: counts.nextcloud.error,
+        adminAccount: myInt.nextcloud || null,
+      },
+    };
+  }
+
+  route('GET', '/api/admin/integrations/diagnostics', { roles: ['super_admin', 'admin'] }, ({ req, user }) =>
+    readIntegrationDiagnosticsSummary(req, user));
+
+  route('POST', '/api/admin/integrations/self-test', { roles: ['super_admin', 'admin'], maxBodyBytes: 8 * 1024 }, async ({ req, user, body, ip, userAgent }) => {
+    authLimiter.check(`admin-integ-test:${user.id}`);
+    rejectUnknownFields(body || {}, ['nextcloudUrl', 'probeRemote']);
+    const probeRemote = body?.probeRemote !== false;
+    const summary = readIntegrationDiagnosticsSummary(req, user);
+    const ncAllowedHosts = cfg.integrations.nextcloud.allowedHosts?.length
+      ? new Set(cfg.integrations.nextcloud.allowedHosts)
+      : null;
+
+    // 1. Nextcloud live server & admin-account probe
+    const nextcloud = {
+      configured: Boolean(summary.nextcloud.defaultBaseUrl || summary.nextcloud.allowedHosts.length || summary.nextcloud.adminAccount),
+      baseUrl: '',
+      reachable: null,
+      installed: null,
+      version: '',
+      accountOk: null,
+      talkInstalled: null,
+      error: '',
+    };
+    try {
+      const requestedNc = str(body?.nextcloudUrl || '', 'Nextcloud URL', { max: 255 });
+      const ncUrl = requestedNc
+        ? resolveNextcloudBaseUrl(requestedNc)
+        : (summary.nextcloud.adminAccount?.baseUrl || summary.nextcloud.defaultBaseUrl || '');
+      if (ncUrl) {
+        nextcloud.baseUrl = ncUrl;
+        if (probeRemote) {
+          const stRes = await safeOutboundRequest(`${ncUrl}/status.php`, cfg, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            allowedHosts: ncAllowedHosts,
+            timeoutMs: 6000,
+            maxBytes: 128 * 1024,
+          });
+          nextcloud.reachable = stRes.status >= 200 && stRes.status < 400;
+          if (stRes.status === 200) {
+            const stData = JSON.parse(stRes.body.toString('utf8') || '{}');
+            nextcloud.installed = Boolean(stData.installed);
+            nextcloud.version = String(stData.versionstring || stData.version || '').slice(0, 48);
+          } else {
+            nextcloud.error = `HTTP ${stRes.status}`;
+          }
+          const ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+          if (ncConn?.accessSecret) {
+            try {
+              const prof = await fetchNextcloudProfileAndCapabilities({
+                baseUrl: ncConn.baseUrl,
+                loginName: ncConn.loginName,
+                appPassword: ncConn.accessSecret,
+              }, cfg);
+              updateIntegrationStatus(db, user.id, 'nextcloud', 'connected', '', prof.capabilities);
+              nextcloud.accountOk = true;
+              nextcloud.talkInstalled = Boolean(prof.capabilities?.talkInstalled);
+            } catch (accErr) {
+              nextcloud.accountOk = false;
+              nextcloud.error = String(accErr?.message || 'Nextcloud account check failed').slice(0, 200);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      nextcloud.reachable = false;
+      nextcloud.error = String(err?.message || 'Nextcloud check failed').slice(0, 200);
+    }
+
+    // 2. Google OAuth discovery & Drive user-account probe
+    const google = {
+      configured: summary.google.configured,
+      pickerEnabled: summary.google.pickerEnabled,
+      reachable: null,
+      accountOk: null,
+      accountEmail: summary.google.adminAccount?.accountEmail || '',
+      error: '',
+    };
+    try {
+      if (probeRemote) {
+        const discUrl = String(
+          cfg.integrations.google?.oauthDiscoveryUrl
+          || process.env.GOOGLE_OAUTH_DISCOVERY_URL
+          || 'https://accounts.google.com/.well-known/openid-configuration'
+        );
+        const gRes = await safeOutboundRequest(discUrl, cfg, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          timeoutMs: 6000,
+          maxBytes: 256 * 1024,
+        });
+        if (gRes.status === 200) {
+          const disc = JSON.parse(gRes.body.toString('utf8') || '{}');
+          google.reachable = Boolean(disc.authorization_endpoint && disc.token_endpoint);
+          if (!google.reachable) google.error = 'Invalid OAuth discovery metadata';
+        } else {
+          google.reachable = false;
+          google.error = `HTTP ${gRes.status}`;
+        }
+        const gConn = getIntegrationWithSecrets(db, cfg, user.id, 'google_drive');
+        if (gConn?.accessSecret) {
+          try {
+            const profile = await withGoogleCall(user.id, c => fetchGoogleUserInfo(c.accessSecret, cfg));
+            updateIntegrationStatus(db, user.id, 'google_drive', 'connected', '');
+            google.accountOk = true;
+            google.accountEmail = profile?.email || google.accountEmail;
+          } catch (accErr) {
+            google.accountOk = false;
+            google.error = String(accErr?.message || 'Google account check failed').slice(0, 200);
+          }
+        }
+      }
+    } catch (err) {
+      google.reachable = false;
+      google.error = String(err?.message || 'Google OAuth check failed').slice(0, 200);
+    }
+
+    const ok = Boolean(
+      (!nextcloud.baseUrl || nextcloud.reachable !== false)
+      && (!google.configured || google.reachable !== false)
+      && nextcloud.accountOk !== false
+      && google.accountOk !== false
+    );
+    audit(user, 'system.integrations_self_test', 'integration', 'diagnostics', ok ? 'success' : 'failure', ip, userAgent, {
+      ncConfigured: nextcloud.configured,
+      ncReachable: nextcloud.reachable,
+      googleConfigured: google.configured,
+      googleReachable: google.reachable,
+    });
+    return {
+      ok,
+      checkedAt: new Date().toISOString(),
+      nextcloud,
+      google,
+      summary,
+    };
+  });
+
+  async function applyPreconfiguredNextcloudCheck({
+    userId,
+    targetEmail,
+    baseUrl,
+    loginName,
+    password,
+    enforceEmailMatch = false,
+  }) {
+    const cleanEmail = String(targetEmail || '').trim().toLowerCase();
+    const cleanLogin = String(loginName || cleanEmail).trim().toLowerCase();
+    try {
+      const profile = await fetchNextcloudProfileAndCapabilities({
+        baseUrl,
+        loginName: cleanLogin,
+        appPassword: password,
+      }, cfg);
+      if (enforceEmailMatch && cfg.integrations.nextcloud.lockLoginName) {
+        const matched = [profile.loginName, profile.accountId, profile.accountEmail]
+          .map(v => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+          .includes(cleanLogin);
+        if (!matched) {
+          throw new HttpError(
+            403,
+            'Аккаунт Nextcloud должен совпадать с логином сотрудника Smart Tech PM',
+            'NEXTCLOUD_LOGIN_MISMATCH'
+          );
+        }
+      }
+      const saved = upsertIntegration(db, cfg, {
+        userId,
+        provider: 'nextcloud',
+        baseUrl: profile.baseUrl,
+        authType: 'admin_preconfigured',
+        accountId: profile.accountId,
+        loginName: profile.loginName,
+        accountEmail: profile.accountEmail || cleanEmail,
+        accountName: profile.accountName,
+        accessSecret: password,
+        capabilities: profile.capabilities,
+        status: 'connected',
+        lastError: '',
+      });
+      return {
+        ok: true,
+        connected: true,
+        needsCloudApproval: false,
+        reasonCode: '',
+        message: '',
+        integration: saved,
+      };
+    } catch (err) {
+      const reasonCode = String(err?.code || 'UPSTREAM_ERROR');
+      const needsCloudApproval = reasonCode === 'INTEGRATION_REAUTH_REQUIRED' || reasonCode === 'NEXTCLOUD_LOGIN_MISMATCH';
+      const nextStatus = needsCloudApproval ? 'needs_reauth' : 'error';
+      const message = String(err?.message || 'Не удалось проверить подключение Nextcloud').slice(0, 280);
+      const saved = upsertIntegration(db, cfg, {
+        userId,
+        provider: 'nextcloud',
+        baseUrl,
+        authType: 'admin_preconfigured',
+        accountId: cleanLogin,
+        loginName: cleanLogin,
+        accountEmail: cleanEmail,
+        accountName: '',
+        accessSecret: password,
+        capabilities: {},
+        status: nextStatus,
+        lastError: message,
+      });
+      return {
+        ok: true,
+        connected: false,
+        needsCloudApproval,
+        reasonCode,
+        message,
+        integration: saved,
+      };
+    }
+  }
+
+  route('GET', '/api/admin/integrations/nextcloud/users', { roles: ['super_admin'] }, () => {
+    const users = workDb.all(
+      `SELECT id, name, email, access, active, COALESCE(account_status, 'active') AS accountStatus
+       FROM users
+       WHERE deleted_at IS NULL
+       ORDER BY name, id`
+    );
+    const ncRows = db.all(
+      `SELECT user_id, status, auth_type, base_url, login_name, account_name, account_email, last_error, last_checked_at,
+              CASE WHEN access_secret_enc IS NOT NULL AND access_secret_enc != '' THEN 1 ELSE 0 END AS has_password
+       FROM user_integrations
+       WHERE provider = 'nextcloud'`
+    );
+    const byUid = new Map(ncRows.map(r => [Number(r.user_id), r]));
+    return {
+      defaultBaseUrl: cfg.integrations.nextcloud.defaultBaseUrl || '',
+      users: users.map(u => {
+        const nc = byUid.get(Number(u.id));
+        return {
+          userId: Number(u.id),
+          name: u.name || '',
+          email: u.email || '',
+          access: u.access || 'employee',
+          active: Boolean(u.active),
+          accountStatus: u.accountStatus || 'active',
+          configured: Boolean(nc?.has_password),
+          connected: Boolean(nc?.has_password && nc.status === 'connected'),
+          status: nc?.status || 'disconnected',
+          authType: nc?.auth_type || '',
+          baseUrl: nc?.base_url || '',
+          loginName: nc?.login_name || '',
+          lastError: nc?.last_error || '',
+          lastCheckedAt: nc?.last_checked_at || null,
+        };
+      }),
+    };
+  });
+
+  route('GET', '/api/admin/integrations/nextcloud/users/:id', { roles: ['super_admin'] }, ({ params }) => {
+    const userId = Number(params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new HttpError(400, 'Некорректный сотрудник');
+    }
+    const target = db.get('SELECT id, email FROM users WHERE id = ?', userId);
+    if (!target) {
+      throw new HttpError(404, 'Сотрудник не найден');
+    }
+    const row = db.get(
+      `SELECT status, auth_type, base_url, login_name, account_name, account_email, last_error, last_checked_at,
+              CASE WHEN access_secret_enc IS NOT NULL AND access_secret_enc != '' THEN 1 ELSE 0 END AS has_password
+       FROM user_integrations
+       WHERE user_id = ? AND provider = 'nextcloud'`,
+      userId
+    );
+    return {
+      userId,
+      configured: Boolean(row?.has_password),
+      connected: Boolean(row?.has_password && row.status === 'connected'),
+      status: row?.status || 'disconnected',
+      authType: row?.auth_type || '',
+      baseUrl: row?.base_url || '',
+      loginName: row?.login_name || '',
+      accountName: row?.account_name || '',
+      accountEmail: row?.account_email || '',
+      lastError: row?.last_error || '',
+      lastCheckedAt: row?.last_checked_at || null,
+    };
+  });
+
+  route('PUT', '/api/admin/integrations/nextcloud/users/:id', { roles: ['super_admin'], maxBodyBytes: 8 * 1024 }, async ({ user, params, body, ip, userAgent }) => {
+    authLimiter.check(`nc-admin-set:${user.id}`);
+    rejectUnknownFields(body || {}, ['loginName', 'password', 'verifyNow']);
+    const userId = Number(params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new HttpError(400, 'Некорректный сотрудник');
+    }
+    const target = db.get('SELECT id, email FROM users WHERE id = ?', userId);
+    if (!target) {
+      throw new HttpError(404, 'Сотрудник не найден');
+    }
+    const password = str(body?.password, 'Nextcloud password', { required: true, min: 1, max: 512 });
+    const targetEmail = String(target.email || '').trim().toLowerCase();
+    const customLogin = str(body?.loginName || '', 'Nextcloud login', { max: 190 }).trim().toLowerCase();
+    const effectiveLogin = customLogin || targetEmail;
+    if (!effectiveLogin) {
+      throw new HttpError(409, 'У сотрудника отсутствует логин или email для входа в Nextcloud');
+    }
+    const baseUrl = resolveNextcloudBaseUrl();
+    let result;
+    if (body?.verifyNow === false) {
+      const saved = upsertIntegration(db, cfg, {
+        userId,
+        provider: 'nextcloud',
+        baseUrl,
+        authType: 'admin_preconfigured',
+        accountId: effectiveLogin,
+        loginName: effectiveLogin,
+        accountEmail: targetEmail,
+        accountName: '',
+        accessSecret: password,
+        capabilities: {},
+        status: 'needs_reauth',
+        lastError: 'Ожидает проверки подключения Nextcloud',
+      });
+      result = { ok: true, connected: false, needsCloudApproval: false, reasonCode: 'PENDING_VERIFY', message: saved.lastError, integration: saved };
+    } else {
+      result = await applyPreconfiguredNextcloudCheck({
+        userId,
+        targetEmail,
+        baseUrl,
+        loginName: effectiveLogin,
+        password,
+        enforceEmailMatch: !customLogin,
+      });
+    }
+    clearUserCaches(userId);
+    audit(user, 'system.nextcloud_user_credentials_updated', 'integration', 'nextcloud', result.connected ? 'success' : 'warning', ip, userAgent, {
+      targetUserId: userId,
+      baseUrl,
+      loginName: effectiveLogin,
+      connected: result.connected,
+      reasonCode: result.reasonCode || '',
+    });
+    return result;
+  });
+
+  route('POST', '/api/admin/integrations/nextcloud/users/:id/verify', { roles: ['super_admin'], maxBodyBytes: 4 * 1024 }, async ({ user, params, body, ip, userAgent }) => {
+    authLimiter.check(`nc-admin-verify:${user.id}`);
+    rejectUnknownFields(body || {}, []);
+    const userId = Number(params.id);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      throw new HttpError(400, 'Некорректный сотрудник');
+    }
+    const target = db.get('SELECT id, email FROM users WHERE id = ?', userId);
+    if (!target) {
+      throw new HttpError(404, 'Сотрудник не найден');
+    }
+    const conn = getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
+    if (!conn || !conn.accessSecret) {
+      throw new HttpError(409, 'Пароль Nextcloud для сотрудника не сохранён', 'INTEGRATION_NOT_CONFIGURED');
+    }
+    const targetEmail = String(target.email || '').trim().toLowerCase();
+    const effectiveLogin = String(conn.loginName || targetEmail).trim().toLowerCase();
+    const baseUrl = conn.baseUrl || resolveNextcloudBaseUrl();
+    const result = await applyPreconfiguredNextcloudCheck({
+      userId,
+      targetEmail,
+      baseUrl,
+      loginName: effectiveLogin,
+      password: conn.accessSecret,
+      enforceEmailMatch: false,
+    });
+    clearUserCaches(userId);
+    audit(user, 'system.nextcloud_user_credentials_verified', 'integration', 'nextcloud', result.connected ? 'success' : 'warning', ip, userAgent, {
+      targetUserId: userId,
+      baseUrl,
+      loginName: effectiveLogin,
+      connected: result.connected,
+      reasonCode: result.reasonCode || '',
+    });
+    return result;
+  });
+
   route('POST', '/api/integrations/nextcloud/login/start', { maxBodyBytes: 8 * 1024 }, async ({ user, body, ip, userAgent }) => {
     authLimiter.check(`nc-auth:${user.id}`);
     rejectUnknownFields(body, ['baseUrl']);
@@ -463,7 +892,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   route('DELETE', '/api/integrations/nextcloud', {}, async ({ user, ip, userAgent }) => {
     const conn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
-    if (conn) await revokeNextcloudAppPassword(conn, cfg);
+    if (conn && conn.authType !== 'admin_preconfigured') {
+      await revokeNextcloudAppPassword(conn, cfg);
+    }
     deleteIntegration(db, user.id, 'nextcloud');
     clearUserCaches(user.id);
     audit(user, 'integration.disconnected', 'integration', 'nextcloud', 'success', ip, userAgent);
@@ -1207,7 +1638,46 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   route('GET', '/api/chat/talk/rooms', {}, async ({ user, url }) => {
     const force = url.searchParams.get('force') === '1';
-    const ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+    let ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+    if (ncConn && ncConn.authType === 'admin_preconfigured' && ncConn.status !== 'connected' && ncConn.accessSecret) {
+      const checkedStr = String(ncConn.lastCheckedAt || '').trim();
+      const checkedMs = checkedStr ? Date.parse(checkedStr.includes('T') ? checkedStr : checkedStr.replace(' ', 'T') + 'Z') : 0;
+      const cooldownOk = force || (ncConn.status === 'error' && (!checkedMs || Date.now() - checkedMs > 15_000));
+      if (cooldownOk) {
+        await singleFlight.run(`nc-auto-connect:${user.id}`, async () => {
+          try {
+            const profile = await fetchNextcloudProfileAndCapabilities({
+              baseUrl: ncConn.baseUrl || resolveNextcloudBaseUrl(),
+              loginName: ncConn.loginName || String(user.email || '').trim().toLowerCase(),
+              appPassword: ncConn.accessSecret,
+            }, cfg);
+            upsertIntegration(db, cfg, {
+              userId: user.id,
+              provider: 'nextcloud',
+              baseUrl: profile.baseUrl,
+              authType: 'admin_preconfigured',
+              accountId: profile.accountId,
+              loginName: profile.loginName,
+              accountEmail: profile.accountEmail || String(user.email || '').trim().toLowerCase(),
+              accountName: profile.accountName,
+              accessSecret: ncConn.accessSecret,
+              capabilities: profile.capabilities,
+              status: 'connected',
+              lastError: '',
+            });
+            ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+          } catch (autoErr) {
+            const isAuth = autoErr?.code === 'INTEGRATION_REAUTH_REQUIRED';
+            const nextStatus = isAuth ? 'needs_reauth' : 'error';
+            const msg = isAuth
+              ? 'Войдите в Nextcloud и выдайте доступ (или проверьте App Password)'
+              : String(autoErr?.message || 'Nextcloud временно недоступен').slice(0, 280);
+            try { updateIntegrationStatus(db, user.id, 'nextcloud', nextStatus, msg); } catch { /* ignore */ }
+            ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+          }
+        });
+      }
+    }
     const baseState = {
       connected: Boolean(ncConn && ncConn.status === 'connected'),
       available: false,
@@ -1215,8 +1685,14 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       baseUrl: ncConn?.baseUrl || '',
       talkInstalled: Boolean(ncConn?.capabilities?.talkInstalled),
       capabilities: ncConn?.capabilities || {},
-      code: !ncConn ? 'INTEGRATION_NOT_CONNECTED' : (ncConn.status === 'needs_reauth' ? 'INTEGRATION_REAUTH_REQUIRED' : ''),
-      error: ncConn?.status === 'needs_reauth' ? (ncConn.lastError || 'Требуется повторная авторизация Nextcloud') : '',
+      code: !ncConn
+        ? 'INTEGRATION_NOT_CONNECTED'
+        : (ncConn.status === 'needs_reauth' ? 'INTEGRATION_REAUTH_REQUIRED' : (ncConn.status === 'error' ? 'UPSTREAM_ERROR' : '')),
+      error: !ncConn
+        ? ''
+        : (ncConn.status === 'needs_reauth'
+          ? (ncConn.lastError || 'Войдите в Nextcloud и выдайте доступ (или проверьте App Password)')
+          : (ncConn.status === 'error' ? (ncConn.lastError || 'Nextcloud временно недоступен') : '')),
       retryAfterSec: 0,
       rooms: [],
       newlyUnreadTalk: [],

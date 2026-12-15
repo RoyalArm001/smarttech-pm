@@ -2,6 +2,10 @@
 
 ## 1.8.4 — 2026-12-14
 
+- **Super Admin Nextcloud Password Preconfiguration (`src/integrations-routes.mjs`, `public/app.js`, `public/integrations.js`, `public/i18n.js`):**
+  - Added a Super Admin-only Nextcloud password field to the existing employee edit dialog. The password is checked against the locked company Nextcloud server immediately on save, encrypted with per-user AAD and stored so the employee's Nextcloud connection is active before their next sign-in.
+  - Added protected status/read endpoints for the configured employee account, kept employee-facing manual password entry removed, never returned the password in API responses, and prevented local disconnect from revoking a Super Admin-preconfigured account password.
+
 - **Full `v1.7.9` Self-Update Backward Compatibility (`lib/release.mjs`, `scripts/build.mjs`, `src/http.mjs`, `src/routes.mjs`):**
   - Removed `public/robots.txt` and `public/.well-known/security.txt` from `smarttech-pm.json` so `v1.7.9`'s running `lib/release.mjs` (`inspect()` / `allowed()`) accepts the release bundle cleanly without failing with `Invalid release file`. Both endpoints continue serving HTTP `200 text/plain` dynamically from `src/http.mjs`.
   - Added a strictly scoped 120-second legacy upgrade probe transition window on `GET /api/health` (`isLegacyUpgradeProbeWindow`) returning `{ ok, status, instance, version }` only when `active.json` was just switched from a pre-`1.8.1` release (`v1.7.9`) and queried with `?probe=<uuid|timestamp>`, allowing `v1.7.9`'s activation `health()` and post-install `quickHealthProbe()` watchdog to succeed without spurious rollback while keeping all normal and post-transition public health responses stripped to `{ ok, status }`.

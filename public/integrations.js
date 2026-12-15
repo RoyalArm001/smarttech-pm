@@ -1037,7 +1037,11 @@
           <div class="ro-grid mt-12">
             <div><span>${tr('Сервер')}</span>${esc(nc.baseUrl || '—')}</div>
             <div><span>${tr('Аккаунт')}</span>${esc(nc.accountName || nc.loginName || '—')}${nc.accountEmail ? ` (${esc(nc.accountEmail)})` : ''}</div>
-            <div><span>${tr('Способ входа')}</span>${esc(nc.authType === 'app_password' ? AppI18n.translate('Пароль приложения') : 'Login Flow v2')}</div>
+            <div><span>${tr('Способ входа')}</span>${esc(nc.authType === 'admin_preconfigured'
+              ? AppI18n.translate('Предварительно настроено Super Admin')
+              : nc.authType === 'app_password'
+                ? AppI18n.translate('Пароль приложения')
+                : 'Login Flow v2')}</div>
           </div>
           ${capChips ? `<div class="integ-caps mt-12">${capChips}</div>` : ''}
           ${nc.lastError ? `<div class="alert-banner alert-warn mt-12">${esc(nc.lastError)}</div>` : ''}
@@ -2257,11 +2261,16 @@
           <p class="sub">${esc(AppI18n.translate(detail))}</p>
           <div class="actions">
             ${!st.connected
-              ? `<button type="button" class="btn primary" id="btnChatConnectNc">${tr(st.status === 'needs_reauth' ? 'Подключить заново' : 'Подключить Nextcloud')}</button>`
+              ? `${st.status === 'error' ? `<button type="button" class="btn primary" id="btnChatRetryConnect">${tr('Повторить')}</button>` : ''}
+                 <button type="button" class="btn ${st.status === 'error' ? '' : 'primary'}" id="btnChatConnectNc">${tr(st.status === 'needs_reauth' ? 'Подключить заново' : 'Подключить Nextcloud')}</button>`
               : `<button type="button" class="btn primary" data-act="nav" data-view="settings/integrations">${tr('Интеграции')}</button>`}
           </div>
           ${!st.connected ? pendingNcFlowBannerHtml() : ''}
         </section>`;
+      const chatRetryConnectBtn = viewEl.querySelector('#btnChatRetryConnect');
+      if (chatRetryConnectBtn) {
+        chatRetryConnectBtn.onclick = () => reloadRooms({ force: true });
+      }
       const chatConnectBtn = viewEl.querySelector('#btnChatConnectNc');
       if (chatConnectBtn) {
         chatConnectBtn.onclick = () => startNextcloudLoginFlow({ returnView: 'chat', triggerBtn: chatConnectBtn });

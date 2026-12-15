@@ -83,6 +83,7 @@ export default function App() {
   const [fileState, setFileState] = useState(null);
   const [notifData, setNotifData] = useState({ notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } });
   const [pushRegStatus, setPushRegStatus] = useState('');
+  const [pushTestMsg, setPushTestMsg] = useState('');
   const [lastSeenNotifId, setLastSeenNotifId] = useState(0);
   const [liveNotifAlert, setLiveNotifAlert] = useState(null);
   const [noteTitle, setNoteTitle] = useState('');
@@ -414,12 +415,13 @@ export default function App() {
                 {!!pushRegStatus && (
                   <Text>
                     {pushRegStatus === 'registered'
-                      ? tr('pushRegistered')
+                      ? `${tr('pushRegistered')} (${Platform.OS})`
                       : pushRegStatus === 'denied'
                         ? tr('pushDenied')
                         : tr('pushUnavailable')}
                   </Text>
                 )}
+                {!!pushTestMsg && <Text>{pushTestMsg}</Text>}
                 <View style={styles.tabs}>
                   {button(
                     notifData.preferences?.enabled ? tr('notifDisable') : tr('notifEnable'),
@@ -436,6 +438,18 @@ export default function App() {
                       }
                     },
                     'toggle-notif'
+                  )}
+                  {pushRegStatus === 'registered' && button(
+                    tr('pushTestBtn'),
+                    async () => {
+                      try {
+                        const r = await authedCall(session, 'push/mobile/test', { method: 'POST', body: {} });
+                        setPushTestMsg(r.ok ? tr('pushTestOk') : (r.errors?.[0] || tr('pushTestFail')));
+                      } catch (e) {
+                        setPushTestMsg(e?.message || tr('pushTestFail'));
+                      }
+                    },
+                    'test-push'
                   )}
                 </View>
               </View>

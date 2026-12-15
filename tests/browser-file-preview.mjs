@@ -48,13 +48,13 @@ try {
   assert.equal(await page.locator('canvas').getAttribute('aria-label'),'1 / 2');
   const pixels=await page.locator('canvas').evaluate(c=>Array.from(c.getContext('2d').getImageData(0,0,c.width,c.height).data).some((x,i)=>i%4!==3 && x<100));
   assert.equal(pixels,true,'PDF contains visibly rendered text');
-  await page.getByRole('button',{name:'→',exact:true}).click();
+  await page.getByRole('button',{name:'Следующая страница',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('canvas')?.getAttribute('aria-label')==='2 / 2');
   const before=await page.locator('canvas').getAttribute('width');
-  await page.getByRole('button',{name:'+',exact:true}).click();
+  await page.getByRole('button',{name:'Увеличить',exact:true}).click();
   await page.waitForFunction(w=>document.querySelector('canvas')?.width>Number(w),before);
   await page.setViewportSize({width:390,height:700});
-  await page.getByRole('button',{name:'⛶',exact:true}).click();
+  await page.getByRole('button',{name:'Полноэкранный просмотр',exact:true}).click();
   assert.equal(await page.locator('.file-preview-expanded').count(),1);
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
   await page.evaluate(data=>SmartTechFilePreview.open({name:'local.pdf',file:new File([new Uint8Array(data)],'local.pdf',{type:'application/pdf'})}),[...bytes]);

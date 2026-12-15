@@ -946,6 +946,28 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   }).catch(() => {});
 }
 
+let deferredPwaInstallPrompt = null;
+function isStandalonePwa() {
+  try {
+    return Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true);
+  } catch {
+    return false;
+  }
+}
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  deferredPwaInstallPrompt = event;
+  if (typeof view === 'string' && view === 'settings' && String(location.hash || '').startsWith('#settings/notifications')) {
+    renderSettings('notifications').catch(() => {});
+  }
+});
+window.addEventListener('appinstalled', () => {
+  deferredPwaInstallPrompt = null;
+  if (typeof view === 'string' && view === 'settings' && String(location.hash || '').startsWith('#settings/notifications')) {
+    renderSettings('notifications').catch(() => {});
+  }
+});
+
 let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
 // Per user: notification ids are global, so a shared key mixed users of one browser.
 let lastSeenNotifId = 0;
@@ -2524,7 +2546,10 @@ async function renderSetup({ editing = false } = {}) {
   setHeader('Настройка системы');
   $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`;
   try {
-    const info = await api('GET', '/api/setup/config');
+    const [info, intDiag] = await Promise.all([
+      api('GET', '/api/setup/config'),
+      api('GET', '/api/admin/integrations/diagnostics').catch(() => null),
+    ]);
     if (!isCurrent()) return;
     setupStatus = info;
     const d = info.defaults || {};
@@ -2639,7 +2664,7 @@ async function renderSetup({ editing = false } = {}) {
             <div class="sec-panel-head">
               <div>
                 <h2>${tr('Почтовый сервер (SMTP)')}</h2>
-                <p class="sub">${tr('Параметры считываются из server configuration без хранения секретов в базе данных')}</p>
+                <p class="sub">${tr('Параметры считываются из конфигурации сервера без хранения секретов в базе данных')}</p>
               </div>
               ${smtpReady ? badge(AppI18n.translate('Настроен и готов'), 'b-ok') : badge(AppI18n.translate(smtp.configured ? 'Не завершена настройка' : 'Не настроен'), 'b-warn')}
             </div>
@@ -2659,7 +2684,170 @@ async function renderSetup({ editing = false } = {}) {
             </div>
             <div id="smtpTestOut" class="mt-8" hidden></div>
           </section>`;
+        })()}
+        ${(() => {
+          const ncDiag = intDiag?.nextcloud || {};
+          const gDiag = intDiag?.google || {};
+          const ncUsers = Number(ncDiag.connectedUsers || 0);
+          const gUsers = Number(gDiag.connectedUsers || 0);
+          return `<section class="panel" id="integrationsAdminPanel">
+            <div class="sec-panel-head">
+              <div>
+                <h2>${tr('Внешние интеграции и live-диагностика')}</h2>
+                <p class="sub">${tr('Проверка подключения к Nextcloud, Google Drive и SMTP без сохранения секретов в ответах API')}</p>
+              </div>
+              <button type="button" class="btn sm primary" id="btnTestAllIntegrations">${tr('Проверить все интеграции')}</button>
+            </div>
+            <div class="ro-grid">
+              <div><span>${tr('Nextcloud (сервер)')}</span>${ncDiag.defaultBaseUrl ? `<code>${esc(ncDiag.defaultBaseUrl)}</code>` : badge(AppI18n.translate('Не задан'), 'b-mute')}</div>
+              <div><span>${tr('Nextcloud (подключения)')}</span>${ncUsers ? badge(`${ncUsers}`, 'b-ok') : badge('0', 'b-mute')}</div>
+              <div><span>${tr('Google Drive OAuth')}</span>${gDiag.configured ? badge(AppI18n.translate('Настроен'), 'b-ok') : badge(AppI18n.translate('Не настроен'), 'b-warn')}</div>
+              <div><span>${tr('Google Drive (подключения)')}</span>${gUsers ? badge(`${gUsers}`, 'b-ok') : badge('0', 'b-mute')}</div>
+            </div>
+            <div id="integrationsDiagOut" class="mt-8" hidden></div>
+            ${isSuperAdmin() ? `<details class="sec-expand mt-12" id="ncUsersProvisionWrap">
+              <summary>${tr('Доступ сотрудников к Nextcloud (предварительная настройка)')}</summary>
+              <div class="sec-panel-head mt-8">
+                <p class="sub">${tr('Логины и пароли сохраняются в зашифрованном виде даже до снятия ограничений на сервере Nextcloud. После настройки нажмите «Проверить все».')}</p>
+                <button type="button" class="btn sm" id="btnVerifyAllNcUsers">${tr('Проверить все')}</button>
+              </div>
+              <div id="ncAdminUsersList" class="mt-8 sub">${tr('Загрузка…')}</div>
+            </details>` : ''}
+          </section>`;
         })()}`;
+
+      if ($('#btnTestAllIntegrations')) {
+        $('#btnTestAllIntegrations').onclick = async () => {
+          const btn = $('#btnTestAllIntegrations');
+          const out = $('#integrationsDiagOut');
+          btn.disabled = true;
+          try {
+            const [smtpRes, intRes] = await Promise.all([
+              api('GET', '/api/admin/smtp/status?verify=1').catch(err => ({ verified: false, verifyError: err.message })),
+              api('POST', '/api/admin/integrations/self-test', { probeRemote: true }).catch(err => ({ ok: false, error: err.message })),
+            ]);
+            if (!isCurrent() || !out) return;
+            const smtpLabel = smtpRes.verified
+              ? `${AppI18n.translate('SMTP: OK')} (${smtpRes.smtp?.host || ''})`
+              : `${AppI18n.translate('SMTP: ошибка')} (${smtpRes.verifyError || AppI18n.translate('не настроен')})`;
+            const nc = intRes.nextcloud || {};
+            const ncLabel = !nc.baseUrl
+              ? AppI18n.translate('Nextcloud: адрес не задан')
+              : nc.reachable
+                ? `${AppI18n.translate('Nextcloud: OK')}${nc.version ? ` v${nc.version}` : ''}`
+                : `${AppI18n.translate('Nextcloud: ошибка')} (${nc.error ? AppI18n.translate(nc.error) : AppI18n.translate('Сервер недоступен')})`;
+            const g = intRes.google || {};
+            const gLabel = g.reachable
+              ? `${AppI18n.translate('Google OAuth: OK')}${g.configured ? '' : ' (' + AppI18n.translate('OAuth Client не настроен') + ')'}`
+              : `${AppI18n.translate('Google OAuth: ошибка')} (${g.error ? AppI18n.translate(g.error) : AppI18n.translate('Сервер недоступен')})`;
+            const allOk = Boolean((smtpRes.verified || !smtpRes.smtp?.configured) && intRes.ok);
+            out.hidden = false;
+            out.className = `alert-banner mt-8 ${allOk ? 'alert-ok' : 'alert-bad'}`;
+            out.textContent = [smtpLabel, ncLabel, gLabel].join(' · ');
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      }
+
+      if (isSuperAdmin() && $('#ncUsersProvisionWrap')) {
+        const renderNcBadge = row => {
+          if (row.connected) return badge(AppI18n.translate('Подключён'), 'b-ok');
+          if (row.configured && row.status === 'needs_reauth') return badge(AppI18n.translate('Требуется вход в Cloud'), 'b-warn');
+          if (row.configured) return badge(AppI18n.translate('Отклонён сервером'), 'b-bad');
+          return badge(AppI18n.translate('Не задан'), 'b-mute');
+        };
+        const loadNcUsersList = async () => {
+          const box = $('#ncAdminUsersList');
+          if (!box) return;
+          try {
+            const res = await api('GET', '/api/admin/integrations/nextcloud/users');
+            if (!isCurrent() || !$('#ncAdminUsersList')) return;
+            const rows = Array.isArray(res?.users) ? res.users : [];
+            if (!rows.length) {
+              box.innerHTML = `<div class="empty">${esc(AppI18n.translate('Нет сотрудников'))}</div>`;
+              return;
+            }
+            box.innerHTML = `<table>
+              <tr><th>${esc(AppI18n.translate('Сотрудник'))}</th><th>${esc(AppI18n.translate('Логин Nextcloud'))}</th><th>${esc(AppI18n.translate('Пароль Nextcloud'))}</th><th>${esc(AppI18n.translate('Статус'))}</th><th></th></tr>
+              ${rows.map(r => `<tr data-nc-uid="${Number(r.userId)}">
+                <td><b>${esc(r.name || r.email)}</b><div class="sub" data-no-translate>${esc(r.email)}</div></td>
+                <td><input type="text" class="nc-row-login" value="${esc(r.loginName || r.email || '')}" placeholder="${esc(r.email || '')}" autocomplete="off"></td>
+                <td><input type="password" class="nc-row-pass" value="" placeholder="${esc(r.configured ? AppI18n.translate('Пароль сохранён (введите для замены)') : AppI18n.translate('Пароль Nextcloud'))}" autocomplete="new-password"></td>
+                <td><div class="nc-row-badge">${renderNcBadge(r)}</div>${r.lastError ? `<div class="sub">${esc(AppI18n.translate(r.lastError))}</div>` : ''}</td>
+                <td class="hdr-actions">
+                  <button type="button" class="btn sm primary" data-nc-save="${Number(r.userId)}">${esc(AppI18n.translate('Сохранить'))}</button>
+                  <button type="button" class="btn sm" data-nc-verify="${Number(r.userId)}" ${r.configured ? '' : 'disabled'}>${esc(AppI18n.translate('Проверить'))}</button>
+                </td>
+              </tr>`).join('')}
+            </table>`;
+            box.querySelectorAll('[data-nc-save]').forEach(btn => {
+              btn.onclick = async () => {
+                const uid = Number(btn.dataset.ncSave);
+                const trEl = btn.closest('tr');
+                const loginName = String(trEl?.querySelector('.nc-row-login')?.value || '').trim();
+                const password = String(trEl?.querySelector('.nc-row-pass')?.value || '').trim();
+                if (!password) { toast('Введите пароль Nextcloud', true); return; }
+                btn.disabled = true;
+                try {
+                  const resSave = await api('PUT', `/api/admin/integrations/nextcloud/users/${uid}`, {
+                    ...(loginName ? { loginName } : {}),
+                    password,
+                  });
+                  if (resSave?.connected) toast('Пароль Nextcloud сохранён и подключение активно');
+                  else toast(`${AppI18n.translate('Пароль сохранён, но требуется проверка Nextcloud')}: ${AppI18n.translate(resSave?.message || 'Сервер недоступен')}`, true);
+                  await loadNcUsersList();
+                } catch (err) { toast(err.message, true); }
+                finally { btn.disabled = false; }
+              };
+            });
+            box.querySelectorAll('[data-nc-verify]').forEach(btn => {
+              btn.onclick = async () => {
+                const uid = Number(btn.dataset.ncVerify);
+                btn.disabled = true;
+                try {
+                  const resVer = await api('POST', `/api/admin/integrations/nextcloud/users/${uid}/verify`, {});
+                  if (resVer?.connected) toast('Подключение Nextcloud активно');
+                  else toast(resVer?.message || 'Требуется вход в Nextcloud и выдача доступа', true);
+                  await loadNcUsersList();
+                } catch (err) { toast(err.message, true); }
+                finally { btn.disabled = false; }
+              };
+            });
+          } catch (err) {
+            box.textContent = err.message;
+          }
+        };
+        let ncListLoaded = false;
+        $('#ncUsersProvisionWrap').addEventListener('toggle', () => {
+          if ($('#ncUsersProvisionWrap')?.open && !ncListLoaded) {
+            ncListLoaded = true;
+            loadNcUsersList();
+          }
+        });
+        if ($('#btnVerifyAllNcUsers')) {
+          $('#btnVerifyAllNcUsers').onclick = async () => {
+            const btn = $('#btnVerifyAllNcUsers');
+            if (!$('#ncUsersProvisionWrap').open) $('#ncUsersProvisionWrap').open = true;
+            btn.disabled = true;
+            try {
+              const list = await api('GET', '/api/admin/integrations/nextcloud/users');
+              const configured = (list?.users || []).filter(x => x.configured);
+              let okCount = 0;
+              let failCount = 0;
+              for (const row of configured) {
+                try {
+                  const r = await api('POST', `/api/admin/integrations/nextcloud/users/${row.userId}/verify`, {});
+                  if (r?.connected) okCount++; else failCount++;
+                } catch { failCount++; }
+              }
+              await loadNcUsersList();
+              toast(`${AppI18n.translate('Проверено')}: OK=${okCount}, ${AppI18n.translate('Требуют внимания')}=${failCount}`, failCount > 0);
+            } catch (err) { toast(err.message, true); }
+            finally { btn.disabled = false; }
+          };
+        }
+      }
 
       const showSmtpOut = (ok, msg) => {
         const out = $('#smtpTestOut');
@@ -3191,7 +3379,7 @@ function infoContent(target) {
 }
 
 function bindHelpSearch(root, rerender) {
-  window.SmartTechSupport?.bind(root, {api, user:S.setupMode?null:S.me});
+  window.SmartTechSupport?.bind(root, { api, user: S.setupMode ? null : S.me });
   const input = root.querySelector('#helpSearch');
   if (!input) return;
   let timer;
@@ -6942,6 +7130,9 @@ function editUser(id) {
       ? { ...u, active: u.active ? '1' : '0', gender: draftGender, nationality: draftNat, preferredLanguage: u.preferredLanguage || '' }
       : { access: 'employee', active: '1', gender: 'unspecified', nationality: '', preferredLanguage: initialLang },
     successToast: saved => {
+      if (saved?.__ncWarning) {
+        return saved.__ncWarning;
+      }
       if (!u && saved?.welcomeEmail) {
         if (saved.welcomeEmail.delivered) {
           return `${AppI18n.translate('Сотрудник создан')} · ${AppI18n.translate('Ссылка активации отправлена')} (${emailDisplayLangCode(saved.welcomeEmail.lang)})`;
@@ -6954,6 +7145,23 @@ function editUser(id) {
       {name:'name', label:'Имя и фамилия', required:true, full:true},
       {name:'title', label:'Должность'},
       {name:'email', label:'Email (логин)', type:'email', required:true, autocomplete:'off'},
+      ...(isSuperAdmin() ? [
+        {
+          name:'nextcloudLogin',
+          label:'Логин Nextcloud',
+          type:'text',
+          autocomplete:'off',
+          placeholder: u?.email || 'По умолчанию совпадает с Email',
+          hint:'Если логин в Nextcloud отличается от email, укажите его здесь.',
+        },
+        {
+          name:'nextcloudPassword',
+          label:'Пароль Nextcloud',
+          type:'password',
+          autocomplete:'new-password',
+          hint:'Пароль сохраняется в зашифрованном виде даже при отказе Nextcloud. Оставьте пустым, чтобы не менять.',
+        },
+      ] : []),
       {name:'access', label:'Права', type:'select', options:roleOpts},
       ...(u ? [{name:'active', label:'Доступ', type:'select', options:[{value:'1', label:'Активен'}, {value:'0', label:'Отключён'}]}] : []),
       {name:'gender', label:'Пол', type:'select', options:GENDER_OPTS.map(o => ({ value: o.value, label: AppI18n.translate(o.label) }))},
@@ -6982,6 +7190,10 @@ function editUser(id) {
       }] : []),
     ],
     onSave: async d => {
+      const nextcloudLogin = isSuperAdmin() ? String(d.nextcloudLogin || '').trim().toLowerCase() : '';
+      const nextcloudPassword = isSuperAdmin() ? String(d.nextcloudPassword || '').trim() : '';
+      delete d.nextcloudLogin;
+      delete d.nextcloudPassword;
       const rawQuotaMb = canEditQuota ? String(d.maxStorageMb ?? '').trim() : '';
       delete d.maxStorageMb;
       let nextQuotaBytes;
@@ -7013,12 +7225,24 @@ function editUser(id) {
       }
       const savedUser = await (u ? api('PUT', `/api/users/${u.id}`, d) : api('POST', '/api/users', d));
       const targetUid = savedUser?.id || u?.id;
+      if (isSuperAdmin() && nextcloudPassword && targetUid) {
+        const ncRes = await api('PUT', `/api/admin/integrations/nextcloud/users/${targetUid}`, {
+          ...(nextcloudLogin ? { loginName: nextcloudLogin } : {}),
+          password: nextcloudPassword,
+        });
+        if (ncRes && ncRes.connected === false && savedUser && typeof savedUser === 'object') {
+          savedUser.__ncWarning = `${AppI18n.translate('Пароль сохранён, но требуется проверка Nextcloud')}: ${AppI18n.translate(ncRes.message || 'Сервер недоступен')}`;
+        }
+      }
       if (shouldSaveQuota && targetUid) {
         await api('PUT', `/api/admin/storage/quotas/${targetUid}`, { maxStorageBytes: nextQuotaBytes });
       }
       return savedUser;
     },
-    extra: `${inviteSectionHtml}${quotaBlockHtml}${permHtml}${u ? `<div class="sec-block">
+    extra: `${inviteSectionHtml}${quotaBlockHtml}${permHtml}${u && isSuperAdmin() ? `<div class="sec-block hdr-actions">
+      <div class="sub" id="nextcloudPasswordStatus">${esc(AppI18n.translate('Проверка сохранённого пароля Nextcloud…'))}</div>
+      <button type="button" class="btn sm" id="btnVerifyUserNextcloud" hidden>${esc(AppI18n.translate('Проверить'))}</button>
+    </div>` : ''}${u ? `<div class="sec-block">
       <div class="hdr-actions">
         <button type="button" class="btn sm" id="btnUnlockUser">Разблокировать вход</button>
         ${String(u.accountStatus || 'active') === 'active' ? '<button type="button" class="btn sm" id="btnResetToken">Отправить письмо для сброса пароля</button>' : ''}
@@ -7127,6 +7351,48 @@ function editUser(id) {
         }, false);
       };
       if (!u) return;
+      if (isSuperAdmin()) {
+        const paintNcModalStatus = status => {
+          const out = $('#nextcloudPasswordStatus');
+          const verifyBtn = $('#btnVerifyUserNextcloud');
+          const loginInp = $('#dlgForm [name=nextcloudLogin]');
+          if (loginInp && status?.loginName && !loginInp.value) loginInp.value = status.loginName;
+          if (verifyBtn) verifyBtn.hidden = !status?.configured;
+          if (!out) return;
+          if (!status?.configured) {
+            out.textContent = AppI18n.translate('Пароль Nextcloud ещё не сохранён');
+          } else if (status.connected) {
+            out.textContent = AppI18n.translate('Пароль Nextcloud сохранён и подключение активно');
+          } else if (status.status === 'needs_reauth') {
+            out.textContent = `${AppI18n.translate('Пароль сохранён, но Nextcloud требует вход или App Password')}${status.lastError ? ': ' + AppI18n.translate(status.lastError) : ''}`;
+          } else {
+            out.textContent = `${AppI18n.translate('Пароль сохранён, но требуется проверка Nextcloud')}${status.lastError ? ': ' + AppI18n.translate(status.lastError) : ''}`;
+          }
+        };
+        api('GET', `/api/admin/integrations/nextcloud/users/${u.id}`).then(paintNcModalStatus).catch(() => {
+          const out = $('#nextcloudPasswordStatus');
+          if (out) out.textContent = AppI18n.translate('Не удалось проверить сохранённый пароль Nextcloud');
+        });
+        if ($('#btnVerifyUserNextcloud')) {
+          $('#btnVerifyUserNextcloud').onclick = async () => {
+            const btn = $('#btnVerifyUserNextcloud');
+            btn.disabled = true;
+            try {
+              const ver = await api('POST', `/api/admin/integrations/nextcloud/users/${u.id}/verify`, {});
+              paintNcModalStatus({
+                configured: true,
+                connected: Boolean(ver.connected),
+                status: ver.integration?.status || (ver.connected ? 'connected' : 'error'),
+                loginName: ver.integration?.loginName || '',
+                lastError: ver.message || '',
+              });
+              if (ver.connected) toast('Подключение Nextcloud активно');
+              else toast(ver.message || 'Требуется вход в Nextcloud и выдача доступа', true);
+            } catch (err) { toast(err.message, true); }
+            finally { btn.disabled = false; }
+          };
+        }
+      }
       const wireInviteBoxButtons = boxTarget => {
         const updateBox = updatedUser => {
           const sec = $('#userModalInviteBox')?.parentElement;
@@ -7747,12 +8013,41 @@ async function renderSettings(section) {
         </section>`);
     } else if (sec === 'notifications') {
       shell(`<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`);
-      await syncNotifications().catch(() => {});
+      const [, pushStatus] = await Promise.all([
+        syncNotifications().catch(() => {}),
+        api('GET', '/api/push/status').catch(() => null),
+      ]);
       if (!isCurrent()) return;
       const n = notifState.preferences || {};
       const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
       webPushState.supported = isWebPushSupported();
       const isIosDevice = /iPad|iPhone|iPod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const standalone = isStandalonePwa();
+      const swSupported = 'serviceWorker' in navigator;
+      const swActive = Boolean(swRegistration?.active || navigator.serviceWorker?.controller);
+      const swStatusLabel = !swSupported
+        ? 'Не поддерживается'
+        : swActive
+          ? 'Активирован и готов'
+          : 'Регистрируется';
+      const pwaModeHint = standalone
+        ? 'Запущено как установленное приложение (Standalone)'
+        : deferredPwaInstallPrompt
+          ? 'Готово к установке на рабочий стол или экран телефона'
+          : isIosDevice
+            ? 'В Safari нажмите «Поделиться» → «На экран „Домой“»'
+            : 'Можно установить через меню браузера «Установить приложение»';
+      const pwaControl = !standalone && deferredPwaInstallPrompt
+        ? `<button type="button" class="btn sm primary" id="btnInstallPwa">${tr('Установить PWA')}</button>`
+        : '';
+      const mobileRegistered = Boolean(pushStatus?.mobileRegistered);
+      const mobilePlat = String(pushStatus?.mobilePlatform || '').toUpperCase();
+      const mobilePushHint = mobileRegistered
+        ? `${AppI18n.translate('Устройство зарегистрировано')}${mobilePlat ? ` (${mobilePlat})` : ''}`
+        : 'Войдите в мобильное приложение Android / iOS, чтобы зарегистрировать устройство';
+      const mobilePushControl = mobileRegistered
+        ? `<button type="button" class="btn sm" id="btnTestMobilePush">${tr('Проверить мобильный push')}</button>`
+        : '';
       const pushHint = !webPushState.supported
         ? (isIosDevice ? 'На iOS добавьте приложение на экран «Домой», чтобы включить push-уведомления' : 'Push API не поддерживается в этом браузере')
         : (perm === 'denied'
@@ -7774,9 +8069,32 @@ async function renderSettings(section) {
         ${setRow('Уведомления браузера', perm === 'granted' ? 'Разрешены' : perm === 'denied' ? 'Заблокированы в настройках браузера' : perm === 'unsupported' ? 'Браузер не поддерживает' : 'Не запрошены',
           perm === 'default' ? `<button type="button" class="btn sm" id="btnAskNotifPerm">${tr('Разрешить')}</button>` : '')}
         ${setRow('Push-уведомления на устройстве (PWA)', pushHint, pushControl)}
+        ${setRow('Режим PWA (Standalone)', pwaModeHint, pwaControl)}
+        ${setRow('Service Worker', swStatusLabel, '')}
+        ${setRow('Мобильный Expo Push (Android / iOS)', mobilePushHint, mobilePushControl)}
         ${setRow('Версия приложения (PWA)', appVersionLabel ? (availablePwaRelease?.version && availablePwaRelease.version !== appVersionLabel ? `v${appVersionLabel} → v${availablePwaRelease.version}` : `v${appVersionLabel}`) : '—', `<button type="button" class="btn sm" id="btnCheckPwaUpdate">${tr(availablePwaRelease ? 'Обновить сейчас' : 'Проверить обновления')}</button>`)}
         <div class="actions"><button type="button" class="btn sm" data-act="notifications">${tr('Центр уведомлений')}</button></div>
         </section>`);
+      if ($('#btnInstallPwa')) $('#btnInstallPwa').onclick = async () => {
+        const promptEv = deferredPwaInstallPrompt;
+        if (!promptEv) return;
+        try {
+          await promptEv.prompt();
+          await promptEv.userChoice;
+        } catch { /* ignore */ }
+        deferredPwaInstallPrompt = null;
+        renderSettings('notifications');
+      };
+      if ($('#btnTestMobilePush')) $('#btnTestMobilePush').onclick = async () => {
+        const btn = $('#btnTestMobilePush');
+        btn.disabled = true;
+        try {
+          const res = await api('POST', '/api/push/mobile/test', {});
+          if (res.ok) toast('Тестовый push отправлен на мобильное устройство');
+          else toast(res.errors?.[0] ? AppI18n.translate(res.errors[0]) : 'Не удалось доставить мобильный push', true);
+        } catch (err) { toast(err.message, true); }
+        finally { btn.disabled = false; }
+      };
       if ($('#btnAskNotifPerm')) $('#btnAskNotifPerm').onclick = async () => {
         await Notification.requestPermission().catch(() => {});
         if (n.enabled) await syncWebPushSubscription({ prompt: false }).catch(() => {});

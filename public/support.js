@@ -2,7 +2,7 @@
 (() => {
   const words={
     open:['Հաղորդել խնդրի մասին','Сообщить о проблеме','Report a problem'],
-    privacy:['Նամակն ու նկարները կուղարկվեն միայն ակտիվ Super Admin-ներին։ Մի կցեք գաղտնաբառեր կամ գաղտնի տվյալներ։','Письмо и изображения получат только активные Super Admin. Не прикладывайте пароли или секретные данные.','Only active Super Admins receive the email and images. Do not include passwords or secrets.'],
+    privacy:['Նամակն ու նկարները կուղարկվեն միայն ակտիվ Super Admin-ներին։ Մի՛ կցեք գաղտնաբառեր կամ գաղտնի տվյալներ։','Письмо и изображения получат только активные Super Admin. Не прикладывайте пароли или секретные данные.','Only active Super Admins receive the email and images. Do not include passwords or secrets.'],
     subject:['Թեմա','Тема','Subject'], description:['Խնդրի նկարագրություն կամ հարց','Описание проблемы или вопрос','Problem description or question'],
     category:['Հաղորդման տեսակ','Тип обращения','Report type'], bug:['Սխալ','Ошибка','Bug'],question:['Հարց','Вопрос','Question'],access:['Հասանելիության խնդիր','Проблема с доступом','Access issue'],other:['Այլ','Другое','Other'],
     urgency:['Հրատապություն','Срочность','Priority'],normal:['Սովորական','Обычная','Normal'],high:['Բարձր','Высокая','High'],urgent:['Հրատապ՝ աշխատանքը կանգնած է','Срочно — работа остановлена','Urgent — work is blocked'],
@@ -16,7 +16,7 @@
     failed:['Ուղարկումը հաստատել չհաջողվեց։ Լրացված տվյալները պահպանված են այս պատուհանում։','Не удалось подтвердить отправку. Заполненные данные сохранены в этом окне.','Sending could not be confirmed. Your entries remain in this window.'],
     limited:['Չափազանց հաճախակի ուղարկում․ փորձեք 10 րոպեից։','Слишком частая отправка. Повторите через 10 минут.','Too many attempts. Try again in 10 minutes.'],
     invalid:['Ստուգեք դաշտերը և կցորդները։','Проверьте поля и вложения.','Check the fields and attachments.'],
-    discard:['Փակե՞լ և չպահպանե՞լ լրացված հաղորդումը։','Закрыть и удалить черновик обращения?','Close and discard the report draft?'],
+    discard:['Փակե՞լ և հեռացնե՞լ սևագիրը։','Закрыть и удалить черновик обращения?','Close and discard the report draft?'],
   };
   const lang=()=>window.AppI18n?.language || 'ru';
   const tr=k=>words[k][lang()==='am'?0:lang()==='en'?2:1];
