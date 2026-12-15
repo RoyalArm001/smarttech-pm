@@ -2,11 +2,14 @@ import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db.mjs';
 import { initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
 import { loadConfig } from '../src/config.mjs';
+import { loginWithPassword } from '../src/auth.mjs';
+import { hashPassword } from '../src/crypto.mjs';
 import { createRoutes } from '../src/routes.mjs';
 import { upsertIntegration } from '../src/integrations-store.mjs';
 import { HttpError } from '../src/validation.mjs';
@@ -400,5 +403,115 @@ test('Multilingual HY/RU/EN notifications for support and integration monitoring
     }
     assert.notEqual(out.hy.title, out.en.title);
     assert.notEqual(out.ru.title, out.en.title);
+  }
+});
+
+test('Sections 12-13 completeness: lastSyncAt, firstSeenAt, incident-to-support linking, category filtering & auto-error hooks', async () => {
+  const fx = mkFixture();
+  const expoFailServer = http.createServer((req, res) => {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: 'Upstream Expo outage' }));
+  });
+  await new Promise(r => expoFailServer.listen(0, '127.0.0.1', r));
+  try {
+    const expoPort = expoFailServer.address().port;
+    const cfgWithExpo = { ...fx.cfg, expoPushUrl: `http://127.0.0.1:${expoPort}/push` };
+    const routes = createRoutes(fx.db, cfgWithExpo);
+    const u = seedUsers(fx.db);
+
+    // Real hashed password for emp1 so login failure triggers auth_failed incident cleanly
+    const realHash = await hashPassword('CorrectPass123!');
+    fx.db.run('UPDATE users SET password_hash = ? WHERE id = ?', realHash, u.emp1.id);
+
+    await assert.rejects(
+      () => loginWithPassword(fx.db, cfgWithExpo, {
+        email: 'aram@test.local',
+        password: 'WrongPassword999!',
+        clientType: 'web',
+        ip: '10.0.0.5',
+      }),
+      err => err?.status === 401
+    );
+
+    // Seed integration last_sync_at and a support request, then verify snapshots + incident linking
+    upsertIntegration(fx.db, cfgWithExpo, {
+      userId: u.emp1.id,
+      provider: 'nextcloud',
+      baseUrl: 'https://cloud.example.test',
+      authType: 'app_password',
+      accountId: 'aram',
+      loginName: 'aram',
+      accessSecret: 'nc-app-secret',
+      status: 'connected',
+    });
+    fx.db.run(
+      "UPDATE user_integrations SET last_checked_at = '2026-12-15 10:00:00', last_sync_at = '2026-12-15 09:55:00' WHERE user_id = ? AND provider = 'nextcloud'",
+      u.emp1.id
+    );
+
+    const integView = await callRoute(routes, 'GET', `/api/employees/${u.emp1.id}/integrations`, { user: u.admin });
+    assert.equal(integView.nextcloud.lastSyncAt, '2026-12-15 09:55:00');
+
+    const reqCreated = await callRoute(routes, 'POST', '/api/support/requests', {
+      user: u.emp1,
+      body: {
+        subject: 'Cannot sign in on desktop',
+        category: 'access_permission',
+        priority: 'high',
+        description: 'Getting rejected after password rotation',
+      },
+    });
+    const reqId = reqCreated.request.id;
+
+    // Register Expo token & fire a notification so failing Expo push server logs notification_failed incident
+    fx.db.run(
+      `INSERT INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, mobile_push_token, updated_at)
+       VALUES (?, 1, 1, 1, ?, datetime('now'))
+       ON CONFLICT(user_id) DO UPDATE SET mobile_push_token = excluded.mobile_push_token`,
+      u.emp1.id, 'ExponentPushToken[test-fail-device]'
+    );
+    routes.sendTaskNotifications({
+      recipientIds: [u.emp1.id],
+      type: 'task_assigned',
+      title: 'Push Test',
+      body: 'Check Expo incident hook',
+      deliverInApp: false,
+      deliverPush: true,
+    });
+    await new Promise(r => setTimeout(r, 250));
+
+    const incList = await callRoute(routes, 'GET', `/api/employees/${u.emp1.id}/incidents`, { user: u.sa });
+    const authInc = incList.incidents.find(i => i.category === 'auth_failed');
+    const pushInc = incList.incidents.find(i => i.category === 'notification_failed');
+    assert.ok(authInc, 'Expected automatic auth_failed incident on wrong password for active employee');
+    assert.ok(authInc.firstSeenAt, 'Expected firstSeenAt on incident row');
+    assert.ok(pushInc, 'Expected automatic notification_failed incident on Expo HTTP 502 failure');
+
+    // Associate authInc with the employee's support request and filter dashboard by category
+    const patched = await callRoute(routes, 'PATCH', `/api/incidents/${authInc.id}`, {
+      user: u.sa,
+      body: {
+        status: 'investigating',
+        severity: 'high',
+        linkedRequestId: reqId,
+        investigationNotes: 'Matched failed login with ticket',
+      },
+    });
+    assert.equal(patched.incident.linkedRequestId, reqId);
+
+    const dashCat = await callRoute(routes, 'GET', '/api/admin/problems/dashboard?category=auth_failed', { user: u.admin });
+    assert.equal(dashCat.incidents.length, 1);
+    assert.equal(dashCat.incidents[0].id, authInc.id);
+    assert.equal(dashCat.incidents[0].linkedRequestId, reqId);
+    assert.ok(dashCat.incidents[0].firstSeenAt);
+
+    // Frontend script check for rendered fields, edit pre-fill/request linker, and dashboard category filter
+    const uiSrc = fs.readFileSync(path.join(process.cwd(), 'public/employee-monitoring.js'), 'utf8');
+    for (const marker of ['Последняя синхронизация', 'Первое событие', 'incEditReqId', 'pdCat', 'INC_CAT_DEFS']) {
+      assert.ok(uiSrc.includes(marker), `Missing frontend marker ${marker} in public/employee-monitoring.js`);
+    }
+  } finally {
+    expoFailServer.close();
+    fx.cleanup();
   }
 });

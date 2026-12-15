@@ -540,6 +540,23 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - `lib/git.mjs`, `public/system-admin.js`: Added optional `15s` `cacheMs` & in-flight deduplication for read-only `{ fetch: false }` Git repository checks and parallelized Update Center endpoint fetches (`browser-system-admin.mjs` runtime reduced from ~129s to ~15s).
 - **Verification Scope:** `npm run build` PASS, `npm run release` PASS, `tests/system-admin-center.test.mjs` (6/6 PASS including 36 MB wire stream & 32-row keyset batching & quarantine sync test), 52/52 offline unit tests PASS (1 skipped on Windows), and `tests/browser-system-admin.mjs` PASS verified locally before pushing `v1.9.1`.
 
+---
+
+## 24. 2026-12-15 — Antigravity: Sections 12–13 100% Completion (UI Fields, Request Linking, Category Filter & Auto-Logging Hooks)
+
+- **Worker identity:** Antigravity (Google DeepMind agent)
+- **Implemented Additions & Corrections:**
+  - `public/employee-monitoring.js`:
+    - Added explicit `Последняя синхронизация` (`lastSyncAt`) row inside the employee Integration Status view (`openEmployeeCenterModal`).
+    - Added translated error category labels (`INC_CAT_DEFS` / `LABEL_MAPS.incCat`), explicit `Первое событие` (`firstSeenAt`) timestamp alongside `Последнее событие` (`lastSeenAt`), and clickable linked support request button (`data-open-req`) on incident cards (`renderIncidentRowHtml`).
+    - Updated `bindIncidentActions` across all 3 incident views (`openEmployeeCenterModal`, `renderSupportWorkspace`, `renderProblemsDashboard`) to pre-fill current `status`, `severity`, `investigationNotes`, and `resolutionNotes`, plus added `#incEditReqId` support request selector populated dynamically for associating incidents with employee support requests via `PATCH /api/incidents/:id`.
+    - Added `#pdCat` error category filter (`dashFilter.category`) in the Centralized Employee Problems Dashboard (`renderProblemsDashboard`).
+  - `public/i18n.js`: Added HY/RU/EN translations for all 18 new Section 12–13 labels without duplicate keys.
+  - `src/auth.mjs`, `src/http.mjs`, `src/web-push.mjs`, `src/routes.mjs`, `src/monitoring-and-incidents.mjs`:
+    - Added automatic sanitized incident recording for active employee login failures (`auth.login_failed`), authenticated 401/file-transfer/sync HTTP errors, Expo Push HTTP/ticket/network delivery failures, and Web Push delivery failures (while keeping logging completely non-fatal and skipping SQLite schema quirks in unit tests).
+    - Added optional `component` query filter in `GET /api/admin/problems/dashboard`.
+  - `tests/employee-support-monitoring.test.mjs`: Added end-to-end regression test covering `lastSyncAt`, `firstSeenAt`, incident-to-support linking, `category` dashboard filtering, automatic `auth_failed` and `notification_failed` incident creation, and UI markers.
+
 
 
 

@@ -54,12 +54,30 @@
     ['system', 'Система'],
   ];
 
+  const INC_CAT_DEFS = [
+    ['auth_expired', 'Истекла авторизация'],
+    ['auth_failed', 'Ошибка входа'],
+    ['session_error', 'Ошибка сессии'],
+    ['connection_error', 'Ошибка подключения'],
+    ['integration_error', 'Ошибка интеграции'],
+    ['upload_failed', 'Ошибка загрузки файла'],
+    ['download_failed', 'Ошибка скачивания файла'],
+    ['preview_error', 'Ошибка предпросмотра'],
+    ['notification_failed', 'Ошибка уведомлений'],
+    ['storage_full', 'Недостаточно места'],
+    ['sync_error', 'Ошибка синхронизации'],
+    ['server_error', 'Ошибка сервера'],
+    ['client_error', 'Ошибка клиента'],
+    ['application_error', 'Ошибка приложения'],
+  ];
+
   const LABEL_MAPS = {
     category: Object.fromEntries(CATEGORY_DEFS),
     priority: Object.fromEntries(PRIORITY_DEFS),
     reqStatus: Object.fromEntries(REQ_STATUS_DEFS),
     incStatus: Object.fromEntries(INC_STATUS_DEFS),
     incComp: Object.fromEntries(INC_COMP_DEFS),
+    incCat: Object.fromEntries(INC_CAT_DEFS),
   };
 
   let deps = null;
@@ -453,6 +471,7 @@
               ${provKey === 'nextcloud' ? `<div><span>Nextcloud Talk</span>${esc(integrationLabel(item.talkStatus))}</div>` : ''}
               <div><span>${esc(tr('Последний успех'))}</span>${esc(item.lastSuccessAt ? fmtDateTime(item.lastSuccessAt) : '—')}</div>
               <div><span>${esc(tr('Последняя попытка'))}</span>${esc(item.lastAttemptAt ? fmtDateTime(item.lastAttemptAt) : '—')}</div>
+              <div><span>${esc(tr('Последняя синхронизация'))}</span>${esc(item.lastSyncAt ? fmtDateTime(item.lastSyncAt) : '—')}</div>
               <div><span>${esc(tr('Последняя проверка'))}</span>${esc(item.lastCheckedAt ? fmtDateTime(item.lastCheckedAt) : '—')}</div>
               <div><span>${esc(tr('Ошибок'))}</span>${Number(item.errorCount || 0)}</div>
             </div>
@@ -532,7 +551,7 @@
           finally { state.busy = false; paint(); }
         };
       });
-      bindIncidentActions(dlg, () => loadTabData());
+      bindIncidentActions(dlg, () => loadTabData(), state.incidents);
     };
 
     const loadTabData = async () => {
@@ -685,10 +704,12 @@
   }
 
   function renderIncidentRowHtml(inc, { canEdit = false } = {}) {
+    const compLbl = tr(LABEL_MAPS.incComp[inc.component] || inc.component);
+    const catLbl = inc.category ? tr(LABEL_MAPS.incCat[inc.category] || inc.category) : '';
     return `<div class="card inc-card" data-inc-id="${inc.id}">
       <div class="sup-req-head">
         <div>
-          <span class="sub"><b>${esc(inc.incidentCode)}</b> · ${esc(tr(LABEL_MAPS.incComp[inc.component] || inc.component))} · ${esc(inc.employeeName || tr('Система'))}</span>
+          <span class="sub"><b>${esc(inc.incidentCode)}</b> · ${esc(compLbl)}${catLbl ? ` · ${esc(catLbl)}` : ''} · ${esc(inc.employeeName || tr('Система'))}</span>
           <div class="mt-4">${esc(inc.sanitizedMessage)}</div>
         </div>
         <div class="sup-req-badges">
@@ -700,35 +721,47 @@
       <div class="sub mt-4">
         ${inc.errorCode ? `<code>${esc(inc.errorCode)}</code> · ` : ''}
         ${inc.correlationId ? `<span>Correlation: <code>${esc(inc.correlationId)}</code> · </span>` : ''}
+        <span>${esc(tr('Первое событие'))}: ${esc(ctx().fmtDateTime(inc.firstSeenAt))}</span> ·
         <span>${esc(tr('Последнее событие'))}: ${esc(ctx().fmtDateTime(inc.lastSeenAt))}</span>
       </div>
       ${inc.resolutionNotes ? `<div class="alert-banner alert-ok mt-8"><b>${esc(tr('Решение'))}:</b> ${esc(inc.resolutionNotes)}</div>` : ''}
       ${inc.investigationNotes ? `<div class="sub mt-4"><b>${esc(tr('Заметки расследования'))}:</b> ${esc(inc.investigationNotes)}</div>` : ''}
-      ${canEdit ? `<div class="hdr-actions mt-8">
-        <button type="button" class="btn sm" data-inc-edit="${inc.id}">${esc(tr('Расследование и статус'))}</button>
-        ${!inc.convertedTaskId ? `<button type="button" class="btn sm" data-inc-task="${inc.id}">${esc(tr('Создать задачу'))}</button>` : `<span class="badge b-ok">${esc(tr('Задача'))} #${inc.convertedTaskId}</span>`}
+      ${(canEdit || inc.linkedRequestId) ? `<div class="hdr-actions mt-8">
+        ${canEdit ? `<button type="button" class="btn sm" data-inc-edit="${inc.id}">${esc(tr('Расследование и статус'))}</button>` : ''}
+        ${canEdit ? (!inc.convertedTaskId ? `<button type="button" class="btn sm" data-inc-task="${inc.id}">${esc(tr('Создать задачу'))}</button>` : `<span class="badge b-ok">${esc(tr('Задача'))} #${inc.convertedTaskId}</span>`) : ''}
+        ${inc.linkedRequestId ? `<button type="button" class="btn sm" data-open-req="${inc.linkedRequestId}">${esc(tr('Обращение'))} #${inc.linkedRequestId}</button>` : ''}
       </div>` : ''}
     </div>`;
   }
 
-  function bindIncidentActions(rootEl, onUpdated) {
+  function bindIncidentActions(rootEl, onUpdated, incidentsList = []) {
     const { api, dlg, dlgForm, toast } = ctx();
     rootEl.querySelectorAll('[data-inc-edit]').forEach(btn => {
       btn.onclick = () => {
         const incId = Number(btn.dataset.incEdit);
+        const inc = (incidentsList || []).find(x => Number(x.id) === incId) || null;
+        const curStatus = inc?.status || 'new';
+        const curSev = inc?.severity || 'medium';
+        const curReqId = inc?.linkedRequestId ? String(inc.linkedRequestId) : '';
         dlgForm.innerHTML = `
           <h2>${esc(tr('Управление инцидентом'))} #${incId}</h2>
           <label>${esc(tr('Статус'))}
-            <select id="incEditStatus">${INC_STATUS_DEFS.map(([v, l]) => `<option value="${v}">${esc(tr(l))}</option>`).join('')}</select>
+            <select id="incEditStatus">${INC_STATUS_DEFS.map(([v, l]) => `<option value="${v}" ${v === curStatus ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
           </label>
           <label>${esc(tr('Критичность'))}
-            <select id="incEditSev">${PRIORITY_DEFS.map(([v, l]) => `<option value="${v}">${esc(tr(l))}</option>`).join('')}</select>
+            <select id="incEditSev">${PRIORITY_DEFS.map(([v, l]) => `<option value="${v}" ${v === curSev ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
+          </label>
+          <label>${esc(tr('Связанное обращение в поддержку'))}
+            <select id="incEditReqId">
+              <option value="">${esc(tr('Не связано'))}</option>
+              ${curReqId ? `<option value="${esc(curReqId)}" selected>#${esc(curReqId)}</option>` : ''}
+            </select>
           </label>
           <label>${esc(tr('Заметки расследования (только Super Admin)'))}
-            <textarea id="incEditNotes" rows="3" maxlength="4000"></textarea>
+            <textarea id="incEditNotes" rows="3" maxlength="4000">${esc(inc?.investigationNotes || '')}</textarea>
           </label>
           <label>${esc(tr('Описание решения'))}
-            <textarea id="incEditRes" rows="3" maxlength="4000"></textarea>
+            <textarea id="incEditRes" rows="3" maxlength="4000">${esc(inc?.resolutionNotes || '')}</textarea>
           </label>
           <div class="form-error" id="incEditErr"></div>
           <div class="actions">
@@ -736,13 +769,33 @@
             <button type="submit" class="btn primary">${esc(tr('Сохранить'))}</button>
           </div>`;
         dlg.showModal();
+        const reqSel = document.getElementById('incEditReqId');
+        const reqQuery = inc?.employeeId ? `employeeId=${inc.employeeId}&pageSize=50` : 'pageSize=50';
+        api('GET', `/api/support/requests?${reqQuery}`).then(res => {
+          if (!reqSel || !dlg.open) return;
+          const items = res?.items || [];
+          const picked = reqSel.value || curReqId;
+          const opts = [`<option value="">${esc(tr('Не связано'))}</option>`];
+          let matched = false;
+          for (const r of items) {
+            const rid = String(r.id);
+            if (rid === picked) matched = true;
+            opts.push(`<option value="${rid}" ${rid === picked ? 'selected' : ''}>${esc(r.requestCode)} — ${esc(r.subject)}</option>`);
+          }
+          if (picked && !matched) {
+            opts.push(`<option value="${esc(picked)}" selected>#${esc(picked)}</option>`);
+          }
+          reqSel.innerHTML = opts.join('');
+        }).catch(() => {});
         document.getElementById('incEditCancel').onclick = () => dlg.close();
         dlgForm.onsubmit = async ev => {
           ev.preventDefault();
           try {
+            const reqVal = document.getElementById('incEditReqId').value;
             await api('PATCH', `/api/incidents/${incId}`, {
               status: document.getElementById('incEditStatus').value,
               severity: document.getElementById('incEditSev').value,
+              linkedRequestId: reqVal ? Number(reqVal) : null,
               investigationNotes: document.getElementById('incEditNotes').value,
               resolutionNotes: document.getElementById('incEditRes').value,
             });
@@ -922,7 +975,13 @@
         area.innerHTML = rows.length
           ? `<div class="inc-list">${rows.map(i => renderIncidentRowHtml(i, { canEdit: isSA })).join('')}</div>`
           : `<div class="panel empty">${esc(tr('Технических проблем не зафиксировано'))}</div>`;
-        bindIncidentActions(area, () => renderSupportWorkspace({ isCurrentFn }));
+        bindIncidentActions(area, () => renderSupportWorkspace({ isCurrentFn }), rows);
+        area.querySelectorAll('[data-open-req]').forEach(b => {
+          b.onclick = () => {
+            supState.selectedId = Number(b.dataset.openReq);
+            go(`support/${b.dataset.openReq}`);
+          };
+        });
       } catch (err) { area.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`; }
       return;
     }
@@ -1237,6 +1296,7 @@
               <option value="nextcloud" ${dashFilter.integration === 'nextcloud' ? 'selected' : ''}>Nextcloud</option>
               <option value="google_drive" ${dashFilter.integration === 'google_drive' ? 'selected' : ''}>Google Drive</option>
             </select>
+            <select id="pdCat"><option value="">${esc(tr('Все типы ошибок'))}</option>${INC_CAT_DEFS.map(([v, l]) => `<option value="${v}" ${dashFilter.category === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
             <select id="pdSev"><option value="">${esc(tr('Любая критичность'))}</option>${PRIORITY_DEFS.map(([v, l]) => `<option value="${v}" ${dashFilter.severity === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
             <select id="pdStatus"><option value="">${esc(tr('Любой статус'))}</option>${INC_STATUS_DEFS.map(([v, l]) => `<option value="${v}" ${dashFilter.status === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
             <input type="date" id="pdFrom" value="${esc(dashFilter.dateFrom)}">
@@ -1278,6 +1338,7 @@
       document.getElementById('pdPos').onchange = e => { dashFilter.positionId = e.target.value; reload(); };
       document.getElementById('pdDept').onchange = e => { dashFilter.department = e.target.value; reload(); };
       document.getElementById('pdInteg').onchange = e => { dashFilter.integration = e.target.value; reload(); };
+      document.getElementById('pdCat').onchange = e => { dashFilter.category = e.target.value; reload(); };
       document.getElementById('pdSev').onchange = e => { dashFilter.severity = e.target.value; reload(); };
       document.getElementById('pdStatus').onchange = e => { dashFilter.status = e.target.value; reload(); };
       document.getElementById('pdFrom').onchange = e => { dashFilter.dateFrom = e.target.value; reload(); };
@@ -1297,7 +1358,7 @@
       document.querySelectorAll('[data-open-req]').forEach(card => {
         card.onclick = () => go(`support/${card.dataset.openReq}`);
       });
-      bindIncidentActions(document.getElementById('view'), reload);
+      bindIncidentActions(document.getElementById('view'), reload, data.incidents || []);
 
       if (isSA) {
         document.getElementById('pdRunMonitorBtn').onclick = async () => {

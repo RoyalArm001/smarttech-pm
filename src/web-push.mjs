@@ -413,12 +413,12 @@ export async function sendSingleWebPush(sub, payloadItem, vapid, cfg) {
  * Non-blocking when called fire-and-forget; automatically removes expired (404/410) subscriptions.
  */
 export async function sendWebPushBatch(db, cfg, deliveries = []) {
-  if (!deliveries.length || !db || db.isSetupMemory) return { attempted: 0, delivered: 0, removed: 0 };
+  if (!deliveries.length || !db || db.isSetupMemory) return { attempted: 0, delivered: 0, removed: 0, failedDeliveries: [] };
   const vapid = ensureVapidKeys(db, cfg);
-  if (!vapid) return { attempted: 0, delivered: 0, removed: 0 };
+  if (!vapid) return { attempted: 0, delivered: 0, removed: 0, failedDeliveries: [] };
 
   const userIds = [...new Set(deliveries.map(d => Number(d.userId)).filter(id => Number.isInteger(id) && id > 0))];
-  if (!userIds.length) return { attempted: 0, delivered: 0, removed: 0 };
+  if (!userIds.length) return { attempted: 0, delivered: 0, removed: 0, failedDeliveries: [] };
 
   let rows = [];
   try {
@@ -430,10 +430,10 @@ export async function sendWebPushBatch(db, cfg, deliveries = []) {
       ...userIds
     );
   } catch (err) {
-    if (isMissingSchemaError(err)) return { attempted: 0, delivered: 0, removed: 0 };
-    return { attempted: 0, delivered: 0, removed: 0 };
+    if (isMissingSchemaError(err)) return { attempted: 0, delivered: 0, removed: 0, failedDeliveries: [] };
+    return { attempted: 0, delivered: 0, removed: 0, failedDeliveries: [] };
   }
-  if (!rows.length) return { attempted: 0, delivered: 0, removed: 0 };
+  if (!rows.length) return { attempted: 0, delivered: 0, removed: 0, failedDeliveries: [] };
 
   const byUser = new Map();
   const key = pushAuthSubkey(cfg);
@@ -458,10 +458,11 @@ export async function sendWebPushBatch(db, cfg, deliveries = []) {
       jobs.push({ sub, item: d });
     }
   }
-  if (!jobs.length) return { attempted: 0, delivered: 0, removed: 0 };
+  if (!jobs.length) return { attempted: 0, delivered: 0, removed: 0, failedDeliveries: [] };
 
   let delivered = 0;
   let removed = 0;
+  const failedDeliveries = [];
   const results = await Promise.allSettled(jobs.map(j => sendSingleWebPush(j.sub, j.item, vapid, cfg)));
   const nowSql = utcNowSql();
 
@@ -478,8 +479,10 @@ export async function sendWebPushBatch(db, cfg, deliveries = []) {
       } catch { /* ignore */ }
     } else {
       const permanent = r.status === 'fulfilled' && Boolean(r.value.permanent);
+      const status = r.status === 'fulfilled' ? Number(r.value.status || 0) : 0;
       const errMsg = r.status === 'fulfilled' ? r.value.error : String(r.reason?.message || 'Push send failed');
       const nextFails = Number(sub.failCount || 0) + 1;
+      failedDeliveries.push({ userId: Number(sub.userId || jobs[i].item?.userId || 0), status, error: errMsg });
       try {
         if (permanent || nextFails >= MAX_PERMANENT_FAILS) {
           db.run('DELETE FROM push_subscriptions WHERE id = ?', sub.id);
@@ -494,5 +497,5 @@ export async function sendWebPushBatch(db, cfg, deliveries = []) {
     }
   }
 
-  return { attempted: jobs.length, delivered, removed };
+  return { attempted: jobs.length, delivered, removed, failedDeliveries };
 }

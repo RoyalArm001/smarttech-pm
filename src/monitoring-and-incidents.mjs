@@ -1518,6 +1518,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     const positionId = Number(url.searchParams.get('positionId') || 0) || null;
     const department = String(url.searchParams.get('department') || '').trim().toLowerCase();
     const integration = String(url.searchParams.get('integration') || '').trim().toLowerCase();
+    const component = String(url.searchParams.get('component') || '').trim();
     const category = String(url.searchParams.get('category') || '').trim();
     const severity = String(url.searchParams.get('severity') || '').trim();
     const status = String(url.searchParams.get('status') || '').trim();
@@ -1578,6 +1579,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     if (department) { where.push("lower(COALESCE(NULLIF(d.name, ''), u.department, '')) = ?"); args.push(department); }
     if (integration === 'nextcloud') { where.push("ei.component IN ('nextcloud', 'nextcloud_files', 'nextcloud_talk')"); }
     else if (integration === 'google_drive') { where.push("ei.component = 'google_drive'"); }
+    if (INCIDENT_COMPONENTS.includes(component)) { where.push('ei.component = ?'); args.push(component); }
     if (category) { where.push('ei.category = ?'); args.push(category); }
     if (INCIDENT_SEVERITIES.includes(severity)) { where.push('ei.severity = ?'); args.push(severity); }
     if (INCIDENT_STATUSES.includes(status)) { where.push('ei.status = ?'); args.push(status); }

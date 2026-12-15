@@ -572,7 +572,7 @@ export function createRequestHandler({ db, cfg, routes }) {
       if (status === 500) {
         console.error('[SERVER_ERROR]', err);
       }
-      if (!cfg.setupMode && activeAuthCtx?.user?.id && (status >= 500 || (status === 502 || status === 503 || status === 504 || status === 507))) {
+      if (!cfg.setupMode && activeAuthCtx?.user?.id) {
         const cleanApi = parsedPath.replace(/^\/api\/v1(?=\/|$)/, '/api');
         const comp = cleanApi.includes('/chat/talk') ? 'nextcloud_talk'
           : cleanApi.includes('/integrations/nextcloud/files') ? 'nextcloud_files'
@@ -582,16 +582,30 @@ export function createRequestHandler({ db, cfg, routes }) {
           : cleanApi.includes('/tasks') ? 'tasks'
           : cleanApi.includes('/projects') ? 'projects'
           : (cleanApi.includes('/notifications') || cleanApi.includes('/push')) ? 'notifications'
+          : cleanApi.includes('/sync') ? 'sync'
           : cleanApi.includes('/auth') ? 'auth'
           : 'api';
-        recordEmployeeIncident(db, {
-          employeeId: activeAuthCtx.user.id,
-          component: comp,
-          category: status === 507 ? 'storage_full' : 'server_error',
-          severity: status >= 500 ? 'high' : 'medium',
-          message: httpErr?.message || 'Ошибка сервера',
-          errorCode: httpErr?.code || String(status),
-        });
+        const isServerOrQuota = status >= 500 || status === 502 || status === 503 || status === 504 || status === 507;
+        const isFileTransferFailure = comp === 'files' && (status === 413 || status === 415 || status === 422 || status === 507 || status >= 500);
+        const isAuthSessionFailure = comp === 'auth' && (status === 401 || status >= 500);
+        if (isServerOrQuota || isFileTransferFailure || isAuthSessionFailure) {
+          let category = status === 507 ? 'storage_full' : 'server_error';
+          if (isFileTransferFailure && status !== 507) {
+            category = (cleanApi.includes('/download') || cleanApi.includes('/content')) ? 'download_failed' : 'upload_failed';
+          } else if (isAuthSessionFailure && status === 401) {
+            category = 'session_error';
+          } else if (comp === 'sync' && status >= 500) {
+            category = 'sync_error';
+          }
+          recordEmployeeIncident(db, {
+            employeeId: activeAuthCtx.user.id,
+            component: comp,
+            category,
+            severity: (status >= 500 || status === 507) ? 'high' : 'medium',
+            message: httpErr?.message || 'Ошибка сервера',
+            errorCode: httpErr?.code || String(status),
+          });
+        }
       }
       if (httpErr instanceof HttpError && httpErr.retryAfterSec && !res.headersSent) {
         res.setHeader('Retry-After', String(httpErr.retryAfterSec));

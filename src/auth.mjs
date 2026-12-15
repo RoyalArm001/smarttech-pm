@@ -19,6 +19,7 @@ import {
 } from './crypto.mjs';
 import { isMailConfigured, sendMail } from './mail.mjs';
 import { normalizeServerLang, renderPasswordResetEmail } from './i18n-server.mjs';
+import { recordEmployeeIncident } from './monitoring-and-incidents.mjs';
 import { consumeSetupToken } from './setup.mjs';
 import { resolveUserPermissions } from './rbac.mjs';
 import { HttpError, validatePassword } from './validation.mjs';
@@ -513,6 +514,16 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
       userAgent,
       details: { active: user ? Boolean(user.active) : false, deleted: Boolean(deletedAuditUser), trustedDevice: trusted },
     });
+    if (!cfg.setupMode && !db.isSetupMemory && user?.id && !isDeletedAccount) {
+      recordEmployeeIncident(db, {
+        employeeId: user.id,
+        component: 'auth',
+        category: 'auth_failed',
+        severity: 'medium',
+        message: 'Ошибка входа в аккаунт',
+        errorCode: 'LOGIN_FAILED',
+      });
+    }
     throw new HttpError(401, 'Неверный email или пароль');
   }
 

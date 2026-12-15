@@ -13,6 +13,7 @@ import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import { registerInternalSupportRoutes, registerSupportRoutes } from './support-routes.mjs';
 import {
   cleanupExpiredIncidents,
+  recordEmployeeIncident,
   registerMonitoringAndIncidentRoutes,
   runIntegrationMonitoringSweep,
 } from './monitoring-and-incidents.mjs';
@@ -2060,6 +2061,17 @@ export function createRoutes(db, cfg, opts = {}) {
       if (!res.ok) {
         out.errors.push(`Expo HTTP ${res.status}`);
         console.error('[PUSH_DELIVERY_ERROR] expo HTTP', res.status);
+        const uids = [...new Set((expoTokenUsers || []).map(x => Number(x?.userId)).filter(id => Number.isInteger(id) && id > 0))];
+        for (const uid of uids) {
+          recordEmployeeIncident(workDb, {
+            employeeId: uid,
+            component: 'notifications',
+            category: 'notification_failed',
+            severity: 'medium',
+            message: `Ошибка доставки мобильного push-уведомления (HTTP ${res.status})`,
+            errorCode: `EXPO_HTTP_${res.status}`,
+          });
+        }
         return out;
       }
       const payload = await res.json().catch(() => null);
@@ -2074,6 +2086,17 @@ export function createRoutes(db, cfg, opts = {}) {
           out.ticketStatus = out.ticketStatus || code;
           out.errors.push(String(code).slice(0, 120));
           console.error('[PUSH_DELIVERY_ERROR] expo ticket:', code);
+          const uid = Number(expoTokenUsers[i]?.userId || 0);
+          if (uid > 0) {
+            recordEmployeeIncident(workDb, {
+              employeeId: uid,
+              component: 'notifications',
+              category: 'notification_failed',
+              severity: 'medium',
+              message: `Ошибка доставки мобильного push-уведомления: ${String(code).slice(0, 120)}`,
+              errorCode: String(code).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64) || 'EXPO_TICKET_ERROR',
+            });
+          }
           if (ticket.details?.error === 'DeviceNotRegistered' && expoTokenUsers[i]) {
             try {
               workDb.run(
@@ -2093,6 +2116,17 @@ export function createRoutes(db, cfg, opts = {}) {
       const msg = String(err?.message || 'expo_network_error').slice(0, 120);
       out.errors.push(msg);
       console.error('[PUSH_DELIVERY_ERROR] expo:', msg);
+      const uids = [...new Set((expoTokenUsers || []).map(x => Number(x?.userId)).filter(id => Number.isInteger(id) && id > 0))];
+      for (const uid of uids) {
+        recordEmployeeIncident(workDb, {
+          employeeId: uid,
+          component: 'notifications',
+          category: 'notification_failed',
+          severity: 'medium',
+          message: `Ошибка доставки мобильного push-уведомления: ${msg}`,
+          errorCode: 'EXPO_NETWORK_ERROR',
+        });
+      }
     }
     return out;
   }
@@ -2226,7 +2260,19 @@ export function createRoutes(db, cfg, opts = {}) {
         }
       }
       if (webPushBatch.length) {
-        sendWebPushBatch(workDb, cfg, webPushBatch).catch(err => {
+        sendWebPushBatch(workDb, cfg, webPushBatch).then(res => {
+          for (const fd of (res?.failedDeliveries || [])) {
+            if (!fd?.userId) continue;
+            recordEmployeeIncident(workDb, {
+              employeeId: fd.userId,
+              component: 'notifications',
+              category: 'notification_failed',
+              severity: 'medium',
+              message: `Ошибка доставки Web Push уведомления: ${String(fd.error || 'Push error').slice(0, 180)}`,
+              errorCode: fd.status ? `WEBPUSH_HTTP_${fd.status}` : 'WEBPUSH_ERROR',
+            });
+          }
+        }).catch(err => {
           console.error('[PUSH_DELIVERY_ERROR] web-push:', err?.message || err);
         });
       }
