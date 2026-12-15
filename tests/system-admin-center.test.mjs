@@ -1,11 +1,14 @@
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { openDatabase } from '../src/db.mjs';
+import { MysqlDatabase } from '../src/mysql-db.mjs';
 import { exportMysqlToSqliteSnapshot, initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { hashPasswordSync } from '../src/crypto.mjs';
@@ -511,5 +514,134 @@ test('runCpanelGitSync reports quarantined failedRelease accurately instead of c
     }
   } finally {
     fx.cleanup();
+  }
+});
+
+test('MysqlDatabase options API preserves non-enumerable mysqlConfig.password and zero mysqlConfig spreads remain', async () => {
+  // 1. Static guard: no source file in src/, lib/, scripts/ may spread mysqlConfig
+  for (const dir of ['src', 'lib', 'scripts']) {
+    for (const file of fs.readdirSync(path.join(process.cwd(), dir))) {
+      if (!file.endsWith('.mjs')) continue;
+      const code = fs.readFileSync(path.join(process.cwd(), dir, file), 'utf8');
+      assert.doesNotMatch(
+        code,
+        /\{\s*\.\.\.[a-zA-Z0-9_$.]*mysqlConfig/,
+        `Unsafe object spread on mysqlConfig found in ${dir}/${file} (drops non-enumerable password)`
+      );
+    }
+  }
+
+  // 2. Spawn an out-of-process mock MySQL wire server (MysqlDatabase uses synchronous Atomics.wait)
+  const serverScript = `
+    const net = require('node:net');
+    const crypto = require('node:crypto');
+    const pkt = (seq, body) => {
+      const h = Buffer.alloc(4);
+      h.writeUIntLE(body.length, 0, 3);
+      h[3] = seq & 0xff;
+      return Buffer.concat([h, body]);
+    };
+    const lenStr = s => { const b = Buffer.from(s, 'utf8'); return Buffer.concat([Buffer.from([b.length]), b]); };
+    const scramble1 = Buffer.from('12345678');
+    const scramble2 = Buffer.from('abcdefghijkl');
+    const fullScramble = Buffer.concat([scramble1, scramble2]);
+    const s1 = crypto.createHash('sha1').update('MySuperDbPassword123').digest();
+    const s2 = crypto.createHash('sha1').update(s1).digest();
+    const digest = crypto.createHash('sha1').update(Buffer.concat([fullScramble, s2])).digest();
+    const expectedToken = Buffer.alloc(20);
+    for (let i = 0; i < 20; i++) expectedToken[i] = s1[i] ^ digest[i];
+
+    const server = net.createServer(sock => {
+      const plugin = Buffer.from('mysql_native_password\\0');
+      const ver = Buffer.from('10.11.6-MariaDB\\0');
+      const caps = 0x00000200 | 0x00008000 | 0x00080000;
+      const greet = Buffer.concat([
+        Buffer.from([10]), ver, Buffer.from([1, 0, 0, 0]), scramble1, Buffer.from([0]),
+        Buffer.from([caps & 0xff, (caps >> 8) & 0xff, 33, 2, 0, (caps >> 16) & 0xff, (caps >> 24) & 0xff, 21]),
+        Buffer.alloc(10, 0), scramble2, Buffer.from([0]), plugin,
+      ]);
+      sock.write(pkt(0, greet));
+      let inBuf = Buffer.alloc(0);
+      let authed = false;
+      sock.on('data', chunk => {
+        inBuf = Buffer.concat([inBuf, chunk]);
+        while (inBuf.length >= 4) {
+          const l = inBuf.readUIntLE(0, 3);
+          if (inBuf.length < 4 + l) break;
+          const seq = inBuf[3];
+          const body = inBuf.subarray(4, 4 + l);
+          inBuf = inBuf.subarray(4 + l);
+          if (!authed) {
+            let off = 32;
+            const nul = body.indexOf(0x00, off);
+            off = nul + 1;
+            const authLen = body[off++];
+            const tok = body.subarray(off, off + authLen);
+            if (tok.length === 0 || !tok.equals(expectedToken)) {
+              const msg = Buffer.from('#28000Access denied for user (using password: ' + (tok.length ? 'YES' : 'NO') + ')');
+              sock.write(pkt(seq + 1, Buffer.concat([Buffer.from([0xff, 0x15, 0x04]), msg])));
+              return;
+            }
+            authed = true;
+            sock.write(pkt(seq + 1, Buffer.from([0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00])));
+          } else if (body[0] === 0x03) {
+            const sql = body.subarray(1).toString('utf8');
+            if (/SELECT VERSION\\(\\)/i.test(sql)) {
+              const colDef = Buffer.concat([
+                lenStr('def'), lenStr(''), lenStr(''), lenStr(''), lenStr('version'), lenStr('version'),
+                Buffer.from([0x0c, 0x2d, 0x00, 0x40, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x00, 0x00, 0x00, 0x00]),
+              ]);
+              const eof = Buffer.from([0xfe, 0x00, 0x00, 0x02, 0x00]);
+              sock.write(pkt(1, Buffer.from([1])));
+              sock.write(pkt(2, colDef));
+              sock.write(pkt(3, eof));
+              sock.write(pkt(4, lenStr('10.11.6-MariaDB')));
+              sock.write(pkt(5, eof));
+            } else {
+              sock.write(pkt(1, Buffer.from([0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00])));
+            }
+          }
+        }
+      });
+    });
+    server.listen(0, '127.0.0.1', () => {
+      process.stdout.write(String(server.address().port) + '\\n');
+    });
+  `;
+  const child = spawn(process.execPath, ['-e', serverScript], { stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    const port = await new Promise((resolve, reject) => {
+      let buf = '';
+      child.stdout.on('data', d => {
+        buf += d.toString('utf8');
+        const m = /^(\d+)/.exec(buf.trim());
+        if (m) resolve(Number(m[1]));
+      });
+      child.once('error', reject);
+      child.once('exit', code => reject(new Error(`Mock MySQL server exited early (${code})`)));
+    });
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: String(port),
+      DB_NAME: 'cfg_only_auth_check',
+      DB_USER: 'root',
+      DB_PASSWORD: 'MySuperDbPassword123',
+      APP_URL: 'https://pm.test.local',
+    });
+    assert.equal(Object.keys(cfg.mysqlConfig).includes('password'), false, 'password must stay non-enumerable on cfg.mysqlConfig');
+    assert.equal(JSON.stringify(cfg.mysqlConfig).includes('MySuperDbPassword123'), false, 'JSON.stringify must never serialize password');
+    assert.equal(cfg.mysqlConfig.password, 'MySuperDbPassword123');
+
+    const mdb = new MysqlDatabase(cfg.mysqlConfig, { queryTimeoutMs: 120000 });
+    try {
+      assert.equal(mdb.defaultTimeoutMs, 120000);
+      assert.equal(mdb.serverVersion, '10.11.6-MariaDB');
+    } finally {
+      mdb.close();
+    }
+  } finally {
+    child.kill('SIGTERM');
   }
 });

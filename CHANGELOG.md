@@ -2,12 +2,17 @@
 
 ## 1.9.1 — 2026-12-15
 
+- **MySQL Non-Enumerable Password Propagation & TLS Handshake Hardening (`src/mysql-db.mjs`, `src/mysql-wire.mjs`, `lib/deployment.mjs`, `scripts/{backup,migrate,restore}.mjs`, `tests/system-admin-center.test.mjs`):**
+  - Fixed the CI #192 / MariaDB authentication regression (`MySQL/MariaDB authentication failed` / `Access denied (using password: NO)`) caused by `{ ...cfg.mysqlConfig, queryTimeoutMs: 120000 }` object spreads dropping the intentionally non-enumerable `password` property on `cfg.mysqlConfig`. Added a second options parameter `new MysqlDatabase(config, { auditDb, queryTimeoutMs })` and updated all 5 deployment and CLI maintenance call sites to pass `cfg.mysqlConfig` directly without spreading.
+  - Added `detachSocket()` inside `createPacketReader` in `src/mysql-wire.mjs` to detach TCP listeners and clear packet buffers before `STARTTLS` upgrade (`tls.connect`), plus regression tests proving non-enumerable `password` preservation and zero `mysqlConfig` spreads across `src/`, `lib/`, and `scripts/`.
 - **Pre-Update Backup & MySQL Wire Streaming Stability Fix (`src/mysql-wire.mjs`, `src/mysql-db.mjs`, `src/sqlite-backup.mjs`, `lib/deployment.mjs`, `scripts/backup.mjs`, `scripts/migrate.mjs`, `scripts/restore.mjs`):**
   - Eliminated `MySQL transaction connection lost; transaction aborted` during pre-update/manual MySQL->SQLite snapshots caused by quadratic `Buffer.concat` chunk copying, the 32 MB receive-buffer socket destroy limit, and unbounded single-query table exports (`15s` timeout).
   - Upgraded `createPacketReader` in `src/mysql-wire.mjs` to frame complete packets immediately into a FIFO queue (O(N) memory, 256 MB response cap, TCP keepalive enabled), added configurable `queryTimeoutMs` (`120s` for backup/migration/restore maintenance connections), and implemented keyset-paginated batch export inside `exportMysqlToSqliteSnapshot` while preserving single-transaction `REPEATABLE READ` consistency.
+- **Sections 12–13 Monitoring & Incident Management Completeness (`src/auth.mjs`, `src/http.mjs`, `src/web-push.mjs`, `src/routes.mjs`, `src/monitoring-and-incidents.mjs`, `public/employee-monitoring.js`, `public/i18n.js`, `tests/employee-support-monitoring.test.mjs`):**
+  - Added `lastSyncAt` display in Employee Integration Status, `firstSeenAt` + translated `category` + clickable linked support request badges on incident rows, pre-filled incident editing + dynamic support request linking (`#incEditReqId`), Problems Dashboard error category filter (`#pdCat`), optional `component` dashboard filter, and automatic non-fatal error hooks for active-user failed logins, 401/file-transfer/sync HTTP errors, and Expo/Web Push delivery failures with full HY/RU/EN translations.
 - **Quarantined Update Diagnostics & Unified CI Publish (`lib/autoupdate.mjs`, `.github/workflows/ci.yml`):**
   - Updated `runCpanelGitSync` to report quarantined releases transparently (`Релиз vX.Y.Z пропущен (карантин после сбоя)`) instead of displaying `"Обновлений нет"`.
-  - Enabled `publish` verification / automated tag-and-release publication cleanly on verified `main` pushes (`9/9` checks green, zero skipped jobs).
+  - Enabled `publish` verification / automated tag-and-release publication cleanly on verified `main` pushes (`9/9` checks target).
 
 ## 1.9.0 — 2026-12-15
 

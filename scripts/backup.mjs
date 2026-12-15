@@ -7,7 +7,7 @@ const rawKind = kindArg ? kindArg.split('=')[1] : 'weekly';
 const kind = rawKind === 'daily' ? 'weekly' : rawKind;
 
 const cfg = loadConfig(process.env);
-const db = wrapMysqlHelpers(new MysqlDatabase({ ...cfg.mysqlConfig, queryTimeoutMs: 120000 }));
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig, { queryTimeoutMs: 120000 }));
 
 try {
   const res = createEncryptedBackup(db, cfg, { kind, verifyAfter: true });

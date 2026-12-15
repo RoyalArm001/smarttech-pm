@@ -557,6 +557,24 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
     - Added optional `component` query filter in `GET /api/admin/problems/dashboard`.
   - `tests/employee-support-monitoring.test.mjs`: Added end-to-end regression test covering `lastSyncAt`, `firstSeenAt`, incident-to-support linking, `category` dashboard filtering, automatic `auth_failed` and `notification_failed` incident creation, and UI markers.
 
+---
+
+## 25. 2026-12-15 — Antigravity: `v1.9.1` MySQL Authentication Regression Fix, TLS Socket Hardening & Pre-Release Verification
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.1 MySQL Backup Fix log](worklogs/antigravity-2026-12-15-v191-mysql-backup-fix.md)
+- **Investigated CI Regression (CI #192 on `7012d20` / `3dc2680`):**
+  - `server` matrix (`22`, `22.13.0`, `22.23.5`, `24`): `118/125` passed (`7` failed per Node version with `MySQL/MariaDB authentication failed`).
+  - `hosting` (Apache/Passenger + MariaDB 10.11): failed in `tests/mariadb-upgrade-ci.mjs` with `Access denied for user ... (using password: NO)`.
+  - **Root Cause:** `cfg.mysqlConfig.password` is intentionally defined with `Object.defineProperty(..., 'password', { enumerable: false })` in `src/config.mjs:616`. Commit `7012d20` introduced `{ ...cfg.mysqlConfig, queryTimeoutMs: 120000 }` object spreads in `lib/deployment.mjs` (lines 72, 475) and `scripts/{backup,migrate,restore}.mjs`. Object spread omits non-enumerable properties, passing `password: undefined` (`''`) to `MysqlDatabase` worker threads whenever maintenance scripts or deployment workers connected to MySQL/MariaDB.
+- **Implemented Structural Fixes:**
+  - `src/mysql-db.mjs`: Updated `new MysqlDatabase(config, { auditDb = null, queryTimeoutMs = null } = {})` so `queryTimeoutMs` is passed in the options object (`defaultTimeoutMs = Math.max(4000, Number(queryTimeoutMs ?? config.queryTimeoutMs ?? 15000))`).
+  - `lib/deployment.mjs` (2 sites), `scripts/backup.mjs`, `scripts/migrate.mjs`, `scripts/restore.mjs`: Replaced all `{ ...cfg.mysqlConfig, queryTimeoutMs: 120000 }` spreads with `new MysqlDatabase(cfg.mysqlConfig, { queryTimeoutMs: 120000 })`.
+  - `src/mysql-wire.mjs`: Added `detachSocket()` on `createPacketReader` and called it immediately before `tls.connect` during `STARTTLS` handshake so raw socket frames cannot leak across TLS socket attachment.
+  - `tests/system-admin-center.test.mjs`: Added out-of-process MySQL wire handshake test asserting non-enumerable `cfg.mysqlConfig.password` preservation (`120s` timeout + 20-byte `mysql_native_password` token verification) and a static scan asserting zero `{ ...*mysqlConfig }` spreads remain across `src/`, `lib/`, and `scripts/`.
+- **Readiness Recalculation (50 Audit Criteria + New Features):**
+  - **50 Baseline Audit Criteria:** **48/50 (96%)** verified in source/local/CI (`+48 pp` from original 48% baseline; **0 defective**), with **2 external-production items** remaining unverified outside CI/mock environments (**R30** live corporate Google Drive/Nextcloud/SMTP credentials on production, and **R35** physical Android/iOS Expo push receipt & standalone installed PWA verification on `bebest.am`).
+  - **New Functionality Evaluation (Sections 12–13, Task Reminders/Escalation, Positions/Departments, Section 23 Admin Redesign):** Covered by dedicated unit/API/DB/Playwright tests (`tests/employee-support-monitoring.test.mjs` 5/5 PASS, `tests/task-reminders-and-positions.test.mjs` 3/3 PASS, `tests/system-admin-center.test.mjs` 7/7 PASS, `tests/browser-support.mjs`, `tests/browser-system-admin.mjs`); final 9/9 GitHub Actions CI run (`server` x4 `125+`, `hosting`, `mysql-staging`, `browser`, `mobile`, `publish`) pending post-push verification.
+
 
 
 

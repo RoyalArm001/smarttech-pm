@@ -185,6 +185,20 @@ function createPacketReader(getSocket) {
     while (waiters.length) waiters.shift().reject(err);
   };
 
+  const detachSocket = () => {
+    if (attached) {
+      attached.off('data', onData);
+      attached.off('error', onErr);
+      attached.off('close', onClose);
+      attached = null;
+    }
+    buf = Buffer.alloc(0);
+    incomingChunks.length = 0;
+    incomingBytes = 0;
+    readyPackets.length = 0;
+    queuedBytes = 0;
+  };
+
   const attachSocket = sock => {
     if (attached === sock) return;
     if (attached) {
@@ -202,6 +216,7 @@ function createPacketReader(getSocket) {
 
   return {
     attachSocket,
+    detachSocket,
     nextPacket(timeoutMs = 15000) {
       if (readyPackets.length) {
         const pkt = readyPackets.shift();
@@ -392,6 +407,7 @@ export async function connectMysqlWire({
         throw new Error('Сервер MySQL/MariaDB не поддерживает TLS/SSL');
       }
       socket.write(buildPacket(seq++, buildSslRequest({ database: cleanDb })));
+      reader.detachSocket();
       const tlsSock = tls.connect({
         socket,
         ca: caPem,

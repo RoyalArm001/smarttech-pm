@@ -5,7 +5,7 @@ import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema
 
 const args = new Set(process.argv.slice(2));
 const cfg = loadConfig(process.env, { lenientSmtp: true });
-const db = wrapMysqlHelpers(new MysqlDatabase({ ...cfg.mysqlConfig, queryTimeoutMs: 120000 }));
+const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig, { queryTimeoutMs: 120000 }));
 
 try {
   let backup = null;

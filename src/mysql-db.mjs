@@ -169,7 +169,7 @@ export function mysqlSql(source) {
 }
 
 export class MysqlDatabase {
-  constructor(config, { auditDb = null } = {}) {
+  constructor(config, { auditDb = null, queryTimeoutMs = null } = {}) {
     const { port1, port2 } = new MessageChannel();
     this.port = port1;
     this.signal = new SharedArrayBuffer(4);
@@ -177,7 +177,7 @@ export class MysqlDatabase {
     this.closed = false;
     this.txDepth = 0;
     this.auditDb = auditDb;
-    this.defaultTimeoutMs = Math.max(4000, Number(config.queryTimeoutMs || 15000));
+    this.defaultTimeoutMs = Math.max(4000, Number(queryTimeoutMs ?? config.queryTimeoutMs ?? 15000));
     this.config = {
       host: String(config.host || '127.0.0.1').trim(),
       port: Number(config.port) || 3306,
