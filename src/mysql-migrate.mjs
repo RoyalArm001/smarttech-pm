@@ -130,7 +130,7 @@ export function analyzeSqliteToMysqlMigration(source, mysqlDb, { upgradeStubAuth
     const sourceData = new Map();
 
     // Known parent IDs across source & target so orphan references fail early in dry-run
-    const targetUsers = extractMysqlRowsForSpec(mysqlDb, TABLE_SPECS[0]);
+    const targetUsers = extractMysqlRowsForSpec(mysqlDb, TABLE_SPECS.find(s => s.table === 'users'));
     const targetProjects = extractMysqlRowsForSpec(mysqlDb, TABLE_SPECS.find(s => s.table === 'projects'));
     const sourceUserIds = new Set();
     const targetUserIds = new Set(targetUsers.rows.map(u => Number(u.id)));
@@ -215,14 +215,15 @@ export function analyzeSqliteToMysqlMigration(source, mysqlDb, { upgradeStubAuth
           continue;
         }
 
-        // storage_settings seed row id=1 in initialized MySQL can differ only on auto-seed updated_at timestamp
-        const isSeedStorage = spec.table === 'storage_settings' && Number(row.id) === 1 && tgt.rows.length === 1 && targetUsers.rows.length === 0;
-        const compareCols = isSeedStorage
+        // storage_settings / reminder_settings seed rows id=1 in initialized MySQL can differ only on auto-seed updated_at timestamp
+        const isSeedSingleton = (spec.table === 'storage_settings' || spec.table === 'reminder_settings')
+          && Number(row.id) === 1 && tgt.rows.length === 1 && targetUsers.rows.length === 0;
+        const compareCols = (spec.table === 'storage_settings' || spec.table === 'reminder_settings')
           ? spec.cols.filter(c => c !== 'updated_at')
-          : (spec.table === 'storage_settings' ? spec.cols.filter(c => c !== 'updated_at') : spec.cols);
+          : spec.cols;
         const srcSig = rowSignature(spec, row, compareCols);
         const tgtSig = rowSignature(spec, existing, compareCols);
-        if (srcSig === tgtSig || isSeedStorage) {
+        if (srcSig === tgtSig || isSeedSingleton) {
           identicalRows++;
         } else {
           conflictingRows++;

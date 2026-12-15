@@ -14,15 +14,6 @@ import { getMigrationFiles } from './migrate.mjs';
  */
 export const TABLE_SPECS = [
   {
-    table: 'job_positions',
-    pk: ['id'],
-    autoInc: true,
-    uniqueKeys: [['name']],
-    datetimeCols: new Set(['created_at', 'updated_at']),
-    cols: ['id', 'name', 'department', 'active', 'created_by', 'created_at', 'updated_at'],
-    defaults: { department: '', active: 1, created_by: null },
-  },
-  {
     table: 'users',
     pk: ['id'],
     autoInc: true,
@@ -70,6 +61,15 @@ export const TABLE_SPECS = [
       manager_id: null,
       director_id: null,
     },
+  },
+  {
+    table: 'job_positions',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['name']],
+    datetimeCols: new Set(['created_at', 'updated_at']),
+    cols: ['id', 'name', 'department', 'active', 'created_by', 'created_at', 'updated_at'],
+    defaults: { department: '', active: 1, created_by: null },
   },
   {
     table: 'sessions',
