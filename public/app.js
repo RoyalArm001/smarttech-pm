@@ -2334,13 +2334,15 @@ function syncNavigation() {
   }
   syncSidebarTooltips();
 }
-function go(v) { closeMobileSheet(); closeTopProfilePopover(); closeEmpActionMenu(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); syncTopBarScrollState(); }
+function go(v) { closeMobileSheet(); closeTopProfilePopover(); closeEmpActionMenu(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); if (window.scrollY > 0) window.scrollTo(0, 0); syncTopBarScrollState(); }
 function onLocationRouteChange() {
   const next = location.hash.slice(1) || navigationFallback();
   if (next !== view) {
     view = next;
     closeMobileSheet();
     render();
+    if (window.scrollY > 0) window.scrollTo(0, 0);
+    syncTopBarScrollState();
   }
 }
 window.addEventListener('hashchange', onLocationRouteChange);
