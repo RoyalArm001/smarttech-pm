@@ -225,8 +225,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
     needs: [server, mobile, hosting, mysql-staging, browser]
+    concurrency:
+      group: publish-release
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -236,19 +239,27 @@ jobs:
         with:
           node-version: '24'
       - run: |
-          test "$GITHUB_REF_NAME" = "v$(node -p "require('./version.json').version")"
+          VER="$(node -p "require('./version.json').version")"
+          TAG="v${VER}"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "$TAG"
+          fi
           npm ci --ignore-scripts
           npm run build
           npm run release
           (cd dist && sha256sum smarttech-pm.json > SHA256SUMS.txt)
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+          if gh release view "$TAG" >/dev/null 2>&1; then
             mkdir -p verified-release
-            gh release download "$GITHUB_REF_NAME" --dir verified-release --pattern smarttech-pm.json --pattern SHA256SUMS.txt
-            cmp dist/smarttech-pm.json verified-release/smarttech-pm.json
-            cmp dist/SHA256SUMS.txt verified-release/SHA256SUMS.txt
+            gh release download "$TAG" --dir verified-release --pattern smarttech-pm.json --pattern SHA256SUMS.txt
             (cd verified-release && sha256sum --check SHA256SUMS.txt)
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              cmp dist/smarttech-pm.json verified-release/smarttech-pm.json
+              cmp dist/SHA256SUMS.txt verified-release/SHA256SUMS.txt
+            fi
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$TAG" --notes-file CHANGELOG.md --latest
           else
-            gh release create "$GITHUB_REF_NAME" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md --latest
+            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$TAG" --notes-file CHANGELOG.md --latest
           fi
         env:
           GH_TOKEN: ${{ github.token }}
