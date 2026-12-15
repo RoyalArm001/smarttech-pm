@@ -28,9 +28,9 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 ## Current release status
 
-Current published release: [v1.8.4](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.4)
+Current published release: [v1.8.5](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.5)
 
-Application version (`main` baseline): `1.8.4`
+Application version (`main` baseline): `1.8.5`
 Database schema: `016`
 
 | Requirement | Status | Repository evidence |
@@ -58,6 +58,7 @@ The table below combines changelog entries, commit subjects and repository docum
 
 | Version / date | Requirement or work | Result | AI/tool evidence |
 |---|---|---|---|
+| **v1.8.5** — 2026-12-15 | Super Admin Nextcloud pre-setup (create/edit/bulk verify + encrypted persistence & auto-connect), Help Center employee problem-report emails to Super Admins, R30/R35 live diagnostics & mobile/PWA push test, UI `data-no-translate`/preview fixes & complete HY/RU/EN dictionary parity guard | ✅ Published (`v1.8.5`) | Co-developed with Codex / Copilot / Antigravity (`docs/audit/worklogs/`) |
 | **v1.8.4** — 2026-12-14 | Full `v1.7.9` worker backward compatibility (`Invalid release file` fix via `src/http.mjs` `robots.txt`/`security.txt`, 120s legacy `health()`/`quickHealthProbe()` transition window) verified end-to-end with genuine `v1.7.9` worker on MariaDB 10.11 + Apache/Passenger | ✅ Published (`v1.8.4`) | GitHub Actions [Run 49348231579](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49348231579) (`9/9`) & `docs/audit/worklogs/` |
 | **v1.8.3** — 2026-12-14 | Safe `v1.7.9 -> v1.8.3` upgrade fix (historical ledger checksums, redacted subprocess logs, failed-release quarantine), focused security hardening & MariaDB 10.11 Apache/Passenger upgrade CI | ✅ Superseded by `v1.8.4` (`public/.txt` rejected by `v1.7.9` `inspect()`) | Repository worklogs (`docs/audit/worklogs/`) |
 | **v1.8.2** — 2026-12-14 | Phase 2 + Phase 3 data integrity, audit hash chain, HY/RU/EN mobile & server push/notifications, full SQL security dashboard, MySQL+Passenger concurrency soak (`R45`) & Playwright standalone PWA check (`R35` web) | ✅ Published (`v1.8.2`) | Repository worklogs (`docs/audit/worklogs/`) |

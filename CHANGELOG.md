@@ -1,10 +1,19 @@
 # Changelog
 
-## 1.8.4 — 2026-12-14
+## 1.8.5 — 2026-12-15
 
-- **Super Admin Nextcloud Password Preconfiguration (`src/integrations-routes.mjs`, `public/app.js`, `public/integrations.js`, `public/i18n.js`):**
-  - Added a Super Admin-only Nextcloud password field to the existing employee edit dialog. The password is checked against the locked company Nextcloud server immediately on save, encrypted with per-user AAD and stored so the employee's Nextcloud connection is active before their next sign-in.
-  - Added protected status/read endpoints for the configured employee account, kept employee-facing manual password entry removed, never returned the password in API responses, and prevented local disconnect from revoking a Super Admin-preconfigured account password.
+- **Super Admin Nextcloud Pre-Configuration, Bulk Verification & Auto-Connect (`src/integrations-routes.mjs`, `public/app.js`, `public/integrations.js`, `public/i18n.js`):**
+  - Added Super Admin Nextcloud `loginName` + `password` pre-setup across both employee creation and editing dialogs as well as a unified **Employee Nextcloud Access** verification panel in System Setup (`GET /api/admin/integrations/nextcloud/users`, `POST /api/admin/integrations/nextcloud/users/:id/verify`).
+  - Always encrypts and persists credentials (`DATA_ENCRYPTION_KEY`, `admin_preconfigured`) in `user_integrations` even when Nextcloud upstream returns `401`/`403`/`429`/`503`, preserves them safely without returning secrets, and automatically completes connection (`GET /api/chat/talk/rooms`) once Nextcloud accepts `bebest` requests.
+- **Help Center Employee Problem Reporting to Super Admins (`public/support.js`, `src/support-routes.mjs`, `src/mail.mjs`, `tests/browser-support.mjs`):**
+  - Added authenticated AM/RU/EN Help reporting dialog with bounded descriptions and up to 3 PNG/JPEG/WebP attachments delivered via SMTP exclusively to active Super Admins with 10-minute MySQL rate limiting.
+- **Live Integration Diagnostics (`R30`) & Standalone PWA / Mobile Push Testing (`R35`) (`src/integrations-routes.mjs`, `src/routes.mjs`, `src/i18n-server.mjs`, `public/app.js`, `mobile/App.js`, `mobile/i18n.mjs`):**
+  - Added SSRF-safe `GET /api/admin/integrations/diagnostics` and `POST /api/admin/integrations/self-test` for Nextcloud, Google OAuth, and SMTP.
+  - Added PWA standalone install controls (`beforeinstallprompt` / `appinstalled`), Service Worker status, `GET /api/push/status`, and localized `POST /api/push/mobile/test` across web and Expo mobile clients.
+- **File Preview, Translation Opt-Out & Full HY/RU/EN Dictionary Parity (`public/i18n.js`, `public/file-preview.js`, `public/app.css`, `tests/browser-ui-local.mjs`, `tests/i18n-ui.test.mjs`):**
+  - Fixed `['Բ', 'B', 'Բ']` byte-unit typo and duplicate trimmed keys in `public/i18n.js`, added ~80 missing `hy`/`ru`/`en` entries (Delete Employee, `H02` placeholders, Admin/System/Security, `maintenance.js`, `integrations.js`), guarded `data-no-translate` subtrees/text-nodes/attributes, improved narrow/landscape file-preview responsiveness, and enforced full UI translation key coverage in `tests/i18n-ui.test.mjs` and Playwright CI.
+
+## 1.8.4 — 2026-12-14
 
 - **Full `v1.7.9` Self-Update Backward Compatibility (`lib/release.mjs`, `scripts/build.mjs`, `src/http.mjs`, `src/routes.mjs`):**
   - Removed `public/robots.txt` and `public/.well-known/security.txt` from `smarttech-pm.json` so `v1.7.9`'s running `lib/release.mjs` (`inspect()` / `allowed()`) accepts the release bundle cleanly without failing with `Invalid release file`. Both endpoints continue serving HTTP `200 text/plain` dynamically from `src/http.mjs`.

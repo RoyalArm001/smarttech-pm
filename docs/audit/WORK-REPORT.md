@@ -164,10 +164,10 @@ Allowed issue states: `OPEN_BASELINE`, `CLAIMED`, `IN_PROGRESS`, `BLOCKED`, `FIX
 
 | Issue IDs | Worker | Workspace / base SHA | Status | Evidence / last update |
 |---|---|---|---|---|
-| C01–C02 | Unassigned | — | OPEN_BASELINE | Source audit |
-| H01–H10 | Unassigned | — | OPEN_BASELINE | Source audit |
-| M01–M11 | Unassigned | — | OPEN_BASELINE | Source audit |
-| L01–L02 | Unassigned | — | OPEN_BASELINE | Source audit |
+| C01–C02 | Antigravity | `main` (`v1.8.2..v1.8.5`) | **VERIFIED_INTEGRATED** | Section 11, CI MySQL + `external-security.test.mjs` |
+| H01–H10 | Antigravity | `main` (`v1.8.2..v1.8.5`) | **VERIFIED_INTEGRATED** | Sections 10–17, CI MariaDB 10.11 + `hosting` + `server` |
+| M01–M11 | Antigravity / Codex | `main` (`v1.8.2..v1.8.5`) | **VERIFIED_INTEGRATED** | Sections 9–18, CI `browser` + `mobile` + `user-deletion` |
+| L01–L02 | Antigravity | `main` (`v1.8.2..v1.8.5`) | **VERIFIED_INTEGRATED** | Sections 10–18, `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md` |
 
 ### Work log entry template (copy for each issue, append at each checkpoint)
 
@@ -445,5 +445,18 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - GitHub Actions CI ([Run 49348231579](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49348231579)): **9/9 PASS** (`server` 4x Node `104/104 = 416/416 PASS`, `hosting` MySQL 8.4 + MariaDB `10.11.20` genuine `v1.7.9 -> v1.8.4` upgrade + quarantine + rollback PASS, `mysql-staging` Python + `1/1` Node dual-CI PASS, `browser` 8 Playwright suites including `browser-file-preview.mjs` and `browser-pwa.mjs` PASS, `mobile` Expo export PASS, `publish` PASS).
   - Independent asset verification: downloaded `v1.8.4` `smarttech-pm.json` & `SHA256SUMS.txt` matched `44a330c5c8b695684c9b698ea06641616de4e46bf2eee7f0a3199d52d897d30d` identically (`INSPECT_184_OK` and `LIVE_V179_INSPECT_OK: 1.8.4 files: 111`).
 - **Final 50-criterion Readiness (`v1.8.4`):** **48/50 = 96%** automated & CI verified (`V=48, D=0, P=1 [R35 physical iOS/Android push receipt], U=1 [R30 real third-party Google/Nextcloud/SMTP corporate credentials]`), **+48 pp** vs baseline 48%, with **zero remaining software/deployment/security defects**. Complete Armenian final report saved in [SmartTech-PM-v1.8.4-Final-Report-2026-12-14.hy.md](SmartTech-PM-v1.8.4-Final-Report-2026-12-14.hy.md).
+
+---
+
+## 18. 2026-12-15 — Consolidated `v1.8.5` Release (`R30`/`R35`, Help Support, UI/i18n Parity & Nextcloud Admin Pre-Setup)
+
+- **Contributors:** Codex ([local UI](worklogs/codex-2026-12-14-local-ui.md), [help support](worklogs/codex-2026-12-15-help-support.md)), Copilot ([Nextcloud password setup](worklogs/copilot-2026-12-15-nextcloud-admin-password.md)), Antigravity ([R30/R35, i18n parity & Nextcloud persistence](worklogs/antigravity-2026-12-14-local-r30-r35.md)).
+- **Version bumped:** `1.8.5` (`version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md`, preserving `v1.8.2`, `v1.8.3`, and `v1.8.4`).
+- **Delivered in `v1.8.5`:**
+  1. **Nextcloud Pre-Configuration & Auto-Connect (`src/integrations-routes.mjs`, `public/app.js`, `public/integrations.js`):** Super Admin can set optional `loginName` + `password` on create/edit or in bulk from System Setup; encrypted credentials persist even if Nextcloud currently rejects/throttles requests, and `GET /api/chat/talk/rooms` automatically promotes `connected` once Nextcloud accepts `bebest` (while prompting user Login Flow v2 / App Password when Cloud reports `401`).
+  2. **Help Support Reporting (`public/support.js`, `src/support-routes.mjs`, `src/mail.mjs`):** Authenticated employee-to-Super-Admin SMTP problem reporting with up to 3 PNG/JPEG/WebP attachments.
+  3. **`R30` / `R35` Diagnostics & Push Testing (`src/integrations-routes.mjs`, `src/routes.mjs`, `src/i18n-server.mjs`, `public/app.js`, `mobile/`):** Live integration self-test, standalone PWA controls, and localized mobile/web push testing.
+  4. **UI Preview & Complete `hy`/`ru`/`en` Parity (`public/i18n.js`, `public/file-preview.js`, `public/app.css`, `tests/i18n-ui.test.mjs`, `.github/workflows/ci.yml`):** Fixed `['Բ','B','Բ']`, consolidated duplicate keys, added ~80 missing translations (including Delete Employee, `H02`, `maintenance.js`, `integrations.js`), and added `browser-ui-local.mjs` + `browser-support.mjs` to Playwright CI.
+- **Armenian Summary Report:** [SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md](SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md).
 
 
