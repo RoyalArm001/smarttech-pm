@@ -372,10 +372,11 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
 
   const empAssign = await reqJson(url, `/api/v1/users/${empRes.json.id}`, {
     method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
-    body: { positionId: qaPosId, directorId: 1 },
+    body: { positionId: qaPosId, department: 'Quality', directorId: 1 },
   });
   assert.equal(empAssign.status, 200, empAssign.text);
   assert.equal(empAssign.json.positionId, qaPosId);
+  assert.equal(empAssign.json.title, 'QA Lead');
   assert.equal(empAssign.json.department, 'Quality');
   assert.equal(empAssign.json.access, 'employee');
 
