@@ -5505,11 +5505,6 @@ export function createRoutes(db, cfg, opts = {}) {
       'SELECT id, name, title, email, access, active, gender, nationality, preferred_language, invite_status, invite_lang, invite_sent_at, invite_error, must_change_password FROM users WHERE id = ?',
       user.id
     );
-    try {
-      workDb.run('UPDATE users SET department = ?, updated_at = ? WHERE id = ?', next.department, utcNowSql(), uid);
-    } catch (err) {
-      if (!isMissingSchemaError(err)) throw err;
-    }
     const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
     return formatEmployeeProfile(u, ep, user);
   });
@@ -5593,11 +5588,6 @@ export function createRoutes(db, cfg, opts = {}) {
       'SELECT id, name, title, email, access, active, gender, nationality, preferred_language, invite_status, invite_lang, invite_sent_at, invite_error, must_change_password FROM users WHERE id = ?',
       user.id
     );
-    try {
-      workDb.run('UPDATE users SET department = ?, updated_at = ? WHERE id = ?', next.department, utcNowSql(), uid);
-    } catch (err) {
-      if (!isMissingSchemaError(err)) throw err;
-    }
     const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
     return formatEmployeeProfile(u, ep, user);
   });

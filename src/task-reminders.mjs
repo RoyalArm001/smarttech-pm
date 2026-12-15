@@ -533,22 +533,24 @@ export async function runTaskRemindersSweep(db, cfg, {
         }
       }
 
-      db.appendAuditLog({
-        actorUserId: null,
-        actorRole: 'system',
-        action: d.auditAction,
-        targetType: 'task',
-        targetId: String(t.id),
-        status: 'success',
-        details: {
-          stageKey: d.stageKey,
-          dueDate: t.dueDate,
-          recipientUserId: d.recipientUserId,
-          recipientRole: d.recipientRole,
-          overdueDays: win.overdueDays,
-          channels,
-        },
-      });
+      if (typeof db.appendAuditLog === 'function') {
+        db.appendAuditLog({
+          actorUserId: null,
+          actorRole: 'system',
+          action: d.auditAction,
+          targetType: 'task',
+          targetId: String(t.id),
+          status: 'success',
+          details: {
+            stageKey: d.stageKey,
+            dueDate: t.dueDate,
+            recipientUserId: d.recipientUserId,
+            recipientRole: d.recipientRole,
+            overdueDays: win.overdueDays,
+            channels,
+          },
+        });
+      }
       stats.sent++;
     }
   }
