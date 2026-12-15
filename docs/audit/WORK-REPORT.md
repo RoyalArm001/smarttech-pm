@@ -575,6 +575,19 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - **50 Baseline Audit Criteria:** **48/50 (96%)** verified in source/local/CI (`+48 pp` from original 48% baseline; **0 defective**), with **2 external-production items** remaining unverified outside CI/mock environments (**R30** live corporate Google Drive/Nextcloud/SMTP credentials on production, and **R35** physical Android/iOS Expo push receipt & standalone installed PWA verification on `bebest.am`).
   - **New Functionality Evaluation (Sections 12–13, Task Reminders/Escalation, Positions/Departments, Section 23 Admin Redesign):** Covered by dedicated unit/API/DB/Playwright tests (`tests/employee-support-monitoring.test.mjs` 5/5 PASS, `tests/task-reminders-and-positions.test.mjs` 3/3 PASS, `tests/system-admin-center.test.mjs` 7/7 PASS, `tests/browser-support.mjs`, `tests/browser-system-admin.mjs`); final 9/9 GitHub Actions CI run (`server` x4 `125+`, `hosting`, `mysql-staging`, `browser`, `mobile`, `publish`) pending post-push verification.
 
+---
+
+## 26. 2026-12-15 — Antigravity: `v1.9.2` Production SQLite Backup `admin_preconfigured` CHECK Fix, Schema 16→18 Verification & Retained Release Hardening
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.2 SQLite Backup Fix log](worklogs/antigravity-2026-12-15-v192-sqlite-backup-check-fix.md)
+- **Production Issue Investigated:** Upgrading live `v1.8.5` (with Super Admin preconfigured Nextcloud accounts) to `v1.9.1` failed during SQLite snapshot export with `CHECK constraint failed: auth_type IN ('login_flow_v2', 'app_password', 'oauth2')`.
+- **Implemented Corrections & Auditing:**
+  - `src/sqlite-backup.mjs`: Widened `user_integrations` inside `initSqliteBackupSchema` after historical `001..018` migrations execute verbatim to permit `auth_type IN ('login_flow_v2', 'app_password', 'oauth2', 'admin_preconfigured')` and `status IN ('connected', 'disconnected', 'needs_reauth', 'error', 'unknown')`, preserving all encryption, foreign keys, and CHECK validation (`migrations/` untouched, all migration ledger checksums intact).
+  - Audited all 40 live tables & CHECK constraints between `src/mysql-schema.mjs`, `TABLE_SPECS`, and `initSqliteBackupSchema` across schemas 16, 17, and 18 (`0` missing columns).
+  - `lib/release.mjs`, `lib/recovery.mjs`: Hardened `verifyInstalled` to validate retained legacy `v1.8.3` `public/robots.txt`/`public/.well-known/security.txt` entries when `requireCurrentManifest === false`, use verified local `shared/verified/<uuid>.json` receipts before network fallback, and report exact modified/missing paths without deleting retained releases.
+  - Added offline, MySQL 8.4 (schema 16 -> schema 18 upgrade + backup/restore with encrypted `admin_preconfigured` Nextcloud creds), and MariaDB 10.11 regression suites (`tests/system-admin-center.test.mjs`, `tests/database-and-backup.test.mjs`, `tests/mariadb-upgrade-ci.mjs`).
+- **Operational Note for Live `v1.8.5` Upgrade:** Because the already-running `v1.8.5` release contains the pre-fix `011` SQLite CHECK in its own runtime folder, initiating deployment via cPanel Git sync / `scripts/deploy.mjs` (`v1.9.2` repository) runs the `v1.9.2` worker so `pre_update` backup succeeds cleanly while preserving all encrypted `admin_preconfigured` employee Nextcloud credentials without deletion or conversion.
+
 
 
 

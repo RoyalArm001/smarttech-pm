@@ -841,6 +841,37 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       internal_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    DROP TABLE IF EXISTS user_integrations;
+    CREATE TABLE user_integrations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL CHECK(provider IN ('nextcloud', 'google_drive')),
+      base_url TEXT NOT NULL DEFAULT '',
+      auth_type TEXT NOT NULL DEFAULT 'oauth2' CHECK(auth_type IN ('login_flow_v2', 'app_password', 'oauth2', 'admin_preconfigured')),
+      account_id TEXT NOT NULL DEFAULT '',
+      login_name TEXT NOT NULL DEFAULT '',
+      account_email TEXT NOT NULL DEFAULT '',
+      account_name TEXT NOT NULL DEFAULT '',
+      access_secret_enc TEXT DEFAULT NULL,
+      refresh_secret_enc TEXT DEFAULT NULL,
+      token_expires_at TEXT DEFAULT NULL,
+      scopes_json TEXT NOT NULL DEFAULT '[]',
+      capabilities_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'connected' CHECK(status IN ('connected', 'disconnected', 'needs_reauth', 'error', 'unknown')),
+      files_status TEXT NOT NULL DEFAULT 'unknown',
+      talk_status TEXT NOT NULL DEFAULT 'unknown',
+      last_error TEXT NOT NULL DEFAULT '',
+      last_checked_at TEXT DEFAULT NULL,
+      last_attempt_at TEXT DEFAULT NULL,
+      last_sync_at TEXT DEFAULT NULL,
+      error_count INTEGER NOT NULL DEFAULT 0,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      next_retry_after TEXT DEFAULT NULL,
+      connected_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, provider)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_integrations_provider_account ON user_integrations(provider, base_url, account_id);
     DROP TABLE IF EXISTS backup_history;
     CREATE TABLE backup_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

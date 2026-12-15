@@ -17,7 +17,10 @@ import { createRoutes } from '../src/routes.mjs';
 import { registerSystemAdminRoutes } from '../src/system-admin-routes.mjs';
 import { HttpError } from '../src/validation.mjs';
 import { openOperations, enqueue, save as saveSetting } from '../lib/operations.mjs';
+import { verifyInstalled } from '../lib/recovery.mjs';
+import { inspect, pack } from '../lib/release.mjs';
 import { connectMysqlWire, MAX_WIRE_RESPONSE_BYTES } from '../src/mysql-wire.mjs';
+import { upsertIntegration } from '../src/integrations-store.mjs';
 import { runCpanelGitSync } from '../lib/autoupdate.mjs';
 
 function mkFixture() {
@@ -247,7 +250,7 @@ test('Protected Recovery & Rollback endpoints enforce Super Admin role, confirma
     registerSystemAdminRoutes(route, {
       db: fx.db,
       cfg: mockCfg,
-      readAppVersionInfo: () => ({ version: '1.9.1', schema: { target: 18 } }),
+      readAppVersionInfo: () => ({ version: '1.9.2', schema: { target: 18 } }),
       setupStatusPayload: () => ({ setupLocked: true, database: { connected: true, schemaVersion: 18 } }),
       buildBackupGroups: () => ({ history: [], files: [], featuredWeekly: [], historyFiles: [], lastSuccessfulAt: null, weeklySchedule: {} }),
       loadOpsModule: async () => await import('../lib/operations.mjs'),
@@ -643,5 +646,136 @@ test('MysqlDatabase options API preserves non-enumerable mysqlConfig.password an
     }
   } finally {
     child.kill('SIGTERM');
+  }
+});
+
+test('SQLite backup accepts admin_preconfigured & expanded integration statuses while keeping CHECK constraints, and retained legacy recovery preserves releases', async () => {
+  const fx = mkFixture();
+  try {
+    const users = seedUsers(fx.db);
+    upsertIntegration(fx.db, fx.cfg, {
+      userId: users.sa.id,
+      provider: 'nextcloud',
+      baseUrl: 'https://cloud.bebest.am',
+      authType: 'admin_preconfigured',
+      accountId: 'boss',
+      loginName: 'boss',
+      accessSecret: 'PreconfiguredNextcloudSecret!99',
+      status: 'disconnected',
+    });
+    upsertIntegration(fx.db, fx.cfg, {
+      userId: users.admin.id,
+      provider: 'google_drive',
+      authType: 'oauth2',
+      accountId: 'g-admin',
+      accessSecret: 'GoogleOAuthAccess',
+      refreshSecret: 'GoogleOAuthRefresh',
+      status: 'unknown',
+    });
+
+    const sqOut = path.join(fx.dir, 'admin-preconf-snap.db');
+    const runMapped = (sql, params = []) => {
+      if (sql.includes('information_schema.tables')) {
+        return fx.db.all("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", params[0]);
+      }
+      if (sql.includes('information_schema.columns')) {
+        return fx.db.all(`PRAGMA table_info("${String(params[0]).replace(/"/g, '')}")`);
+      }
+      return fx.db.all(sql.replace(/`/g, '"'), ...params);
+    };
+    const mockMysql = {
+      engine: 'mysql',
+      tx: fn => fx.db.tx(fn),
+      get: (sql, ...p) => runMapped(sql, p)[0],
+      all: (sql, ...p) => runMapped(sql, p),
+      raw: { query: (sql, clean = []) => runMapped(sql, clean) },
+    };
+
+    const res = exportMysqlToSqliteSnapshot(mockMysql, sqOut);
+    assert.equal(res.tableCounts.user_integrations, 2);
+
+    const { DatabaseSync } = await import('node:sqlite');
+    const checkSq = new DatabaseSync(sqOut);
+    try {
+      const ncRow = checkSq.prepare("SELECT auth_type, status, access_secret_enc FROM user_integrations WHERE provider = 'nextcloud'").get();
+      assert.equal(ncRow?.auth_type, 'admin_preconfigured');
+      assert.equal(ncRow?.status, 'disconnected');
+      assert.ok(ncRow?.access_secret_enc);
+
+      // Invalid auth_type / status must still be rejected by CHECK constraint
+      assert.throws(() => {
+        checkSq.prepare(
+          "INSERT INTO user_integrations (user_id, provider, auth_type, status) VALUES (?, 'nextcloud', 'invalid_auth', 'connected')"
+        ).run(users.admin.id);
+      }, /CHECK constraint failed/);
+      assert.throws(() => {
+        checkSq.prepare(
+          "INSERT INTO user_integrations (user_id, provider, auth_type, status) VALUES (?, 'google_drive', 'oauth2', 'bogus_status')"
+        ).run(users.sa.id);
+      }, /CHECK constraint failed/);
+    } finally {
+      checkSq.close();
+    }
+
+    // Retained legacy release verification: accepts v1.8.3-style retained bundle with robots.txt/security.txt via local receipt,
+    // still rejects them on requireCurrentManifest=true, and reports exact tampered path without deleting the release dir.
+    const retCtx = {
+      root: fx.dir,
+      shared: path.join(fx.dir, 'shared-ret'),
+      releases: path.join(fx.dir, 'releases-ret'),
+    };
+    const relId = '11111111-1111-4111-8111-111111111111';
+    const relDir = path.join(retCtx.releases, relId);
+    const verifiedDir = path.join(retCtx.shared, 'verified');
+    fs.mkdirSync(verifiedDir, { recursive: true });
+    const reqList = [
+      'app.js', 'server.mjs', 'package.json', 'package-lock.json', 'version.json',
+      'public/index.html', 'public/app.js', 'public/app.css', 'public/logo.svg',
+      'scripts/build.mjs', 'scripts/migrate.mjs', 'scripts/backup.mjs', 'scripts/verify-backup.mjs',
+      'lib/schema.mjs', 'lib/operations.mjs', 'src/app.mjs', 'src/config.mjs', 'src/db.mjs', 'src/migrate.mjs', 'src/routes.mjs',
+      'public/robots.txt', 'public/.well-known/security.txt',
+    ];
+    const fileMap = {};
+    for (const f of reqList) {
+      let body = `// ${f}\n`;
+      if (f === 'version.json') body = JSON.stringify({ version: '1.8.3', api: 1, schema: { min: 11, target: 18, max: 18 } });
+      if (f === 'package.json') body = JSON.stringify({ name: 'smarttech-pm', version: '1.8.3', engines: { node: '>=22.0.0' }, dependencies: {} });
+      if (f === 'package-lock.json') body = JSON.stringify({ name: 'smarttech-pm', version: '1.8.3', lockfileVersion: 3, packages: { '': { version: '1.8.3', dependencies: {} } } });
+      const buf = Buffer.from(body, 'utf8');
+      fileMap[f] = buf.toString('base64');
+      for (const dest of [path.join(relDir, f), ...(f.startsWith('public/') ? [path.join(relDir, 'dist', f)] : [])]) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, buf);
+      }
+    }
+    const bytes = Buffer.from(JSON.stringify({ format: 1, files: fileMap }));
+    const digest = 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex');
+    fs.writeFileSync(path.join(verifiedDir, `${relId}.json`), bytes);
+
+    const currentPacked = JSON.parse(pack(process.cwd()).toString('utf8'));
+    currentPacked.files['public/robots.txt'] = Buffer.from('User-agent: *\nDisallow: /\n').toString('base64');
+    const badCurrentBytes = Buffer.from(JSON.stringify(currentPacked));
+    const badCurrentDigest = 'sha256:' + crypto.createHash('sha256').update(badCurrentBytes).digest('hex');
+    assert.throws(() => inspect(badCurrentBytes, { version: '1.9.2', digest: badCurrentDigest }, { requireCurrentManifest: true }), /Invalid release file/);
+
+    const opsDb = openOperations(retCtx.shared);
+    try {
+      const meta = await verifyInstalled(retCtx, relId, {
+        byVersion: async () => ({ version: '1.8.3', digest }),
+        download: async () => { throw new Error('Should use local verified receipt without network call'); },
+      }, opsDb, false);
+      assert.equal(meta.version, '1.8.3');
+
+      fs.writeFileSync(path.join(relDir, 'server.mjs'), 'tampered');
+      await assert.rejects(
+        () => verifyInstalled(retCtx, relId, { byVersion: async () => ({ version: '1.8.3', digest }), download: async () => bytes }, opsDb, false),
+        /Release contains unexpected or modified files \(server\.mjs\)/
+      );
+      assert.equal(fs.existsSync(relDir), true, 'Retained release directory must never be deleted during failed verification');
+    } finally {
+      opsDb.close();
+    }
+  } finally {
+    fx.cleanup();
   }
 });

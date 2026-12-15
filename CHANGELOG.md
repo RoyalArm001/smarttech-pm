@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.9.2 — 2026-12-15
+
+- **SQLite Backup & Recovery Compatibility with `admin_preconfigured` & Expanded Integration Statuses (`src/sqlite-backup.mjs`, `tests/system-admin-center.test.mjs`, `tests/database-and-backup.test.mjs`, `tests/mariadb-upgrade-ci.mjs`):**
+  - Fixed production `v1.8.5 -> v1.9.x` upgrade/backup blocker `CHECK constraint failed: auth_type IN ('login_flow_v2', 'app_password', 'oauth2')` by widening `user_integrations` in `initSqliteBackupSchema` after historical migrations `001..018` run verbatim (`auth_type IN ('login_flow_v2', 'app_password', 'oauth2', 'admin_preconfigured')` and `status IN ('connected', 'disconnected', 'needs_reauth', 'error', 'unknown')`) without modifying `migrations/011_user_integrations.sql` or altering any migration ledger checksums.
+  - Audited all 40 live tables and CHECK constraints across schemas `16`, `17`, and `18`; added end-to-end backup, schema `16 -> 18` upgrade, and restore verification with encrypted `admin_preconfigured` Nextcloud credentials and support/monitoring/notification records on SQLite, MySQL 8.4, and MariaDB 10.11.
+- **Retained Release Verification & Local Receipt Resilience (`lib/release.mjs`, `lib/recovery.mjs`):**
+  - Updated `inspect(..., { requireCurrentManifest: false })` to accept retained legacy `v1.8.3` `public/robots.txt` / `public/.well-known/security.txt` entries solely during retained-release verification (keeping `pack()` and new-release verification `requireCurrentManifest: true` strictly enforced for `v1.7.9`/`v1.8.5` compatibility).
+  - Updated `verifyInstalled` to use digest-verified local `shared/verified/<uuid>.json` receipts without unnecessary remote downloads and to report exact modified/missing filenames without deleting retained releases.
+
 ## 1.9.1 — 2026-12-15
 
 - **MySQL Non-Enumerable Password Propagation & TLS Handshake Hardening (`src/mysql-db.mjs`, `src/mysql-wire.mjs`, `lib/deployment.mjs`, `scripts/{backup,migrate,restore}.mjs`, `tests/system-admin-center.test.mjs`):**

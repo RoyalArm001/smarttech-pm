@@ -13,6 +13,8 @@ import { pack } from '../lib/release.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { hashPassword } from '../src/crypto.mjs';
 import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { createEncryptedBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
+import { getIntegrationWithSecrets, upsertIntegration } from '../src/integrations-store.mjs';
 import { computeMysqlLedgerChecksum } from '../src/mysql-schema.mjs';
 
 const fixture = process.env.MARIADB_PASSENGER_FIXTURE;
@@ -430,5 +432,56 @@ assert.equal(rolledBackHealth.data.version, targetMeta.version);
 const maintJs = fs.readFileSync(path.join(repoDir, 'public', 'maintenance.js'), 'utf8');
 assert.doesNotMatch(maintJs, /setTimeout\([^)]*(?:30000|30_000|60000|60_000)/);
 assert.doesNotMatch(maintJs, /countdown/i);
+
+// 6. Verify admin_preconfigured Nextcloud backup/restore & schema-18 records on live MariaDB 10.11
+const mariaSeedDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig, { queryTimeoutMs: 120000 }));
+try {
+  const adminUser = mariaSeedDb.get("SELECT id FROM users WHERE email = 'upgrade-admin@bebest.am'");
+  upsertIntegration(mariaSeedDb, sharedCfg, {
+    userId: adminUser.id,
+    provider: 'nextcloud',
+    baseUrl: 'https://cloud.bebest.am',
+    authType: 'admin_preconfigured',
+    accountId: 'upgrade-admin',
+    loginName: 'upgrade-admin',
+    accountEmail: 'upgrade-admin@bebest.am',
+    accessSecret: 'MariaDbPreconfSecret#192',
+    status: 'disconnected',
+  });
+  const reqId = Number(mariaSeedDb.run(
+    "INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, progress) VALUES ('SUP-MDB1', ?, 'MariaDB support test', 'Preserved across backup restore', 'nextcloud_problem', 'medium', 'new', 0)",
+    adminUser.id
+  ).lastInsertRowid);
+  mariaSeedDb.run(
+    "INSERT INTO employee_incidents (incident_code, employee_id, component, category, severity, sanitized_message, error_code, status, linked_request_id) VALUES ('INC-MDB1', ?, 'nextcloud', 'auth_expired', 'medium', 'Sample MariaDB incident', 'NC_401', 'new', ?)",
+    adminUser.id, reqId
+  );
+  mariaSeedDb.run(
+    "INSERT INTO notifications (user_id, type, title, body) VALUES (?, 'support_new_request', 'MariaDB Notif', 'Body')",
+    adminUser.id
+  );
+
+  const bk = createEncryptedBackup(mariaSeedDb, sharedCfg, { kind: 'manual', createdBy: adminUser.id, verifyAfter: true });
+  assert.equal(bk.verified, true);
+  assert.equal(verifyEncryptedBackup(bk.filePath, sharedCfg).ok, true);
+  const isolatedCopy = path.join(mfixture, 'mariadb-preconf-restore.db.gz.enc');
+  fs.copyFileSync(bk.filePath, isolatedCopy);
+
+  mariaSeedDb.run('DELETE FROM employee_incidents');
+  mariaSeedDb.run('DELETE FROM support_requests');
+  mariaSeedDb.run('DELETE FROM notifications');
+  mariaSeedDb.run('DELETE FROM user_integrations');
+
+  const rst = restoreEncryptedBackup(isolatedCopy, sharedCfg, { liveDb: mariaSeedDb, confirm: true, forceOverwrite: true });
+  assert.equal(rst.ok, true);
+  const ncAfter = getIntegrationWithSecrets(mariaSeedDb, sharedCfg, adminUser.id, 'nextcloud');
+  assert.equal(ncAfter?.authType, 'admin_preconfigured');
+  assert.equal(ncAfter?.accessSecret, 'MariaDbPreconfSecret#192');
+  assert.equal(mariaSeedDb.get("SELECT subject FROM support_requests WHERE request_code = 'SUP-MDB1'")?.subject, 'MariaDB support test');
+  assert.equal(mariaSeedDb.get("SELECT incident_code FROM employee_incidents WHERE incident_code = 'INC-MDB1'")?.incident_code, 'INC-MDB1');
+  assert.equal(mariaSeedDb.get("SELECT title FROM notifications WHERE user_id = ?", adminUser.id)?.title, 'MariaDB Notif');
+} finally {
+  mariaSeedDb.close();
+}
 
 console.log(`PASS: Full cPanel/Passenger + MariaDB 10.11 v1.7.9 -> v${targetMeta.version} upgrade, quarantine, and automatic rollback verified`);

@@ -13,6 +13,8 @@ import { openDatabase, utcShiftSql } from '../src/db.mjs';
 import { runMigrations } from '../src/migrate.mjs';
 import { applyRetentionPolicy, createEncryptedBackup, decryptBackupToBuffer, ensureWeeklyBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
 import { saveEncryptedDocument } from '../src/files.mjs';
+import { getIntegrationWithSecrets, upsertIntegration } from '../src/integrations-store.mjs';
+import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema.mjs';
 import { encryptBuffer, deriveSubkey, hashPasswordSync, sha256Hex } from '../src/crypto.mjs';
 
 function mkTempDir(name) {
@@ -426,4 +428,108 @@ test('H03 & H04: self-contained MySQL backup download restores both DB records a
   );
   const restoredDocRow = db.get('SELECT stored_name FROM documents WHERE id = ?', uploadedDoc.id);
   assert.ok(fs.existsSync(path.join(cfg.uploadsDir, restoredDocRow.stored_name)));
+});
+
+test('Schema 16 (v1.8.5) -> Schema 18 (v1.9.2) upgrade & backup/restore preserve admin_preconfigured Nextcloud credentials and support/monitoring data', t => {
+  const dir = mkTempDir('v185-to-v192');
+  const { db, cleanup } = openTestMysqlDb({ prefix: 'u192' });
+  t.after(() => {
+    cleanup();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const cfg = loadConfig(testEnv(dir, {
+    DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+    BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+  }));
+  const liveDbName = db.get('SELECT DATABASE() AS d').d;
+
+  // Simulate v1.8.5 schema 16 baseline state before v1.9.x additive tables
+  db.run('SET FOREIGN_KEY_CHECKS = 0');
+  for (const tbl of [
+    'employee_incidents', 'support_request_attachments', 'support_request_messages', 'support_requests',
+    'integration_connection_history', 'integration_monitoring_settings', 'departments',
+    'task_reminder_logs', 'reminder_settings', 'job_positions',
+  ]) {
+    db.run(`DROP TABLE IF EXISTS ${tbl}`);
+  }
+  db.run("DELETE FROM schema_migrations WHERE CAST(version AS UNSIGNED) > 16");
+  db.run('SET FOREIGN_KEY_CHECKS = 1');
+
+  db.run(
+    "INSERT INTO users (name, title, email, password_hash, access) VALUES ('Aram Nextcloud', 'Dev', 'aram-nc@bebest.am', ?, 'employee')",
+    hashPasswordSync('EmpPass#2026!')
+  );
+  const emp = db.get("SELECT id FROM users WHERE email = 'aram-nc@bebest.am'");
+
+  upsertIntegration(db, cfg, {
+    userId: emp.id,
+    provider: 'nextcloud',
+    baseUrl: 'https://cloud.bebest.am',
+    authType: 'admin_preconfigured',
+    accountId: 'aram',
+    loginName: 'aram',
+    accountEmail: 'aram-nc@bebest.am',
+    accountName: 'Aram Nextcloud',
+    accessSecret: 'ProdNcAppSecret!2026',
+    status: 'needs_reauth',
+    lastError: 'Waiting for Nextcloud allowlist',
+  });
+  upsertIntegration(db, cfg, {
+    userId: emp.id,
+    provider: 'google_drive',
+    authType: 'oauth2',
+    accountId: 'g-aram',
+    accessSecret: 'GoogleTok2026',
+    status: 'disconnected',
+  });
+
+  // Pre-update backup MUST succeed with admin_preconfigured & disconnected rows at schema 16
+  const preBk = createEncryptedBackup(db, cfg, { kind: 'pre_update', createdBy: emp.id, verifyAfter: true });
+  assert.equal(preBk.verified, true);
+
+  // Direct upgrade schema 16 -> schema 18 (v1.9.2)
+  initializeMysqlSchema(db, liveDbName);
+  assert.equal(Number(db.get('SELECT MAX(CAST(version AS UNSIGNED)) AS v FROM schema_migrations')?.v), Number(MYSQL_SCHEMA_VERSION));
+
+  const ncAfterUpgrade = getIntegrationWithSecrets(db, cfg, emp.id, 'nextcloud');
+  assert.equal(ncAfterUpgrade?.authType, 'admin_preconfigured');
+  assert.equal(ncAfterUpgrade?.accessSecret, 'ProdNcAppSecret!2026');
+
+  // Seed schema-18 records (support request, incident, notification) and verify full backup + restore round-trip
+  const reqId = Number(db.run(
+    "INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, progress) VALUES ('SUP-192T', ?, 'Nextcloud preconfig check', 'Verify upgrade preservation', 'nextcloud_problem', 'high', 'in_progress', 50)",
+    emp.id
+  ).lastInsertRowid);
+  db.run(
+    "INSERT INTO employee_incidents (incident_code, employee_id, component, category, severity, sanitized_message, error_code, status, linked_request_id) VALUES ('INC-192T', ?, 'nextcloud', 'auth_expired', 'medium', 'Waiting for login', 'NC_401', 'investigating', ?)",
+    emp.id, reqId
+  );
+  db.run(
+    "INSERT INTO notifications (user_id, type, title, body) VALUES (?, 'support_reply', 'Update check', 'Support alert')",
+    emp.id
+  );
+
+  const postBk = createEncryptedBackup(db, cfg, { kind: 'manual', createdBy: emp.id, verifyAfter: true });
+  assert.equal(postBk.verified, true);
+  const isolatedCopy = path.join(dir, 'v192-roundtrip.db.gz.enc');
+  fs.copyFileSync(postBk.filePath, isolatedCopy);
+
+  db.run('DELETE FROM employee_incidents');
+  db.run('DELETE FROM support_requests');
+  db.run('DELETE FROM notifications');
+  db.run('DELETE FROM user_integrations');
+
+  const restored = restoreEncryptedBackup(isolatedCopy, cfg, { liveDb: db, confirm: true, forceOverwrite: true });
+  assert.equal(restored.ok, true);
+
+  const ncRestored = getIntegrationWithSecrets(db, cfg, emp.id, 'nextcloud');
+  assert.equal(ncRestored?.authType, 'admin_preconfigured');
+  assert.equal(ncRestored?.accessSecret, 'ProdNcAppSecret!2026');
+  assert.equal(ncRestored?.loginName, 'aram');
+  assert.equal(db.get("SELECT status FROM user_integrations WHERE user_id = ? AND provider = 'google_drive'", emp.id)?.status, 'disconnected');
+  assert.equal(db.get("SELECT subject, progress FROM support_requests WHERE request_code = 'SUP-192T'")?.progress, 50);
+  assert.equal(db.get("SELECT status, linked_request_id FROM employee_incidents WHERE incident_code = 'INC-192T'")?.linked_request_id, reqId);
+  assert.equal(db.get("SELECT title FROM notifications WHERE user_id = ?", emp.id)?.title, 'Update check');
 });
