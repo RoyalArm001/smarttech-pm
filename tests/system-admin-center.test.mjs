@@ -241,7 +241,7 @@ test('Protected Recovery & Rollback endpoints enforce Super Admin role, confirma
     registerSystemAdminRoutes(route, {
       db: fx.db,
       cfg: mockCfg,
-      readAppVersionInfo: () => ({ version: '1.8.5', schema: { target: 18 } }),
+      readAppVersionInfo: () => ({ version: '1.9.0', schema: { target: 18 } }),
       setupStatusPayload: () => ({ setupLocked: true, database: { connected: true, schemaVersion: 18 } }),
       buildBackupGroups: () => ({ history: [], files: [], featuredWeekly: [], historyFiles: [], lastSuccessfulAt: null, weeklySchedule: {} }),
       loadOpsModule: async () => await import('../lib/operations.mjs'),

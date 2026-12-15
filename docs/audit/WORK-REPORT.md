@@ -516,4 +516,16 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Headless Chrome Playwright suites: `tests/browser-system-admin.mjs` PASS (all 6 tabs + `#admin` + `#security`, EN/AM zero-Russian check, Dark/Light themes, `1366/1024/800/390px` zero overflow, `super_admin` & `admin` RBAC, `#btnEditSysConfig` -> `#setupConfigForm`), `tests/browser-support.mjs` PASS, `tests/browser-ui-local.mjs` PASS, and core 5-role Chrome navigation matrix PASS.
   - MySQL/MariaDB live server, mobile Expo, and Passenger CI jobs queued for GitHub Actions verification upon push to `main`.
 
+---
+
+## 22. 2026-12-15 — Antigravity: `v1.9.0` Release Preparation & Tag Publication
+
+- **Release Version:** `1.9.0` (tag `v1.9.0`, schema `018`) — consolidates verified CI features since `v1.8.5` (`7821b27`, CI Run `49552498792` 8/8 PASS):
+  - Task deadline reminders, escalation & positions directory (`migrations/017_positions_and_task_reminders.sql`)
+  - Employee card grid, internal support requests & archive, live integration monitoring & centralized Problems Dashboard (`migrations/018_employee_support_and_monitoring.sql`)
+  - Section 23 6-tab System Administration & Update Center Redesign (`src/system-admin-routes.mjs`, `public/system-admin.js`)
+- **Updated Release Metadata:** `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `README.md`, `docs/AI-PROMPTS.md`, `CHANGELOG.md`, `tests/external-security.test.mjs`, `tests/system-admin-center.test.mjs`.
+- **Database & Security Integrity:** Zero schema changes beyond existing verified additive `018`; MySQL remains live DB, SQLite remains encrypted backup/recovery format only, `.env` and production configuration untouched.
+
+
 

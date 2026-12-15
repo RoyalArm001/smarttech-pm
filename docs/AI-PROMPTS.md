@@ -28,10 +28,10 @@ All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, 
 
 ## Current release status
 
-Current published release: [v1.8.5](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.5)
+Current published release: [v1.9.0](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.9.0)
 
-Application version (`main` baseline): `1.8.5`
-Database schema: `016`
+Application version (`main` baseline): `1.9.0`
+Database schema: `018`
 
 | Requirement | Status | Repository evidence |
 |---|---|---|
@@ -58,6 +58,7 @@ The table below combines changelog entries, commit subjects and repository docum
 
 | Version / date | Requirement or work | Result | AI/tool evidence |
 |---|---|---|---|
+| **v1.9.0** — 2026-12-15 | Persistent task deadline reminders & manager/director escalation (`017`), configurable job positions & departments directory (`017`/`018`), Employee Card Grid with integration monitoring/sanitized incidents/internal support/centralized Problems Dashboard (`018`), and 6-tab System Administration & Update Center redesign (`Section 23`) | ✅ Released (`v1.9.0`) | Co-developed with Antigravity (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/`) |
 | **v1.8.5** — 2026-12-15 | Super Admin Nextcloud pre-setup (create/edit/bulk verify + encrypted persistence & auto-connect), Help Center employee problem-report emails to Super Admins, R30/R35 live diagnostics & mobile/PWA push test, UI `data-no-translate`/preview fixes & complete HY/RU/EN dictionary parity guard | ✅ Published (`v1.8.5`) | Co-developed with Codex / Copilot / Antigravity (`docs/audit/worklogs/`) |
 | **v1.8.4** — 2026-12-14 | Full `v1.7.9` worker backward compatibility (`Invalid release file` fix via `src/http.mjs` `robots.txt`/`security.txt`, 120s legacy `health()`/`quickHealthProbe()` transition window) verified end-to-end with genuine `v1.7.9` worker on MariaDB 10.11 + Apache/Passenger | ✅ Published (`v1.8.4`) | GitHub Actions [Run 49348231579](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49348231579) (`9/9`) & `docs/audit/worklogs/` |
 | **v1.8.3** — 2026-12-14 | Safe `v1.7.9 -> v1.8.3` upgrade fix (historical ledger checksums, redacted subprocess logs, failed-release quarantine), focused security hardening & MariaDB 10.11 Apache/Passenger upgrade CI | ✅ Superseded by `v1.8.4` (`public/.txt` rejected by `v1.7.9` `inspect()`) | Repository worklogs (`docs/audit/worklogs/`) |

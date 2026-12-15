@@ -852,25 +852,25 @@ test('Security Hardening: configured HTML strips setup/recovery DOM, public asse
 
   // Configured site strips dormant Setup & Recovery DOM while Setup Mode serves it
   const configuredRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.5', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.0', webBuildId: 'rev123' }, { method: 'GET' }, configuredRes, new URL('https://bebest.am/'));
   assert.equal(configuredRes.out.status, 200);
   assert.doesNotMatch(configuredRes.out.body, /setupBootstrapForm|setupRecoverForm|openSetupRecoverBtn/);
 
   const setupRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.8.5', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
+  serveStaticFile({ publicDir, setupMode: true, setupLocked: false, appVersion: '1.9.0', webBuildId: 'rev123' }, { method: 'GET' }, setupRes, new URL('https://bebest.am/setup'));
   assert.equal(setupRes.out.status, 200);
   assert.match(setupRes.out.body, /setupBootstrapForm/);
   assert.match(setupRes.out.body, /setupRecoverForm/);
 
   // robots.txt & RFC 9116 /.well-known/security.txt work while sensitive dotfiles stay 403
   const robotsRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.5' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.0' }, { method: 'GET' }, robotsRes, new URL('https://bebest.am/robots.txt'));
   assert.equal(robotsRes.out.status, 200);
   assert.match(robotsRes.out.body, /^User-agent: \*\s+Disallow: \//);
   assert.doesNotMatch(robotsRes.out.body, /\/api\/|\/setup|\/admin|\/backups/);
 
   const secRes = mkRes();
-  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.8.5' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
+  serveStaticFile({ publicDir, setupMode: false, setupLocked: true, appVersion: '1.9.0' }, { method: 'GET' }, secRes, new URL('https://bebest.am/.well-known/security.txt'));
   assert.equal(secRes.out.status, 200);
   assert.match(secRes.out.body, /Contact: https:\/\/github\.com\/RoyalArm001\/smarttech-pm\/security\/advisories/);
 
@@ -906,7 +906,7 @@ test('v1.7.9 legacy health transition window reveals instance/version only durin
 
   const cfg = {
     authSecret: randomBytes(32),
-    appVersion: '1.8.5',
+    appVersion: '1.9.0',
     releaseInstance: newId,
     deploymentRoot: root,
     sharedDir: root,
@@ -926,11 +926,11 @@ test('v1.7.9 legacy health transition window reveals instance/version only durin
   // v1.7.9 UUID health() & 13-digit quickHealthProbe() receive instance + version during active transition
   assert.deepEqual(invoke(`/api/health?probe=${randomUUID()}`), {
     status: 200,
-    body: { ok: true, status: 'healthy', instance: newId, version: '1.8.5' },
+    body: { ok: true, status: 'healthy', instance: newId, version: '1.9.0' },
   });
   assert.deepEqual(invoke(`/api/health?probe=${Date.now()}`), {
     status: 200,
-    body: { ok: true, status: 'healthy', instance: newId, version: '1.8.5' },
+    body: { ok: true, status: 'healthy', instance: newId, version: '1.9.0' },
   });
   // After 120s cutover window expires, even ?probe= strips instance & version permanently
   const oldMs = (Date.now() - 180_000) / 1000;
@@ -1108,7 +1108,7 @@ test('R35: Standalone PWA diagnostics & mobile Expo Push test endpoint localize 
     dataKey: randomBytes(32),
     backupKey: randomBytes(32),
     sharedDir: fs.mkdtempSync(path.join(os.tmpdir(), 'sm-r35-')),
-    appVersion: '1.8.5',
+    appVersion: '1.9.0',
     expoPushUrl: `http://127.0.0.1:${expoSrv.address().port}/push`,
     webPush: { configured: false, publicKey: '', subject: 'mailto:admin@bebest.am' },
   };
