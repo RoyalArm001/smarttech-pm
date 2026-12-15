@@ -2,7 +2,7 @@
 // complete credential/session/integration revocation, and mandatory audit logging.
 import { insertHashedAuditLog } from './audit-integrity.mjs';
 import { randomToken, sha256Hex } from './crypto.mjs';
-import { hasPermission, resolveUserPermissions } from './rbac.mjs';
+import { isMissingSchemaError, hasPermission, resolveUserPermissions } from './rbac.mjs';
 import { HttpError } from './validation.mjs';
 import { clearLoginProtection } from './auth.mjs';
 
@@ -601,6 +601,13 @@ export function softDeleteEmployee(db, cfg, {
          AND project_id IN (SELECT id FROM projects WHERE ${ACTIVE_PROJECT_WHERE})`,
       uid
     );
+    try {
+      const nextHierId = replacement?.id ? Number(replacement.id) : null;
+      db.run('UPDATE users SET manager_id = ? WHERE manager_id = ? AND deleted_at IS NULL AND id <> ?', nextHierId, uid, nextHierId || 0);
+      db.run('UPDATE users SET director_id = ? WHERE director_id = ? AND deleted_at IS NULL AND id <> ?', nextHierId, uid, nextHierId || 0);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
 
     // Atomic soft-delete update guarded against duplicate/concurrent execution.
     const upd = db.run(

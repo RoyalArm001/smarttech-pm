@@ -124,8 +124,8 @@ test('Migration upgrades legacy v1.0.0 database safely without data loss and enf
     const db = openDatabase(sqlitePath);
     try {
       const res = runMigrations(db, cfg);
-      assert.equal(res.appliedCount, 15);
-      assert.equal(res.currentVersion, '016');
+      assert.equal(res.appliedCount, 16);
+      assert.equal(res.currentVersion, '017');
 
       const u1 = db.get('SELECT access FROM users WHERE id = 1');
       const u2 = db.get('SELECT access FROM users WHERE id = 2');
@@ -276,7 +276,7 @@ test('MySQL encrypted SQLite backup, tamper detection, weekly 28d/4-keep & pre-u
     const postParsed = JSON.parse(postOut);
     assert.equal(postParsed.ok, true);
     assert.equal(postParsed.integrity, 'ok');
-    assert.equal(postParsed.schemaVersion, 16);
+    assert.equal(postParsed.schemaVersion, 17);
 
     // Forced disaster recovery test (SQLite -> MySQL) preserves pre_restore safety backup
     const forced = restoreEncryptedBackup(bk.filePath, cfg, {

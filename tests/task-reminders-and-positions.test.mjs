@@ -1,0 +1,356 @@
+import './isolated-env.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDatabase } from '../src/db.mjs';
+import { initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { createRoutes } from '../src/routes.mjs';
+import {
+  bumpTaskReminderVersion,
+  DEFAULT_REMINDER_TIMEZONE,
+  evaluateDeadlineWindow,
+  getReminderSettings,
+  runTaskRemindersSweep,
+  summarizeTaskReminderStatus,
+  updateReminderSettings,
+} from '../src/task-reminders.mjs';
+import { resolvePositionForUser, validateHierarchyLinks } from '../src/positions.mjs';
+import { renderServerNotification, renderTaskReminderEmail } from '../src/i18n-server.mjs';
+import { MOBILE_TRANSLATIONS, tMobile } from '../mobile/i18n.mjs';
+import { softDeleteEmployee } from '../src/user-deletion.mjs';
+
+function mkTempFixture() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-rempos-'));
+  const cfg = loadConfig({
+    NODE_ENV: 'test',
+    SMARTTECH_DATA_DIR: dir,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'cfg_only_rempos',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-config-password',
+    BACKUPS_DIR: path.join(dir, 'backups'),
+    UPLOADS_DIR: path.join(dir, 'uploads'),
+    LOGS_DIR: path.join(dir, 'logs'),
+    APP_URL: 'https://pm.test.local',
+    SMTP_HOST: 'smtp.test.local',
+    SMTP_PORT: '587',
+    SMTP_FROM_EMAIL: 'noreply@pm.test.local',
+  });
+  const dbPath = path.join(dir, 'test.sqlite');
+  const db = openDatabase(dbPath);
+  initSqliteBackupSchema(db.raw);
+  return { dir, cfg, db, cleanup: () => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
+}
+
+function invokeRoute(routes, method, urlPath, { user, body, query = '' } = {}) {
+  const fullUrl = new URL(`http://127.0.0.1${urlPath}${query ? '?' + query : ''}`);
+  for (const r of routes) {
+    if (r.method !== method) continue;
+    const m = fullUrl.pathname.match(r.re);
+    if (!m) continue;
+    const params = m.groups || {};
+    return r.handler({
+      user,
+      params,
+      body: body ?? {},
+      url: fullUrl,
+      ip: '127.0.0.1',
+      userAgent: 'test-runner',
+      auth: { csrfCookie: 'csrf' },
+      req: { headers: {} },
+      res: {},
+    });
+  }
+  throw new Error(`Route not found: ${method} ${urlPath}`);
+}
+
+function seedHierarchyFixture(db) {
+  const pwHash = '$test-password-hash-placeholder-0000';
+  const directorId = Number(db.run(
+    "INSERT INTO users (name, title, email, password_hash, access, active, preferred_language, account_status) VALUES (?, ?, ?, ?, ?, 1, 'hy', 'active')",
+    'Armen Director', 'CTO', 'director@test.local', pwHash, 'employee'
+  ).lastInsertRowid);
+  const managerId = Number(db.run(
+    "INSERT INTO users (name, title, email, password_hash, access, active, manager_id, director_id, preferred_language, account_status) VALUES (?, ?, ?, ?, ?, 1, NULL, ?, 'ru', 'active')",
+    'Maria Lead', 'Team Lead', 'manager@test.local', pwHash, 'employee', directorId
+  ).lastInsertRowid);
+  const empId = Number(db.run(
+    "INSERT INTO users (name, title, email, password_hash, access, active, manager_id, director_id, preferred_language, account_status) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'en', 'active')",
+    'Tigran Dev', 'Developer', 'tigran@test.local', pwHash, 'employee', managerId, directorId
+  ).lastInsertRowid);
+  const coId = Number(db.run(
+    "INSERT INTO users (name, title, email, password_hash, access, active, manager_id, director_id, preferred_language, account_status) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'hy', 'active')",
+    'Ani QA', 'QA Engineer', 'ani@test.local', pwHash, 'employee', managerId, directorId
+  ).lastInsertRowid);
+  const creatorId = Number(db.run(
+    "INSERT INTO users (name, title, email, password_hash, access, active, preferred_language, account_status) VALUES (?, ?, ?, ?, ?, 1, 'ru', 'active')",
+    'Admin Author', 'Administrator', 'creator@test.local', pwHash, 'super_admin'
+  ).lastInsertRowid);
+
+  const projectId = Number(db.run(
+    "INSERT INTO projects (name, status, priority, owner_id) VALUES (?, 'active', 'high', ?)",
+    'Core ERP', creatorId
+  ).lastInsertRowid);
+
+  return { directorId, managerId, empId, coId, creatorId, projectId };
+}
+
+test('Deadline monitor follows 48h -> 24h -> due_today (+manager) -> overdue (+director, creator, daily repeat), prevents duplicates across restarts & stops on completion/cancellation', async t => {
+  const fx = mkTempFixture();
+  t.after(fx.cleanup);
+  const { db, cfg } = fx;
+  const routes = createRoutes(db, cfg);
+  const ids = seedHierarchyFixture(db);
+
+  // Due date 2026-12-20 in Asia/Yerevan (UTC+4).
+  const dueDate = '2026-12-20';
+  const taskId = Number(db.run(
+    `INSERT INTO tasks (project_id, title, description, status, priority, assignee_id, due_date, created_by)
+     VALUES (?, 'Release Security Patch', 'Verify all endpoints', 'progress', 'critical', ?, ?, ?)`,
+    ids.projectId, ids.empId, dueDate, ids.creatorId
+  ).lastInsertRowid);
+  db.run("INSERT INTO task_members (task_id, user_id, role) VALUES (?, ?, 'coassignee')", taskId, ids.coId);
+
+  const doneTaskId = Number(db.run(
+    `INSERT INTO tasks (project_id, title, status, priority, assignee_id, due_date, created_by)
+     VALUES (?, 'Completed Task', 'done', 'medium', ?, ?, ?)`,
+    ids.projectId, ids.empId, dueDate, ids.creatorId
+  ).lastInsertRowid);
+  const cancelledTaskId = Number(db.run(
+    `INSERT INTO tasks (project_id, title, status, priority, assignee_id, due_date, created_by)
+     VALUES (?, 'Cancelled Task', 'cancelled', 'low', ?, ?, ?)`,
+    ids.projectId, ids.empId, dueDate, ids.creatorId
+  ).lastInsertRowid);
+
+  const sentEmails = [];
+  const fakeSendMail = async (_cfg, msg) => {
+    sentEmails.push(msg);
+    return { ok: true };
+  };
+
+  assert.equal(getReminderSettings(db).timezone, DEFAULT_REMINDER_TIMEZONE);
+
+  // 1) 2026-12-18 10:00 Asia/Yerevan (06:00Z): 38h left -> matches before_48h for both assignee and coassignee.
+  const t48 = Date.parse('2026-12-18T06:00:00Z');
+  const s1 = await runTaskRemindersSweep(db, cfg, { nowMs: t48, sendNotification: routes.sendTaskNotifications, sendEmail: fakeSendMail });
+  assert.equal(s1.checked, 1, 'only incomplete/non-cancelled tasks must be checked');
+  assert.equal(s1.sent, 2, '48h notifies both assignee and coassignee');
+  assert.equal(sentEmails.length, 2);
+  assert.ok(sentEmails.some(m => m.to === 'tigran@test.local' && m.text.includes('https://pm.test.local/#task/' + taskId)));
+  assert.ok(sentEmails.some(m => m.to === 'ani@test.local' && m.text.includes('Core ERP')));
+
+  // Simulate restart / duplicate sweep at the same timestamp -> zero duplicates sent.
+  const s1Dup = await runTaskRemindersSweep(db, cfg, { nowMs: t48 + 300_000, sendNotification: routes.sendTaskNotifications, sendEmail: fakeSendMail });
+  assert.equal(s1Dup.sent, 0);
+  assert.equal(s1Dup.skippedDuplicates, 2);
+  assert.equal(sentEmails.length, 2);
+
+  // 2) 2026-12-19 10:00 Asia/Yerevan -> before_24h reminder
+  const t24 = Date.parse('2026-12-19T06:00:00Z');
+  const s2 = await runTaskRemindersSweep(db, cfg, { nowMs: t24, sendNotification: routes.sendTaskNotifications, sendEmail: fakeSendMail });
+  assert.equal(s2.sent, 2);
+
+  // 3) 2026-12-20 00:30 Asia/Yerevan (20:30Z on Dec 19): Asia/Yerevan date IS already 2026-12-20!
+  // Notifies both assignees + direct manager (NOT director yet).
+  const tDueYerevan = Date.parse('2026-12-19T20:30:00Z');
+  assert.equal(evaluateDeadlineWindow(dueDate, tDueYerevan, 'Asia/Yerevan').state, 'due_today');
+  assert.equal(evaluateDeadlineWindow(dueDate, tDueYerevan, 'UTC').state, 'approaching');
+  const s3 = await runTaskRemindersSweep(db, cfg, { nowMs: tDueYerevan, sendNotification: routes.sendTaskNotifications, sendEmail: fakeSendMail });
+  assert.equal(s3.sent, 3, 'due_today notifies 2 assignees + 1 direct manager');
+  assert.ok(sentEmails.some(m => m.to === 'manager@test.local'));
+  assert.equal(sentEmails.some(m => m.to === 'director@test.local'), false);
+
+  // 4) 2026-12-21 10:00 Asia/Yerevan -> Day +1 overdue:
+  // Notifies 2 assignees (daily) + director + creator!
+  const tOver1 = Date.parse('2026-12-21T06:00:00Z');
+  const s4 = await runTaskRemindersSweep(db, cfg, { nowMs: tOver1, sendNotification: routes.sendTaskNotifications, sendEmail: fakeSendMail });
+  assert.equal(s4.sent, 4, 'overdue day 1 notifies 2 assignees + director + creator');
+  assert.ok(sentEmails.some(m => m.to === 'director@test.local'));
+  assert.ok(sentEmails.some(m => m.to === 'creator@test.local'));
+
+  // Verify task badges summary
+  const summaryMap = summarizeTaskReminderStatus(db, [{ id: taskId, status: 'progress', due: dueDate, reminderVersion: 1 }], { nowMs: tOver1, timezone: 'Asia/Yerevan' });
+  const st = summaryMap.get(taskId);
+  assert.equal(st.deadlineState, 'overdue');
+  assert.equal(st.overdueDays, 1);
+  assert.equal(st.managerNotified, true);
+  assert.equal(st.directorNotified, true);
+
+  // Repeat at same day -> zero duplicates
+  const s4Dup = await runTaskRemindersSweep(db, cfg, { nowMs: tOver1 + 3_600_000, sendNotification: routes.sendTaskNotifications, sendEmail: fakeSendMail });
+  assert.equal(s4Dup.sent, 0);
+
+  // 5) 2026-12-22 10:00 Asia/Yerevan -> Day +2 overdue repeats only for assignees (director/creator already notified for expiration)
+  const tOver2 = Date.parse('2026-12-22T06:00:00Z');
+  const s5 = await runTaskRemindersSweep(db, cfg, { nowMs: tOver2, sendNotification: routes.sendTaskNotifications, sendEmail: fakeSendMail });
+  assert.equal(s5.sent, 2, 'overdue day 2 sends daily overdue repeat to assignees only');
+
+  // Assert completed and cancelled tasks never generated logs
+  const badLogs = db.all('SELECT id FROM task_reminder_logs WHERE task_id IN (?, ?)', doneTaskId, cancelledTaskId);
+  assert.equal(badLogs.length, 0);
+
+  // Assert localized notification texts exist for hy, ru, en
+  for (const lang of ['hy', 'ru', 'en']) {
+    const n = renderServerNotification(lang, 'task_reminder_overdue_director', {
+      title: 'Release Security Patch',
+      projectName: 'Core ERP',
+      responsibleNames: 'Tigran Dev, Ani QA',
+      dueDate,
+      overdueDays: 2,
+    });
+    assert.ok(n.title.length > 0 && n.body.includes('Core ERP'));
+    const em = renderTaskReminderEmail(lang, {
+      notificationKey: 'task_reminder_overdue_director',
+      title: 'Release Security Patch',
+      projectName: 'Core ERP',
+      responsibleNames: 'Tigran Dev, Ani QA',
+      dueDate,
+      overdueDays: 2,
+      taskUrl: `https://pm.test.local/#task/${taskId}`,
+    });
+    assert.ok(em.text.includes(`/#task/${taskId}`));
+  }
+
+  // Assert audit log history captured reminder & escalation events
+  const auditRows = db.all("SELECT action FROM audit_logs WHERE target_type = 'task' AND target_id = ?", String(taskId));
+  assert.ok(auditRows.some(r => r.action === 'task.reminder_sent'));
+  assert.ok(auditRows.some(r => r.action === 'task.escalated_manager'));
+  assert.ok(auditRows.some(r => r.action === 'task.escalated_director'));
+});
+
+test('Deadline or assignee changes recalculate reminder cycle, and channel toggles are respected', async t => {
+  const fx = mkTempFixture();
+  t.after(fx.cleanup);
+  const { db, cfg } = fx;
+  const routes = createRoutes(db, cfg);
+  const ids = seedHierarchyFixture(db);
+  const creatorUser = db.get('SELECT * FROM users WHERE id = ?', ids.creatorId);
+
+  const taskId = Number(db.run(
+    `INSERT INTO tasks (project_id, title, status, priority, assignee_id, due_date, created_by)
+     VALUES (?, 'Reassignable Task', 'todo', 'medium', ?, '2026-12-25', ?)`,
+    ids.projectId, ids.empId, ids.creatorId
+  ).lastInsertRowid);
+
+  // Disable push and email channels, enable only In-App + custom 72h interval
+  const updatedSettings = updateReminderSettings(db, {
+    intervalsHours: [72, 24],
+    channelInApp: true,
+    channelPush: false,
+    channelEmail: false,
+    escalationUserIds: [ids.directorId],
+  }, ids.creatorId);
+  assert.deepEqual(updatedSettings.intervalsHours, [72, 24]);
+
+  const emails = [];
+  const t24 = Date.parse('2026-12-24T08:00:00Z');
+  const r1 = await runTaskRemindersSweep(db, cfg, { nowMs: t24, sendNotification: routes.sendTaskNotifications, sendEmail: async (_c, m) => { emails.push(m); } });
+  assert.equal(r1.sent, 1);
+  assert.equal(emails.length, 0, 'email channel disabled -> zero emails sent');
+
+  // Update task deadline & assignee via PUT /api/tasks/:id -> reminder_version increments cleanly
+  await invokeRoute(routes, 'PUT', `/api/tasks/${taskId}`, {
+    user: { ...creatorUser, hasCustomPermissions: false },
+    body: { due: '2026-12-26', assigneeId: ids.coId },
+  });
+  const afterPut = db.get('SELECT reminder_version AS reminderVersion FROM tasks WHERE id = ?', taskId);
+  assert.equal(Number(afterPut.reminderVersion), 2);
+
+  // Next day (2026-12-25): new assignee receives fresh before_24h reminder!
+  const tNext = Date.parse('2026-12-25T08:00:00Z');
+  const r2 = await runTaskRemindersSweep(db, cfg, { nowMs: tNext, sendNotification: routes.sendTaskNotifications, sendEmail: async () => {} });
+  assert.equal(r2.sent, 1);
+  const latestLog = db.get('SELECT recipient_user_id AS uid, reminder_version AS rv FROM task_reminder_logs WHERE task_id = ? ORDER BY id DESC LIMIT 1', taskId);
+  assert.equal(latestLog.uid, ids.coId);
+  assert.equal(latestLog.rv, 2);
+
+  // Completing or cancelling cancels pending reminders cleanly
+  await invokeRoute(routes, 'PUT', `/api/tasks/${taskId}`, {
+    user: { ...creatorUser, hasCustomPermissions: false },
+    body: { status: 'cancelled' },
+  });
+  const r3 = await runTaskRemindersSweep(db, cfg, { nowMs: Date.parse('2026-12-27T08:00:00Z'), sendNotification: routes.sendTaskNotifications, sendEmail: async () => {} });
+  assert.equal(r3.checked, 0);
+});
+
+test('Job positions directory CRUD, RBAC isolation, circular hierarchy rejection, and historical preservation on delete', async t => {
+  const fx = mkTempFixture();
+  t.after(fx.cleanup);
+  const { db, cfg } = fx;
+  const routes = createRoutes(db, cfg);
+  const ids = seedHierarchyFixture(db);
+  const adminUser = db.get('SELECT * FROM users WHERE id = ?', ids.creatorId);
+
+  // 1. Admin creates configurable job position (even named "Director of Engineering")
+  const posCreate = await invokeRoute(routes, 'POST', '/api/positions', {
+    user: { ...adminUser, hasCustomPermissions: false },
+    body: { name: 'Director of Engineering', department: 'R&D' },
+  });
+  assert.equal(posCreate.ok, true);
+  const posId = posCreate.position.id;
+
+  // Assign position + manager + director to an ordinary employee -> access MUST remain 'employee' (no RBAC elevation!)
+  const updatedEmp = await invokeRoute(routes, 'PUT', `/api/users/${ids.empId}`, {
+    user: { ...adminUser, hasCustomPermissions: false },
+    body: { positionId: posId, managerId: ids.managerId, directorId: ids.directorId },
+  });
+  assert.equal(updatedEmp.positionId, posId);
+  assert.equal(updatedEmp.title, 'Director of Engineering');
+  assert.equal(updatedEmp.department, 'R&D');
+  assert.equal(updatedEmp.access, 'employee', 'job position must NEVER elevate RBAC role');
+  assert.equal(updatedEmp.permissions.security_view, false);
+
+  // 2. Prevent circular hierarchy loops (self, 2-hop, 3-hop)
+  assert.throws(
+    () => validateHierarchyLinks(db, ids.empId, ids.empId, null),
+    err => err.code === 'HIERARCHY_CYCLE'
+  );
+  // Setting emp as manager of director creates cycle: director -> emp -> manager -> director
+  await assert.rejects(
+    async () => invokeRoute(routes, 'PUT', `/api/users/${ids.directorId}`, {
+      user: { ...adminUser, hasCustomPermissions: false },
+      body: { managerId: ids.empId },
+    }),
+    err => err.code === 'HIERARCHY_CYCLE'
+  );
+
+  // 3. Soft delete another employee, then edit & deactivate position -> deleted employee retains historical title!
+  const formerId = Number(db.run(
+    "INSERT INTO users (name, title, position_id, department, email, password_hash, access, active, account_status) VALUES (?, ?, ?, ?, ?, '$test-password-hash-placeholder-0000', 'employee', 1, 'active')",
+    'Former Dev', 'Director of Engineering', posId, 'R&D', 'former@test.local'
+  ).lastInsertRowid);
+  softDeleteEmployee(db, cfg, { actorUser: adminUser, targetId: formerId, confirm: true, ip: '127.0.0.1', userAgent: 'test' });
+
+  await invokeRoute(routes, 'PUT', `/api/positions/${posId}`, {
+    user: { ...adminUser, hasCustomPermissions: false },
+    body: { name: 'VP Engineering', department: 'Platform' },
+  });
+  const activeAfterRename = db.get('SELECT title, department FROM users WHERE id = ?', ids.empId);
+  const deletedAfterRename = db.get('SELECT title FROM users WHERE id = ?', formerId);
+  assert.equal(activeAfterRename.title, 'VP Engineering');
+  assert.equal(deletedAfterRename.title, 'Director of Engineering', 'historical title of deleted employee must be preserved');
+
+  // Deactivate unused/retired position -> cannot assign to new user, existing user keeps assignment safely
+  await invokeRoute(routes, 'DELETE', `/api/positions/${posId}`, {
+    user: { ...adminUser, hasCustomPermissions: false },
+  });
+  assert.throws(
+    () => resolvePositionForUser(db, { positionId: posId, currentPositionId: null }),
+    err => err.code === 'INACTIVE_POSITION'
+  );
+  const existingCanStay = resolvePositionForUser(db, { positionId: posId, currentPositionId: posId });
+  assert.equal(existingCanStay.positionId, posId);
+
+  // Mobile translations parity check
+  for (const lang of ['hy', 'ru', 'en']) {
+    for (const key of ['status_cancelled', 'dueApproaching', 'dueToday', 'dueOverdue', 'mgrNotified', 'dirNotified']) {
+      assert.ok(MOBILE_TRANSLATIONS[lang][key], `Missing mobile i18n key ${key} for ${lang}`);
+      assert.notEqual(tMobile(lang, key), key);
+    }
+  }
+});

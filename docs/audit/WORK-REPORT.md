@@ -459,4 +459,23 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   4. **UI Preview & Complete `hy`/`ru`/`en` Parity (`public/i18n.js`, `public/file-preview.js`, `public/app.css`, `tests/i18n-ui.test.mjs`, `.github/workflows/ci.yml`):** Fixed `['Բ','B','Բ']`, consolidated duplicate keys, added ~80 missing translations (including Delete Employee, `H02`, `maintenance.js`, `integrations.js`), and added `browser-ui-local.mjs` + `browser-support.mjs` to Playwright CI.
 - **Armenian Summary Report:** [SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md](SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md).
 
+---
+
+## 19. 2026-12-15 — Antigravity: Automatic Task Reminders, Escalation & Employee Positions (`schema 017`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Reminders & Positions log](worklogs/antigravity-2026-12-15-reminders-positions.md)
+- **Baseline:** `8e241c8408b02c996f8e4c38e26dc141904f9f48` (`v1.8.5` on `main`, kept at `1.8.5` without premature release tag publication).
+- **Schema `017` (`migrations/017_task_reminders_and_positions.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `version.json`):**
+  - Added `job_positions`, `users.{position_id, department, manager_id, director_id}`, `tasks.reminder_version`, `notification_preferences.notify_email`, `reminder_settings`, `task_reminder_logs` (unique deduplication index), and `'cancelled'` status support in both MySQL and SQLite backup schemas.
+- **Persistent Task Deadline Monitor (`src/task-reminders.mjs`, `src/app.mjs`, `src/i18n-server.mjs`, `src/routes.mjs`):**
+  - Runs 20s after startup and every 5 minutes in `Asia/Yerevan` by default: 48h & 24h prior notices to assignee/coassignees, due-date notice to assignees + direct manager, overdue escalation to director/creator/escalation list + daily overdue reminders until `done` or `cancelled`.
+  - Prevents duplicates across restarts (`INSERT OR IGNORE INTO task_reminder_logs`), recalculates on deadline/assignee/reopen changes (`reminder_version`), supports independent In-App/Push/Email channels & `notifyEmail` opt-out, records audit logs, and exposes admin configuration/history/manual sweep routes (`/api/admin/reminders/{settings,history,run}`).
+- **Configurable Positions Directory & Hierarchy (`src/positions.mjs`, `src/routes.mjs`, `src/user-deletion.mjs`):**
+  - Implements `GET/POST/PUT/DELETE /api/positions`, inline position creation/edit/deactivation, department & manager/director assignment, multi-hop cycle rejection (`HIERARCHY_CYCLE`), historical preservation on soft delete, and strict RBAC separation.
+- **UI, Mobile & HY/RU/EN Parity (`public/app.js`, `public/app.css`, `public/i18n.js`, `mobile/App.js`, `mobile/i18n.mjs`):**
+  - Added Approaching/Due Today/Overdue/Manager Notified/Director Notified indicators, Positions Directory modal, inline hierarchy & position fields, Email toggle, and Admin Reminder Settings + History panel.
+- **Local Verification Results (pre-push):**
+  - `node --test tests/task-reminders-and-positions.test.mjs tests/i18n-ui.test.mjs`: **5/5 PASS** (`0` fail, `0` skipped).
+  - `npm run build` (**PASS**), `npm --prefix mobile run build` (**PASS**: Android 633 modules, iOS 634 modules), `npm run release` (**PASS**: `smarttech-pm.json`).
+  - Added MySQL end-to-end assertions to `tests/mysql-dual-ci.mjs` and updated schema version expectations (`017`/`17`) across existing test suites for full CI verification on `origin/main`.
 

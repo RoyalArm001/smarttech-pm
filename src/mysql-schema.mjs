@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '016';
+export const MYSQL_SCHEMA_VERSION = '017';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -96,10 +96,17 @@ export const UNIFIED_TABLES_DDL = [
     deleted_at DATETIME NULL DEFAULT NULL,
     deleted_by BIGINT NULL DEFAULT NULL,
     original_email VARCHAR(191) NULL DEFAULT NULL,
+    position_id BIGINT NULL DEFAULT NULL,
+    department VARCHAR(120) NOT NULL DEFAULT '',
+    manager_id BIGINT NULL DEFAULT NULL,
+    director_id BIGINT NULL DEFAULT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_users_deleted_at (deleted_at),
-    KEY idx_users_account_status (account_status)
+    KEY idx_users_account_status (account_status),
+    KEY idx_users_position (position_id),
+    KEY idx_users_manager (manager_id),
+    KEY idx_users_director (director_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
   `CREATE TABLE IF NOT EXISTS sessions (
@@ -393,6 +400,7 @@ export const UNIFIED_TABLES_DDL = [
     approval_note TEXT NULL,
     checklist_total INT NOT NULL DEFAULT 0,
     checklist_done INT NOT NULL DEFAULT 0,
+    reminder_version INT NOT NULL DEFAULT 1,
     KEY idx_tasks_project (project_id),
     KEY idx_tasks_assignee (assignee_id),
     KEY idx_tasks_approval_stage (approval_stage, manager_id, director_id),
@@ -621,6 +629,7 @@ export const UNIFIED_TABLES_DDL = [
     enabled TINYINT NOT NULL DEFAULT 1,
     notify_assigned TINYINT NOT NULL DEFAULT 1,
     notify_updated TINYINT NOT NULL DEFAULT 1,
+    notify_email TINYINT NOT NULL DEFAULT 1,
     mobile_push_token VARCHAR(255) NULL DEFAULT NULL,
     mobile_platform VARCHAR(16) NULL DEFAULT NULL,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -778,6 +787,55 @@ export const UNIFIED_TABLES_DDL = [
     CONSTRAINT fk_pde_discussion FOREIGN KEY (discussion_id) REFERENCES project_discussions (id) ON DELETE CASCADE,
     CONSTRAINT fk_pde_actor FOREIGN KEY (actor_id) REFERENCES users (id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  // v017: job positions, reporting hierarchy & persistent task deadline reminders/escalation
+  `CREATE TABLE IF NOT EXISTS job_positions (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(160) NOT NULL UNIQUE,
+    department VARCHAR(120) NOT NULL DEFAULT '',
+    active TINYINT NOT NULL DEFAULT 1,
+    created_by BIGINT NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_jp_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS reminder_settings (
+    id TINYINT NOT NULL PRIMARY KEY,
+    enabled TINYINT NOT NULL DEFAULT 1,
+    timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Yerevan',
+    intervals_hours_json VARCHAR(255) NOT NULL DEFAULT '[48,24]',
+    notify_due_today TINYINT NOT NULL DEFAULT 1,
+    notify_overdue_daily TINYINT NOT NULL DEFAULT 1,
+    notify_manager_on_due TINYINT NOT NULL DEFAULT 1,
+    notify_director_on_overdue TINYINT NOT NULL DEFAULT 1,
+    notify_creator_on_overdue TINYINT NOT NULL DEFAULT 1,
+    escalation_user_ids_json TEXT NOT NULL,
+    channel_in_app TINYINT NOT NULL DEFAULT 1,
+    channel_push TINYINT NOT NULL DEFAULT 1,
+    channel_email TINYINT NOT NULL DEFAULT 1,
+    updated_by BIGINT NULL DEFAULT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS task_reminder_logs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    task_id BIGINT NOT NULL,
+    stage_key VARCHAR(64) NOT NULL,
+    due_date VARCHAR(20) NOT NULL,
+    reminder_version INT NOT NULL DEFAULT 1,
+    assignee_scope VARCHAR(120) NOT NULL DEFAULT '',
+    recipient_user_id BIGINT NOT NULL,
+    recipient_role VARCHAR(32) NOT NULL,
+    channels_json VARCHAR(120) NOT NULL DEFAULT '[]',
+    status VARCHAR(24) NOT NULL DEFAULT 'sent',
+    sent_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_trl_dedup (task_id, stage_key, due_date, reminder_version, recipient_user_id, assignee_scope),
+    KEY idx_trl_task (task_id, sent_at),
+    KEY idx_trl_recipient (recipient_user_id, sent_at),
+    CONSTRAINT fk_trl_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    CONSTRAINT fk_trl_recipient FOREIGN KEY (recipient_user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -799,6 +857,7 @@ const SCHEMA_LEDGER = [
   ['014', '014_activation_and_mentions.sql'],
   ['015', '015_user_soft_delete.sql'],
   ['016', '016_internal_attachment_storage.sql'],
+  ['017', '017_task_reminders_and_positions.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1091,6 +1150,7 @@ export function upgradeMysqlSchema(db) {
     execUnifiedDdl(db, ddl);
   }
   db.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
+  db.raw.query("INSERT IGNORE INTO reminder_settings (id, escalation_user_ids_json) VALUES (1, '[]')");
 
   // Upgrade pre-existing tables non-destructively with any missing columns
   const userAdditions = [
@@ -1116,12 +1176,19 @@ export function upgradeMysqlSchema(db) {
     ['deleted_at', 'DATETIME NULL DEFAULT NULL'],
     ['deleted_by', 'BIGINT NULL DEFAULT NULL'],
     ['original_email', 'VARCHAR(191) NULL DEFAULT NULL'],
+    ['position_id', 'BIGINT NULL DEFAULT NULL'],
+    ['department', "VARCHAR(120) NOT NULL DEFAULT ''"],
+    ['manager_id', 'BIGINT NULL DEFAULT NULL'],
+    ['director_id', 'BIGINT NULL DEFAULT NULL'],
   ];
   for (const [col, def] of userAdditions) {
     if (ensureColumn(db, 'users', col, def)) changed = true;
   }
   ensureIndex(db, 'users', 'idx_users_deleted_at', 'deleted_at');
   ensureIndex(db, 'users', 'idx_users_account_status', 'account_status');
+  ensureIndex(db, 'users', 'idx_users_position', 'position_id');
+  ensureIndex(db, 'users', 'idx_users_manager', 'manager_id');
+  ensureIndex(db, 'users', 'idx_users_director', 'director_id');
   if (ensureColumn(db, 'comments', 'mentions_json', 'MEDIUMTEXT NULL')) changed = true;
 
   const taskAdditions = [
@@ -1136,11 +1203,13 @@ export function upgradeMysqlSchema(db) {
     ['approval_note', 'TEXT NULL'],
     ['checklist_total', 'INT NOT NULL DEFAULT 0'],
     ['checklist_done', 'INT NOT NULL DEFAULT 0'],
+    ['reminder_version', 'INT NOT NULL DEFAULT 1'],
   ];
   for (const [col, def] of taskAdditions) {
     if (ensureColumn(db, 'tasks', col, def)) changed = true;
   }
   ensureIndex(db, 'tasks', 'idx_tasks_approval_stage', 'approval_stage, manager_id, director_id');
+  if (ensureColumn(db, 'notification_preferences', 'notify_email', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
 
   ensureColumn(db, 'backup_history', 'format', "VARCHAR(32) NOT NULL DEFAULT 'sqlite_enc_v1'");
   ensureColumn(db, 'backup_history', 'notes', "VARCHAR(500) NOT NULL DEFAULT ''");
@@ -1194,6 +1263,7 @@ export function initializeMysqlSchema(db, dbName = '') {
       execUnifiedDdl(db, ddl);
     }
     db.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
+    db.raw.query("INSERT IGNORE INTO reminder_settings (id, escalation_user_ids_json) VALUES (1, '[]')");
 
     upgradeMysqlSchema(db);
     verifyAndRecordMysqlLedgerChecksums(db);

@@ -273,7 +273,132 @@ export function renderServerNotification(lang = 'ru', key, p = {}) {
       };
       return { title: 'Smart Tech PM', body: bodies[l] || bodies.ru };
     }
+    case 'task_reminder_before': {
+      const hrs = Number(p.hoursBefore || p.hoursLeft || 24);
+      const titles = {
+        hy: `Հիշեցում (${hrs} ժամ)՝ ${p.title || ''}`,
+        en: `Reminder (${hrs}h left): ${p.title || ''}`,
+        ru: `Напоминание (до срока ${hrs} ч): ${p.title || ''}`,
+      };
+      const dueLbl = ({ hy: 'Վերջնաժամկետ', en: 'Deadline', ru: 'Срок' })[l];
+      const respLbl = ({ hy: 'Պատասխանատու', en: 'Assignee', ru: 'Ответственный' })[l];
+      const parts = [p.projectName || '', p.responsibleNames ? `${respLbl}: ${p.responsibleNames}` : '', p.dueDate ? `${dueLbl}: ${p.dueDate}` : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
+    case 'task_reminder_due_today': {
+      const titles = {
+        hy: `Վերջնաժամկետն այսօր է՝ ${p.title || ''}`,
+        en: `Due today: ${p.title || ''}`,
+        ru: `Срок сегодня: ${p.title || ''}`,
+      };
+      const dueLbl = ({ hy: 'Վերջնաժամկետ', en: 'Deadline', ru: 'Срок' })[l];
+      const respLbl = ({ hy: 'Պատասխանատու', en: 'Assignee', ru: 'Ответственный' })[l];
+      const parts = [p.projectName || '', p.responsibleNames ? `${respLbl}: ${p.responsibleNames}` : '', p.dueDate ? `${dueLbl}: ${p.dueDate}` : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
+    case 'task_reminder_manager_due': {
+      const titles = {
+        hy: `Առաջադրանքի ժամկետն այսօր է (ղեկավար)՝ ${p.title || ''}`,
+        en: `Team task due today: ${p.title || ''}`,
+        ru: `Срок задачи сотрудника сегодня: ${p.title || ''}`,
+      };
+      const dueLbl = ({ hy: 'Վերջնաժամկետ', en: 'Deadline', ru: 'Срок' })[l];
+      const respLbl = ({ hy: 'Պատասխանատու', en: 'Assignee', ru: 'Ответственный' })[l];
+      const parts = [p.projectName || '', p.responsibleNames ? `${respLbl}: ${p.responsibleNames}` : '', p.dueDate ? `${dueLbl}: ${p.dueDate}` : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
+    case 'task_reminder_overdue_employee': {
+      const days = Math.max(1, Number(p.overdueDays || 1));
+      const ovText = ({ hy: `Ուշացում՝ ${days} օր`, en: `Overdue: ${days}d`, ru: `Просрочено: ${days} дн.` })[l];
+      const titles = {
+        hy: `Ժամկետանց առաջադրանք (${days} օր)՝ ${p.title || ''}`,
+        en: `Overdue task (${days}d): ${p.title || ''}`,
+        ru: `Просроченная задача (${days} дн.): ${p.title || ''}`,
+      };
+      const dueLbl = ({ hy: 'Վերջնաժամկետ', en: 'Deadline', ru: 'Срок' })[l];
+      const respLbl = ({ hy: 'Պատասխանատու', en: 'Assignee', ru: 'Ответственный' })[l];
+      const parts = [p.projectName || '', p.responsibleNames ? `${respLbl}: ${p.responsibleNames}` : '', p.dueDate ? `${dueLbl}: ${p.dueDate}` : '', ovText].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
+    case 'task_reminder_overdue_director':
+    case 'task_reminder_overdue_creator': {
+      const days = Math.max(1, Number(p.overdueDays || 1));
+      const ovText = ({ hy: `Ուշացում՝ ${days} օր`, en: `Overdue: ${days}d`, ru: `Просрочено: ${days} дн.` })[l];
+      const titles = {
+        hy: `Էսկալացիա՝ ժամկետանց առաջադրանք (${days} օր)՝ ${p.title || ''}`,
+        en: `Escalation — Overdue task (${days}d): ${p.title || ''}`,
+        ru: `Эскалация: просрочена задача (${days} дн.) — ${p.title || ''}`,
+      };
+      const dueLbl = ({ hy: 'Վերջնաժամկետ', en: 'Deadline', ru: 'Срок' })[l];
+      const respLbl = ({ hy: 'Պատասխանատու', en: 'Assignee', ru: 'Ответственный' })[l];
+      const parts = [p.projectName || '', p.responsibleNames ? `${respLbl}: ${p.responsibleNames}` : '', p.dueDate ? `${dueLbl}: ${p.dueDate}` : '', ovText].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
     default:
       return { title: String(p.title || ''), body: String(p.body || '') };
   }
+}
+
+export function renderTaskReminderEmail(lang = 'ru', {
+  notificationKey = 'task_reminder_before',
+  title = '',
+  projectName = '',
+  responsibleNames = '',
+  dueDate = '',
+  overdueDays = 0,
+  hoursBefore = 0,
+  taskUrl = '',
+} = {}) {
+  const l = normalizeServerLang(lang);
+  const rendered = renderServerNotification(l, notificationKey, {
+    title,
+    projectName,
+    responsibleNames,
+    dueDate,
+    overdueDays,
+    hoursBefore,
+  });
+  const labels = {
+    hy: {
+      task: 'Առաջադրանք',
+      project: 'Նախագիծ',
+      responsible: 'Պատասխանատու',
+      due: 'Վերջնաժամկետ',
+      overdue: 'Ուշացման տևողություն',
+      days: 'օր',
+      link: 'Բացել առաջադրանքը',
+    },
+    en: {
+      task: 'Task',
+      project: 'Project',
+      responsible: 'Responsible employee',
+      due: 'Deadline',
+      overdue: 'Overdue duration',
+      days: 'd',
+      link: 'Open task',
+    },
+    ru: {
+      task: 'Задача',
+      project: 'Проект',
+      responsible: 'Ответственный',
+      due: 'Срок выполнения',
+      overdue: 'Просрочка',
+      days: 'дн.',
+      link: 'Открыть задачу',
+    },
+  }[l];
+  const lines = [
+    rendered.title,
+    '',
+    `${labels.task}: ${title}`,
+    projectName ? `${labels.project}: ${projectName}` : '',
+    responsibleNames ? `${labels.responsible}: ${responsibleNames}` : '',
+    dueDate ? `${labels.due}: ${dueDate}` : '',
+    Number(overdueDays) > 0 ? `${labels.overdue}: ${Number(overdueDays)} ${labels.days}` : '',
+    taskUrl ? `${labels.link}: ${taskUrl}` : '',
+  ].filter(Boolean);
+  return {
+    subject: `Smart Tech PM — ${rendered.title}`,
+    text: lines.join('\n'),
+  };
 }

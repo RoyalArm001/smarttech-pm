@@ -69,7 +69,7 @@ function fmtBytes(b) {
 }
 
 const TAB_KEYS = ['tasks', 'notifications', 'files', 'projects', 'team'];
-const STATUS_KEYS = ['todo', 'progress', 'review', 'done'];
+const STATUS_KEYS = ['todo', 'progress', 'review', 'done', 'cancelled'];
 
 export default function App() {
   const [address, setAddress] = useState(process.env.EXPO_PUBLIC_APP_URL || 'https://bebest.am');
@@ -484,6 +484,13 @@ export default function App() {
                 const stLbl = stageKey ? tr(stageKey) : null;
                 const isMgr = ['super_admin', 'admin', 'manager'].includes(data.me.access) || t.managerId === data.me.id;
                 const isDir = ['super_admin', 'admin'].includes(data.me.access);
+                const deadlineLbl = t.deadlineState === 'overdue'
+                  ? `⚠ ${tr('dueOverdue')}${t.overdueDays ? ` (${t.overdueDays}d)` : ''}`
+                  : t.deadlineState === 'due_today'
+                    ? `⏰ ${tr('dueToday')}`
+                    : t.deadlineState === 'approaching'
+                      ? `⏳ ${tr('dueApproaching')}`
+                      : null;
                 const sub = [
                   t.workflowType === 'ticket' ? `#TK-${t.id}` : null,
                   data.projects.find(p => p.id === t.projectId)?.name,
@@ -491,6 +498,9 @@ export default function App() {
                   stLbl,
                   t.checklistTotal ? `☑ ${t.checklistDone || 0}/${t.checklistTotal}` : null,
                   t.due,
+                  deadlineLbl,
+                  t.managerNotified ? `👔 ${tr('mgrNotified')}` : null,
+                  t.directorNotified ? `🛡 ${tr('dirNotified')}` : null,
                 ].filter(Boolean).join(' · ');
                 return entry(
                   t.title,

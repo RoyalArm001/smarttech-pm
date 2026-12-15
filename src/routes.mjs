@@ -11,6 +11,14 @@ import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import { registerSupportRoutes } from './support-routes.mjs';
+import { registerPositionRoutes, resolvePositionForUser, validateHierarchyLinks } from './positions.mjs';
+import {
+  bumpTaskReminderVersion,
+  getReminderSettings,
+  runTaskRemindersSweep,
+  summarizeTaskReminderStatus,
+  updateReminderSettings,
+} from './task-reminders.mjs';
 import { resolveExplicitAndTextMentions } from './mentions.mjs';
 import { verifyAuditLogChain } from './audit-integrity.mjs';
 import { formatAttachmentSuffixLocalized, normalizeServerLang, renderServerNotification } from './i18n-server.mjs';
@@ -119,7 +127,7 @@ import {
 } from './validation.mjs';
 
 const PSTATUS = ['planning', 'active', 'hold', 'done'];
-const TSTATUS = ['todo', 'progress', 'review', 'done'];
+const TSTATUS = ['todo', 'progress', 'review', 'done', 'cancelled'];
 const PRIO = ['low', 'medium', 'high', 'critical'];
 const EMP_STATUS = ['active', 'on_leave', 'terminated'];
 const WORKFLOW_TYPES = ['task', 'ticket'];
@@ -133,6 +141,7 @@ const TASK_COLS = `id, project_id AS projectId, title, description, status, prio
   manager_approved_by AS managerApprovedBy, manager_approved_at AS managerApprovedAt,
   director_approved_by AS directorApprovedBy, director_approved_at AS directorApprovedAt,
   COALESCE(approval_note, '') AS approvalNote, checklist_total AS checklistTotal, checklist_done AS checklistDone,
+  COALESCE(reminder_version, 1) AS reminderVersion,
   created_at AS createdAt, updated_at AS updatedAt`;
 const LEGACY_TASK_COLS = `id, project_id AS projectId, title, description, status, priority, assignee_id AS assigneeId,
   due_date AS due, estimate, created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt`;
@@ -150,10 +159,12 @@ function hydrateTaskDefaults(t) {
     approvalNote: '',
     checklistTotal: 0,
     checklistDone: 0,
+    reminderVersion: 1,
     ...t,
     approvalNote: t.approvalNote || '',
     checklistTotal: Number(t.checklistTotal || 0),
     checklistDone: Number(t.checklistDone || 0),
+    reminderVersion: Number(t.reminderVersion || 1),
   } : t;
 }
 
@@ -195,13 +206,14 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   function getTaskOrThrow(id) {
-    if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Некорректный ID задачи');
+    const tid = Number(id);
+    if (!Number.isInteger(tid) || tid <= 0) throw new HttpError(400, 'Некорректный ID задачи');
     let t;
     try {
-      t = workDb.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
+      t = workDb.get(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, tid);
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
-      t = workDb.get(`SELECT ${LEGACY_TASK_COLS} FROM tasks WHERE id = ?`, id);
+      t = workDb.get(`SELECT ${LEGACY_TASK_COLS} FROM tasks WHERE id = ?`, tid);
     }
     if (!t) throw new HttpError(404, 'Задача не найдена');
     return withMembers([hydrateTaskDefaults(t)])[0];
@@ -1450,7 +1462,32 @@ export function createRoutes(db, cfg, opts = {}) {
     }
       const meRow = rawUsers.find(u => Number(u.id) === Number(user.id));
       const myPrefs = extras && meRow ? settings.prefsFromRow(meRow) : settings.readPrefsRow(user.id);
-      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, deletedAt: _d, ...u }) => ({ ...u, avatarVersion: Number(av || 0) }));
+      const posByUser = new Map();
+      let jobPositions = [];
+      try {
+        jobPositions = workDb.all('SELECT id, name, department, active FROM job_positions ORDER BY active DESC, name');
+        const pRows = workDb.all(
+          `SELECT u.id, u.position_id AS positionId, COALESCE(u.department, '') AS department,
+                  u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName
+           FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id`
+        );
+        for (const pr of pRows) posByUser.set(Number(pr.id), pr);
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+      }
+      const enrichHierarchy = row => {
+        const pInfo = posByUser.get(Number(row.id));
+        return {
+          ...row,
+          positionId: pInfo?.positionId ? Number(pInfo.positionId) : null,
+          positionName: pInfo?.positionName || '',
+          department: pInfo?.department || '',
+          managerId: pInfo?.managerId ? Number(pInfo.managerId) : null,
+          directorId: pInfo?.directorId ? Number(pInfo.directorId) : null,
+        };
+      };
+      archivedUsers = archivedUsers.map(enrichHierarchy);
+      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, deletedAt: _d, ...u }) => enrichHierarchy({ ...u, avatarVersion: Number(av || 0) }));
       const users = rawUsers.map(u => (fullUsers
         ? {
             ...u,
@@ -1511,6 +1548,17 @@ export function createRoutes(db, cfg, opts = {}) {
         }
       }
 
+      try {
+        const rSettings = getReminderSettings(workDb);
+        const statusMap = summarizeTaskReminderStatus(workDb, tasks, { timezone: rSettings.timezone });
+        tasks = tasks.map(t => {
+          const st = statusMap.get(Number(t.id));
+          return st ? { ...t, ...st } : { ...t, deadlineState: 'none', overdueDays: 0, managerNotified: false, directorNotified: false };
+        });
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+      }
+
       if (!hasPermission(user, 'worklogs')) {
         workLogs = [];
       } else if (isAdminOrAbove(user)) {
@@ -1561,6 +1609,7 @@ export function createRoutes(db, cfg, opts = {}) {
         projects,
         tasks,
         workLogs,
+        positions: jobPositions,
         dbEngine: 'mysql',
         setupLocked: Boolean(cfg.setupLocked),
       };
@@ -1841,18 +1890,31 @@ export function createRoutes(db, cfg, opts = {}) {
 
   function getNotifPrefs(userId) {
     try {
-      const r = workDb.get(
-        `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
-                mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
-         FROM notification_preferences WHERE user_id = ?`,
-        userId
-      );
+      let r;
+      try {
+        r = workDb.get(
+          `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
+                  COALESCE(notify_email, 1) AS notifyEmail,
+                  mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
+           FROM notification_preferences WHERE user_id = ?`,
+          userId
+        );
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        r = workDb.get(
+          `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
+                  mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
+           FROM notification_preferences WHERE user_id = ?`,
+          userId
+        );
+      }
       if (!r) {
         return {
           userId,
           enabled: true,
           notifyAssigned: true,
           notifyUpdated: true,
+          notifyEmail: true,
           mobilePushToken: null,
           mobilePlatform: null,
           updatedAt: null,
@@ -1863,12 +1925,13 @@ export function createRoutes(db, cfg, opts = {}) {
         enabled: Boolean(r.enabled),
         notifyAssigned: Boolean(r.notifyAssigned),
         notifyUpdated: Boolean(r.notifyUpdated),
+        notifyEmail: r.notifyEmail === undefined ? true : Boolean(r.notifyEmail),
         mobilePushToken: r.mobilePushToken || null,
         mobilePlatform: r.mobilePlatform || null,
         updatedAt: r.updatedAt || null,
       };
     } catch {
-      return { userId, enabled: true, notifyAssigned: true, notifyUpdated: true, mobilePushToken: null, mobilePlatform: null, updatedAt: null };
+      return { userId, enabled: true, notifyAssigned: true, notifyUpdated: true, notifyEmail: true, mobilePushToken: null, mobilePlatform: null, updatedAt: null };
     }
   }
 
@@ -1877,6 +1940,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (cur.enabled ? 1 : 0);
     const notifyAssigned = patch.notifyAssigned !== undefined ? (patch.notifyAssigned ? 1 : 0) : (cur.notifyAssigned ? 1 : 0);
     const notifyUpdated = patch.notifyUpdated !== undefined ? (patch.notifyUpdated ? 1 : 0) : (cur.notifyUpdated ? 1 : 0);
+    const notifyEmail = patch.notifyEmail !== undefined ? (patch.notifyEmail ? 1 : 0) : (cur.notifyEmail ? 1 : 0);
     const mobilePushToken = patch.mobilePushToken !== undefined
       ? (patch.mobilePushToken ? str(patch.mobilePushToken, 'Push Token', { max: 255 }) : null)
       : cur.mobilePushToken;
@@ -1891,19 +1955,37 @@ export function createRoutes(db, cfg, opts = {}) {
     const nowSql = utcNowSql();
     workDb.tx(() => {
       const existing = workDb.get('SELECT user_id FROM notification_preferences WHERE user_id = ?', userId);
-      if (existing) {
-        workDb.run(
-          `UPDATE notification_preferences
-           SET enabled = ?, notify_assigned = ?, notify_updated = ?, mobile_push_token = ?, mobile_platform = ?, updated_at = ?
-           WHERE user_id = ?`,
-          enabled, notifyAssigned, notifyUpdated, mobilePushToken, mobilePlatform, nowSql, userId
-        );
-      } else {
-        workDb.run(
-          `INSERT INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, mobile_push_token, mobile_platform, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          userId, enabled, notifyAssigned, notifyUpdated, mobilePushToken, mobilePlatform, nowSql
-        );
+      try {
+        if (existing) {
+          workDb.run(
+            `UPDATE notification_preferences
+             SET enabled = ?, notify_assigned = ?, notify_updated = ?, notify_email = ?, mobile_push_token = ?, mobile_platform = ?, updated_at = ?
+             WHERE user_id = ?`,
+            enabled, notifyAssigned, notifyUpdated, notifyEmail, mobilePushToken, mobilePlatform, nowSql, userId
+          );
+        } else {
+          workDb.run(
+            `INSERT INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, notify_email, mobile_push_token, mobile_platform, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            userId, enabled, notifyAssigned, notifyUpdated, notifyEmail, mobilePushToken, mobilePlatform, nowSql
+          );
+        }
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        if (existing) {
+          workDb.run(
+            `UPDATE notification_preferences
+             SET enabled = ?, notify_assigned = ?, notify_updated = ?, mobile_push_token = ?, mobile_platform = ?, updated_at = ?
+             WHERE user_id = ?`,
+            enabled, notifyAssigned, notifyUpdated, mobilePushToken, mobilePlatform, nowSql, userId
+          );
+        } else {
+          workDb.run(
+            `INSERT INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, mobile_push_token, mobile_platform, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            userId, enabled, notifyAssigned, notifyUpdated, mobilePushToken, mobilePlatform, nowSql
+          );
+        }
       }
     });
     return getNotifPrefs(userId);
@@ -2012,7 +2094,10 @@ export function createRoutes(db, cfg, opts = {}) {
     url = '',
     actorUserId = null,
     allowDuplicate = false,
+    deliverInApp = true,
+    deliverPush = true,
   }) {
+    if (!deliverInApp && !deliverPush) return { inserted: 0, skippedDuplicates: 0, errors: [] };
     const ids = [...new Set(recipientIds.map(Number).filter(id => Number.isInteger(id) && id > 0 && id !== actorUserId))];
     if (!ids.length) return { inserted: 0, skippedDuplicates: 0, errors: [] };
     const summary = { inserted: 0, skippedDuplicates: 0, errors: [], webPushQueued: 0, expoQueued: 0 };
@@ -2074,51 +2159,55 @@ export function createRoutes(db, cfg, opts = {}) {
         }
 
         let notifId = null;
-        try {
-          const ins = workDb.run(
-            `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, discussion_id, target_url, actor_user_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            r.id, type, cleanTitle, cleanBody, taskId, projectId, discussionId, targetUrl, actorUserId, nowSql
-          );
-          notifId = Number(ins.lastInsertRowid || 0) || null;
-          summary.inserted++;
-        } catch (insErr) {
-          if (!isMissingSchemaError(insErr)) {
-            console.error('[NOTIFICATION_INSERT_ERROR]', insErr.message);
-            summary.errors.push(String(insErr.message || 'insert_failed').slice(0, 120));
-            continue;
+        if (deliverInApp) {
+          try {
+            const ins = workDb.run(
+              `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, discussion_id, target_url, actor_user_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              r.id, type, cleanTitle, cleanBody, taskId, projectId, discussionId, targetUrl, actorUserId, nowSql
+            );
+            notifId = Number(ins.lastInsertRowid || 0) || null;
+            summary.inserted++;
+          } catch (insErr) {
+            if (!isMissingSchemaError(insErr)) {
+              console.error('[NOTIFICATION_INSERT_ERROR]', insErr.message);
+              summary.errors.push(String(insErr.message || 'insert_failed').slice(0, 120));
+              continue;
+            }
+            const ins = workDb.run(
+              `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, actor_user_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              r.id, type, cleanTitle, cleanBody, taskId, projectId, actorUserId, nowSql
+            );
+            notifId = Number(ins.lastInsertRowid || 0) || null;
+            summary.inserted++;
           }
-          const ins = workDb.run(
-            `INSERT INTO notifications (user_id, type, title, body, task_id, project_id, actor_user_id, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            r.id, type, cleanTitle, cleanBody, taskId, projectId, actorUserId, nowSql
-          );
-          notifId = Number(ins.lastInsertRowid || 0) || null;
-          summary.inserted++;
         }
-        webPushBatch.push({
-          userId: r.id,
-          notificationId: notifId,
-          type,
-          title: cleanTitle,
-          body: cleanBody,
-          tag: notifId ? `smarttech-notif-${notifId}` : `smarttech-${type}-${taskId || projectId || 'ev'}`,
-          url: targetUrl,
-          taskId,
-          projectId,
-          discussionId,
-        });
-        summary.webPushQueued++;
-        if ((!cfg.isTest || cfg.expoPushUrl || process.env.EXPO_PUSH_URL) && r.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(r.mobilePushToken)) {
-          expoTokenUsers.push({ userId: r.id, token: r.mobilePushToken });
-          expoBatch.push({
-            to: r.mobilePushToken,
-            sound: 'default',
-            title: cleanTitle.slice(0, 120),
-            body: cleanBody.slice(0, 240),
-            data: { notificationId: notifId, taskId, projectId, discussionId, type, url: targetUrl },
+        if (deliverPush) {
+          webPushBatch.push({
+            userId: r.id,
+            notificationId: notifId,
+            type,
+            title: cleanTitle,
+            body: cleanBody,
+            tag: notifId ? `smarttech-notif-${notifId}` : `smarttech-${type}-${taskId || projectId || 'ev'}`,
+            url: targetUrl,
+            taskId,
+            projectId,
+            discussionId,
           });
-          summary.expoQueued++;
+          summary.webPushQueued++;
+          if ((!cfg.isTest || cfg.expoPushUrl || process.env.EXPO_PUSH_URL) && r.mobilePushToken && /^Expo(nent)?PushToken\[[^\]]+\]$/.test(r.mobilePushToken)) {
+            expoTokenUsers.push({ userId: r.id, token: r.mobilePushToken });
+            expoBatch.push({
+              to: r.mobilePushToken,
+              sound: 'default',
+              title: cleanTitle.slice(0, 120),
+              body: cleanBody.slice(0, 240),
+              data: { notificationId: notifId, taskId, projectId, discussionId, type, url: targetUrl },
+            });
+            summary.expoQueued++;
+          }
         }
       }
       if (webPushBatch.length) {
@@ -2139,7 +2228,7 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   function isArchivedTaskRecord(t) {
-    return Boolean(t && (t.status === 'done' || t.approvalStage === 'approved'));
+    return Boolean(t && (t.status === 'done' || t.status === 'cancelled' || t.approvalStage === 'approved'));
   }
 
   function canReopenArchivedTask(user, task, projectOwnerId = null) {
@@ -2449,7 +2538,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const visible = accessibleProjectIds(workDb, user);
     let rawTasks = [];
     const runArchiveQuery = (scopeWhere = '', legacyScopeWhere = scopeWhere, params = [], legacyParams = params) => {
-      const archiveCond = "(t.status = 'done' OR t.approval_stage = 'approved')";
+      const archiveCond = "(t.status IN ('done', 'cancelled') OR t.approval_stage = 'approved')";
       const legacyArchiveCond = "t.status = 'done'";
       const fullWhere = scopeWhere ? `WHERE ${archiveCond} AND (${scopeWhere})` : `WHERE ${archiveCond}`;
       const fullLegacyWhere = legacyScopeWhere ? `WHERE ${legacyArchiveCond} AND (${legacyScopeWhere})` : `WHERE ${legacyArchiveCond}`;
@@ -2498,6 +2587,16 @@ export function createRoutes(db, cfg, opts = {}) {
       for (const ep of epRows) {
         const d = String(ep.department || '').trim();
         if (d) deptByUser.set(Number(ep.userId), d);
+      }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+    try {
+      const uDeptRows = workDb.all("SELECT id AS userId, COALESCE(department, '') AS department FROM users");
+      for (const ur of uDeptRows) {
+        const uid = Number(ur.userId);
+        const d = String(ur.department || '').trim();
+        if (d && !deptByUser.has(uid)) deptByUser.set(uid, d);
       }
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
@@ -3235,6 +3334,7 @@ export function createRoutes(db, cfg, opts = {}) {
       if (!isMissingSchemaError(err)) throw err;
       workDb.run('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?', nextStatus, nowSql, cur.id);
     }
+    bumpTaskReminderVersion(workDb, cur.id);
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -3307,7 +3407,7 @@ export function createRoutes(db, cfg, opts = {}) {
     }
     const proj = workDb.get('SELECT id, name, owner_id AS ownerId FROM projects WHERE id = ?', cur.projectId);
     const wasArchived = isArchivedTaskRecord(cur);
-    const isReopeningArchived = wasArchived && t.status !== 'done';
+    const isReopeningArchived = wasArchived && !['done', 'cancelled'].includes(t.status);
     if (isReopeningArchived && !canReopenArchivedTask(user, cur, proj?.ownerId ?? 0)) {
       db.appendAuditLog({
         actorUserId: user.id,
@@ -3339,20 +3439,41 @@ export function createRoutes(db, cfg, opts = {}) {
         );
       }
       saveTaskMembers(params.id, t);
+      const prevAssignees = [cur.assigneeId, ...(cur.coassignees || [])].filter(Boolean).sort((a, b) => a - b).join(',');
+      const nextAssignees = [t.assigneeId, ...(t.coassignees || [])].filter(Boolean).sort((a, b) => a - b).join(',');
+      if ((cur.due || '') !== (t.due || '') || prevAssignees !== nextAssignees
+          || Number(cur.managerId || 0) !== Number(t.managerId || 0)
+          || Number(cur.directorId || 0) !== Number(t.directorId || 0)
+          || (['done', 'cancelled'].includes(cur.status) && !['done', 'cancelled'].includes(t.status))) {
+        bumpTaskReminderVersion(workDb, params.id);
+      }
     });
-    if (cur.status !== 'done' && t.status === 'done') {
+    if ((cur.due || '') !== (t.due || '') || [cur.assigneeId, ...(cur.coassignees || [])].filter(Boolean).sort((a, b) => a - b).join(',') !== [t.assigneeId, ...(t.coassignees || [])].filter(Boolean).sort((a, b) => a - b).join(',')) {
       db.appendAuditLog({
         actorUserId: user.id,
         actorRole: user.access,
-        action: 'task.completed',
+        action: 'task.reminders_recalculated',
         targetType: 'task',
         targetId: cur.id,
         status: 'success',
         ipAddress: ip,
         userAgent,
-        details: { fromStatus: cur.status, toStatus: 'done' },
+        details: { prevDue: cur.due || null, nextDue: t.due || null },
       });
-    } else if (cur.status === 'done' && t.status !== 'done') {
+    }
+    if (!['done', 'cancelled'].includes(cur.status) && (t.status === 'done' || t.status === 'cancelled')) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: t.status === 'cancelled' ? 'task.cancelled' : 'task.completed',
+        targetType: 'task',
+        targetId: cur.id,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: { fromStatus: cur.status, toStatus: t.status },
+      });
+    } else if (['done', 'cancelled'].includes(cur.status) && !['done', 'cancelled'].includes(t.status)) {
       db.appendAuditLog({
         actorUserId: user.id,
         actorRole: user.access,
@@ -3362,7 +3483,7 @@ export function createRoutes(db, cfg, opts = {}) {
         status: 'success',
         ipAddress: ip,
         userAgent,
-        details: { fromStatus: 'done', toStatus: t.status },
+        details: { fromStatus: cur.status, toStatus: t.status },
       });
     }
     const prevMembers = new Set([cur.assigneeId, ...(cur.coassignees || []), ...(cur.watchers || [])].filter(Boolean));
@@ -4208,6 +4329,7 @@ export function createRoutes(db, cfg, opts = {}) {
       notifEnabled: Boolean(prefs.enabled),
       notifyAssigned: Boolean(prefs.notifyAssigned),
       notifyUpdated: Boolean(prefs.notifyUpdated),
+      notifyEmail: prefs.notifyEmail !== undefined ? Boolean(prefs.notifyEmail) : true,
     };
   });
 
@@ -4229,7 +4351,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   route('PUT', '/api/notifications/preferences', {}, ({ user, body }) => {
-    const allowed = ['enabled', 'notifyAssigned', 'notifyUpdated', 'mobilePushToken', 'mobilePlatform'];
+    const allowed = ['enabled', 'notifyAssigned', 'notifyUpdated', 'notifyEmail', 'mobilePushToken', 'mobilePlatform'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
     const preferences = upsertNotifPrefs(user.id, clean);
@@ -4457,6 +4579,11 @@ export function createRoutes(db, cfg, opts = {}) {
       mustChangePassword: Boolean(row.mustChangePassword),
       accountStatus: row.accountStatus || 'active',
       activatedAt: row.activatedAt || null,
+      positionId: row.positionId ? Number(row.positionId) : null,
+      positionName: row.positionName || '',
+      department: row.department || '',
+      managerId: row.managerId ? Number(row.managerId) : null,
+      directorId: row.directorId ? Number(row.directorId) : null,
       ...extra,
     };
   }
@@ -4594,7 +4721,7 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/users', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, body, ip, userAgent }) => {
     const allowed = [
       'name', 'title', 'email', 'access', 'password', 'department', 'hireDate', 'permissions',
-      'gender', 'nationality', 'preferredLanguage',
+      'gender', 'nationality', 'preferredLanguage', 'positionId', 'managerId', 'directorId',
     ];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
@@ -4620,12 +4747,22 @@ export function createRoutes(db, cfg, opts = {}) {
     const preferredLanguage = normalizePreferredLanguage(clean.preferredLanguage, '');
     const emailLang = resolveWelcomeLanguage({ preferredLanguage, nationality });
 
+    const hierarchy = validateHierarchyLinks(db, 0, clean.managerId, clean.directorId);
+    const posResolved = resolvePositionForUser(db, {
+      positionId: clean.positionId,
+      title: str(clean.title, 'Должность'),
+      department: str(clean.department, 'Отдел', { max: 120 }),
+    });
+
     const u = {
       name: str(clean.name, 'Имя', { required: true }),
-      title: str(clean.title, 'Должность'),
+      title: str(posResolved.title, 'Должность'),
       email,
       access: desiredRole,
-      department: str(clean.department, 'Отдел', { max: 120 }),
+      department: str(posResolved.department, 'Отдел', { max: 120 }),
+      positionId: posResolved.positionId,
+      managerId: hierarchy.managerId,
+      directorId: hierarchy.directorId,
       hireDate: dateStr(clean.hireDate, 'Дата найма'),
       permissionsJson: permInput.provided ? permInput.json : null,
       gender,
@@ -4639,15 +4776,30 @@ export function createRoutes(db, cfg, opts = {}) {
 
     const nowSql = utcNowSql();
     const newId = db.tx(() => {
-      const r = db.run(
-        `INSERT INTO users (
-           name, title, email, password_hash, access, permissions_json, must_change_password,
-           gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
-           account_status, activated_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
-        u.name, u.title, u.email, pendingSentinel, u.access, u.permissionsJson,
-        u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
-      );
+      let r;
+      try {
+        r = db.run(
+          `INSERT INTO users (
+             name, title, position_id, department, manager_id, director_id, email, password_hash, access, permissions_json, must_change_password,
+             gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
+             account_status, activated_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
+          u.name, u.title, u.positionId, u.department, u.managerId, u.directorId,
+          u.email, pendingSentinel, u.access, u.permissionsJson,
+          u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
+        );
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        r = db.run(
+          `INSERT INTO users (
+             name, title, email, password_hash, access, permissions_json, must_change_password,
+             gender, nationality, preferred_language, invite_status, invite_lang, invite_error,
+             account_status, activated_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'pending', ?, '', 'pending_activation', NULL, ?, ?)`,
+          u.name, u.title, u.email, pendingSentinel, u.access, u.permissionsJson,
+          u.gender, u.nationality, u.preferredLanguage, emailLang, nowSql, nowSql
+        );
+      }
       const insertedId = Number(r.lastInsertRowid);
       db.run(
         `INSERT INTO employee_profiles (user_id, department, hire_date, employment_status, updated_by, updated_at)
@@ -4669,6 +4821,10 @@ export function createRoutes(db, cfg, opts = {}) {
       details: {
         role: u.access,
         hasCustomPermissions: Boolean(u.permissionsJson),
+        positionId: u.positionId,
+        department: u.department,
+        managerId: u.managerId,
+        directorId: u.directorId,
         gender: u.gender,
         nationality: u.nationality,
         inviteLang: emailLang,
@@ -4685,15 +4841,31 @@ export function createRoutes(db, cfg, opts = {}) {
       userAgent,
     });
 
-    const createdRow = db.get(
-      `SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson,
-              gender, nationality, preferred_language AS preferredLanguage,
-              invite_status AS inviteStatus, invite_lang AS inviteLang, invite_sent_at AS inviteSentAt,
-              invite_error AS inviteError, must_change_password AS mustChangePassword,
-              COALESCE(account_status, 'active') AS accountStatus, activated_at AS activatedAt
-       FROM users WHERE id = ?`,
-      newId
-    );
+    let createdRow;
+    try {
+      createdRow = db.get(
+        `SELECT u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled, u.permissions_json AS permissionsJson,
+                u.gender, u.nationality, u.preferred_language AS preferredLanguage,
+                u.invite_status AS inviteStatus, u.invite_lang AS inviteLang, u.invite_sent_at AS inviteSentAt,
+                u.invite_error AS inviteError, u.must_change_password AS mustChangePassword,
+                COALESCE(u.account_status, 'active') AS accountStatus, u.activated_at AS activatedAt,
+                u.position_id AS positionId, COALESCE(jp.name, '') AS positionName,
+                COALESCE(u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId
+         FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id WHERE u.id = ?`,
+        newId
+      );
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      createdRow = db.get(
+        `SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson,
+                gender, nationality, preferred_language AS preferredLanguage,
+                invite_status AS inviteStatus, invite_lang AS inviteLang, invite_sent_at AS inviteSentAt,
+                invite_error AS inviteError, must_change_password AS mustChangePassword,
+                COALESCE(account_status, 'active') AS accountStatus, activated_at AS activatedAt
+         FROM users WHERE id = ?`,
+        newId
+      );
+    }
     return formatAdminUserRow(createdRow, { avatarVersion: 0, welcomeEmail });
   });
 
@@ -4976,10 +5148,22 @@ export function createRoutes(db, cfg, opts = {}) {
   route('PUT', '/api/users/:id', { roles: ['super_admin', 'admin', 'hr'] }, async ({ user, params, body, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID');
-    const cur = db.get(
-      "SELECT id, name, title, email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
-      uid
-    );
+    let cur;
+    try {
+      cur = db.get(
+        `SELECT id, name, title, position_id, COALESCE(department, '') AS department, manager_id, director_id,
+                email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at,
+                COALESCE(account_status, 'active') AS account_status
+         FROM users WHERE id = ?`,
+        uid
+      );
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      cur = db.get(
+        "SELECT id, name, title, email, access, active, permissions_json, gender, nationality, preferred_language, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
+        uid
+      );
+    }
     if (!cur) throw new HttpError(404, 'Сотрудник не найден');
     if (isDeletedUser(cur)) {
       db.appendAuditLog({
@@ -4996,7 +5180,10 @@ export function createRoutes(db, cfg, opts = {}) {
       throw new HttpError(409, 'Удалённую учётную запись нельзя изменить или повторно активировать', 'USER_DELETED');
     }
 
-    const allowed = ['name', 'title', 'email', 'access', 'active', 'password', 'permissions', 'gender', 'nationality', 'preferredLanguage'];
+    const allowed = [
+      'name', 'title', 'email', 'access', 'active', 'password', 'permissions',
+      'gender', 'nationality', 'preferredLanguage', 'positionId', 'department', 'managerId', 'directorId',
+    ];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
 
@@ -5052,9 +5239,28 @@ export function createRoutes(db, cfg, opts = {}) {
       });
       throw new HttpError(403, 'Недостаточно прав для смены email или пароля этой учётной записи');
     }
+    const nextMgrRaw = clean.managerId !== undefined ? clean.managerId : (cur.manager_id ?? null);
+    const nextDirRaw = clean.directorId !== undefined ? clean.directorId : (cur.director_id ?? null);
+    const hierarchy = validateHierarchyLinks(db, uid, nextMgrRaw, nextDirRaw);
+    const nextPosIdInput = clean.positionId !== undefined ? clean.positionId : (cur.position_id ?? null);
+    const positionChanged = clean.positionId !== undefined && Number(clean.positionId || 0) !== Number(cur.position_id || 0);
+    const rawTitleInput = clean.title !== undefined
+      ? (positionChanged && clean.title === cur.title ? '' : str(clean.title, 'Должность'))
+      : (positionChanged ? '' : cur.title);
+    const rawDeptInput = clean.department !== undefined ? str(clean.department, 'Отдел', { max: 120 }) : (cur.department || '');
+    const posResolved = resolvePositionForUser(db, {
+      positionId: nextPosIdInput,
+      currentPositionId: cur.position_id ?? null,
+      title: rawTitleInput,
+      department: rawDeptInput,
+    });
     const u = {
       name: clean.name !== undefined ? str(clean.name, 'Имя', { required: true }) : cur.name,
-      title: clean.title !== undefined ? str(clean.title, 'Должность') : cur.title,
+      title: str(posResolved.title, 'Должность'),
+      department: str(posResolved.department, 'Отдел', { max: 120 }),
+      positionId: posResolved.positionId,
+      managerId: hierarchy.managerId,
+      directorId: hierarchy.directorId,
       email: nextEmail,
       access: nextRole,
       active: nextActive,
@@ -5083,10 +5289,21 @@ export function createRoutes(db, cfg, opts = {}) {
     const nowSql = utcNowSql();
 
     db.tx(() => {
-      db.run(
-        'UPDATE users SET name=?, title=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
-        u.name, u.title, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
-      );
+      try {
+        db.run(
+          'UPDATE users SET name=?, title=?, position_id=?, department=?, manager_id=?, director_id=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
+          u.name, u.title, u.positionId, u.department, u.managerId, u.directorId, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
+        );
+        if (clean.department !== undefined || positionChanged) {
+          db.run('UPDATE employee_profiles SET department = ?, updated_at = ? WHERE user_id = ?', u.department, nowSql, uid);
+        }
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        db.run(
+          'UPDATE users SET name=?, title=?, email=?, access=?, active=?, permissions_json=?, gender=?, nationality=?, preferred_language=?, updated_at=? WHERE id=?',
+          u.name, u.title, u.email, u.access, u.active, u.permissionsJson, u.gender, u.nationality, u.preferredLanguage, nowSql, uid
+        );
+      }
       if (nextPwHash) {
         db.run(
           'UPDATE users SET password_hash=?, must_change_password=1, password_changed_at=? WHERE id=?',
@@ -5122,18 +5339,38 @@ export function createRoutes(db, cfg, opts = {}) {
         passwordReset: Boolean(nextPwHash),
         emailChanged,
         permissionsUpdated: clean.permissions !== undefined,
+        positionId: u.positionId,
+        department: u.department,
+        managerId: u.managerId,
+        directorId: u.directorId,
       },
     });
 
-    const updRow = db.get(
-      `SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson,
-              gender, nationality, preferred_language AS preferredLanguage,
-              invite_status AS inviteStatus, invite_lang AS inviteLang, invite_sent_at AS inviteSentAt,
-              invite_error AS inviteError, must_change_password AS mustChangePassword,
-              COALESCE(account_status, 'active') AS accountStatus, activated_at AS activatedAt
-       FROM users WHERE id = ?`,
-      uid
-    );
+    let updRow;
+    try {
+      updRow = db.get(
+        `SELECT u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled, u.permissions_json AS permissionsJson,
+                u.gender, u.nationality, u.preferred_language AS preferredLanguage,
+                u.invite_status AS inviteStatus, u.invite_lang AS inviteLang, u.invite_sent_at AS inviteSentAt,
+                u.invite_error AS inviteError, u.must_change_password AS mustChangePassword,
+                COALESCE(u.account_status, 'active') AS accountStatus, u.activated_at AS activatedAt,
+                u.position_id AS positionId, COALESCE(jp.name, '') AS positionName,
+                COALESCE(u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId
+         FROM users u LEFT JOIN job_positions jp ON jp.id = u.position_id WHERE u.id = ?`,
+        uid
+      );
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      updRow = db.get(
+        `SELECT id, name, title, email, access, active, mfa_enabled AS mfaEnabled, permissions_json AS permissionsJson,
+                gender, nationality, preferred_language AS preferredLanguage,
+                invite_status AS inviteStatus, invite_lang AS inviteLang, invite_sent_at AS inviteSentAt,
+                invite_error AS inviteError, must_change_password AS mustChangePassword,
+                COALESCE(account_status, 'active') AS accountStatus, activated_at AS activatedAt
+         FROM users WHERE id = ?`,
+        uid
+      );
+    }
     return formatAdminUserRow(updRow);
   });
 
@@ -5274,6 +5511,11 @@ export function createRoutes(db, cfg, opts = {}) {
       'SELECT id, name, title, email, access, active, gender, nationality, preferred_language, invite_status, invite_lang, invite_sent_at, invite_error, must_change_password FROM users WHERE id = ?',
       user.id
     );
+    try {
+      workDb.run('UPDATE users SET department = ?, updated_at = ? WHERE id = ?', next.department, utcNowSql(), uid);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
     const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
     return formatEmployeeProfile(u, ep, user);
   });
@@ -5357,6 +5599,11 @@ export function createRoutes(db, cfg, opts = {}) {
       'SELECT id, name, title, email, access, active, gender, nationality, preferred_language, invite_status, invite_lang, invite_sent_at, invite_error, must_change_password FROM users WHERE id = ?',
       user.id
     );
+    try {
+      workDb.run('UPDATE users SET department = ?, updated_at = ? WHERE id = ?', next.department, utcNowSql(), uid);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
     const ep = workDb.get('SELECT * FROM employee_profiles WHERE user_id = ?', user.id);
     return formatEmployeeProfile(u, ep, user);
   });
@@ -5470,6 +5717,11 @@ export function createRoutes(db, cfg, opts = {}) {
       next.hrNotesEnc,
       user.id
     );
+    try {
+      workDb.run('UPDATE users SET department = ?, updated_at = ? WHERE id = ?', next.department, utcNowSql(), uid);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -6229,6 +6481,88 @@ export function createRoutes(db, cfg, opts = {}) {
   registerSupportRoutes(route, { db: workDb, cfg });
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg });
+  registerPositionRoutes(route, { db, workDb });
 
+  route('GET', '/api/admin/reminders/settings', { roles: ['super_admin', 'admin'] }, () => {
+    return getReminderSettings(workDb);
+  });
+
+  route('PUT', '/api/admin/reminders/settings', { roles: ['super_admin', 'admin'] }, ({ user, body, ip, userAgent }) => {
+    const allowed = [
+      'enabled', 'timezone', 'intervalsHours', 'notifyDueToday', 'notifyOverdueDaily',
+      'notifyManagerOnDue', 'notifyDirectorOnOverdue', 'notifyCreatorOnOverdue',
+      'escalationUserIds', 'channelInApp', 'channelPush', 'channelEmail',
+    ];
+    rejectUnknownFields(body || {}, allowed);
+    const next = updateReminderSettings(workDb, pickAllowed(body || {}, allowed), user.id);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'reminder.settings_updated',
+      targetType: 'system',
+      targetId: 'reminders',
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: next,
+    });
+    return next;
+  });
+
+  route('GET', '/api/admin/reminders/history', { roles: ['super_admin', 'admin'] }, ({ url }) => {
+    const limit = Math.min(200, Math.max(10, Number(url.searchParams.get('limit') || 50)));
+    const taskId = Number(url.searchParams.get('taskId') || 0);
+    try {
+      const where = taskId > 0 ? 'WHERE l.task_id = ?' : '';
+      const params = taskId > 0 ? [taskId, limit] : [limit];
+      const rows = workDb.all(
+        `SELECT l.id, l.task_id AS taskId, COALESCE(t.title, '') AS taskTitle,
+                l.stage_key AS stageKey, l.due_date AS dueDate, l.reminder_version AS reminderVersion,
+                l.recipient_user_id AS recipientUserId, COALESCE(u.name, '') AS recipientName,
+                l.recipient_role AS recipientRole, l.channels_json AS channelsJson, l.status, l.sent_at AS sentAt
+         FROM task_reminder_logs l
+         LEFT JOIN tasks t ON t.id = l.task_id
+         LEFT JOIN users u ON u.id = l.recipient_user_id
+         ${where}
+         ORDER BY l.id DESC LIMIT ?`,
+        ...params
+      );
+      return {
+        items: rows.map(r => {
+          let channels = [];
+          try { channels = JSON.parse(String(r.channelsJson || '[]')); } catch { channels = []; }
+          return { ...r, channels };
+        }),
+      };
+    } catch (err) {
+      if (isMissingSchemaError(err)) return { items: [] };
+      throw err;
+    }
+  });
+
+  route('POST', '/api/admin/reminders/run', { roles: ['super_admin', 'admin'] }, async ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['nowIso']);
+    let nowMs = Date.now();
+    if (body?.nowIso) {
+      const parsed = Date.parse(String(body.nowIso));
+      if (!Number.isFinite(parsed)) throw new HttpError(400, 'Некорректное время моделирования');
+      nowMs = parsed;
+    }
+    const stats = await runTaskRemindersSweep(workDb, cfg, { nowMs, sendNotification: sendTaskNotifications });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'reminder.manual_sweep',
+      targetType: 'system',
+      targetId: 'reminders',
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: stats,
+    });
+    return stats;
+  });
+
+  routes.sendTaskNotifications = sendTaskNotifications;
   return routes;
 }

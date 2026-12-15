@@ -13,6 +13,7 @@ import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION, syncSystemSettingsFromLive
 import { createRoutes } from './routes.mjs';
 import { createPreDbSetupHandle, ensureSetupToken } from './setup.mjs';
 import { runStorageCleanup } from './storage.mjs';
+import { runTaskRemindersSweep } from './task-reminders.mjs';
 
 export function bootstrapInitialData(db, cfg) {
   if (!Number(db.get('SELECT COUNT(*) AS n FROM users')?.n || 0)) {
@@ -239,6 +240,9 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
 
   let cleanupTimer = null;
   let startupBackupTimer = null;
+  let reminderTimer = null;
+  let startupReminderTimer = null;
+  const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
   if (!cfg.isTest) {
     // On cPanel/Passenger where workers recycle when idle, check the 7-day weekly backup schedule shortly after boot.
     startupBackupTimer = setTimeout(() => {
@@ -248,6 +252,18 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
       } catch { /* non-fatal when DB temporarily unavailable */ }
     }, 15_000);
     startupBackupTimer.unref();
+
+    const triggerReminders = () => {
+      if (cfg.setupMode || !currentDb.isConnected()) return;
+      runTaskRemindersSweep(dbProxy, cfg, {
+        sendNotification: routes.sendTaskNotifications,
+      }).catch(() => { /* non-fatal periodic sweep when DB temporarily down */ });
+    };
+    startupReminderTimer = setTimeout(triggerReminders, 20_000);
+    startupReminderTimer.unref();
+
+    reminderTimer = setInterval(triggerReminders, 300_000);
+    reminderTimer.unref();
 
     cleanupTimer = setInterval(() => {
       try {
@@ -261,7 +277,6 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     cleanupTimer.unref();
   }
 
-  const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
   const handler = createRequestHandler({ db: dbProxy, cfg, routes });
   const server = http.createServer(handler);
 
@@ -289,6 +304,8 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     },
     stop() {
       if (startupBackupTimer) clearTimeout(startupBackupTimer);
+      if (startupReminderTimer) clearTimeout(startupReminderTimer);
+      if (reminderTimer) clearInterval(reminderTimer);
       if (cleanupTimer) clearInterval(cleanupTimer);
       return new Promise(resolve => {
         server.close(() => {

@@ -2,7 +2,7 @@
 /* Smart Tech — интерфейс управления проектами (RBAC, 2FA, CSRF, Encrypted PII) */
 
 const STATUS_P = {planning:'Планирование', active:'В работе', hold:'Приостановлен', done:'Завершён'};
-const STATUS_T = {todo:'К выполнению', progress:'В работе', review:'На проверке', done:'Готово'};
+const STATUS_T = {todo:'К выполнению', progress:'В работе', review:'На проверке', done:'Готово', cancelled:'Отменена'};
 const PRIO = {low:'Низкий', medium:'Средний', high:'Высокий', critical:'Критичный'};
 const ACCESS = {
   super_admin:'Супер-администратор',
@@ -449,7 +449,7 @@ const awaitingMyApproval = t => (
   || (t.approvalStage === 'director_review' && (t.directorId === S.me?.id || isAdmin()))
 );
 const canDeleteTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.createdBy === S.me.id;
-const isArchivedTask = t => Boolean(t && (t.status === 'done' || t.approvalStage === 'approved'));
+const isArchivedTask = t => Boolean(t && (t.status === 'done' || t.status === 'cancelled' || t.approvalStage === 'approved'));
 const canReopenTask = t => Boolean(t && isArchivedTask(t) && (
   isAdmin()
   || S.me?.access === 'manager'
@@ -466,7 +466,40 @@ function allowedRolesForMe() {
 
 const user = id => S.users.find(x => x.id === id);
 const project = id => S.projects.find(x => x.id === id);
-const isOverdue = t => t.due && t.status !== 'done' && t.due < today();
+const isOverdue = t => Boolean(t && t.due && t.status !== 'done' && t.status !== 'cancelled' && t.due < today());
+function taskDeadlineBadgesHtml(t, { compact = false } = {}) {
+  if (!t || !t.due || t.status === 'done' || t.status === 'cancelled' || t.approvalStage === 'approved') return '';
+  let state = t.deadlineState;
+  let overdueDays = Number(t.overdueDays || 0);
+  if (!state || state === 'none') {
+    const td = today();
+    if (t.due < td) {
+      state = 'overdue';
+      overdueDays = Math.max(1, Math.round((Date.parse(td) - Date.parse(t.due)) / 86_400_000));
+    } else if (t.due === td) {
+      state = 'due_today';
+    } else {
+      const diff = Math.round((Date.parse(t.due) - Date.parse(td)) / 86_400_000);
+      state = diff <= 2 ? 'approaching' : 'normal';
+    }
+  }
+  const bits = [];
+  if (state === 'overdue') {
+    const lbl = AppI18n.translate('Просрочена') + (overdueDays > 0 ? ` (${overdueDays} ${AppI18n.translate('дн.')})` : '');
+    bits.push(`<span class="badge b-bad">⚠ ${esc(lbl)}</span>`);
+  } else if (state === 'due_today') {
+    bits.push(`<span class="badge b-warn">⏰ ${esc(AppI18n.translate('Срок сегодня'))}</span>`);
+  } else if (state === 'approaching') {
+    bits.push(`<span class="badge b-soon">⏳ ${esc(AppI18n.translate('Скоро срок'))}</span>`);
+  }
+  if (t.managerNotified) {
+    bits.push(`<span class="badge b-esc">👔 ${esc(compact ? AppI18n.translate('Руководитель') : AppI18n.translate('Руководитель уведомлён'))}</span>`);
+  }
+  if (t.directorNotified) {
+    bits.push(`<span class="badge b-bad">🛡 ${esc(compact ? AppI18n.translate('Директор') : AppI18n.translate('Директор уведомлён'))}</span>`);
+  }
+  return bits.join('');
+}
 function progress(pid) {
   const ts = S.tasks.filter(t => t.projectId === pid);
   return ts.length ? Math.round(ts.filter(t => t.status === 'done').length / ts.length * 100) : 0;
@@ -558,7 +591,11 @@ const avatars = (ids = [], max = 4) => {
 };
 const badge = (txt, cls = '') => `<span class="badge ${cls}">${esc(txt)}</span>`;
 const progBar = v => `<div class="prog"><progress class="pbar" value="${Number(v)}" max="100"></progress><span>${Number(v)}%</span></div>`;
-const dueCell = t => isOverdue(t) ? badge('⚠ ' + fmtDate(t.due), 'b-bad') : esc(fmtDate(t.due));
+const dueCell = t => {
+  if (!t?.due) return '—';
+  const badges = taskDeadlineBadgesHtml(t);
+  return `<span class="deadline-stack"><span>${esc(fmtDate(t.due))}</span>${badges}</span>`;
+};
 const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < today() ? badge('⚠ ' + fmtDate(p.deadline), 'b-bad') : esc(fmtDate(p.deadline));
 
 const INITIAL_APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || '';
@@ -2401,9 +2438,10 @@ function renderAdmin() {
     ['users', '👥', 'Сотрудники и доступ', 'Учётные записи, роли и HR-профили'],
     ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
     ['security', '🛡', 'Безопасность', 'Журнал действий и резервные копии'],
+    ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
     ['setup', '⚙', 'Настройка системы', 'Подключение базы данных и параметры приложения'],
     ['system', '↻', 'Обновления', 'Версии приложения и история обновлений'],
-  ].filter(([name]) => canOpenView(name));
+  ].filter(([name]) => name.startsWith('settings') || canOpenView(name));
   const tr = text => esc(AppI18n.translate(text));
   $('#view').innerHTML = `<section class="admin-intro"><h2>${tr('Управление системой')}</h2><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
     <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${icon}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span aria-hidden="true">→</span></button>`).join('')}</div>`;
@@ -4192,7 +4230,8 @@ function taskCard(t) {
     <div class="m">${badge(PRIO[t.priority], PRIO_CLS[t.priority])}
       ${approvalBadge(t)}
       ${clTot ? `<span class="badge ${clDone === clTot ? 'b-ok' : 'b-mute'}">☑ ${clDone}/${clTot}</span>` : ''}
-      ${t.due ? (isOverdue(t) ? badge('⚠ ' + fmtDate(t.due), 'b-bad') : `<span>📅 ${esc(fmtDate(t.due))}</span>`) : ''}
+      ${t.due ? `<span>📅 ${esc(fmtDate(t.due))}</span>` : ''}
+      ${taskDeadlineBadgesHtml(t, { compact: true })}
       ${t.estimate ? `<span>⏱ ${esc(t.estimate)} ч</span>` : ''}
       ${t.watchers?.length ? `<span title="Наблюдатели: ${esc(t.watchers.map(id => user(id)?.name).filter(Boolean).join(', '))}">👁 ${t.watchers.length}</span>` : ''}
       <span class="stack people" title="${esc(['Исполнитель: ' + (a?.name || 'не назначен'), ...(t.coassignees?.length ? ['Соисполнители: ' + t.coassignees.map(id => user(id)?.name).filter(Boolean).join(', ')] : [])].join('\n'))}">
@@ -4229,7 +4268,7 @@ function renderBoard() {
       <button type="button" class="btn sm ${boardFilter.approval === 'rejected' ? 'primary' : ''}" data-act="board-approval" data-stage="rejected">На доработке · ${baseList.filter(t => t.approvalStage === 'rejected').length}</button>
       <button type="button" class="btn sm" data-act="open-archive">${esc(AppI18n.translate('Архив завершённых'))} · ${archivedCount} →</button>
     </div>
-    <div class="board">${Object.entries(STATUS_T).map(([st, label]) => {
+    <div class="board">${Object.entries(STATUS_T).filter(([st]) => st !== 'cancelled').map(([st, label]) => {
       const col = st === 'done'
         ? []
         : list.filter(t => t.status === st).sort((a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9'));
@@ -4305,7 +4344,11 @@ function renderMine() {
       const nextSt = sel.value;
       await api('PUT', `/api/tasks/${sel.dataset.statusOf}`, {status: nextSt});
       await refresh();
-      toast(nextSt === 'done' ? 'Задача завершена и перенесена в архив' : 'Статус обновлён');
+      toast(nextSt === 'done'
+        ? 'Задача завершена и перенесена в архив'
+        : nextSt === 'cancelled'
+          ? 'Задача отменена и перенесена в архив'
+          : 'Статус обновлён');
     }
     catch (err) { toast(err.message, true); await refresh(); }
   });
@@ -4376,9 +4419,11 @@ async function renderArchive() {
           </tr>
           ${items.map((t, idx) => {
             const isApproved = t.approvalStage === 'approved';
-            const statusHtml = isApproved
-              ? badge('Утверждена', 'b-ok')
-              : badge('Завершена', 'b-ok');
+            const statusHtml = t.status === 'cancelled'
+              ? badge('Отменена', 'b-mute')
+              : isApproved
+                ? badge('Утверждена', 'b-ok')
+                : badge('Завершена', 'b-ok');
             const assigneeUser = user(t.assigneeId);
             const assigneeName = assigneeUser?.name || t.assigneeName || '';
             const assigneeCell = assigneeUser || assigneeName
@@ -4943,11 +4988,101 @@ async function openInviteEmailModal(targetUserOrId, { initialTab = 'view', onUpd
   }
 }
 
+function openPositionsDirectoryModal({ onUpdated } = {}) {
+  const dlg = $('#dlg');
+  const form = $('#dlgForm');
+  let list = Array.isArray(S.positions) ? [...S.positions] : [];
+
+  const draw = () => {
+    form.innerHTML = `
+      <h2>${esc(AppI18n.translate('Справочник должностей'))}</h2>
+      <p class="sub">${esc(AppI18n.translate('Должности отделены от системных ролей и прав доступа RBAC.'))}</p>
+      <div class="inline-pos-box mt-8">
+        <input id="newPosNameInp" placeholder="${esc(AppI18n.translate('Название должности'))}" maxlength="120">
+        <input id="newPosDeptInp" placeholder="${esc(AppI18n.translate('Отдел'))}" maxlength="120">
+        <button type="button" class="btn sm primary" id="btnAddPosRow">+ ${esc(AppI18n.translate('Создать'))}</button>
+      </div>
+      <div id="posDirList" class="mt-12">
+        ${list.length ? list.map(p => `
+          <div class="pos-row-grid" data-pos-id="${p.id}">
+            <div>
+              <input type="text" class="pos-edit-name" value="${esc(p.name)}" maxlength="120" ${p.active ? '' : 'disabled'}>
+              <div class="sub mt-4">${p.active ? badge(AppI18n.translate('Активна'), 'b-ok') : badge(AppI18n.translate('Деактивирована'), 'b-mute')}</div>
+            </div>
+            <div><input type="text" class="pos-edit-dept" value="${esc(p.department || '')}" placeholder="${esc(AppI18n.translate('Отдел'))}" maxlength="120" ${p.active ? '' : 'disabled'}></div>
+            <div class="row-actions">
+              ${p.active
+                ? `<button type="button" class="btn sm" data-pos-save="${p.id}">${esc(AppI18n.translate('Сохранить'))}</button>
+                   <button type="button" class="btn sm danger" data-pos-toggle="${p.id}" data-active="0">${esc(AppI18n.translate('Деактивировать'))}</button>`
+                : `<button type="button" class="btn sm" data-pos-toggle="${p.id}" data-active="1">${esc(AppI18n.translate('Активировать'))}</button>`}
+            </div>
+          </div>`).join('') : `<div class="empty small">${esc(AppI18n.translate('Список должностей пуст'))}</div>`}
+      </div>
+      <div class="form-error" id="posDirErr"></div>
+      <div class="actions"><button type="button" class="btn" id="posDirClose">${esc(AppI18n.translate('Закрыть'))}</button></div>`;
+    $('#posDirClose').onclick = () => dlg.close();
+    $('#btnAddPosRow').onclick = async () => {
+      const name = $('#newPosNameInp').value.trim();
+      const department = $('#newPosDeptInp').value.trim();
+      if (!name) { $('#posDirErr').textContent = AppI18n.translate('Введите название должности'); return; }
+      try {
+        const res = await api('POST', '/api/positions', { name, department });
+        const rows = await api('GET', '/api/positions?includeInactive=1');
+        list = rows?.positions || (Array.isArray(rows) ? rows : []);
+        S.positions = list;
+        toast('Должность создана');
+        onUpdated?.(res.position || res, list);
+        draw();
+      } catch (err) { $('#posDirErr').textContent = AppI18n.translate(err.message); }
+    };
+    form.querySelectorAll('[data-pos-save]').forEach(btn => btn.onclick = async () => {
+      const id = Number(btn.dataset.posSave);
+      const row = btn.closest('.pos-row-grid');
+      const name = row.querySelector('.pos-edit-name')?.value?.trim() || '';
+      const department = row.querySelector('.pos-edit-dept')?.value?.trim() || '';
+      if (!name) { $('#posDirErr').textContent = AppI18n.translate('Введите название должности'); return; }
+      try {
+        const res = await api('PUT', `/api/positions/${id}`, { name, department });
+        const rows = await api('GET', '/api/positions?includeInactive=1');
+        list = rows?.positions || (Array.isArray(rows) ? rows : []);
+        S.positions = list;
+        toast('Должность обновлена');
+        onUpdated?.(res.position || res, list);
+        draw();
+      } catch (err) { $('#posDirErr').textContent = AppI18n.translate(err.message); }
+    });
+    form.querySelectorAll('[data-pos-toggle]').forEach(btn => btn.onclick = async () => {
+      const id = Number(btn.dataset.posToggle);
+      const nextActive = btn.dataset.active === '1';
+      try {
+        if (nextActive) await api('PUT', `/api/positions/${id}`, { active: 1 });
+        else await api('DELETE', `/api/positions/${id}`);
+        const rows = await api('GET', '/api/positions?includeInactive=1');
+        list = rows?.positions || (Array.isArray(rows) ? rows : []);
+        S.positions = list;
+        toast(nextActive ? 'Должность обновлена' : 'Должность деактивирована');
+        onUpdated?.(null, list);
+        draw();
+      } catch (err) { $('#posDirErr').textContent = AppI18n.translate(err.message); }
+    });
+  };
+
+  draw();
+  if (!dlg.open) dlg.showModal();
+  api('GET', '/api/positions?includeInactive=1').then(rows => {
+    list = rows?.positions || (Array.isArray(rows) ? rows : []);
+    S.positions = list;
+    draw();
+  }).catch(() => {});
+}
+
 /* ---------- Команда ---------- */
 function renderTeam() {
   closeEmpActionMenu();
   const managing = view === 'users' && canManageUsers();
-  setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing ? `<button class="btn primary" data-act="new-user">+ Сотрудник</button>` : '');
+  setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing
+    ? `<div class="hdr-actions"><button type="button" class="btn" id="btnManagePositions">${esc(AppI18n.translate('Справочник должностей'))}</button><button class="btn primary" data-act="new-user">+ ${esc(AppI18n.translate('Сотрудник'))}</button></div>`
+    : '');
   const showEmails = canManageUsers();
   $('#view').innerHTML = `<div class="panel"><table>
     <tr><th class="col-emp">Сотрудник</th><th>Должность</th>${showEmails ? '<th>Email</th>' : ''}<th>Роль</th>${managing ? '<th>Статус / Приглашение</th>' : ''}<th>Ведёт проектов</th><th>Открыто</th><th>Выполнено</th><th></th></tr>
@@ -4956,13 +5091,21 @@ function renderTeam() {
       const canManageThis = managing && (isSuperAdmin() || (u.access !== 'super_admin' && !(S.me.access === 'hr' && u.access === 'admin')));
       const canResend = canManageThis && canResendUserInvite(u);
       const isPendingAct = String(u.accountStatus || 'active') === 'pending_activation';
+      const mgr = u.managerId ? user(u.managerId) : null;
+      const dir = u.directorId ? user(u.directorId) : null;
+      const hierSub = [
+        u.department ? u.department : '',
+        mgr ? `${AppI18n.translate('Руководитель')}: ${mgr.name}` : '',
+        dir ? `${AppI18n.translate('Директор')}: ${dir.name}` : '',
+      ].filter(Boolean).join(' · ');
       return `<tr class="${u.active ? '' : 'inactive'}">
-      <td class="col-emp"><div class="emp-cell">${who(u.id)}${u.active ? '' : `<div class="sub emp-sub">(${esc(AppI18n.translate('отключён'))})</div>`}</div></td><td>${esc(u.title)}</td>
+      <td class="col-emp"><div class="emp-cell">${who(u.id)}${u.active ? '' : `<div class="sub emp-sub">(${esc(AppI18n.translate('отключён'))})</div>`}</div></td>
+      <td><div>${esc(u.title || u.positionName || '—')}</div>${hierSub ? `<div class="sub">${esc(hierSub)}</div>` : ''}</td>
       ${showEmails ? `<td>${u.email ? `<a class="link" href="mailto:${esc(u.email)}">${esc(u.email)}</a>` : '—'}</td>` : ''}
       <td>${badge(ACCESS[u.access] || u.access, u.access === 'super_admin' || u.access === 'admin' ? 'b-warn' : u.access === 'hr' ? '' : 'b-mute')}${u.hasCustomPermissions ? ' ' + badge('Настроенный доступ', 'b-ok') : ''}</td>
       ${managing ? `<td><div class="invite-status-stack">${accountStatusBadgeHtml(u)}${isPendingAct ? `${inviteBadgeHtml(u)}${u.inviteLang ? emailLangBadgeHtml(u.inviteLang) : ''}` : ''}</div>${isPendingAct && u.inviteStatus === 'failed' && u.inviteError ? `<div class="sub">${esc(u.inviteError)}</div>` : ''}</td>` : ''}
       <td>${S.projects.filter(p => p.ownerId === u.id).length}</td>
-      <td><button class="link" data-act="user-tasks" data-id="${u.id}">${ts.filter(t => t.status !== 'done').length}</button></td>
+      <td><button class="link" data-act="user-tasks" data-id="${u.id}">${ts.filter(t => t.status !== 'done' && t.status !== 'cancelled').length}</button></td>
       <td>${ts.filter(t => t.status === 'done').length}</td>
       <td class="row-actions">
         ${canResend ? `<button type="button" class="btn sm" data-act="quick-resend-invite" data-id="${u.id}">✉ ${esc(AppI18n.translate('Повторить приглашение'))}</button>` : ''}
@@ -4970,6 +5113,9 @@ function renderTeam() {
       </td></tr>`;
     }).join('')}
   </table></div>`;
+  if ($('#btnManagePositions')) {
+    $('#btnManagePositions').onclick = () => openPositionsDirectoryModal({ onUpdated: () => refresh() });
+  }
 }
 
 /* ---------- Безопасность, Аудит и Резервные копии (Admin / Super Admin) ---------- */
@@ -5868,7 +6014,9 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
       return `<div class="field ${fl.full ? 'full' : ''}"><div class="field-label">${esc(fl.label)}</div><div class="nat-picker-host" data-nat-field="${esc(fl.name)}" data-nat-val="${esc(v)}"></div></div>`;
     }
     if (fl.type === 'select') {
-      input = `<select name="${fl.name}" ${dis} ${fl.userPreview ? 'data-user-sel="1"' : ''}>${fl.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>${fl.userPreview ? `<div class="sel-user-preview" data-sel-preview="${esc(fl.name)}"></div>` : ''}`;
+      const rawSel = `<select name="${fl.name}" ${dis} ${fl.userPreview ? 'data-user-sel="1"' : ''}>${fl.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
+      const withAct = fl.actionBtn ? `<div class="pw-gen-row">${rawSel}<button type="button" class="btn sm" id="${esc(fl.actionBtn.id)}">${esc(AppI18n.translate(fl.actionBtn.label))}</button></div>` : rawSel;
+      input = `${withAct}${fl.userPreview ? `<div class="sel-user-preview" data-sel-preview="${esc(fl.name)}"></div>` : ''}${fl.extraHtml || ''}`;
     } else if (fl.type === 'textarea') {
       input = `<textarea name="${fl.name}" ${dis}>${esc(v)}</textarea>`;
     } else {
@@ -6242,7 +6390,9 @@ function editTask(id, preset = {}) {
       : (t
         ? (canEditTask(t) ? `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача` : `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача (только просмотр)`)
         : (initType === 'ticket' ? 'Новая заявка (тикет согласования)' : 'Новая задача')),
-    headerHtml: t && hasPerm('tasks_manage') ? `<div class="hdr-actions task-actions-menu"><button type="button" class="btn sm" id="btnDuplicateTask">⧉ ${esc(AppI18n.translate('Дублировать задачу'))}</button></div>` : '',
+    headerHtml: t
+      ? `<div class="hdr-actions task-actions-menu">${taskDeadlineBadgesHtml(t)}${hasPerm('tasks_manage') ? `<button type="button" class="btn sm" id="btnDuplicateTask">⧉ ${esc(AppI18n.translate('Дублировать задачу'))}</button>` : ''}</div>`
+      : '',
     readOnly: t ? !canEditTask(t) : false,
     values: duplicateSource ? {
       title: sourceTask.title,
@@ -7123,12 +7273,35 @@ function editUser(id) {
   };
   const inviteSectionHtml = u ? `<div class="sec-block">${renderInviteBoxHtml(u)}</div>` : `<div class="alert-banner alert-ok mt-8 mb-8">${esc(AppI18n.translate('На указанный email будет отправлена одноразовая ссылка для активации и создания пароля (24 часа).'))}</div>`;
 
+  const activePositions = (Array.isArray(S.positions) ? S.positions : []).filter(p => p.active || (u?.positionId && Number(p.id) === Number(u.positionId)));
+  const posOpts = [
+    { value: '', label: AppI18n.translate('— Не выбрана —') },
+    ...activePositions.map(p => ({ value: String(p.id), label: p.department ? `${p.name} (${p.department})` : p.name })),
+  ];
+  const hierarchyOpts = (curVal, roleLabel = '') => {
+    const curId = Number(curVal || 0);
+    return [
+      { value: '', label: AppI18n.translate('Не назначен') },
+      ...S.users.filter(x => (!u || Number(x.id) !== Number(u.id)) && (x.active || Number(x.id) === curId))
+        .map(x => ({ value: String(x.id), label: x.title ? `${x.name} · ${x.title}` : x.name })),
+    ];
+  };
   openForm({
     title: u ? 'Редактировать сотрудника' : 'Новый сотрудник',
     headerHtml: previewBannerHtml,
     values: u
-      ? { ...u, active: u.active ? '1' : '0', gender: draftGender, nationality: draftNat, preferredLanguage: u.preferredLanguage || '' }
-      : { access: 'employee', active: '1', gender: 'unspecified', nationality: '', preferredLanguage: initialLang },
+      ? {
+          ...u,
+          active: u.active ? '1' : '0',
+          positionId: u.positionId ? String(u.positionId) : '',
+          department: u.department || '',
+          managerId: u.managerId ? String(u.managerId) : '',
+          directorId: u.directorId ? String(u.directorId) : '',
+          gender: draftGender,
+          nationality: draftNat,
+          preferredLanguage: u.preferredLanguage || '',
+        }
+      : { access: 'employee', active: '1', positionId: '', department: '', managerId: '', directorId: '', gender: 'unspecified', nationality: '', preferredLanguage: initialLang },
     successToast: saved => {
       if (saved?.__ncWarning) {
         return saved.__ncWarning;
@@ -7143,8 +7316,24 @@ function editUser(id) {
     },
     fields: [
       {name:'name', label:'Имя и фамилия', required:true, full:true},
-      {name:'title', label:'Должность'},
+      {
+        name:'positionId',
+        label:'Должность из справочника',
+        type:'select',
+        options:posOpts,
+        actionBtn:{ id:'btnInlineNewPos', label:'+ Новая должность' },
+        extraHtml:`<div id="inlineNewPosBox" class="inline-pos-box" hidden>
+          <input type="text" id="inlinePosName" placeholder="${esc(AppI18n.translate('Название должности'))}" maxlength="120">
+          <input type="text" id="inlinePosDept" placeholder="${esc(AppI18n.translate('Отдел'))}" maxlength="120">
+          <button type="button" class="btn sm primary" id="btnSaveInlinePos">${esc(AppI18n.translate('Создать'))}</button>
+          <button type="button" class="btn sm" id="btnCancelInlinePos">${esc(AppI18n.translate('Отмена'))}</button>
+        </div>`,
+      },
+      {name:'title', label:'Отображаемая должность'},
+      {name:'department', label:'Отдел / подразделение'},
       {name:'email', label:'Email (логин)', type:'email', required:true, autocomplete:'off'},
+      {name:'managerId', label:'Непосредственный руководитель', type:'select', options:hierarchyOpts(u?.managerId), userPreview:true},
+      {name:'directorId', label:'Директор / руководитель отдела', type:'select', options:hierarchyOpts(u?.directorId), userPreview:true},
       ...(isSuperAdmin() ? [
         {
           name:'nextcloudLogin',
@@ -7162,7 +7351,7 @@ function editUser(id) {
           hint:'Пароль сохраняется в зашифрованном виде даже при отказе Nextcloud. Оставьте пустым, чтобы не менять.',
         },
       ] : []),
-      {name:'access', label:'Права', type:'select', options:roleOpts},
+      {name:'access', label:'Права', type:'select', options:roleOpts, hint:'Должность не изменяет права доступа и роль RBAC.'},
       ...(u ? [{name:'active', label:'Доступ', type:'select', options:[{value:'1', label:'Активен'}, {value:'0', label:'Отключён'}]}] : []),
       {name:'gender', label:'Пол', type:'select', options:GENDER_OPTS.map(o => ({ value: o.value, label: AppI18n.translate(o.label) }))},
       {name:'nationality', label:'Гражданство / регион', type:'nationality', onNationalityChange: code => {
@@ -7214,6 +7403,9 @@ function editUser(id) {
         }
       }
       if (u && !d.password) delete d.password;
+      d.positionId = d.positionId ? Number(d.positionId) : null;
+      d.managerId = d.managerId ? Number(d.managerId) : null;
+      d.directorId = d.directorId ? Number(d.directorId) : null;
       if (d.access === 'super_admin' || useDefaultPerms) {
         d.permissions = null;
       } else {
@@ -7252,6 +7444,55 @@ function editUser(id) {
       <div id="userAdminOut"></div>
     </div>` : ''}`,
     afterOpen: () => {
+      const posSel = $('#dlgForm [name=positionId]');
+      const titleInp = $('#dlgForm [name=title]');
+      const deptInp = $('#dlgForm [name=department]');
+      if (posSel) {
+        posSel.addEventListener('change', () => {
+          const picked = (S.positions || []).find(p => String(p.id) === String(posSel.value));
+          if (picked) {
+            if (titleInp) titleInp.value = picked.name;
+            if (deptInp && picked.department && !deptInp.value.trim()) deptInp.value = picked.department;
+          }
+        });
+      }
+      if ($('#btnInlineNewPos')) {
+        $('#btnInlineNewPos').onclick = () => {
+          const box = $('#inlineNewPosBox');
+          if (!box) return;
+          box.hidden = !box.hidden;
+          if (!box.hidden) $('#inlinePosName')?.focus();
+        };
+      }
+      if ($('#btnCancelInlinePos')) {
+        $('#btnCancelInlinePos').onclick = () => { const box = $('#inlineNewPosBox'); if (box) box.hidden = true; };
+      }
+      if ($('#btnSaveInlinePos')) {
+        $('#btnSaveInlinePos').onclick = async () => {
+          const pName = $('#inlinePosName')?.value?.trim() || '';
+          const pDept = $('#inlinePosDept')?.value?.trim() || deptInp?.value?.trim() || '';
+          if (!pName) { toast('Введите название должности', true); return; }
+          try {
+            const res = await api('POST', '/api/positions', { name: pName, department: pDept });
+            const createdPos = res.position || res;
+            const posRes = await api('GET', '/api/positions');
+            S.positions = posRes?.positions || (Array.isArray(posRes) ? posRes : []);
+            if (posSel && createdPos?.id) {
+              const opt = document.createElement('option');
+              opt.value = String(createdPos.id);
+              opt.textContent = createdPos.department ? `${createdPos.name} (${createdPos.department})` : createdPos.name;
+              posSel.appendChild(opt);
+              posSel.value = String(createdPos.id);
+            }
+            if (titleInp && createdPos?.name) titleInp.value = createdPos.name;
+            if (deptInp && createdPos?.department && !deptInp.value.trim()) deptInp.value = createdPos.department;
+            $('#inlinePosName').value = '';
+            $('#inlinePosDept').value = '';
+            $('#inlineNewPosBox').hidden = true;
+            toast('Должность создана');
+          } catch (err) { toast(err.message, true); }
+        };
+      }
       const genderSel = $('#dlgForm [name=gender]');
       const langSel = $('#dlgForm [name=preferredLanguage]');
       const nameInp = $('#dlgForm [name=name]');
@@ -8066,6 +8307,7 @@ async function renderSettings(section) {
         ${setRow('Уведомления о задачах', 'В приложении и на телефоне', switchControl('notif.enabled', n.enabled, 'Уведомления о задачах'))}
         ${setRow('Новые назначения', 'Когда мне назначают задачу', switchControl('notif.notifyAssigned', n.notifyAssigned, 'Новые назначения'))}
         ${setRow('Изменения в моих задачах', 'Статус, сроки и комментарии', switchControl('notif.notifyUpdated', n.notifyUpdated, 'Изменения в моих задачах'))}
+        ${setRow('Уведомления на Email', 'Напоминания о сроках и эскалация на почту', switchControl('notif.notifyEmail', n.notifyEmail !== false, 'Уведомления на Email'))}
         ${setRow('Уведомления браузера', perm === 'granted' ? 'Разрешены' : perm === 'denied' ? 'Заблокированы в настройках браузера' : perm === 'unsupported' ? 'Браузер не поддерживает' : 'Не запрошены',
           perm === 'default' ? `<button type="button" class="btn sm" id="btnAskNotifPerm">${tr('Разрешить')}</button>` : '')}
         ${setRow('Push-уведомления на устройстве (PWA)', pushHint, pushControl)}
@@ -8074,7 +8316,108 @@ async function renderSettings(section) {
         ${setRow('Мобильный Expo Push (Android / iOS)', mobilePushHint, mobilePushControl)}
         ${setRow('Версия приложения (PWA)', appVersionLabel ? (availablePwaRelease?.version && availablePwaRelease.version !== appVersionLabel ? `v${appVersionLabel} → v${availablePwaRelease.version}` : `v${appVersionLabel}`) : '—', `<button type="button" class="btn sm" id="btnCheckPwaUpdate">${tr(availablePwaRelease ? 'Обновить сейчас' : 'Проверить обновления')}</button>`)}
         <div class="actions"><button type="button" class="btn sm" data-act="notifications">${tr('Центр уведомлений')}</button></div>
-        </section>`);
+        </section>
+        ${isAdmin() ? `<section class="panel" id="reminderAdminPanel">
+          <div class="sec-panel-head">
+            <div><h2>${tr('Напоминания о сроках и эскалация')}</h2><p class="sub">${tr('Серверный мониторинг сроков задач, часовой пояс Asia/Yerevan и защита от повторов')}</p></div>
+            <button type="button" class="btn sm" id="btnRunRemindersNow">${tr('Запустить проверку сейчас')}</button>
+          </div>
+          <div id="reminderAdminBody" class="mt-8 sub">${tr('Загрузка…')}</div>
+        </section>` : ''}`);
+      if (isAdmin() && $('#reminderAdminBody')) {
+        const loadAdminReminders = async () => {
+          const host = $('#reminderAdminBody');
+          if (!host) return;
+          try {
+            const [rSet, rHist] = await Promise.all([
+              api('GET', '/api/admin/reminders/settings'),
+              api('GET', '/api/admin/reminders/history?limit=20'),
+            ]);
+            if (!isCurrent() || !$('#reminderAdminBody')) return;
+            const escIds = new Set((rSet.escalationUserIds || []).map(Number));
+            const activeStaff = S.users.filter(u => u.active);
+            const items = rHist?.items || [];
+            host.className = 'mt-8';
+            host.innerHTML = `
+              <form id="reminderAdminForm">
+                <div class="grid2">
+                  <label class="chk"><input type="checkbox" id="remEnabled" ${rSet.enabled ? 'checked' : ''}><span>${tr('Автоматические напоминания включены')}</span></label>
+                  <label class="chk"><input type="checkbox" id="remDueToday" ${rSet.notifyDueToday ? 'checked' : ''}><span>${tr('Уведомлять в день срока')}</span></label>
+                  <label class="chk"><input type="checkbox" id="remOverdueDaily" ${rSet.notifyOverdueDaily ? 'checked' : ''}><span>${tr('Повторять ежедневно при просрочке')}</span></label>
+                  <label class="chk"><input type="checkbox" id="remMgrDue" ${rSet.notifyManagerOnDue ? 'checked' : ''}><span>${tr('Уведомлять руководителя в день срока')}</span></label>
+                  <label class="chk"><input type="checkbox" id="remDirOverdue" ${rSet.notifyDirectorOnOverdue ? 'checked' : ''}><span>${tr('Уведомлять директора при просрочке')}</span></label>
+                  <label class="chk"><input type="checkbox" id="remCreatorOverdue" ${rSet.notifyCreatorOnOverdue ? 'checked' : ''}><span>${tr('Уведомлять автора задачи при просрочке')}</span></label>
+                  <div class="field"><label for="remTz">${tr('Часовой пояс (IANA)')}</label><input id="remTz" value="${esc(rSet.timezone || 'Asia/Yerevan')}"></div>
+                  <div class="field"><label for="remIntervals">${tr('Интервалы до срока (часы)')}</label><input id="remIntervals" value="${esc((rSet.intervalsHours || [48, 24]).join(', '))}"></div>
+                </div>
+                <div class="mt-8">
+                  <div class="field-label">${tr('Каналы доставки напоминаний')}</div>
+                  <div class="hdr-actions mt-4">
+                    <label class="chk"><input type="checkbox" id="remChInApp" ${rSet.channelInApp ? 'checked' : ''}><span>${tr('В приложении (In-App)')}</span></label>
+                    <label class="chk"><input type="checkbox" id="remChPush" ${rSet.channelPush ? 'checked' : ''}><span>Push (PWA / Mobile)</span></label>
+                    <label class="chk"><input type="checkbox" id="remChEmail" ${rSet.channelEmail ? 'checked' : ''}><span>Email</span></label>
+                  </div>
+                </div>
+                <div class="mt-8">
+                  <div class="field-label">${tr('Получатели эскалации (при просрочке)')}</div>
+                  <div class="multi mt-4" id="remEscUsers">
+                    ${activeStaff.map(u => `<label class="chk"><input type="checkbox" value="${u.id}" ${escIds.has(Number(u.id)) ? 'checked' : ''}><span>${esc(u.name)}${u.title ? ` · ${esc(u.title)}` : ''}</span></label>`).join('')}
+                  </div>
+                </div>
+                <div class="actions mt-12"><button type="submit" class="btn sm primary">${tr('Сохранить настройки напоминаний')}</button></div>
+              </form>
+              <div class="mt-12">
+                <div class="field-label">${tr('Журнал отправленных напоминаний')}</div>
+                ${items.length ? `<table class="mt-4">
+                  <tr><th>${tr('Дата')}</th><th>${tr('Задача')}</th><th>${tr('Этап')}</th><th>${tr('Получатель')}</th><th>${tr('Роль')}</th><th>${tr('Каналы')}</th></tr>
+                  ${items.map(it => `<tr>
+                    <td class="sub">${esc(fmtDateTime(it.sentAt))}</td>
+                    <td><button type="button" class="link" data-act="edit-task" data-id="${it.taskId}">${esc(it.taskTitle || `#${it.taskId}`)}</button></td>
+                    <td><code>${esc(it.stageKey)}</code></td>
+                    <td>${esc(it.recipientName || `#${it.recipientUserId}`)}</td>
+                    <td>${esc(it.recipientRole)}</td>
+                    <td class="sub">${esc((it.channels || []).join(', '))}</td>
+                  </tr>`).join('')}
+                </table>` : `<div class="sub mt-4">${tr('Напоминания ещё не отправлялись')}</div>`}
+              </div>`;
+            $('#reminderAdminForm').onsubmit = async ev => {
+              ev.preventDefault();
+              try {
+                const intervalsHours = $('#remIntervals').value.split(/[,;\s]+/).map(Number).filter(n => Number.isFinite(n) && n >= 1 && n <= 720);
+                const escalationUserIds = [...document.querySelectorAll('#remEscUsers input:checked')].map(c => Number(c.value)).filter(Boolean);
+                await api('PUT', '/api/admin/reminders/settings', {
+                  enabled: $('#remEnabled').checked,
+                  timezone: $('#remTz').value.trim() || 'Asia/Yerevan',
+                  intervalsHours: intervalsHours.length ? intervalsHours : [48, 24],
+                  notifyDueToday: $('#remDueToday').checked,
+                  notifyOverdueDaily: $('#remOverdueDaily').checked,
+                  notifyManagerOnDue: $('#remMgrDue').checked,
+                  notifyDirectorOnOverdue: $('#remDirOverdue').checked,
+                  notifyCreatorOnOverdue: $('#remCreatorOverdue').checked,
+                  channelInApp: $('#remChInApp').checked,
+                  channelPush: $('#remChPush').checked,
+                  channelEmail: $('#remChEmail').checked,
+                  escalationUserIds,
+                });
+                toast('Настройки напоминаний сохранены');
+              } catch (err) { toast(err.message, true); }
+            };
+          } catch (err) {
+            host.textContent = err.message;
+          }
+        };
+        loadAdminReminders();
+        $('#btnRunRemindersNow').onclick = async () => {
+          const btn = $('#btnRunRemindersNow');
+          btn.disabled = true;
+          try {
+            const st = await api('POST', '/api/admin/reminders/run', {});
+            toast(`${AppI18n.translate('Проверка выполнена')}: ${st.sent || 0}`);
+            await Promise.all([loadAdminReminders(), refresh(), syncNotifications()]);
+          } catch (err) { toast(err.message, true); }
+          finally { btn.disabled = false; }
+        };
+      }
       if ($('#btnInstallPwa')) $('#btnInstallPwa').onclick = async () => {
         const promptEv = deferredPwaInstallPrompt;
         if (!promptEv) return;

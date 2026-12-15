@@ -155,7 +155,7 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   });
   assert.equal(saveRes.status, 200, saveRes.text);
   assert.equal(saveRes.json.setupLocked, true);
-  assert.equal(saveRes.json.schemaVersion, '016');
+  assert.equal(saveRes.json.schemaVersion, '017');
   cookie = mergeCookies(cookie, saveRes.headers['set-cookie']);
   csrf = saveRes.json.csrfToken || csrf;
 
@@ -361,4 +361,41 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   const mysqlUser = app.db.get('SELECT password_hash FROM users WHERE id = 1');
   assert.notEqual(mysqlUser.password_hash, '!auth-in-control-db');
   assert.match(mysqlUser.password_hash, /^(\$argon2id\$|scrypt2\$)/);
+
+  // v017 Task Reminders & Employee Positions live MySQL E2E
+  const posCreate = await reqJson(url, '/api/v1/positions', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { name: 'QA Lead', department: 'Quality' },
+  });
+  assert.equal(posCreate.status, 200, posCreate.text);
+  const qaPosId = posCreate.json.position.id;
+
+  const empAssign = await reqJson(url, `/api/v1/users/${empId}`, {
+    method: 'PUT', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { positionId: qaPosId, directorId: adminId },
+  });
+  assert.equal(empAssign.status, 200, empAssign.text);
+  assert.equal(empAssign.json.positionId, qaPosId);
+  assert.equal(empAssign.json.department, 'Quality');
+  assert.equal(empAssign.json.access, 'employee');
+
+  const dueTask = await reqJson(url, '/api/v1/tasks', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { projectId: proj.json.id, title: 'MySQL Overdue Check', status: 'progress', priority: 'high', assigneeId: empId, due: '2026-12-10' },
+  });
+  assert.equal(dueTask.status, 200, dueTask.text);
+
+  const sweep = await reqJson(url, '/api/v1/admin/reminders/run', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { nowIso: '2026-12-12T10:00:00+04:00' },
+  });
+  assert.equal(sweep.status, 200, sweep.text);
+  assert.ok(sweep.json.sent >= 1);
+
+  const sweepDup = await reqJson(url, '/api/v1/admin/reminders/run', {
+    method: 'POST', headers: { ...hdr, 'X-CSRF-Token': csrf }, cookie,
+    body: { nowIso: '2026-12-12T10:05:00+04:00' },
+  });
+  assert.equal(sweepDup.status, 200, sweepDup.text);
+  assert.equal(sweepDup.json.sent, 0);
 });

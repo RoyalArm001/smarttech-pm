@@ -119,9 +119,9 @@ async function verifyUpgradeAndRollback(sourceDbPath, label) {
 
       // Run incremental migration from 007 -> latest (includes mandatory pre-migration encrypted backup)
       const migRes = runMigrations(beforeDb, cfg);
-      assert.equal(migRes.appliedCount, 8, `${label}: should apply 008, 009, 010, 011, 013, 014, 015, 016`);
-      assert.equal(migRes.currentVersion, '016');
-      assert.equal(beforeDb.get('PRAGMA user_version').user_version, 16);
+      assert.equal(migRes.appliedCount, 9, `${label}: should apply 008, 009, 010, 011, 013, 014, 015, 016, 017`);
+      assert.equal(migRes.currentVersion, '017');
+      assert.equal(beforeDb.get('PRAGMA user_version').user_version, 17);
       assert.equal(beforeDb.get('PRAGMA integrity_check').integrity_check, 'ok');
       assert.equal(beforeDb.get('PRAGMA foreign_key_check'), undefined);
 

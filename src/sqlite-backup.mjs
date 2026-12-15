@@ -14,6 +14,15 @@ import { getMigrationFiles } from './migrate.mjs';
  */
 export const TABLE_SPECS = [
   {
+    table: 'job_positions',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['name']],
+    datetimeCols: new Set(['created_at', 'updated_at']),
+    cols: ['id', 'name', 'department', 'active', 'created_by', 'created_at', 'updated_at'],
+    defaults: { department: '', active: 1, created_by: null },
+  },
+  {
     table: 'users',
     pk: ['id'],
     autoInc: true,
@@ -27,6 +36,7 @@ export const TABLE_SPECS = [
       'gender', 'nationality', 'preferred_language',
       'invite_status', 'invite_lang', 'invite_sent_at', 'invite_error',
       'account_status', 'activated_at', 'deleted_at', 'deleted_by', 'original_email',
+      'position_id', 'department', 'manager_id', 'director_id',
       'created_at', 'updated_at',
     ],
     defaults: {
@@ -55,6 +65,10 @@ export const TABLE_SPECS = [
       deleted_at: null,
       deleted_by: null,
       original_email: null,
+      position_id: null,
+      department: '',
+      manager_id: null,
+      director_id: null,
     },
   },
   {
@@ -311,13 +325,13 @@ export const TABLE_SPECS = [
       'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at',
       'workflow_type', 'approval_stage', 'manager_id', 'director_id',
       'manager_approved_by', 'manager_approved_at', 'director_approved_by', 'director_approved_at',
-      'approval_note', 'checklist_total', 'checklist_done',
+      'approval_note', 'checklist_total', 'checklist_done', 'reminder_version',
     ],
     defaults: {
       description: '', status: 'todo', priority: 'medium', assignee_id: null, due_date: null,
       estimate: null, created_by: null, workflow_type: 'task', approval_stage: 'none',
       manager_id: null, director_id: null, manager_approved_by: null, manager_approved_at: null,
-      director_approved_by: null, director_approved_at: null, approval_note: '', checklist_total: 0, checklist_done: 0,
+      director_approved_by: null, director_approved_at: null, approval_note: '', checklist_total: 0, checklist_done: 0, reminder_version: 1,
     },
   },
   {
@@ -490,8 +504,8 @@ export const TABLE_SPECS = [
     autoInc: false,
     uniqueKeys: [],
     datetimeCols: new Set(['updated_at']),
-    cols: ['user_id', 'enabled', 'notify_assigned', 'notify_updated', 'mobile_push_token', 'mobile_platform', 'updated_at'],
-    defaults: { enabled: 1, notify_assigned: 1, notify_updated: 1, mobile_push_token: null, mobile_platform: null },
+    cols: ['user_id', 'enabled', 'notify_assigned', 'notify_updated', 'notify_email', 'mobile_push_token', 'mobile_platform', 'updated_at'],
+    defaults: { enabled: 1, notify_assigned: 1, notify_updated: 1, notify_email: 1, mobile_push_token: null, mobile_platform: null },
   },
   {
     table: 'notifications',
@@ -596,6 +610,33 @@ export const TABLE_SPECS = [
     datetimeCols: new Set(['created_at']),
     cols: ['id', 'discussion_id', 'actor_id', 'event', 'from_status', 'to_status', 'task_id', 'note', 'created_at'],
     defaults: { actor_id: null, from_status: null, to_status: null, task_id: null, note: '' },
+  },
+  {
+    table: 'reminder_settings',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'id', 'enabled', 'timezone', 'intervals_hours_json', 'notify_due_today', 'notify_overdue_daily',
+      'notify_manager_on_due', 'notify_director_on_overdue', 'notify_creator_on_overdue', 'escalation_user_ids_json',
+      'channel_in_app', 'channel_push', 'channel_email', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      enabled: 1, timezone: 'Asia/Yerevan', intervals_hours_json: '[48,24]',
+      notify_due_today: 1, notify_overdue_daily: 1, notify_manager_on_due: 1,
+      notify_director_on_overdue: 1, notify_creator_on_overdue: 1, escalation_user_ids_json: '[]',
+      channel_in_app: 1, channel_push: 1, channel_email: 1, updated_by: null,
+    },
+  },
+  {
+    table: 'task_reminder_logs',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [['task_id', 'stage_key', 'due_date', 'reminder_version', 'recipient_user_id', 'assignee_scope']],
+    datetimeCols: new Set(['sent_at']),
+    cols: ['id', 'task_id', 'stage_key', 'due_date', 'reminder_version', 'assignee_scope', 'recipient_user_id', 'recipient_role', 'channels_json', 'status', 'sent_at'],
+    defaults: { reminder_version: 1, assignee_scope: '', channels_json: '[]', status: 'sent' },
   },
 ];
 
@@ -765,7 +806,7 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     // Export inside a MySQL transaction so child/parent row sets are point-in-time consistent
     mysqlDb.tx(() => {
       // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
-      sdb.exec('DELETE FROM storage_settings;');
+      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings;');
 
       for (const spec of TABLE_SPECS) {
         const hasMysqlTable = Boolean(
