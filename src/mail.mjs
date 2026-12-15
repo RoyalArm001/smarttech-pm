@@ -81,7 +81,7 @@ function encodeBase64Body(content) {
     .replace(/.{1,76}/g, '$&\r\n');
 }
 
-export function buildMessage({ from, to, subject, text, html = '', date = new Date() }) {
+export function buildMessage({ from, to, subject, text, html = '', date = new Date(), attachments = [] }) {
   const domain = extractAddress(from).split('@')[1] || 'localhost';
   const headers = [
     `From: ${formatFrom(from)}`,
@@ -92,6 +92,25 @@ export function buildMessage({ from, to, subject, text, html = '', date = new Da
     'MIME-Version: 1.0',
     'Auto-Submitted: auto-generated',
   ];
+  if (attachments.length) {
+    const boundary = `----=_Mixed_${crypto.randomBytes(12).toString('hex')}`;
+    const inner = buildMessage({ from, to, subject, text, html, date });
+    const parts = [inner.slice(inner.indexOf('Content-Type:'))];
+    for (const attachment of attachments) {
+      if (!Buffer.isBuffer(attachment.content) || !/^image\/(png|jpeg|webp)$/.test(attachment.contentType)) {
+        throw new Error('Invalid mail attachment');
+      }
+      const name = encodeURIComponent(String(attachment.filename || 'image').replace(/[\r\n]/g, '').slice(0,150)).replace(/'/g,'%27');
+      parts.push([
+        `Content-Type: ${attachment.contentType}`,
+        `Content-Disposition: attachment; filename*=UTF-8''${name}`,
+        'Content-Transfer-Encoding: base64', '',
+        attachment.content.toString('base64').replace(/.{1,76}/g, '$&\r\n'),
+      ].join('\r\n'));
+    }
+    return [...headers, `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
+      ...parts.flatMap(part => [`--${boundary}`, part]), `--${boundary}--`, ''].join('\r\n');
+  }
   if (!html) {
     return [
       ...headers,
@@ -304,7 +323,7 @@ export async function verifySmtpConnection(cfg) {
  * Sends one email message (plain text or multipart HTML+text). Resolves on "250 queued".
  * Never logs or returns credentials or message bodies.
  */
-export async function sendMail(cfg, { to, subject, text, html = '' }) {
+export async function sendMail(cfg, { to, subject, text, html = '', attachments = [] }) {
   const smtp = resolveLiveSmtpConfig(cfg)?.smtp;
   if (!smtp?.host || smtp.configured === false) throw new MailNotConfiguredError();
   const rcpt = String(to || '').trim();
@@ -317,7 +336,7 @@ export async function sendMail(cfg, { to, subject, text, html = '' }) {
     await conn.cmd(`MAIL FROM:<${sender}>`, 250, 'MAIL FROM');
     await conn.cmd(`RCPT TO:<${rcpt}>`, [250, 251], 'RCPT TO');
     await conn.cmd('DATA', 354, 'DATA');
-    const msg = buildMessage({ from: smtp.from, to: rcpt, subject, text, html })
+    const msg = buildMessage({ from: smtp.from, to: rcpt, subject, text, html, attachments })
       .replace(/(^|\r\n)\./g, '$1..');
     await conn.cmd(`${msg}\r\n.`, 250, 'message');
     try { conn.socket.write('QUIT\r\n'); } catch { /* ignore */ }

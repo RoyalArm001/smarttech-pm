@@ -2768,3 +2768,15 @@ dialog.mention-card-dlg{width:min(380px,94vw);padding:0;border-radius:16px}
 .file-preview-expanded{width:98vw;max-width:98vw;height:96dvh;max-height:96dvh}
 .file-preview-expanded .file-preview-content{max-height:80dvh}
 .file-preview-unsupported{padding:24px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:10px}
+
+.support-open{margin-bottom:16px}
+.support-dialog{width:min(680px,94vw);max-width:94vw;max-height:92dvh;overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:20px}
+.support-dialog form{display:flex;flex-direction:column;gap:12px}
+.support-dialog textarea{resize:vertical;min-height:80px}
+.support-options{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.support-dialog .field{min-width:0}
+.support-dialog details>.field{margin-top:12px}
+.support-images{display:flex;flex-wrap:wrap;gap:10px}
+.support-image{display:flex;flex-direction:column;gap:6px;width:150px;overflow-wrap:anywhere}
+.support-image img{width:150px;height:100px;object-fit:contain;background:var(--panel-alt)}
+@media(max-width:480px){.support-options{grid-template-columns:1fr}.support-dialog{padding:12px}.support-dialog .actions{flex-wrap:wrap}}

@@ -992,6 +992,7 @@ syncOnlineStatus();
 
 /* ---------- Вход / выход / сброс пароля ---------- */
 function showLogin() {
+  window.SmartTechSupport?.close();
   closeEmpActionMenu();
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
   renderRevision++;
@@ -3190,6 +3191,7 @@ function infoContent(target) {
 }
 
 function bindHelpSearch(root, rerender) {
+  window.SmartTechSupport?.bind(root, {api, user:S.setupMode?null:S.me});
   const input = root.querySelector('#helpSearch');
   if (!input) return;
   let timer;

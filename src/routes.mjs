@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath, resolveLiveSmtpConfig } from './config.mjs';
 import { registerStorageRoutes } from './storage-routes.mjs';
+import { registerSupportRoutes } from './support-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
@@ -6164,6 +6165,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   registerStorageRoutes(route, workDb, cfg);
+  registerSupportRoutes(route, {db:workDb,cfg});
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg });
 
