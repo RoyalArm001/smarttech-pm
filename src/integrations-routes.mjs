@@ -303,7 +303,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   async function requireNextcloudConn(userOrId, { requireTalk = false } = {}) {
     const conn = await ensureAutoConnectedNextcloud(userOrId);
     if (conn?.decryptError) {
-      throw new HttpError(500, 'Локальная ошибка расшифровки учётных данных Nextcloud (проверьте ключ шифрования)', 'INTEGRATION_DECRYPT_ERROR');
+      throw new HttpError(409, 'Локальная ошибка расшифровки учётных данных Nextcloud (проверьте ключ шифрования)', 'INTEGRATION_DECRYPT_ERROR');
     }
     if (!conn || !conn.accessSecret) {
       throw new HttpError(409, 'Подключите личный аккаунт Nextcloud в Настройках → Интеграции', 'INTEGRATION_NOT_CONNECTED');
