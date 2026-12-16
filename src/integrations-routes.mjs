@@ -70,7 +70,7 @@ import {
 } from './rbac.mjs';
 import { handleStreamingUpload } from './storage.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
-import { recordEmployeeIncident } from './monitoring-and-incidents.mjs';
+import { classifyNextcloudError, recordEmployeeIncident } from './monitoring-and-incidents.mjs';
 
 function wrapSchemaGuard(fn) {
   return async ctx => {
@@ -198,7 +198,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     if (!Number.isInteger(userId) || userId <= 0) return null;
 
     let conn = getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
-    if (!conn || conn.authType !== 'admin_preconfigured' || !conn.accessSecret) {
+    if (!conn || conn.decryptError || conn.authType !== 'admin_preconfigured' || !conn.accessSecret) {
       return conn;
     }
 
@@ -233,7 +233,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     } else if (conn.status === 'error') {
       cooldownOk = elapsedMs > 15_000;
     } else if (conn.status === 'needs_reauth') {
-      cooldownOk = elapsedMs > 60_000;
+      // Prevent repeated authentication attempts every minute that trigger Nextcloud brute-force 429;
+      // only retry automatically after a 60-minute cooldown (or on explicit force / credential update).
+      cooldownOk = elapsedMs > 3600_000;
     }
     if (!cooldownOk) return conn;
 
@@ -300,11 +302,16 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   async function requireNextcloudConn(userOrId, { requireTalk = false } = {}) {
     const conn = await ensureAutoConnectedNextcloud(userOrId);
+    if (conn?.decryptError) {
+      throw new HttpError(500, 'Локальная ошибка расшифровки учётных данных Nextcloud (проверьте ключ шифрования)', 'INTEGRATION_DECRYPT_ERROR');
+    }
     if (!conn || !conn.accessSecret) {
       throw new HttpError(409, 'Подключите личный аккаунт Nextcloud в Настройках → Интеграции', 'INTEGRATION_NOT_CONNECTED');
     }
     if (conn.status === 'needs_reauth') {
-      throw new HttpError(401, 'Требуется повторная авторизация Nextcloud в Настройках → Интеграции', 'INTEGRATION_REAUTH_REQUIRED');
+      const e = new HttpError(401, 'Требуется повторная авторизация Nextcloud в Настройках → Интеграции', 'INTEGRATION_REAUTH_REQUIRED');
+      e._localNeedsReauth = true;
+      throw e;
     }
     if (requireTalk && conn.capabilities?.talkInstalled === false) {
       throw new HttpError(501, 'На подключённом сервере Nextcloud приложение Talk не установлено', 'TALK_NOT_SUPPORTED');
@@ -316,28 +323,30 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     try {
       return await fn();
     } catch (err) {
-      const temporary = isTemporaryUpstreamErr(err);
-      if (!temporary && err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED') {
+      // Do not spam duplicate incidents when requireNextcloudConn already rejected locally without calling upstream.
+      if (err?._localNeedsReauth) throw err;
+      const cls = classifyNextcloudError(err);
+      if (cls.isAuth && component === 'nextcloud') {
         try { updateIntegrationStatus(db, userId, 'nextcloud', 'needs_reauth', err.message); } catch { /* ignore */ }
       }
-      if (temporary) {
-        const isRateLimit = Number(err?.status) === 429 || err?.code === 'UPSTREAM_RATE_LIMIT';
+      if (cls.temporary) {
         recordEmployeeIncident(workDb || db, {
           employeeId: null,
           component: 'nextcloud',
-          category: isRateLimit ? 'rate_limited' : 'upstream_outage',
-          severity: 'high',
-          message: err?.message || 'Сервер Nextcloud временно недоступен',
-          errorCode: err?.code || String(err?.status || ''),
+          category: cls.category,
+          severity: cls.severity,
+          message: err?.message || cls.defaultMessage,
+          errorCode: cls.errorCode,
         });
       } else {
+        const subAuthAsAccess = cls.isAuth && (component === 'nextcloud_files' || component === 'nextcloud_talk');
         recordEmployeeIncident(workDb || db, {
           employeeId: userId,
           component,
-          category: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'auth_expired' : 'integration_error',
-          severity: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'high' : 'medium',
-          message: err?.message || 'Ошибка Nextcloud',
-          errorCode: err?.code || String(err?.status || ''),
+          category: subAuthAsAccess ? 'access_denied' : cls.category,
+          severity: subAuthAsAccess ? 'medium' : cls.severity,
+          message: err?.message || cls.defaultMessage,
+          errorCode: subAuthAsAccess ? 'REMOTE_ACCESS_REQUIRED' : cls.errorCode,
         });
       }
       throw err;
@@ -1079,9 +1088,26 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       clearUserCaches(user.id);
       return { ok: true, integration: listPublicIntegrations(db, user.id).nextcloud };
     } catch (err) {
-      const temporary = isTemporaryUpstreamErr(err);
-      const nextStatus = !temporary && err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'needs_reauth' : 'error';
-      updateIntegrationStatus(db, user.id, 'nextcloud', nextStatus, err.message);
+      const cls = classifyNextcloudError(err);
+      if (cls.temporary) {
+        const keepStatus = conn.status === 'connected' ? 'connected' : 'error';
+        const capsObj = {
+          ...(conn.capabilities || {}),
+          _monitoring: {
+            ...(conn.capabilities?._monitoring || {}),
+            authStatus: conn.status === 'needs_reauth' ? 'needs_reauth' : 'valid',
+            serviceStatus: cls.serviceStatus,
+            temporary: true,
+            errorCode: cls.errorCode,
+            retryAfterSec: cls.retryAfterSec,
+            checkedAt: new Date().toISOString().slice(0, 19).replace('T', ' '),
+          },
+        };
+        updateIntegrationStatus(db, user.id, 'nextcloud', keepStatus, err.message, capsObj);
+      } else {
+        const nextStatus = cls.isAuth ? 'needs_reauth' : (cls.kind === 'access_denied' && conn.status === 'connected' ? 'connected' : 'error');
+        updateIntegrationStatus(db, user.id, 'nextcloud', nextStatus, err.message);
+      }
       throw err;
     }
   });

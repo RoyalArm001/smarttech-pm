@@ -625,3 +625,193 @@ test('Nextcloud v1.10.1 monitoring isolation: 3600s default interval, background
     await mock.close();
   }
 });
+
+test('Nextcloud v1.10.3 error classification & INC-B7D768B8/INC-9CF16A85 prevention across 16 accounts (401/403/429/503/timeout/circuit/decrypt)', async () => {
+  const { classifyNextcloudError, recordEmployeeIncident } = await import('../src/monitoring-and-incidents.mjs');
+  const { HttpError } = await import('../src/validation.mjs');
+  upstreamBreakers.clear();
+  upstreamHostScheduler.clear();
+  clearNextcloudCapabilitiesCache();
+
+  const mock = await createMockNextcloudServer();
+  let env = null;
+  try {
+    env = makeTempDb(mock.baseUrl);
+    const employees = await seedEmployees(env.db, 16);
+
+    // 1. Seed 16 configured employees (14 connected + 2 already confirmed needs_reauth)
+    for (let i = 0; i < employees.length; i++) {
+      const emp = employees[i];
+      upsertIntegration(env.db, env.cfg, {
+        userId: emp.id,
+        provider: 'nextcloud',
+        baseUrl: mock.baseUrl,
+        authType: 'admin_preconfigured',
+        accountId: emp.login,
+        loginName: emp.login,
+        accountEmail: emp.email,
+        accessSecret: `v1103-secret-${emp.login}`,
+        status: i >= 14 ? 'needs_reauth' : 'connected',
+        lastCheckedAt: '2020-01-01 00:00:00',
+      });
+    }
+
+    // 2. INC-B7D768B8 exact reproduction:
+    //    Profile succeeds (200 OK), Files fails with 401, Talk hits 429 (Retry-After: 5).
+    //    System-level rate_limited incident MUST carry UPSTREAM_RATE_LIMIT (NEVER INTEGRATION_REAUTH_REQUIRED)
+    //    AND overall employee connection status MUST remain 'connected'!
+    const mixedRes = await verifyEmployeeIntegrationConnection({
+      db: env.db,
+      cfg: env.cfg,
+      userId: employees[0].id,
+      provider: 'nextcloud',
+      triggerSource: 'manual',
+      ncProbes: {
+        fetchProfile: async () => ({
+          baseUrl: mock.baseUrl,
+          accountId: employees[0].login,
+          loginName: employees[0].login,
+          accountName: employees[0].name,
+          accountEmail: employees[0].email,
+          capabilities: { talkInstalled: true, talkRoomApiVersion: 'v4' },
+        }),
+        listFiles: async () => { throw new HttpError(401, 'Требуется повторная авторизация Nextcloud', 'INTEGRATION_REAUTH_REQUIRED'); },
+        listTalkRooms: async () => {
+          const e = new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT');
+          e.retryAfterSec = 5;
+          throw e;
+        },
+      },
+    });
+    assert.equal(mixedRes.dbStatus, 'connected', 'Files 401 after Profile 200 OK must NOT invalidate entire Nextcloud connection');
+    assert.equal(mixedRes.authStatus, 'valid');
+    assert.equal(mixedRes.filesStatus, 'error');
+    assert.equal(mixedRes.talkStatus, 'rate_limited');
+
+    const sysRateInc = env.db.get(
+      "SELECT * FROM employee_incidents WHERE employee_id IS NULL AND component = 'nextcloud' AND category = 'rate_limited' ORDER BY id DESC LIMIT 1"
+    );
+    assert.ok(sysRateInc, 'Centralized system-level rate_limited incident must be created');
+    assert.equal(sysRateInc.error_code, 'UPSTREAM_RATE_LIMIT', 'System rate_limited incident must NEVER carry INTEGRATION_REAUTH_REQUIRED (INC-B7D768B8)');
+    assert.doesNotMatch(sysRateInc.sanitized_message, /повторн\S*\s+авториз|reauth/i);
+
+    const filesEmpInc = env.db.get(
+      "SELECT * FROM employee_incidents WHERE employee_id = ? AND component = 'nextcloud_files' ORDER BY id DESC LIMIT 1",
+      employees[0].id
+    );
+    assert.ok(filesEmpInc, 'Files sub-component issue must be isolated on nextcloud_files');
+    assert.equal(filesEmpInc.category, 'access_denied');
+    assert.equal(filesEmpInc.error_code, 'REMOTE_ACCESS_REQUIRED');
+
+    // Defensive invariant check in recordEmployeeIncident itself
+    const guarded = recordEmployeeIncident(env.db, {
+      employeeId: null,
+      component: 'nextcloud',
+      category: 'rate_limited',
+      severity: 'medium',
+      message: 'Требуется повторная авторизация Nextcloud',
+      errorCode: 'INTEGRATION_REAUTH_REQUIRED',
+    });
+    const guardedRow = env.db.get('SELECT * FROM employee_incidents WHERE id = ?', guarded.id);
+    assert.equal(guardedRow.error_code, 'UPSTREAM_RATE_LIMIT');
+
+    // 3. Verify all 7 distinct error classifications: 401, 403, 429, 503, timeout, circuit breaker, decrypt failure
+    assert.equal(classifyNextcloudError(new HttpError(401, 'unauth', 'INTEGRATION_REAUTH_REQUIRED')).category, 'auth_expired');
+    assert.equal(classifyNextcloudError(new HttpError(403, 'forbidden', 'REMOTE_ACCESS_REQUIRED')).category, 'access_denied');
+    assert.equal(classifyNextcloudError(new HttpError(429, 'rl', 'UPSTREAM_RATE_LIMIT')).category, 'rate_limited');
+    assert.equal(classifyNextcloudError(new HttpError(503, 'unavail', 'UPSTREAM_UNAVAILABLE')).category, 'upstream_outage');
+    assert.equal(classifyNextcloudError(new HttpError(504, 'timeout', 'UPSTREAM_TIMEOUT')).category, 'upstream_timeout');
+    assert.equal(classifyNextcloudError(new HttpError(503, 'cb', 'UPSTREAM_CIRCUIT_OPEN')).category, 'circuit_breaker_open');
+    assert.equal(classifyNextcloudError(new HttpError(500, 'dec', 'INTEGRATION_DECRYPT_ERROR')).category, 'credential_decryption_error');
+
+    // 3a. HTTP 403 on Profile keeps connected status and creates access_denied (never needs_reauth)
+    const res403 = await verifyEmployeeIntegrationConnection({
+      db: env.db, cfg: env.cfg, userId: employees[1].id, provider: 'nextcloud', triggerSource: 'scheduled',
+      ncProbes: { fetchProfile: async () => { throw new HttpError(403, 'Недостаточно прав в Nextcloud', 'REMOTE_ACCESS_REQUIRED'); } },
+    });
+    assert.equal(res403.dbStatus, 'connected', 'HTTP 403 must NOT downgrade connected employee to needs_reauth');
+    assert.equal(res403.authStatus, 'valid');
+    const inc403 = env.db.get("SELECT category, error_code, severity FROM employee_incidents WHERE employee_id = ? AND error_code = 'REMOTE_ACCESS_REQUIRED'", employees[1].id);
+    assert.equal(inc403?.category, 'access_denied');
+    assert.equal(inc403?.severity, 'medium');
+
+    // 3b. Network timeout & Circuit breaker create separate system-level temporary incidents (never needs_reauth)
+    const resTimeout = await verifyEmployeeIntegrationConnection({
+      db: env.db, cfg: env.cfg, userId: employees[2].id, provider: 'nextcloud', triggerSource: 'scheduled',
+      ncProbes: { fetchProfile: async () => { throw new HttpError(504, 'Внешний сервис не ответил вовремя', 'UPSTREAM_TIMEOUT'); } },
+    });
+    assert.equal(resTimeout.dbStatus, 'connected');
+    assert.ok(env.db.get("SELECT id FROM employee_incidents WHERE employee_id IS NULL AND category = 'upstream_timeout' AND error_code = 'UPSTREAM_TIMEOUT'"));
+
+    const resCb = await verifyEmployeeIntegrationConnection({
+      db: env.db, cfg: env.cfg, userId: employees[3].id, provider: 'nextcloud', triggerSource: 'scheduled',
+      ncProbes: { fetchProfile: async () => { throw new HttpError(503, 'Circuit open', 'UPSTREAM_CIRCUIT_OPEN'); } },
+    });
+    assert.equal(resCb.dbStatus, 'connected');
+    assert.ok(env.db.get("SELECT id FROM employee_incidents WHERE employee_id IS NULL AND category = 'circuit_breaker_open' AND error_code = 'UPSTREAM_CIRCUIT_OPEN'"));
+
+    // 3c. Local credential decryption failure is classified as INTEGRATION_DECRYPT_ERROR (never needs_reauth)
+    //     and preserves the encrypted ciphertext untouched in DB!
+    const origEnc = env.db.get("SELECT access_secret_enc FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'", employees[4].id).access_secret_enc;
+    const wrongKeyCfg = { ...env.cfg, dataKey: Buffer.from('f'.repeat(64), 'hex') };
+    const decRes = await verifyEmployeeIntegrationConnection({
+      db: env.db, cfg: wrongKeyCfg, userId: employees[4].id, provider: 'nextcloud', triggerSource: 'scheduled',
+    });
+    assert.equal(decRes.errorCode, 'INTEGRATION_DECRYPT_ERROR');
+    assert.equal(decRes.dbStatus, 'error');
+    assert.notEqual(decRes.dbStatus, 'needs_reauth', 'Local decryption failure must NEVER be marked needs_reauth');
+    const afterEnc = env.db.get("SELECT access_secret_enc, status FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'", employees[4].id);
+    assert.equal(afterEnc.access_secret_enc, origEnc, 'Encrypted ciphertext must remain untouched after decrypt failure');
+    assert.equal(afterEnc.status, 'error');
+    assert.ok(env.db.get("SELECT id FROM employee_incidents WHERE employee_id = ? AND category = 'credential_decryption_error' AND error_code = 'INTEGRATION_DECRYPT_ERROR'", employees[4].id));
+    // Restore status with real key for sweep test
+    env.db.run("UPDATE user_integrations SET status = 'connected', last_checked_at = '2020-01-01 00:00:00', next_retry_after = NULL WHERE user_id = ? AND provider = 'nextcloud'", employees[4].id);
+
+    // 4. INC-9CF16A85 prevention: Scheduled background sweep MUST skip already-confirmed needs_reauth accounts
+    //    so rejected credentials never hammer Nextcloud and trigger brute-force 429 for all employees!
+    mock.state.mode = 'ok';
+    mock.state.requestOrder = [];
+    for (let i = 0; i < 14; i++) {
+      env.db.run("UPDATE user_integrations SET last_checked_at = '2020-01-01 00:00:00', next_retry_after = NULL WHERE user_id = ? AND provider = 'nextcloud'", employees[i].id);
+    }
+    // Concurrent overlapping sweeps: second call must report lockedByOtherProcess=true
+    mock.state.delayMs = 15;
+    const [sweep1, sweep2] = await Promise.all([
+      runIntegrationMonitoringSweep(env.db, env.cfg, { force: false }),
+      runIntegrationMonitoringSweep(env.db, env.cfg, { force: false }),
+    ]);
+    mock.state.delayMs = 0;
+    assert.equal(sweep1.checked, 14, 'Scheduled sweep must check only the 14 non-needs_reauth accounts');
+    assert.equal(sweep1.skipped, 2, 'Scheduled sweep must skip the 2 confirmed needs_reauth accounts');
+    assert.equal(sweep2.lockedByOtherProcess, true, 'Overlapping sweep must be blocked by mutex');
+    assert.equal(mock.state.requestOrder.filter(r => r.login === employees[14].login || r.login === employees[15].login).length, 0, 'Zero upstream requests must be sent for needs_reauth accounts during scheduled sweep');
+
+    // 5. Verified recovery auto-resolves ALL centralized Nextcloud temporary incidents (preserving history!)
+    const openTemp = env.db.all(
+      "SELECT id FROM employee_incidents WHERE employee_id IS NULL AND component = 'nextcloud' AND category IN ('rate_limited', 'upstream_outage', 'upstream_timeout', 'circuit_breaker_open') AND status IN ('new', 'investigating', 'in_progress')"
+    );
+    assert.equal(openTemp.length, 0, 'All centralized temporary Nextcloud incidents must be auto-resolved after verified recovery');
+    const resolvedHistory = env.db.all(
+      "SELECT id, status FROM employee_incidents WHERE employee_id IS NULL AND component = 'nextcloud' AND status = 'resolved'"
+    );
+    assert.ok(resolvedHistory.length >= 3, 'Resolved historical incidents must be preserved in DB');
+
+    // 6. Simulated restart: re-open DB and confirm all 16 employees' encrypted credentials remain intact
+    env.db.close();
+    const reopened = openDatabase(path.join(env.dir, 'test.sqlite'));
+    try {
+      for (const emp of employees) {
+        const restored = getIntegrationWithSecrets(reopened, env.cfg, emp.id, 'nextcloud');
+        assert.equal(restored.accessSecret, `v1103-secret-${emp.login}`, `Encrypted credentials must survive restart for ${emp.login}`);
+      }
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    upstreamBreakers.clear();
+    upstreamHostScheduler.clear();
+    clearNextcloudCapabilitiesCache();
+    env?.cleanup();
+    await mock.close();
+  }
+});

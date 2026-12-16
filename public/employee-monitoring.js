@@ -68,6 +68,10 @@
     ['sync_error', 'Ошибка синхронизации'],
     ['rate_limited', 'Ограничение частоты запросов'],
     ['upstream_outage', 'Недоступность внешнего сервиса'],
+    ['upstream_timeout', 'Таймаут внешнего сервиса'],
+    ['circuit_breaker_open', 'Защитная пауза подключений'],
+    ['access_denied', 'Недостаточно прав доступа'],
+    ['credential_decryption_error', 'Ошибка расшифровки учётных данных'],
     ['server_error', 'Ошибка сервера'],
     ['client_error', 'Ошибка клиента'],
     ['application_error', 'Ошибка приложения'],
@@ -746,7 +750,7 @@
     return `<div class="card inc-card" data-inc-id="${inc.id}">
       <div class="sup-req-head">
         <div>
-          <span class="sub"><b>${esc(inc.incidentCode)}</b> · ${esc(compLbl)}${catLbl ? ` · ${esc(catLbl)}` : ''} · ${esc(inc.employeeName || tr('Система'))}</span>
+          <span class="sub"><b>${esc(inc.incidentCode)}</b> · <span class="badge ${inc.employeeId ? 'b-mute' : 'b-warn'}">${esc(tr(inc.employeeId ? 'Сотрудник' : 'Системный'))}</span> · ${esc(compLbl)}${catLbl ? ` · ${esc(catLbl)}` : ''} · ${esc(inc.employeeName || tr('Система'))}</span>
           <div class="mt-4">${esc(inc.sanitizedMessage)}</div>
         </div>
         <div class="sup-req-badges">
@@ -1411,7 +1415,7 @@
             await api('PUT', '/api/admin/integrations/monitoring', {
               enabled: document.getElementById('pdMonEnabled').checked,
               notifySuperAdminOnFailure: document.getElementById('pdMonNotify').checked,
-              checkIntervalSeconds: Number(document.getElementById('pdMonInt').value || 300),
+              checkIntervalSeconds: Number(document.getElementById('pdMonInt').value || 3600),
               requestTimeoutMs: Number(document.getElementById('pdMonTimeout').value || 5000),
               retryBackoffSeconds: Number(document.getElementById('pdMonBackoff').value || 120),
               incidentRetentionDays: Number(document.getElementById('pdMonRet').value || 90),

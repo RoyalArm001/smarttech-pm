@@ -160,10 +160,31 @@ export function recordEmployeeIncident(db, {
     const cleanCategory = String(category || 'application_error').trim().slice(0, 48) || 'application_error';
     const cleanSeverity = INCIDENT_SEVERITIES.includes(severity) ? severity : 'medium';
     const cleanMsg = sanitizeErrorMessage(message, 1000);
-    const cleanCode = String(errorCode || '').trim().slice(0, 64);
+    let cleanCode = String(errorCode || '').trim().slice(0, 64);
+    let finalMsg = cleanMsg;
+    // Consistency invariant: a temporary system-level upstream incident (rate limit, outage,
+    // timeout, circuit breaker) MUST NEVER carry INTEGRATION_REAUTH_REQUIRED.
+    if (['rate_limited', 'upstream_outage', 'upstream_timeout', 'circuit_breaker_open'].includes(cleanCategory)) {
+      if (!cleanCode || cleanCode === 'INTEGRATION_REAUTH_REQUIRED' || cleanCode === 'NEXTCLOUD_CLOUD_APPROVAL_REQUIRED') {
+        cleanCode = cleanCategory === 'rate_limited'
+          ? 'UPSTREAM_RATE_LIMIT'
+          : (cleanCategory === 'upstream_timeout'
+            ? 'UPSTREAM_TIMEOUT'
+            : (cleanCategory === 'circuit_breaker_open' ? 'UPSTREAM_CIRCUIT_OPEN' : 'UPSTREAM_UNAVAILABLE'));
+      }
+      if (/повторн\S*\s+авториз|reauth/i.test(finalMsg)) {
+        finalMsg = cleanCategory === 'rate_limited'
+          ? 'Nextcloud ограничил частоту запросов. Повторите позже.'
+          : (cleanCategory === 'upstream_timeout'
+            ? 'Превышено время ожидания ответа от сервера Nextcloud'
+            : (cleanCategory === 'circuit_breaker_open'
+              ? 'Защитная пауза подключений к Nextcloud (circuit breaker). Повторите позже.'
+              : 'Сервер Nextcloud временно недоступен'));
+      }
+    }
     const cleanCorr = String(correlationId || crypto.randomBytes(6).toString('hex')).trim().slice(0, 64);
     const empId = Number.isInteger(Number(employeeId)) && Number(employeeId) > 0 ? Number(employeeId) : null;
-    const msgBasis = cleanMsg.replace(/\b\d+\b/g, '#').slice(0, 200);
+    const msgBasis = finalMsg.replace(/\b\d+\b/g, '#').slice(0, 200);
     const dedupeKey = crypto
       .createHash('sha256')
       .update(`${empId || 0}|${cleanComponent}|${cleanCategory}|${cleanCode}|${msgBasis}`)
@@ -192,7 +213,7 @@ export function recordEmployeeIncident(db, {
              updated_at = ?
          WHERE id = ?`,
         nextSev,
-        cleanMsg,
+        finalMsg,
         cleanCorr,
         nowSql,
         nowSql,
@@ -218,7 +239,7 @@ export function recordEmployeeIncident(db, {
       cleanComponent,
       cleanCategory,
       cleanSeverity,
-      cleanMsg,
+      finalMsg,
       cleanCode,
       cleanCorr,
       nowSql,
@@ -290,14 +311,143 @@ export function isTemporaryUpstreamError(err) {
   return st === 429 || st === 502 || st === 503 || st === 504 || TEMPORARY_UPSTREAM_CODES.has(code);
 }
 
-function isAuthError(err) {
-  if (isTemporaryUpstreamError(err)) return false;
+/**
+ * Authoritative Nextcloud/upstream error classifier separating:
+ * - HTTP 401 -> auth_expired (INTEGRATION_REAUTH_REQUIRED)
+ * - HTTP 403 -> access_denied (REMOTE_ACCESS_REQUIRED, NOT auth expiry)
+ * - HTTP 429 -> rate_limited (UPSTREAM_RATE_LIMIT, temporary system-level)
+ * - HTTP 502/503 -> upstream_outage (UPSTREAM_UNAVAILABLE, temporary system-level)
+ * - Timeout (504/UPSTREAM_TIMEOUT) -> upstream_timeout (temporary system-level)
+ * - Circuit breaker (UPSTREAM_CIRCUIT_OPEN) -> circuit_breaker_open (temporary system-level)
+ * - Decryption failure -> credential_decryption_error (local configuration error)
+ */
+export function classifyNextcloudError(err) {
   const st = Number(err?.status || 0);
-  const code = String(err?.code || '');
-  return st === 401
-    || code === 'INTEGRATION_REAUTH_REQUIRED'
-    || code === 'NEXTCLOUD_CLOUD_APPROVAL_REQUIRED'
-    || code === 'NEXTCLOUD_LOGIN_MISMATCH';
+  const rawCode = String(err?.code || '').trim();
+  const retryAfterSec = Math.max(0, Number(err?.retryAfterSec || 0));
+
+  if (rawCode === 'INTEGRATION_DECRYPT_ERROR') {
+    return {
+      kind: 'decrypt_error',
+      temporary: false,
+      isAuth: false,
+      isRateLimit: false,
+      isSystemScoped: false,
+      errorCode: 'INTEGRATION_DECRYPT_ERROR',
+      category: 'credential_decryption_error',
+      severity: 'high',
+      serviceStatus: 'error',
+      defaultMessage: 'Локальная ошибка расшифровки учётных данных интеграции (проверьте ключ шифрования).',
+      retryAfterSec: 0,
+    };
+  }
+  if (st === 429 || rawCode === 'UPSTREAM_RATE_LIMIT') {
+    return {
+      kind: 'rate_limit',
+      temporary: true,
+      isAuth: false,
+      isRateLimit: true,
+      isSystemScoped: true,
+      errorCode: 'UPSTREAM_RATE_LIMIT',
+      category: 'rate_limited',
+      severity: 'medium',
+      serviceStatus: 'rate_limited',
+      defaultMessage: 'Nextcloud ограничил частоту запросов. Повторите позже.',
+      retryAfterSec,
+    };
+  }
+  if (rawCode === 'UPSTREAM_CIRCUIT_OPEN') {
+    return {
+      kind: 'circuit_open',
+      temporary: true,
+      isAuth: false,
+      isRateLimit: false,
+      isSystemScoped: true,
+      errorCode: 'UPSTREAM_CIRCUIT_OPEN',
+      category: 'circuit_breaker_open',
+      severity: 'medium',
+      serviceStatus: 'temporarily_unavailable',
+      defaultMessage: 'Защитная пауза подключений к Nextcloud (circuit breaker). Повторите позже.',
+      retryAfterSec,
+    };
+  }
+  if (st === 504 || rawCode === 'UPSTREAM_TIMEOUT') {
+    return {
+      kind: 'timeout',
+      temporary: true,
+      isAuth: false,
+      isRateLimit: false,
+      isSystemScoped: true,
+      errorCode: 'UPSTREAM_TIMEOUT',
+      category: 'upstream_timeout',
+      severity: 'medium',
+      serviceStatus: 'temporarily_unavailable',
+      defaultMessage: 'Превышено время ожидания ответа от сервера Nextcloud',
+      retryAfterSec,
+    };
+  }
+  if (st === 502 || st === 503 || TEMPORARY_UPSTREAM_CODES.has(rawCode)) {
+    return {
+      kind: 'upstream_unavailable',
+      temporary: true,
+      isAuth: false,
+      isRateLimit: false,
+      isSystemScoped: true,
+      errorCode: rawCode && TEMPORARY_UPSTREAM_CODES.has(rawCode) ? rawCode : 'UPSTREAM_UNAVAILABLE',
+      category: 'upstream_outage',
+      severity: 'high',
+      serviceStatus: 'temporarily_unavailable',
+      defaultMessage: 'Сервер Nextcloud временно недоступен',
+      retryAfterSec,
+    };
+  }
+  if (st === 403 || rawCode === 'REMOTE_ACCESS_REQUIRED') {
+    return {
+      kind: 'access_denied',
+      temporary: false,
+      isAuth: false,
+      isRateLimit: false,
+      isSystemScoped: false,
+      errorCode: rawCode || 'REMOTE_ACCESS_REQUIRED',
+      category: 'access_denied',
+      severity: 'medium',
+      serviceStatus: 'available',
+      defaultMessage: 'Недостаточно прав в Nextcloud для этого ресурса',
+      retryAfterSec: 0,
+    };
+  }
+  if (st === 401 || rawCode === 'INTEGRATION_REAUTH_REQUIRED' || rawCode === 'NEXTCLOUD_CLOUD_APPROVAL_REQUIRED' || rawCode === 'NEXTCLOUD_LOGIN_MISMATCH') {
+    return {
+      kind: 'auth_failed',
+      temporary: false,
+      isAuth: true,
+      isRateLimit: false,
+      isSystemScoped: false,
+      errorCode: rawCode || 'INTEGRATION_REAUTH_REQUIRED',
+      category: 'auth_expired',
+      severity: 'high',
+      serviceStatus: 'available',
+      defaultMessage: 'Требуется повторная авторизация Nextcloud',
+      retryAfterSec: 0,
+    };
+  }
+  return {
+    kind: 'other',
+    temporary: false,
+    isAuth: false,
+    isRateLimit: false,
+    isSystemScoped: false,
+    errorCode: rawCode || (st ? `HTTP_${st}` : 'NEXTCLOUD_CHECK_FAILED'),
+    category: 'connection_error',
+    severity: 'medium',
+    serviceStatus: 'error',
+    defaultMessage: 'Ошибка подключения к Nextcloud',
+    retryAfterSec: 0,
+  };
+}
+
+function isAuthError(err) {
+  return classifyNextcloudError(err).isAuth;
 }
 
 function safeParseJsonObj(raw) {
@@ -395,6 +545,36 @@ export async function verifyEmployeeIntegrationConnection({
   const existingCaps = safeParseJsonObj(existingMeta?.capabilitiesJson);
 
   const conn = getIntegrationWithSecrets(db, cfg, userId, provider);
+  if (conn?.decryptError) {
+    const errMsg = sanitizeErrorMessage(conn.lastError || 'Локальная ошибка расшифровки учётных данных интеграции', 300);
+    recordEmployeeIncident(db, {
+      employeeId: userId,
+      component: provider,
+      category: 'credential_decryption_error',
+      severity: 'high',
+      message: errMsg,
+      errorCode: 'INTEGRATION_DECRYPT_ERROR',
+      nowSql,
+    });
+    return {
+      ok: false,
+      provider,
+      userId,
+      status: 'error',
+      dbStatus: 'error',
+      authStatus: 'decrypt_error',
+      serviceStatus: 'error',
+      profileStatus: 'error',
+      filesStatus: 'error',
+      talkStatus: 'error',
+      temporary: false,
+      retryAfterSec: 0,
+      lastError: errMsg,
+      errorCode: 'INTEGRATION_DECRYPT_ERROR',
+      checkedAt: nowSql,
+      durationMs: Math.max(0, Date.now() - startedMs),
+    };
+  }
   if (!conn || (!conn.accessSecret && !conn.refreshSecret)) {
     return {
       ok: false,
@@ -433,6 +613,10 @@ export async function verifyEmployeeIntegrationConnection({
   let talkOk = null;
   let sanitizedErr = '';
   let errorCode = '';
+  let temporaryFailure = null;
+  let profileFailure = null;
+  let filesFailure = null;
+  let talkFailure = null;
   let updatedCaps = { ...existingCaps };
 
   if (provider === 'nextcloud') {
@@ -458,27 +642,38 @@ export async function verifyEmployeeIntegrationConnection({
       };
       updatedCaps = { ...existingCaps, ...(profile.capabilities || {}) };
 
-      // Verify Nextcloud Files WebDAV endpoint independently
+      // Verify Nextcloud Files WebDAV endpoint independently.
+      // Because /ocs/v2.php/cloud/user JUST verified valid credentials, a Files-only failure
+      // MUST NEVER invalidate authStatus or downgrade the entire Nextcloud connection to needs_reauth.
       try {
         await ncFilesFn(liveConn, probeCfg, '/', { priority: requestPriority });
         filesOk = 1;
         filesStatus = 'connected';
       } catch (filesErr) {
         filesOk = 0;
-        if (isTemporaryUpstreamError(filesErr)) {
+        const fCls = classifyNextcloudError(filesErr);
+        const fMsg = sanitizeErrorMessage(filesErr?.message || fCls.defaultMessage || 'Nextcloud Files error', 300);
+        if (fCls.temporary) {
           temporaryOutage = true;
-          isRateLimited = Number(filesErr?.status) === 429 || filesErr?.code === 'UPSTREAM_RATE_LIMIT';
-          retryAfterSec = Math.max(retryAfterSec, Number(filesErr?.retryAfterSec || 0));
+          isRateLimited = isRateLimited || fCls.isRateLimit;
+          retryAfterSec = Math.max(retryAfterSec, fCls.retryAfterSec);
           serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
           filesStatus = serviceStatus;
-        } else if (isAuthError(filesErr)) {
-          authStatus = 'needs_reauth';
-          filesStatus = 'needs_reauth';
+          if (!temporaryFailure || fCls.isRateLimit) {
+            temporaryFailure = { ...fCls, message: fMsg };
+          }
         } else {
           filesStatus = 'error';
+          filesFailure = {
+            ...fCls,
+            category: fCls.kind === 'access_denied' ? 'access_denied' : (fCls.isAuth ? 'access_denied' : fCls.category),
+            errorCode: fCls.isAuth ? 'REMOTE_ACCESS_REQUIRED' : fCls.errorCode,
+            severity: 'medium',
+            message: fCls.isAuth ? 'Ошибка доступа к Nextcloud Files (учётная запись подключена)' : fMsg,
+          };
         }
-        sanitizedErr = sanitizeErrorMessage(filesErr?.message || 'Nextcloud Files error', 300);
-        errorCode = String(filesErr?.code || 'NC_FILES_ERROR');
+        sanitizedErr = fMsg;
+        errorCode = fCls.errorCode;
       }
 
       // Verify Nextcloud Talk endpoint independently if Talk is installed
@@ -495,21 +690,30 @@ export async function verifyEmployeeIntegrationConnection({
             talkStatus = 'connected';
           } catch (talkErr) {
             talkOk = 0;
-            if (isTemporaryUpstreamError(talkErr)) {
+            const tCls = classifyNextcloudError(talkErr);
+            const tMsg = sanitizeErrorMessage(talkErr?.message || tCls.defaultMessage || 'Nextcloud Talk error', 300);
+            if (tCls.temporary) {
               temporaryOutage = true;
-              isRateLimited = isRateLimited || Number(talkErr?.status) === 429 || talkErr?.code === 'UPSTREAM_RATE_LIMIT';
-              retryAfterSec = Math.max(retryAfterSec, Number(talkErr?.retryAfterSec || 0));
+              isRateLimited = isRateLimited || tCls.isRateLimit;
+              retryAfterSec = Math.max(retryAfterSec, tCls.retryAfterSec);
               serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
               talkStatus = serviceStatus;
-            } else if (isAuthError(talkErr)) {
-              authStatus = 'needs_reauth';
-              talkStatus = 'needs_reauth';
+              if (!temporaryFailure || tCls.isRateLimit) {
+                temporaryFailure = { ...tCls, message: tMsg };
+              }
             } else {
               talkStatus = 'error';
+              talkFailure = {
+                ...tCls,
+                category: tCls.kind === 'access_denied' ? 'access_denied' : (tCls.isAuth ? 'access_denied' : tCls.category),
+                errorCode: tCls.isAuth ? 'REMOTE_ACCESS_REQUIRED' : tCls.errorCode,
+                severity: 'medium',
+                message: tCls.isAuth ? 'Ошибка доступа к Nextcloud Talk (учётная запись подключена)' : tMsg,
+              };
             }
             if (!sanitizedErr) {
-              sanitizedErr = sanitizeErrorMessage(talkErr?.message || 'Nextcloud Talk error', 300);
-              errorCode = String(talkErr?.code || 'NC_TALK_ERROR');
+              sanitizedErr = tMsg;
+              errorCode = tCls.errorCode;
             }
           }
         }
@@ -518,17 +722,9 @@ export async function verifyEmployeeIntegrationConnection({
         talkStatus = 'disconnected';
       }
 
-      if (authStatus === 'needs_reauth' || filesStatus === 'needs_reauth' || talkStatus === 'needs_reauth') {
-        nextStatus = 'needs_reauth';
-      } else if (temporaryOutage) {
-        // Profile auth succeeded (or temporary Talk/Files blip): never disconnect a working account.
-        nextStatus = 'connected';
-      } else if (filesStatus === 'error') {
-        nextStatus = 'error';
-      } else {
-        // Profile and Files succeeded; Talk unavailability alone stays independent in talk_status.
-        nextStatus = 'connected';
-      }
+      // Profile authentication succeeded: preserve overall status = 'connected' even if Files or Talk
+      // had a temporary outage or sub-service permission restriction (independent health statuses).
+      nextStatus = 'connected';
 
       // Refresh account/capabilities metadata without mutating encrypted password
       try {
@@ -543,13 +739,16 @@ export async function verifyEmployeeIntegrationConnection({
         );
       } catch { /* non-fatal */ }
     } catch (err) {
-      if (isTemporaryUpstreamError(err)) {
+      const pCls = classifyNextcloudError(err);
+      const pMsg = sanitizeErrorMessage(err?.message || pCls.defaultMessage, 300);
+      if (pCls.temporary) {
         temporaryOutage = true;
-        isRateLimited = Number(err?.status) === 429 || err?.code === 'UPSTREAM_RATE_LIMIT';
-        retryAfterSec = Number(err?.retryAfterSec || 0);
-        serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
+        isRateLimited = pCls.isRateLimit;
+        retryAfterSec = pCls.retryAfterSec;
+        serviceStatus = pCls.serviceStatus;
+        temporaryFailure = { ...pCls, message: pMsg };
         // Separate authentication status from temporary service availability:
-        // NEVER classify 429 / 503 / circuit-open as expired credentials!
+        // NEVER classify 429 / 503 / timeout / circuit-open as expired credentials!
         authStatus = prevStatus === 'needs_reauth' ? 'needs_reauth' : 'valid';
         profileStatus = serviceStatus;
         filesStatus = existingMeta?.filesStatus && existingMeta.filesStatus !== 'needs_reauth'
@@ -563,7 +762,7 @@ export async function verifyEmployeeIntegrationConnection({
         nextStatus = prevStatus === 'connected'
           ? 'connected'
           : (prevStatus === 'needs_reauth' ? 'needs_reauth' : 'error');
-      } else if (isAuthError(err)) {
+      } else if (pCls.isAuth) {
         authStatus = 'needs_reauth';
         serviceStatus = 'available';
         profileStatus = 'needs_reauth';
@@ -572,6 +771,16 @@ export async function verifyEmployeeIntegrationConnection({
         filesOk = 0;
         talkOk = 0;
         nextStatus = 'needs_reauth';
+        profileFailure = { ...pCls, message: pMsg };
+      } else if (pCls.kind === 'access_denied') {
+        // HTTP 403 is access restriction / insufficient permissions, NOT invalid credentials!
+        authStatus = prevStatus === 'needs_reauth' ? 'needs_reauth' : 'valid';
+        serviceStatus = 'available';
+        profileStatus = 'error';
+        filesStatus = existingMeta?.filesStatus || 'error';
+        talkStatus = existingMeta?.talkStatus || 'error';
+        nextStatus = prevStatus === 'connected' ? 'connected' : 'error';
+        profileFailure = { ...pCls, message: pMsg };
       } else {
         serviceStatus = 'error';
         profileStatus = 'error';
@@ -580,9 +789,10 @@ export async function verifyEmployeeIntegrationConnection({
         filesOk = 0;
         talkOk = 0;
         nextStatus = 'error';
+        profileFailure = { ...pCls, message: pMsg };
       }
-      sanitizedErr = sanitizeErrorMessage(err?.message || 'Ошибка подключения к Nextcloud', 300);
-      errorCode = String(err?.code || 'NEXTCLOUD_CHECK_FAILED');
+      sanitizedErr = pMsg;
+      errorCode = pCls.errorCode;
     }
   } else {
     // Google Drive live probe + OAuth refresh
@@ -626,7 +836,14 @@ export async function verifyEmployeeIntegrationConnection({
     }
   }
 
-  const checkSucceeded = nextStatus === 'connected' && !temporaryOutage && filesStatus !== 'error' && talkStatus !== 'error';
+  const checkSucceeded = nextStatus === 'connected'
+    && !temporaryOutage
+    && !profileFailure
+    && !filesFailure
+    && !talkFailure
+    && profileStatus !== 'error'
+    && filesStatus !== 'error'
+    && talkStatus !== 'error';
   updatedCaps._monitoring = {
     profileStatus,
     authStatus,
@@ -746,7 +963,7 @@ export async function verifyEmployeeIntegrationConnection({
                resolved_at = ?,
                updated_at = ?
            WHERE employee_id IS NULL AND component = 'nextcloud'
-             AND category IN ('rate_limited', 'upstream_outage')
+             AND category IN ('rate_limited', 'upstream_outage', 'upstream_timeout', 'circuit_breaker_open')
              AND status IN ('new', 'investigating', 'in_progress')`,
           nowSql, nowSql
         )?.changes || 0);
@@ -768,44 +985,100 @@ export async function verifyEmployeeIntegrationConnection({
         });
       }
     } catch { /* non-fatal */ }
-  } else if (provider === 'nextcloud' && temporaryOutage) {
-    // Group shared Nextcloud server rate-limits / outages into ONE centralized system incident
-    // instead of generating per-employee critical incidents for every employee.
-    const sharedInc = recordEmployeeIncident(db, {
-      employeeId: null,
-      component: 'nextcloud',
-      category: isRateLimited ? 'rate_limited' : 'upstream_outage',
-      severity: 'high',
-      message: sanitizedErr || (isRateLimited ? 'Nextcloud ограничил частоту запросов' : 'Сервер Nextcloud временно недоступен'),
-      errorCode,
-      nowSql,
-    });
-    if (settings.notifySuperAdminOnFailure && sharedInc && !sharedInc.deduplicated && typeof notify === 'function') {
-      const saIds = getSuperAdminIds(db);
-      if (saIds.length) {
-        notify({
-          recipientIds: saIds,
-          type: 'integration_failure',
-          i18n: {
-            key: 'integration_failure',
-            params: {
-              provider,
-              providerLabel: 'Nextcloud',
-              employeeName: 'Nextcloud Server',
-              error: sanitizedErr || errorCode || serviceStatus,
+  } else if (provider === 'nextcloud') {
+    // 1. Record temporary shared upstream failures strictly with their own classified code & message
+    //    (NEVER mixing in Files/Talk errors or INTEGRATION_REAUTH_REQUIRED).
+    if (temporaryOutage && temporaryFailure) {
+      const sharedInc = recordEmployeeIncident(db, {
+        employeeId: null,
+        component: 'nextcloud',
+        category: temporaryFailure.category,
+        severity: temporaryFailure.severity,
+        message: temporaryFailure.message || temporaryFailure.defaultMessage,
+        errorCode: temporaryFailure.errorCode,
+        nowSql,
+      });
+      if (settings.notifySuperAdminOnFailure && sharedInc && !sharedInc.deduplicated && typeof notify === 'function') {
+        const saIds = getSuperAdminIds(db);
+        if (saIds.length) {
+          notify({
+            recipientIds: saIds,
+            type: 'integration_failure',
+            i18n: {
+              key: 'integration_failure',
+              params: {
+                provider,
+                providerLabel: 'Nextcloud',
+                employeeName: 'Nextcloud Server',
+                error: temporaryFailure.message || temporaryFailure.errorCode,
+              },
             },
-          },
-          url: '/#problems',
-          allowDuplicate: false,
-        });
+            url: '/#problems',
+            allowDuplicate: false,
+          });
+        }
       }
+    }
+    // 2. Record non-temporary employee-level failures independently per component (profile / files / talk)
+    if (profileFailure) {
+      recordEmployeeIncident(db, {
+        employeeId: userId,
+        component: 'nextcloud',
+        category: profileFailure.category,
+        severity: profileFailure.severity,
+        message: profileFailure.message || profileFailure.defaultMessage,
+        errorCode: profileFailure.errorCode,
+        nowSql,
+      });
+      if (settings.notifySuperAdminOnFailure && (prevStatus === 'connected' || prevConsec === 1) && typeof notify === 'function') {
+        const saIds = getSuperAdminIds(db);
+        if (saIds.length) {
+          notify({
+            recipientIds: saIds,
+            type: 'integration_failure',
+            i18n: {
+              key: 'integration_failure',
+              params: {
+                provider,
+                providerLabel: 'Nextcloud',
+                employeeName: targetUser.name,
+                error: profileFailure.message || profileFailure.errorCode,
+              },
+            },
+            url: `/#users/${userId}/integrations`,
+            allowDuplicate: false,
+          });
+        }
+      }
+    }
+    if (filesFailure) {
+      recordEmployeeIncident(db, {
+        employeeId: userId,
+        component: 'nextcloud_files',
+        category: filesFailure.category,
+        severity: filesFailure.severity,
+        message: filesFailure.message || filesFailure.defaultMessage,
+        errorCode: filesFailure.errorCode,
+        nowSql,
+      });
+    }
+    if (talkFailure) {
+      recordEmployeeIncident(db, {
+        employeeId: userId,
+        component: 'nextcloud_talk',
+        category: talkFailure.category,
+        severity: talkFailure.severity,
+        message: talkFailure.message || talkFailure.defaultMessage,
+        errorCode: talkFailure.errorCode,
+        nowSql,
+      });
     }
   } else {
     recordEmployeeIncident(db, {
       employeeId: userId,
       component: comp,
       category: nextStatus === 'needs_reauth' ? 'auth_expired' : 'connection_error',
-      severity: nextConsec >= 3 ? 'critical' : (nextStatus === 'needs_reauth' ? 'high' : 'medium'),
+      severity: nextStatus === 'needs_reauth' ? 'high' : 'medium',
       message: sanitizedErr || `${provider} ${nextStatus}`,
       errorCode,
       nowSql,
@@ -820,7 +1093,7 @@ export async function verifyEmployeeIntegrationConnection({
             key: 'integration_failure',
             params: {
               provider,
-              providerLabel: provider === 'nextcloud' ? 'Nextcloud' : 'Google Drive',
+              providerLabel: 'Google Drive',
               employeeName: targetUser.name,
               error: sanitizedErr || errorCode || nextStatus,
             },
@@ -917,6 +1190,7 @@ export async function runIntegrationMonitoringSweep(db, cfg, {
     try {
       rows = db.all(
         `SELECT ui.user_id AS userId, ui.provider, ui.base_url AS baseUrl,
+                ui.status,
                 ui.last_checked_at AS lastCheckedAt,
                 ui.next_retry_after AS nextRetryAfter,
                 ui.consecutive_failures AS consecutiveFailures
@@ -952,6 +1226,12 @@ export async function runIntegrationMonitoringSweep(db, cfg, {
       }
 
       if (!force) {
+        // Prevent repeated authentication attempts against Nextcloud/Google for accounts already
+        // confirmed as needs_reauth (avoids Nextcloud brute-force 429 affecting all employees).
+        if (r.status === 'needs_reauth') {
+          summary.skipped++;
+          continue;
+        }
         if (r.nextRetryAfter) {
           const retryMs = Date.parse(String(r.nextRetryAfter).replace(' ', 'T') + 'Z');
           if (!Number.isNaN(retryMs) && retryMs > nowMs) {

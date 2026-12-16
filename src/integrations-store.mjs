@@ -76,8 +76,18 @@ export function getIntegrationWithSecrets(db, cfg, userId, provider) {
     accessSecret = row.access_secret_enc ? decryptField(row.access_secret_enc, key, aadFor(userId, provider, 'access')) : '';
     refreshSecret = row.refresh_secret_enc ? decryptField(row.refresh_secret_enc, key, aadFor(userId, provider, 'refresh')) : '';
   } catch {
-    updateIntegrationStatus(db, userId, provider, 'needs_reauth', 'Не удалось расшифровать токен; подключите аккаунт заново.');
-    return null;
+    // Credential decryption failure is a LOCAL encryption/configuration problem,
+    // NOT an upstream Nextcloud/Google auth expiration. Preserve encrypted ciphertext
+    // untouched and never misclassify as needs_reauth!
+    const errMsg = 'Локальная ошибка расшифровки учётных данных интеграции (проверьте ключ шифрования).';
+    try { updateIntegrationStatus(db, userId, provider, 'error', errMsg); } catch { /* non-fatal */ }
+    const broken = toPublicIntegration({ ...row, status: 'error', last_error: errMsg });
+    broken.userId = userId;
+    broken.decryptError = true;
+    broken.errorCode = 'INTEGRATION_DECRYPT_ERROR';
+    Object.defineProperty(broken, 'accessSecret', { value: '', enumerable: false, writable: true });
+    Object.defineProperty(broken, 'refreshSecret', { value: '', enumerable: false, writable: true });
+    return broken;
   }
   const record = toPublicIntegration(row);
   record.userId = userId;
