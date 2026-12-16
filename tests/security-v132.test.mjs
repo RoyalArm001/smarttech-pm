@@ -778,7 +778,7 @@ test('Migration 005 upgrades a v1.3.1 (schema 4) database without data loss and 
     db = openDatabase(sqlitePath);
     try {
       const r5 = runMigrations(db, cfg);
-      assert.equal(r5.currentVersion, '018');
+      assert.equal(r5.currentVersion, '019');
       const row = db.get("SELECT mfa_enabled, mfa_secret_enc, mfa_pending_secret_enc, mfa_last_used_step FROM users WHERE email = 'old@st.am'");
       assert.deepEqual({ ...row }, { mfa_enabled: 1, mfa_secret_enc: 'enc:v1:dummy', mfa_pending_secret_enc: null, mfa_last_used_step: null });
       assert.equal(db.get("SELECT COUNT(*) AS n FROM projects WHERE name = 'Legacy'").n, 1);
