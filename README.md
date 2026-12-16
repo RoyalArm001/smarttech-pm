@@ -356,7 +356,7 @@ The repository uses AI-assisted development where it is documented by Git histor
       <a href="https://www.deepseek.com/">
         <img src="docs/assets/ai/brand-deepseek.svg" alt="DeepSeek" width="60" height="60"><br>
         <strong>DeepSeek</strong><br>
-        <sub>DeepSeek · Free / API</sub>
+        <sub>Advisor</sub>
       </a>
     </td>
     <td align="center" width="25%">
@@ -382,8 +382,8 @@ The repository uses AI-assisted development where it is documented by Git histor
 | **Codex** | OpenAI | ChatGPT Plus | $20.00 / mo | 1 | **$20.00 / mo** | `royalarm001` |
 | **GitHub Copilot** | GitHub | Copilot Pro | $10.00 / mo | 1 | **$10.00 / mo** | `royalarm001` |
 | **Cursor** | Cursor | Cursor Pro | $20.00 / mo | 1 | **$20.00 / mo** | `itarmenia001` |
-| **DeepSeek** | DeepSeek | Free Web / API | $0.00 / mo *(API pay-as-you-go)* | 1 | **$0.00 / mo** | — |
-| **HackerAI** | HackerAI | Pro | $29.00 / mo *($24/mo annual)* | 1 | **$29.00 / mo** | — |
+| **DeepSeek** | DeepSeek | Advisor *(Consultant)* | — | — | — | — |
+| **HackerAI** | HackerAI | Pro | $29.00 / mo *($24/mo annual)* | 1 | **$29.00 / mo** | `ditaknet` |
 | **Total (Active Paid Subscriptions)** | | | | **7 paid** | **$138.97 / mo** | |
 
 > *Pricing reflects publicly listed vendor subscription rates (USD/month, 2026). Full email addresses and private credentials are intentionally hidden for privacy and security.*
@@ -393,7 +393,9 @@ The repository uses AI-assisted development where it is documented by Git histor
 - **Claude Code, Gemini (Antigravity), Codex and Cursor:** used across architecture, security hardening, database migrations, Nextcloud/Google Drive/MCP integrations, UI/UX redesign and automated testing.
 - **Codex (`royalarm001`):** repository security documents also describe Codex deployment/mobile integration work in the v1.1.0–v1.2.0 period and subsequent backend reviews.
 - **Cursor (`itarmenia001`):** AI code editor (Cursor Pro) used for implementation, code review and debugging.
-- **GitHub Copilot:** used for repository review and documentation preparation.
+- **DeepSeek:** used as an AI advisor / consultant for architecture and technical consultation.
+- **HackerAI (`ditaknet`):** HackerAI Pro used for independent security analysis and defensive hardening checks.
+- **GitHub Copilot (`royalarm001`):** used for repository review and documentation preparation.
 - **Human authors:** commit authorship remains with the human Git commit authors recorded in Git history. AI assistance is not presented as replacement for human authorship.
 
 The detailed, evidence-based history is in [docs/AI-PROMPTS.md](docs/AI-PROMPTS.md).
