@@ -158,6 +158,7 @@ function scanSql(sql, onPlaceholder) {
 export function mysqlSql(source) {
   let sql = String(source || '').trim().replace(/;$/, '');
   sql = sql.replace(/^INSERT OR IGNORE INTO/i, 'INSERT IGNORE INTO');
+  sql = sql.replace(/^INSERT OR REPLACE INTO/i, 'REPLACE INTO');
   sql = sql
     .replace(/ON CONFLICT\s*\([^)]+\)\s*DO UPDATE SET/gi, 'ON DUPLICATE KEY UPDATE')
     .replace(/\bexcluded\.(\w+)/g, 'VALUES($1)')

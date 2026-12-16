@@ -160,9 +160,11 @@ function saveIdempotency(db, userId, toolName, idem, responseObj) {
   if (!idem?.key) return;
   try {
     db.run(
-      `INSERT OR REPLACE INTO mcp_idempotency_keys (
+      `INSERT INTO mcp_idempotency_keys (
          user_id, tool_name, idempotency_key, request_hash, response_json, created_at, expires_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, tool_name, idempotency_key) DO UPDATE SET
+         request_hash = excluded.request_hash, response_json = excluded.response_json, expires_at = excluded.expires_at`,
       userId, toolName, idem.key, idem.reqHash, JSON.stringify(responseObj), utcNowSql(), utcShiftSql(24 * 3600_000)
     );
   } catch { /* non-fatal */ }

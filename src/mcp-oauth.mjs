@@ -920,8 +920,9 @@ export function checkDistributedMcpRateLimit(db, bucketKey, maxPerMin = 120) {
   const existing = db.get('SELECT window_start AS windowStart, request_count AS requestCount FROM mcp_rate_limits WHERE bucket_key = ?', bucketKey);
   if (!existing || Number(existing.windowStart) !== windowStart) {
     db.run(
-      `INSERT OR REPLACE INTO mcp_rate_limits (bucket_key, window_start, request_count, updated_at)
-       VALUES (?, ?, 1, ?)`,
+      `INSERT INTO mcp_rate_limits (bucket_key, window_start, request_count, updated_at)
+       VALUES (?, ?, 1, ?)
+       ON CONFLICT(bucket_key) DO UPDATE SET window_start = excluded.window_start, request_count = 1, updated_at = excluded.updated_at`,
       bucketKey, windowStart, nowSql
     );
     return { allowed: true, remaining: Math.max(0, maxPerMin - 1), retryAfterSec: 0 };
