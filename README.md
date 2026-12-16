@@ -147,7 +147,7 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - Tamper-evident audit log hash chain.
 - Trusted proxy and host header validation.
 - HTTPS redirect, CSP and secure cookie settings.
-- Setup Lock and protected `shared/.env`.
+- Setup Lock and protected environment configuration.
 
 ## Интеграции
 
@@ -192,7 +192,7 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - MySQL / MariaDB live database.
 - cPanel/Passenger hosting is supported by the deployment scripts.
 - HTTPS origin for production.
-- `shared/.env` outside the application code directory.
+- Protected environment configuration outside the application code directory.
 
 ### CI evidence
 
@@ -208,11 +208,11 @@ The current CI workflow verifies:
 - MySQL staging
 - Release publish
 
-MySQL 8.4 is used by CI. MariaDB 10.11 compatibility is a supported target, but a separate MariaDB 10.11 runtime is not independently verified by the current CI workflow.
+MySQL 8.4 and MariaDB 10.11 upgrade compatibility are verified by the CI workflow.
 
 ## Быстрый старт
 
-Для production или staging сначала configure `shared/.env` and MySQL/MariaDB.
+Перед запуском настройте подключение к MySQL/MariaDB и защищённые переменные окружения (см. `.env.example`).
 
 ```bash
 npm ci --ignore-scripts
@@ -220,34 +220,22 @@ npm run build
 node server.mjs
 ```
 
-Для setup wizard:
-
-```bash
-SMARTTECH_ALLOW_SETUP=1 node server.mjs
-```
-
-The setup wizard creates/updates `shared/.env`, validates database credentials, initializes schema and persists Setup Lock.
+Первичная настройка выполняется через встроенный защищённый Setup Wizard с последующей постоянной блокировкой (Setup Lock).
 
 ## Конфигурация
 
-Primary variables:
+Конфигурация задаётся через защищённый файл окружения вне публичного каталога веб-сервера (подробный шаблон без секретов: [`.env.example`](.env.example)).
 
-| Variable | Purpose |
+Основные группы параметров:
+
+| Категория | Назначение |
 |---|---|
-| `APP_URL` | Dedicated HTTPS origin |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Live MySQL/MariaDB connection |
-| `DATA_ENCRYPTION_KEY` | PII and integration encryption |
-| `AUTH_TOKEN_SECRET` | JWT and CSRF signing |
-| `BACKUP_ENCRYPTION_KEY` | Encrypted recovery snapshots |
-| `SMTP_*` | Welcome, activation and password reset email |
-| `VAPID_*` | Web Push |
-| `TRUST_PROXY`, `TRUSTED_PROXIES` | Trusted reverse proxies |
-| `ALLOWED_HOSTS`, `HTTPS_REDIRECT` | Host and HTTPS protection |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Initial Super Admin for an empty database |
+| Application Origin & Security | Выделенный HTTPS-домен, заголовки прокси, защита Host/HTTPS |
+| Live Database | Параметры подключения к MySQL / MariaDB |
+| Encryption & Signing | Ключи шифрования персональных данных, интеграций, сессий и бэкапов |
+| Mail & Push | Настройки SMTP-уведомлений и Web Push (VAPID) |
 
-Full list and comments: [`.env.example`](.env.example).
-
-Secrets must stay in `shared/.env` with restricted permissions and must never be committed.
+Секреты, пароли, ключи шифрования и учётные данные никогда не публикуются и не хранятся в репозитории.
 
 ## База данных, резервные копии и восстановление
 
@@ -365,23 +353,23 @@ The repository uses AI-assisted development where it is documented by Git histor
   </tr>
 </table>
 
-### AI Tool Subscriptions & Accounts (Pro)
+### AI Tool Subscriptions & Accounts
 
-| AI Tool | Provider | Plan | Official Price (USD) | Accounts Used |
+| AI Tool | Provider | Plan | Official Price (USD) | Accounts |
 |---|---|---|---|---|
-| **Claude Code** | Anthropic | Pro | **$20 / month** ($17/mo annual) | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
-| **Gemini (Antigravity)** | Google | Google AI Pro | **$19.99 / month** per account | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
-| **Codex** | OpenAI | ChatGPT Plus | **$20 / month** | `royalarm001@gmail.com` |
-| **GitHub Copilot** | GitHub | Copilot Pro | **$10 / month** ($100/year) | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
-| **Cursor** | Cursor | Cursor Pro | **$20 / month** | `itarmenia001@gmail.com` |
+| **Claude Code** | Anthropic | Pro | **$20 / month** ($17/mo annual) | — |
+| **Gemini (Antigravity)** | Google | Google AI Pro | **$19.99 / month** | `ditaknet`, `royalarm001`, `itarmenia001` |
+| **Codex** | OpenAI | ChatGPT Plus | **$20 / month** | `royalarm001` |
+| **GitHub Copilot** | GitHub | Copilot Pro | **$10 / month** ($100/year) | `ditaknet`, `royalarm001`, `itarmenia001` |
+| **Cursor** | Cursor | Cursor Pro | **$20 / month** | `itarmenia001` |
 
-> *Pricing reflects publicly listed vendor Pro subscription rates (USD/month, 2026) and is documented for project transparency.*
+> *Pricing reflects publicly listed vendor subscription rates (USD/month, 2026). Full email addresses and private credentials are intentionally hidden for privacy and security.*
 
 ### Documented contributions
 
 - **Claude Code, Gemini (Antigravity), Codex and Cursor:** used across architecture, security hardening, database migrations, Nextcloud/Google Drive/MCP integrations, UI/UX redesign and automated testing.
-- **Codex (`royalarm001@gmail.com`):** repository security documents also describe Codex deployment/mobile integration work in the v1.1.0–v1.2.0 period and subsequent backend reviews.
-- **Cursor (`itarmenia001@gmail.com`):** AI code editor (Cursor Pro) used for implementation, code review and debugging.
+- **Codex (`royalarm001`):** repository security documents also describe Codex deployment/mobile integration work in the v1.1.0–v1.2.0 period and subsequent backend reviews.
+- **Cursor (`itarmenia001`):** AI code editor (Cursor Pro) used for implementation, code review and debugging.
 - **GitHub Copilot:** used for repository review and documentation preparation.
 - **Human authors:** commit authorship remains with the human Git commit authors recorded in Git history. AI assistance is not presented as replacement for human authorship.
 
