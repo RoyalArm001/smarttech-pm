@@ -121,7 +121,7 @@ async function verifyUpgradeAndRollback(sourceDbPath, label) {
       const migRes = runMigrations(beforeDb, cfg);
       assert.equal(migRes.appliedCount, 11, `${label}: should apply 008..019`);
       assert.equal(migRes.currentVersion, '019');
-      assert.equal(beforeDb.get('PRAGMA user_version').user_version, 18);
+      assert.equal(beforeDb.get('PRAGMA user_version').user_version, 19);
       assert.equal(beforeDb.get('PRAGMA integrity_check').integrity_check, 'ok');
       assert.equal(beforeDb.get('PRAGMA foreign_key_check'), undefined);
 
