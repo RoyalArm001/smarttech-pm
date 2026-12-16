@@ -235,6 +235,11 @@ function createPacketReader(getSocket) {
             const tErr = new Error('MySQL query timed out');
             tErr.code = 'ETIMEDOUT';
             reject(tErr);
+            // The server may still answer the abandoned request, and that late reply would then be read as the
+            // response to the next query on this socket. A timed-out connection is out of sync: close it, so the
+            // caller reconnects instead of receiving another query's rows.
+            closedErr = tErr;
+            try { getSocket().destroy(); } catch { /* ignore */ }
           }, timeoutMs);
         }
         const entry = { resolve: wrapResolve, reject: wrapReject };
