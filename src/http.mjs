@@ -393,21 +393,21 @@ export function createRequestHandler({ db, cfg, routes }) {
       parsedPath = url.pathname;
 
       if (cfg.isProduction && cfg.appOrigin) {
-        // Permanent canonical redirect for www.<canonical-host> -> https://<canonical-host>
-        // Target is strictly cfg.appOrigin (never the Host header), preserving path & query safely.
-        const reqHost = getRequestHost(cfg, req);
-        let reqHostname = '';
-        let canonicalHostname = '';
-        try { reqHostname = new URL(`http://${reqHost}`).hostname.toLowerCase(); } catch { /* ignore */ }
-        try { canonicalHostname = new URL(cfg.appOrigin).hostname.toLowerCase(); } catch { /* ignore */ }
-        if (canonicalHostname && !canonicalHostname.startsWith('www.') && reqHostname === `www.${canonicalHostname}`) {
-          const target = new URL(url.pathname + url.search, cfg.appOrigin);
-          if (target.origin !== cfg.appOrigin) throw new HttpError(400, 'Неверный адрес');
-          res.writeHead(308, { Location: target.href, 'Cache-Control': 'public, max-age=3600' });
-          return res.end();
-        }
         // Host Header Injection: only the configured origin (plus loopback for on-server probes) is served.
         if (!isAllowedHost(cfg, req)) {
+          // Permanent canonical redirect for www.<canonical-host> -> https://<canonical-host>
+          // when www.<canonical-host> is not explicitly configured in ALLOWED_HOSTS (fixes 421 MISDIRECTED_REQUEST).
+          const reqHost = getRequestHost(cfg, req);
+          let reqHostname = '';
+          let canonicalHostname = '';
+          try { reqHostname = new URL(`http://${reqHost}`).hostname.toLowerCase(); } catch { /* ignore */ }
+          try { canonicalHostname = new URL(cfg.appOrigin).hostname.toLowerCase(); } catch { /* ignore */ }
+          if (canonicalHostname && !canonicalHostname.startsWith('www.') && reqHostname === `www.${canonicalHostname}`) {
+            const target = new URL(url.pathname + url.search, cfg.appOrigin);
+            if (target.origin !== cfg.appOrigin) throw new HttpError(400, 'Неверный адрес');
+            res.writeHead(308, { Location: target.href, 'Cache-Control': 'public, max-age=3600' });
+            return res.end();
+          }
           throw new HttpError(421, 'Неизвестный адрес сайта', 'MISDIRECTED_REQUEST');
         }
         // HTTPS redirect: X-Forwarded-Proto is honoured only from a trusted proxy peer. The target is always
