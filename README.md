@@ -388,15 +388,19 @@ The repository uses AI-assisted development where it is documented by Git histor
 
 > *Pricing reflects publicly listed vendor subscription rates (USD/month, 2026). Full email addresses and private credentials are intentionally hidden for privacy and security.*
 
-### Documented contributions
+### AI Contribution Report (By Role & Workload)
 
-- **Claude Code, Gemini (Antigravity), Codex and Cursor:** used across architecture, security hardening, database migrations, Nextcloud/Google Drive/MCP integrations, UI/UX redesign and automated testing.
-- **Codex (`royalarm001`):** repository security documents also describe Codex deployment/mobile integration work in the v1.1.0–v1.2.0 period and subsequent backend reviews.
-- **Cursor (`itarmenia001`):** AI code editor (Cursor Pro) used for implementation, code review and debugging.
-- **DeepSeek:** used as an AI advisor / consultant for architecture and technical consultation.
-- **HackerAI (`ditaknet`):** HackerAI Pro used for independent security analysis and defensive hardening checks.
-- **GitHub Copilot (`royalarm001`):** used for repository review and documentation preparation.
-- **Human authors:** commit authorship remains with the human Git commit authors recorded in Git history. AI assistance is not presented as replacement for human authorship.
+| AI Tool | Primary Role | Workload | Key Responsibilities & Deliverables |
+|---|---|---|---|
+| **Gemini (Antigravity)** | Core System & Backend Engineering | **Primary (Highest)** | Internal system architecture, core server logic, MySQL/MariaDB migrations & checksums, encrypted SQLite backup/recovery, Nextcloud/Google Drive/Claude MCP integrations, monitoring & incident classification, CI/CD and release fixes |
+| **Codex** | Features & UI/UX Design | **High** | Core product functionality, responsive UI/UX design & redesign, mobile/deployment engineering, and feature development |
+| **HackerAI** | Security Auditing & Hardening | **High (Security)** | Independent security audits, vulnerability assessment, penetration testing checks, and defensive security hardening requirements |
+| **Claude Code** | Info, Documentation & QA | **Medium–High (QA)** | Informational & help content, documentation, QA verification, bug hunting, and regression checks |
+| **Cursor** | IDE Development & Debugging | **Medium** | Targeted code implementation, debugging, refactoring, and interactive code review (`itarmenia001`) |
+| **GitHub Copilot** | Review & Docs Support | **Supporting** | Inline code assistance, repository review, and documentation preparation (`royalarm001`) |
+| **DeepSeek** | Technical Advisor | **Advisory** | Architectural consultation, second-opinion analysis, and technical advisory |
+
+- **Human authors:** commit authorship, architecture decisions, final verification and production operations remain with the human Git commit authors recorded in Git history. AI assistance does not replace human authorship.
 
 The detailed, evidence-based history is in [docs/AI-PROMPTS.md](docs/AI-PROMPTS.md).
 
