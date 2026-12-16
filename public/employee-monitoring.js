@@ -205,9 +205,13 @@
       <div id="empCardsGridWrap"><div class="panel empty" aria-busy="true">${esc(tr('Загрузка…'))}</div></div>
     </div>`;
 
+    let loadSeq = 0;
+
     const loadCards = async () => {
       const wrap = document.getElementById('empCardsGridWrap');
       if (!wrap) return;
+      const seq = ++loadSeq;
+      wrap.setAttribute('aria-busy', 'true');
       const params = new URLSearchParams({
         page: String(dirState.page),
         pageSize: String(dirState.pageSize),
@@ -227,9 +231,28 @@
           (!S.departments ? api('GET', '/api/departments').catch(() => ({ departments: [] })) : Promise.resolve(null)),
           (!S.positions ? api('GET', '/api/positions').catch(() => ({ positions: [] })) : Promise.resolve(null)),
         ]);
-        if (!isCurrent() || !wrap.isConnected) return;
+        if (!isCurrent() || !wrap.isConnected || seq !== loadSeq) return;
+        wrap.removeAttribute('aria-busy');
         if (deptRes?.departments) S.departments = deptRes.departments;
         if (posRes?.positions) S.positions = posRes.positions;
+        const posEl = document.getElementById('empDirPos');
+        if (posEl && posEl.options.length <= 1 && (S.positions || []).length) {
+          posEl.innerHTML = `<option value="">${esc(tr('Все должности'))}</option>`
+            + (S.positions || []).map(p => `<option value="${p.id}" ${String(dirState.positionId) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+          if (dirState.positionId) posEl.value = String(dirState.positionId);
+        }
+        const deptEl = document.getElementById('empDirDept');
+        if (deptEl && deptEl.options.length <= 1) {
+          const depts = [...new Set([
+            ...(S.departments || []).map(d => d.name),
+            ...(S.users || []).map(u => u.department).filter(Boolean),
+          ])].sort();
+          if (depts.length) {
+            deptEl.innerHTML = `<option value="">${esc(tr('Все отделы'))}</option>`
+              + depts.map(d => `<option value="${esc(d.toLowerCase())}" ${dirState.department === d.toLowerCase() ? 'selected' : ''}>${esc(d)}</option>`).join('');
+            if (dirState.department) deptEl.value = dirState.department;
+          }
+        }
 
         const items = dirRes?.items || [];
         if (!items.length) {
@@ -359,7 +382,8 @@
         if (prevBtn) prevBtn.onclick = () => { dirState.page = Math.max(1, dirState.page - 1); loadCards(); };
         if (nextBtn) nextBtn.onclick = () => { dirState.page += 1; loadCards(); };
       } catch (err) {
-        if (isCurrent()) wrap.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+        if (seq === loadSeq) wrap.removeAttribute('aria-busy');
+        if (isCurrent() && seq === loadSeq) wrap.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
       }
     };
 
@@ -1338,7 +1362,7 @@
           <form id="pdMonitorForm" class="grid2 mt-8">
             <label><input type="checkbox" id="pdMonEnabled" ${ms.enabled ? 'checked' : ''}> ${esc(tr('Фоновый мониторинг Nextcloud и Google Drive'))}</label>
             <label><input type="checkbox" id="pdMonNotify" ${ms.notifySuperAdminOnFailure ? 'checked' : ''}> ${esc(tr('Уведомлять Super Admin о сбоях'))}</label>
-            <label>${esc(tr('Интервал проверки (сек.)'))}<input type="number" id="pdMonInt" min="60" max="86400" value="${Number(ms.checkIntervalSeconds || 300)}"></label>
+            <label>${esc(tr('Интервал проверки (сек.)'))}<input type="number" id="pdMonInt" min="60" max="86400" value="${Number(ms.checkIntervalSeconds || 3600)}"></label>
             <label>${esc(tr('Таймаут запроса (мс)'))}<input type="number" id="pdMonTimeout" min="1000" max="30000" value="${Number(ms.requestTimeoutMs || 5000)}"></label>
             <label>${esc(tr('Задержка повтора (сек.)'))}<input type="number" id="pdMonBackoff" min="30" max="86400" value="${Number(ms.retryBackoffSeconds || 120)}"></label>
             <label>${esc(tr('Хранение решённых логов (дней)'))}<input type="number" id="pdMonRet" min="7" max="3650" value="${Number(ms.incidentRetentionDays || 90)}"></label>

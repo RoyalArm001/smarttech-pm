@@ -87,6 +87,41 @@ export function getIntegrationWithSecrets(db, cfg, userId, provider) {
   return record;
 }
 
+function syncMonitoringConnectedFields(db, userId, provider, checkedAtSql, capabilities = null) {
+  if (!checkedAtSql) return;
+  try {
+    let capsObj = capabilities;
+    if (capsObj && typeof capsObj === 'string') {
+      try { capsObj = JSON.parse(capsObj); } catch { capsObj = null; }
+    }
+    let talkStatus = 'unknown';
+    if (provider === 'nextcloud') {
+      if (capsObj && typeof capsObj.talkInstalled === 'boolean') {
+        talkStatus = capsObj.talkInstalled ? 'connected' : 'disconnected';
+      } else {
+        talkStatus = 'connected';
+      }
+    } else {
+      talkStatus = 'disconnected';
+    }
+    db.run(
+      `UPDATE /* sync_connected */ user_integrations
+       SET last_sync_at = ?,
+           connected_at = COALESCE(connected_at, ?),
+           consecutive_failures = 0,
+           next_retry_after = NULL,
+           files_status = 'connected',
+           talk_status = ?
+       WHERE user_id = ? AND provider = ?`,
+      checkedAtSql,
+      checkedAtSql,
+      talkStatus,
+      userId,
+      provider
+    );
+  } catch { /* non-fatal on pre-018 schemas or partial mocks */ }
+}
+
 export function upsertIntegration(db, cfg, {
   userId,
   provider,
@@ -185,6 +220,9 @@ export function upsertIntegration(db, cfg, {
         nowSql
       );
     }
+    if (status === 'connected' && checkedAtSql !== null) {
+      syncMonitoringConnectedFields(db, userId, provider, checkedAtSql, capsJson);
+    }
   });
   return listPublicIntegrations(db, userId)[provider];
 }
@@ -216,6 +254,9 @@ export function updateIntegrationStatus(db, userId, provider, status, lastError 
       userId,
       provider
     );
+  }
+  if (status === 'connected' && !capabilities?._monitoring?.temporary) {
+    syncMonitoringConnectedFields(db, userId, provider, nowSql, capabilities);
   }
 }
 

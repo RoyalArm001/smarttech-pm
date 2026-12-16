@@ -306,7 +306,7 @@ export async function pollNextcloudLoginFlow({ baseUrl, pollEndpoint, pollToken 
 export async function fetchNextcloudProfileAndCapabilities(
   { baseUrl, loginName, appPassword },
   cfg,
-  { priority = 'interactive', useCapabilitiesCache = priority === 'background' } = {}
+  { priority = 'interactive', useCapabilitiesCache = true } = {}
 ) {
   const base = validateIntegrationUrl(baseUrl, cfg, { allowedHosts: ncAllowedHosts(cfg), asBaseUrl: true });
   const conn = { baseUrl: base.normalized, loginName, accessSecret: appPassword };

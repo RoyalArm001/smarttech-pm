@@ -38,7 +38,7 @@ export function sanitizeErrorMessage(raw, maxLen = 600) {
 export function getIntegrationMonitoringSettings(db) {
   const defaults = {
     enabled: true,
-    checkIntervalSeconds: 300,
+    checkIntervalSeconds: 3600,
     requestTimeoutMs: 5000,
     retryBackoffSeconds: 120,
     maxRetries: 2,
@@ -50,9 +50,18 @@ export function getIntegrationMonitoringSettings(db) {
   try {
     const row = db.get('SELECT * FROM integration_monitoring_settings WHERE id = 1');
     if (!row) return defaults;
+    let rawInterval = Number(row.check_interval_seconds) || 3600;
+    // Safely upgrade untouched migration-018 default (300s) to the safer 3600s default
+    // without touching any administrator-customized interval (updated_by IS NOT NULL).
+    if (!row.updated_by && rawInterval === 300) {
+      rawInterval = 3600;
+      try {
+        db.run('UPDATE integration_monitoring_settings SET check_interval_seconds = 3600 WHERE id = 1 AND updated_by IS NULL AND check_interval_seconds = 300');
+      } catch { /* read-only or non-fatal */ }
+    }
     return {
       enabled: Boolean(row.enabled),
-      checkIntervalSeconds: Math.min(86400, Math.max(60, Number(row.check_interval_seconds) || 300)),
+      checkIntervalSeconds: Math.min(86400, Math.max(60, rawInterval)),
       requestTimeoutMs: Math.min(30000, Math.max(1000, Number(row.request_timeout_ms) || 5000)),
       retryBackoffSeconds: Math.min(86400, Math.max(30, Number(row.retry_backoff_seconds) || 120)),
       maxRetries: Math.min(10, Math.max(0, Number(row.max_retries ?? 2))),
@@ -511,9 +520,13 @@ export async function verifyEmployeeIntegrationConnection({
 
       if (authStatus === 'needs_reauth' || filesStatus === 'needs_reauth' || talkStatus === 'needs_reauth') {
         nextStatus = 'needs_reauth';
-      } else if (temporaryOutage || filesStatus === 'error' || talkStatus === 'error') {
+      } else if (temporaryOutage) {
+        // Profile auth succeeded (or temporary Talk/Files blip): never disconnect a working account.
+        nextStatus = 'connected';
+      } else if (filesStatus === 'error') {
         nextStatus = 'error';
       } else {
+        // Profile and Files succeeded; Talk unavailability alone stays independent in talk_status.
         nextStatus = 'connected';
       }
 
@@ -545,7 +558,11 @@ export async function verifyEmployeeIntegrationConnection({
         talkStatus = existingMeta?.talkStatus && existingMeta.talkStatus !== 'needs_reauth'
           ? existingMeta.talkStatus
           : serviceStatus;
-        nextStatus = 'error';
+        // Isolate monitoring from authentication: NEVER disconnect or overwrite a working
+        // employee connection to 'error' or 'needs_reauth' on temporary 429/503/timeout outages!
+        nextStatus = prevStatus === 'connected'
+          ? 'connected'
+          : (prevStatus === 'needs_reauth' ? 'needs_reauth' : 'error');
       } else if (isAuthError(err)) {
         authStatus = 'needs_reauth';
         serviceStatus = 'available';
@@ -588,7 +605,9 @@ export async function verifyEmployeeIntegrationConnection({
         authStatus = prevStatus === 'needs_reauth' ? 'needs_reauth' : 'valid';
         profileStatus = serviceStatus;
         filesStatus = serviceStatus;
-        nextStatus = 'error';
+        nextStatus = prevStatus === 'connected'
+          ? 'connected'
+          : (prevStatus === 'needs_reauth' ? 'needs_reauth' : 'error');
       } else if (isAuthError(err)) {
         authStatus = 'needs_reauth';
         profileStatus = 'needs_reauth';
@@ -607,12 +626,13 @@ export async function verifyEmployeeIntegrationConnection({
     }
   }
 
+  const checkSucceeded = nextStatus === 'connected' && !temporaryOutage && filesStatus !== 'error' && talkStatus !== 'error';
   updatedCaps._monitoring = {
     profileStatus,
     authStatus,
     serviceStatus,
     temporary: temporaryOutage,
-    errorCode: nextStatus === 'connected' ? '' : errorCode,
+    errorCode: checkSucceeded ? '' : errorCode,
     retryAfterSec: temporaryOutage ? retryAfterSec : 0,
     checkedAt: nowSql,
   };
@@ -620,9 +640,9 @@ export async function verifyEmployeeIntegrationConnection({
   const durationMs = Math.max(0, Date.now() - startedMs);
   const prevErrorCount = Number(existingMeta?.errorCount || 0);
   const prevConsec = Number(existingMeta?.consecutiveFailures || 0);
-  const nextConsec = nextStatus === 'connected' ? 0 : (prevConsec + 1);
-  const nextErrorCount = nextStatus === 'connected' ? prevErrorCount : (prevErrorCount + 1);
-  const baseBackoffSec = nextStatus === 'connected'
+  const nextConsec = checkSucceeded ? 0 : (prevConsec + 1);
+  const nextErrorCount = checkSucceeded ? prevErrorCount : (prevErrorCount + 1);
+  const baseBackoffSec = checkSucceeded
     ? 0
     : Math.max(
         retryAfterSec,
@@ -655,10 +675,10 @@ export async function verifyEmployeeIntegrationConnection({
       filesStatus,
       talkStatus,
       JSON.stringify(updatedCaps),
-      nextStatus === 'connected' ? '' : sanitizedErr,
+      checkSucceeded ? '' : sanitizedErr,
       nowSql,
       nowSql,
-      nextStatus === 'connected' ? nowSql : null,
+      checkSucceeded ? nowSql : null,
       nextStatus,
       nowSql,
       nextErrorCount,
@@ -670,9 +690,10 @@ export async function verifyEmployeeIntegrationConnection({
     );
   } catch (err) {
     if (!isMissingSchemaError(err)) throw err;
-    updateIntegrationStatus(db, userId, provider, nextStatus, nextStatus === 'connected' ? '' : sanitizedErr);
+    updateIntegrationStatus(db, userId, provider, nextStatus, checkSucceeded ? '' : sanitizedErr);
   }
 
+  const historyStatus = temporaryOutage ? serviceStatus : nextStatus;
   try {
     db.run(
       `INSERT INTO integration_connection_history (
@@ -681,14 +702,14 @@ export async function verifyEmployeeIntegrationConnection({
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       userId,
       provider,
-      nextStatus,
+      historyStatus,
       filesOk,
       talkOk,
       driveOk,
       sanitizedErr,
       errorCode,
       nowSql,
-      nextStatus === 'connected' ? nowSql : null,
+      checkSucceeded ? nowSql : null,
       durationMs,
       String(triggerSource || 'manual').slice(0, 32)
     );
@@ -701,7 +722,7 @@ export async function verifyEmployeeIntegrationConnection({
     ? (filesOk === 0 && talkOk !== 0 ? 'nextcloud_files' : (talkOk === 0 && filesOk !== 0 ? 'nextcloud_talk' : 'nextcloud'))
     : 'google_drive';
 
-  if (nextStatus === 'connected') {
+  if (checkSucceeded) {
     // Only mark open integration incidents resolved AFTER live verification passed!
     try {
       const comps = provider === 'nextcloud' ? ['nextcloud', 'nextcloud_files', 'nextcloud_talk'] : ['google_drive'];
@@ -812,7 +833,7 @@ export async function verifyEmployeeIntegrationConnection({
   }
 
   return {
-    ok: nextStatus === 'connected',
+    ok: checkSucceeded,
     provider,
     userId,
     status: temporaryOutage ? serviceStatus : nextStatus,
@@ -824,7 +845,7 @@ export async function verifyEmployeeIntegrationConnection({
     talkStatus,
     temporary: temporaryOutage,
     retryAfterSec,
-    lastError: nextStatus === 'connected' ? '' : sanitizedErr,
+    lastError: checkSucceeded ? '' : sanitizedErr,
     errorCode,
     checkedAt: nowSql,
     durationMs,
@@ -1076,7 +1097,7 @@ function buildIntegrationSnapshotForUser(db, userId) {
     const baseStatus = r.has_creds
       ? normalizeExternalStatus(r)
       : (r.status === 'needs_reauth' ? 'needs_reauth' : 'disconnected');
-    const isTemp = baseStatus === 'error' && Boolean(mon?.temporary);
+    const isTemp = Boolean(mon?.temporary) && baseStatus !== 'needs_reauth' && baseStatus !== 'disconnected';
     const effectiveStatus = isTemp
       ? (mon.serviceStatus || 'temporarily_unavailable')
       : baseStatus;
@@ -1290,7 +1311,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
             const caps = safeParseJsonObj(ir.capabilitiesJson);
             const mon = caps._monitoring && typeof caps._monitoring === 'object' ? caps._monitoring : null;
             const baseStatus = ir.hasCreds ? normalizeExternalStatus(ir) : (ir.status === 'needs_reauth' ? 'needs_reauth' : 'disconnected');
-            const isTemp = baseStatus === 'error' && Boolean(mon?.temporary);
+            const isTemp = Boolean(mon?.temporary) && baseStatus !== 'needs_reauth' && baseStatus !== 'disconnected';
             const effectiveStatus = isTemp ? (mon.serviceStatus || 'temporarily_unavailable') : baseStatus;
             intByUid.get(uid)[ir.provider] = {
               status: effectiveStatus,
@@ -1531,7 +1552,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       action: 'integration.test_connection',
       targetType: 'user_integration',
       targetId: uid,
-      status: res.ok ? 'success' : 'warning',
+      status: res.ok ? 'success' : 'failure',
       ipAddress: ip,
       userAgent,
       details: { targetUserId: uid, provider, resultStatus: res.status },
@@ -1562,7 +1583,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       action: 'integration.reconnect',
       targetType: 'user_integration',
       targetId: uid,
-      status: res.ok ? 'success' : 'warning',
+      status: res.ok ? 'success' : 'failure',
       ipAddress: ip,
       userAgent,
       details: { targetUserId: uid, provider, resultStatus: res.status },

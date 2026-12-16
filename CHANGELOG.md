@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.10.1 — 2026-12-16
+
+- **Critical Production `v1.10.0` Pre-Update SQLite Backup `CHECK` Constraint Fix & Complete 60-Table Schema Audit (`src/sqlite-backup.mjs`, `src/monitoring-and-incidents.mjs`, `src/integrations-routes.mjs`, `lib/deployment.mjs`, `src/system-admin-routes.mjs`):**
+  - Resolved production update failure `CHECK constraint failed: status IN ('success', 'denied', 'failure')` caused by legacy `audit_logs` rows written with `status = 'warning'` (from `integration.test_connection`, `integration.reconnect`, and `integration.nextcloud_admin_preconfigured` in `v1.8.5`–`v1.10.0`) being exported to SQLite backup snapshots.
+  - Completed a full 60-table column and `CHECK`-constraint audit comparing `src/mysql-schema.mjs` (`UNIFIED_TABLES_DDL`), `TABLE_SPECS`, and `initSqliteBackupSchema` (`0` column mismatches). Widened SQLite backup schema post-migration (`migrations/001..019` untouched, all historical checksums preserved) for:
+    - `audit_logs.status` (`'success'`, `'denied'`, `'failure'`, `'warning'`, `'error'`, `'info'`) while preserving append-only immutability triggers (`trg_audit_logs_immutable_upd`, `trg_audit_logs_immutable_del`) and exact SHA-256 `entry_hash` chains verbatim;
+    - `user_integrations.status` and `integration_connection_history.status` (adding `'rate_limited'` and `'temporarily_unavailable'`);
+    - `documents.size_bytes` (`CHECK (size_bytes > 0)` matching MySQL `BIGINT` without legacy 10 MB cap mismatch).
+  - Normalized future `audit_logs` writes in `src/monitoring-and-incidents.mjs` and `src/integrations-routes.mjs` from `'warning'` to `'failure'`.
+  - Upgraded backup export and Update Center failure diagnostics (`exportMysqlToSqliteSnapshot`, `lib/deployment.mjs`, `src/system-admin-routes.mjs`, `public/system-admin.js`, `public/i18n.js`) to surface the exact failing phase (`backup`), database table (`failingTable`), and constraint (`failingConstraint`) with sanitized error details.
+- **Nextcloud `v1.8.5` Fast Connection Restoration & Strict Monitoring Isolation (`src/integrations-net.mjs`, `src/integrations-nextcloud.mjs`, `src/integrations-routes.mjs`, `src/integrations-store.mjs`, `src/monitoring-and-incidents.mjs`, `public/employee-monitoring.js`):**
+  - Restored `v1.8.5` fast Nextcloud connection behavior: capabilities caching enabled by default (10-minute per-origin cache), centralized `ensureAutoConnectedNextcloud` across `/api/integrations`, `/api/chat/talk/rooms`, and all `requireNextcloudConn` WebDAV/Files/Talk routes, case-preserving custom Nextcloud login names, and immediate `last_sync_at` synchronization on connection.
+  - Completely isolated background monitoring from interactive authentication/Files/Talk: raised default monitoring interval from `300s` to `3600s` (auto-upgrading untouched default rows while preserving admin-customized intervals), separated background circuit breaker (`bg:<origin>`) from interactive circuit breaker (`<origin>`), ensured temporary upstream `429`/`503`/timeout errors or partial Talk-only blips NEVER delete/overwrite credentials, NEVER trip the interactive circuit breaker, NEVER downgrade already-connected employees to `'error'`/`'needs_reauth'`, and preserve `last_sync_at` while showing independent Profile/Files/Talk and temporary outage indicators.
+- **Admin Panel `#users` & `#system` UI Stability Fix (`public/system-admin.js`, `public/app.js`, `public/employee-monitoring.js`, `src/http.mjs`, `tests/browser-system-admin.mjs`):**
+  - Eliminated continuous per-second loading flashes and modal/menu closures in Admin Panel Users and Update Center by removing the obsolete 5s `renderSystem()` interval, patching active update progress in-place without clearing `#view`, cancelling polling on route change/logout, and deferring background DOM refreshes while dialogs, action menus, popovers, or form inputs are active.
+- **Regression Coverage (`tests/system-admin-center.test.mjs`, `tests/nextcloud-monitoring-regression.test.mjs`, `tests/browser-system-admin.mjs`, `tests/mariadb-upgrade-ci.mjs`):**
+  - Added offline, real Chromium Playwright, and MariaDB 10.11 upgrade tests verifying historical `'warning'`/`'error'`/`'info'` audit chain backup/restore, `rate_limited`/`temporarily_unavailable` monitoring history, >10 MB document metadata, `3600s` default monitoring + 16-employee background-503 isolation, interactive auto-connect, and Update Center / Users UI stability.
+
 ## 1.10.0 — 2026-12-16
 
 - **Complete Remote Claude AI / MCP Server (`https://bebest.am/mcp`, Schema `019`):**

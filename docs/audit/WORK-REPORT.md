@@ -618,3 +618,23 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Added Settings → Integrations Claude AI / MCP UI + Super Admin MCP Management panel (`public/integrations.js`, `public/i18n.js`) and permanent `308` redirect for `www.bebest.am` → `bebest.am` (`src/http.mjs`).
   - Added additive schema `019_mcp_claude_integration.sql` (`src/mysql-schema.mjs`, `src/sqlite-backup.mjs`) preserving all historical checksums and encrypted backup/restore compatibility.
   - Created full multilingual MCP docs in `docs/integrations/` and end-to-end regression suite (`tests/mcp-claude-integration.test.mjs`).
+
+---
+
+## 29. 2026-12-16 — Antigravity: `v1.10.1` Critical Production Backup `CHECK` Fix, 60-Table Schema Audit, Nextcloud `v1.8.5` Restoration & Admin UI Stability
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.1 Backup & Nextcloud Fix log](worklogs/antigravity-2026-12-16-v1101-backup-nextcloud-fix.md)
+- **Production Issue Investigated (`2026-12-16 16:52:46`):**
+  - Automatic update to `v1.10.0` failed during pre-update encrypted SQLite backup (`exportMysqlToSqliteSnapshot`) with `CHECK constraint failed: status IN ('success', 'denied', 'failure')` while keeping the live application and MySQL database safely unchanged.
+  - **Root Cause:** `migrations/003_pii_documents_mfa_audit.sql` enforced `CHECK (status IN ('success', 'denied', 'failure'))` on SQLite `audit_logs`, whereas MySQL `audit_logs.status` (`VARCHAR(32)`) had no CHECK constraint and accepted `status = 'warning'` written by `src/monitoring-and-incidents.mjs` (`integration.test_connection`, `integration.reconnect`) and `src/integrations-routes.mjs` (`integration.nextcloud_admin_preconfigured`). MCP/OAuth routes (`src/mcp-oauth.mjs`, `src/mcp-server.mjs`) did NOT write invalid statuses.
+- **Complete 60-Table MySQL vs SQLite Audit & Fixes:**
+  - Verified all 60 tables across `UNIFIED_TABLES_DDL`, `TABLE_SPECS`, and `initSqliteBackupSchema` (`0` column mismatches; all `migrations/001..019` files and checksums untouched across `v1.8.5`–`v1.10.0`).
+  - `src/sqlite-backup.mjs`: Widened `audit_logs.status` (`success`, `denied`, `failure`, `warning`, `error`, `info` with immutability triggers & exact SHA-256 `entry_hash` preserved), `user_integrations.status` & `integration_connection_history.status` (adding `rate_limited`, `temporarily_unavailable`), and `documents.size_bytes` (`CHECK (size_bytes > 0)`). Added structured `phase: 'backup'`, `table`, and `constraint` error propagation in `exportMysqlToSqliteSnapshot`.
+  - `src/monitoring-and-incidents.mjs`, `src/integrations-routes.mjs`: Normalized future audit writes from `'warning'` to `'failure'`.
+  - `lib/deployment.mjs`, `src/system-admin-routes.mjs`, `public/system-admin.js`, `public/i18n.js`: Surfaced exact `failingStage = 'backup'`, `failingTable`, and `failingConstraint` in sanitized Update Center diagnostics.
+- **Nextcloud `v1.8.5` Restoration & Monitoring Isolation:**
+  - `src/integrations-nextcloud.mjs`, `src/integrations-store.mjs`, `src/integrations-routes.mjs`: Restored default 10-min capabilities caching, centralized `ensureAutoConnectedNextcloud` across `/api/integrations`, Talk, and all `requireNextcloudConn` paths, case-preserving login handling, and immediate `last_sync_at` syncing without ever overwriting valid encrypted credentials.
+  - `src/integrations-net.mjs`, `src/monitoring-and-incidents.mjs`, `public/employee-monitoring.js`: Separated background circuit breaker (`bg:<origin>`) from interactive breaker (`<origin>`), raised default monitoring interval from `300s` to `3600s` (auto-upgrading untouched defaults while preserving admin-customized intervals), prevented temporary `429`/`503`/timeout or partial Talk-only errors from downgrading connected employees to `'error'`/`'needs_reauth'` or advancing/erasing `last_sync_at`, and preserved centralized outage grouping + auto-recovery.
+- **Admin Panel `#users` & `#system` UI Stability Fix:**
+  - `public/system-admin.js`, `public/app.js`, `public/employee-monitoring.js`, `src/http.mjs`: Removed obsolete 5s `renderSystem()` loop, implemented in-place progress patching when an update job is active, cancelled polling on navigation/logout, and preserved open modals/menus/inputs across background refreshes.
+- **Verification:** Offline regression suites, Playwright real-Chromium tests (`tests/browser-system-admin.mjs`, `tests/browser-ui-local.mjs`), and GitHub Actions 9/9 matrix (including real MariaDB 10.11 direct upgrade + backup/restore with 15 `admin_preconfigured` employees and historical `'warning'`/`'error'`/`'info'` hash-chained audit logs in `tests/mariadb-upgrade-ci.mjs`).

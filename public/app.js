@@ -1045,7 +1045,7 @@ window.addEventListener('offline', syncOnlineStatus);
 window.addEventListener('online', () => {
   syncOnlineStatus();
   checkPwaSwUpdate().catch(() => {});
-  if (S.me) refresh().catch(() => {});
+  if (S.me && !hasBlockingUiInteraction()) refresh({ background: true }).catch(() => {});
 });
 syncOnlineStatus();
 
@@ -1054,6 +1054,7 @@ function showLogin() {
   window.SmartTechSupport?.close();
   closeEmpActionMenu();
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
+  window.SmartTechSystemAdmin?.stopPolling?.();
   renderRevision++;
   renderedBase = '';
   sessionEpoch++;
@@ -1440,7 +1441,20 @@ $('#activateAccountForm')?.addEventListener('submit', async e => {
   }
 });
 
-async function refresh() {
+const BACKGROUND_PRESERVE_DOM_VIEWS = new Set([
+  'chat', 'users', 'team', 'system', 'setup', 'problems', 'support', 'security', 'storage', 'settings',
+]);
+function hasBlockingUiInteraction() {
+  if (document.querySelector('dialog[open]')) return true;
+  if ($('#empActionMenu')) return true;
+  if (topProfilePopoverOpen || isMobileSheetOpen()) return true;
+  const ae = document.activeElement;
+  if (ae && (['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName) || ae.isContentEditable)) return true;
+  if (document.querySelector('#view details[open]')) return true;
+  return false;
+}
+
+async function refresh({ background = false } = {}) {
   const prevPrefs = S.me?.preferences, seqAtStart = prefsWriteSeq;
   const nextState = await api('GET', '/api/state');
   for (const key of Object.keys(S)) delete S[key];
@@ -1470,7 +1484,9 @@ async function refresh() {
     if ($('#updateOfferBanner')) $('#updateOfferBanner').hidden = true;
     updateQuickActionIcons();
   }
-  render();
+  const curBase = String(view || '').split('/')[0];
+  const skipBackgroundRender = background && (hasBlockingUiInteraction() || BACKGROUND_PRESERVE_DOM_VIEWS.has(curBase));
+  if (!skipBackgroundRender) render();
   if (!inSetup && S.me.mustChangePassword) {
     changePassword(true);
   }
@@ -2408,6 +2424,7 @@ function render() {
   const [base, arg] = view.split('/');
   if (base !== 'chat' && view !== 'settings/integrations') window.SmartTechIntegrations?.stopAllTimers();
   else if (base !== 'chat') window.SmartTechIntegrations?.stopChatSync();
+  if (base !== 'system') window.SmartTechSystemAdmin?.stopPolling?.();
   renderMobileNavigation();
   // A new section must not show the previous section's content under its own header while it loads.
   if (base !== renderedBase) {
@@ -2984,10 +3001,6 @@ async function renderWorkLogs() {
     };
   });
 }
-setInterval(() => {
-  const editing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
-  if (view === 'system' && isSuperAdmin() && !document.hidden && !editing) renderSystem();
-}, 5000);
 const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задача</button><button class="btn" data-act="new-ticket">+ Заявка</button>`;
 
 /* ---------- Обзор ---------- */
@@ -4899,7 +4912,7 @@ function openPositionsDirectoryModal({ onUpdated } = {}) {
 function renderTeam() {
   closeEmpActionMenu();
   const isCurrent = beginPageLoad(view);
-  const managing = view === 'users' && canManageUsers();
+  const managing = view.split('/')[0] === 'users' && canManageUsers();
   const tr = s => esc(AppI18n.translate(s));
   setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing
     ? `<div class="hdr-actions">${isAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="problems">${tr('Проблемы сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="support">${tr('Поддержка и архив')}</button>` : ''}<button type="button" class="btn sm" id="btnManageDepartments">${tr('Отделы')}</button><button type="button" class="btn sm" id="btnManagePositions">${tr('Должности')}</button><button class="btn primary" data-act="new-user">+ ${tr('Сотрудник')}</button></div>`
@@ -7143,7 +7156,7 @@ function editUser(id) {
       }] : []),
     ],
     onSave: async d => {
-      const nextcloudLogin = isSuperAdmin() ? String(d.nextcloudLogin || '').trim().toLowerCase() : '';
+      const nextcloudLogin = isSuperAdmin() ? String(d.nextcloudLogin || '').trim() : '';
       const nextcloudPassword = isSuperAdmin() ? String(d.nextcloudPassword || '').trim() : '';
       delete d.nextcloudLogin;
       delete d.nextcloudPassword;
@@ -7496,7 +7509,7 @@ function editUser(id) {
           if (out) out.innerHTML = `<div class="alert-banner alert-warn">${esc(AppI18n.translate('Отправка…'))}</div>`;
           try {
             const res = await api('POST', `/api/users/${boxTarget.id}/resend-invite`, chosenLang ? { language: chosenLang } : {});
-            await refresh().catch(() => {});
+            await refresh({ background: true }).catch(() => {});
             const freshUser = user(boxTarget.id) || { ...boxTarget, inviteStatus: 'sent', inviteLang: res.lang, inviteSentAt: res.sentAt, inviteError: '' };
             updateBox(freshUser);
             const newOut = $('#userModalInviteOut');
@@ -7504,7 +7517,7 @@ function editUser(id) {
               newOut.innerHTML = `<div class="alert-banner alert-ok">${esc(AppI18n.translate('Ссылка активации отправлена'))} (${esc(emailDisplayLangCode(res.lang))})</div>`;
             }
           } catch (err) {
-            await refresh().catch(() => {});
+            await refresh({ background: true }).catch(() => {});
             const freshUser = user(boxTarget.id) || boxTarget;
             updateBox(freshUser);
             const newOut = $('#userModalInviteOut');
@@ -8521,8 +8534,8 @@ document.addEventListener('click', async e => {
 
 setInterval(() => {
   const curBase = view.split('/')[0];
-  const busy = $('#dlg').open || Boolean($('#extDlg')?.open) || Boolean($('#inviteEmailDlg')?.open) || Boolean($('#mentionCardDlg')?.open) || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || curBase === 'chat' || view === 'settings/integrations';
-  if (S.me && !busy && document.visibilityState === 'visible') refresh().catch(() => {});
+  const busy = hasBlockingUiInteraction() || curBase === 'chat' || view === 'settings/integrations';
+  if (S.me && !busy && document.visibilityState === 'visible') refresh({ background: true }).catch(() => {});
 }, 30000);
 
 setInterval(() => {
@@ -8586,11 +8599,11 @@ function refreshOnResume({ forceUpdate = false } = {}) {
   lastHiddenAtMs = 0;
   if (pendingSwUpdate) tryApplyPendingPwaUpdate();
   checkPwaSwUpdate({ forceCheck: forceUpdate || hiddenDuration >= 5000 }).catch(() => {});
-  if (!S.me || document.visibilityState !== 'visible' || $('#dlg').open || Boolean($('#extDlg')?.open)) return;
+  if (!S.me || document.visibilityState !== 'visible' || hasBlockingUiInteraction()) return;
   if (view.split('/')[0] === 'chat') return;
   if (Date.now() - lastResumeRefresh < 15000) return;
   lastResumeRefresh = Date.now();
-  refresh().catch(() => {});
+  refresh({ background: true }).catch(() => {});
 }
 document.addEventListener('visibilitychange', () => refreshOnResume());
 window.addEventListener('focus', () => {

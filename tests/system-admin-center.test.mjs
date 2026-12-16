@@ -756,7 +756,7 @@ test('SQLite backup accepts admin_preconfigured & expanded integration statuses 
     currentPacked.files['public/robots.txt'] = Buffer.from('User-agent: *\nDisallow: /\n').toString('base64');
     const badCurrentBytes = Buffer.from(JSON.stringify(currentPacked));
     const badCurrentDigest = 'sha256:' + crypto.createHash('sha256').update(badCurrentBytes).digest('hex');
-    assert.throws(() => inspect(badCurrentBytes, { version: '1.10.0', digest: badCurrentDigest }, { requireCurrentManifest: true }), /Invalid release file/);
+    assert.throws(() => inspect(badCurrentBytes, { version: '1.10.1', digest: badCurrentDigest }, { requireCurrentManifest: true }), /Invalid release file/);
 
     const opsDb = openOperations(retCtx.shared);
     try {
@@ -775,6 +775,194 @@ test('SQLite backup accepts admin_preconfigured & expanded integration statuses 
     } finally {
       opsDb.close();
     }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('UI stability guards prevent periodic full-page wipes on #users and #system and include all scripts in buildHash', () => {
+  const appJs = fs.readFileSync(path.join(process.cwd(), 'public', 'app.js'), 'utf8');
+  const sysAdminJs = fs.readFileSync(path.join(process.cwd(), 'public', 'system-admin.js'), 'utf8');
+  const empMonJs = fs.readFileSync(path.join(process.cwd(), 'public', 'employee-monitoring.js'), 'utf8');
+  const httpMjs = fs.readFileSync(path.join(process.cwd(), 'src', 'http.mjs'), 'utf8');
+
+  assert.equal(
+    /if\s*\(\s*view\s*===\s*['"]system['"]/.test(appJs),
+    false,
+    'Obsolete 5-second unconditional renderSystem interval must not exist in app.js'
+  );
+  assert.match(appJs, /function hasBlockingUiInteraction\(\)/);
+  assert.match(appJs, /document\.querySelector\('dialog\[open\]'\)/);
+  assert.match(appJs, /\$\('#empActionMenu'\)/);
+  assert.match(appJs, /BACKGROUND_PRESERVE_DOM_VIEWS/);
+  assert.match(appJs, /window\.SmartTechSystemAdmin\?\.stopPolling\?\.\(\)/);
+  assert.match(appJs, /const managing = view\.split\('\/'\)\[0\] === 'users' && canManageUsers\(\);/);
+  assert.equal(
+    appJs.includes('nextcloudLogin || \'\').trim().toLowerCase()'),
+    false,
+    'editUser must preserve Nextcloud login case'
+  );
+
+  assert.match(sysAdminJs, /function stopPolling\(\)/);
+  assert.match(sysAdminJs, /stopPolling,\s*\r?\n\s*\};/);
+  assert.match(sysAdminJs, /silent\s*=\s*false/);
+  assert.match(sysAdminJs, /if\s*\(\s*!silent\s*\)/);
+  assert.match(sysAdminJs, /id="sysUpdateBanner"/);
+  assert.match(sysAdminJs, /id="sysUpdateProgressWrap"/);
+  assert.match(sysAdminJs, /id="sysUpdateHistoryHost"/);
+  assert.match(sysAdminJs, /document\.getElementById\('sysUpdateProgressWrap'\)/);
+
+  assert.match(empMonJs, /let loadSeq = 0;/);
+  assert.match(empMonJs, /seq !== loadSeq/);
+
+  assert.match(httpMjs, /'employee-monitoring\.js',\s*'system-admin\.js'/);
+});
+
+test('SQLite backup exports historical warning/error/info audit_logs with valid hash chain, rate_limited integrations, and reports exact table & constraint on failure', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { insertHashedAuditLog, verifyAuditLogChain } = await import('../src/audit-integrity.mjs');
+  const fx = mkFixture();
+  try {
+    const users = seedUsers(fx.db);
+
+    // Seed historical audit_logs rows covering all legitimate production statuses including 'warning', 'error', 'info'
+    for (const [act, st] of [
+      ['auth.login', 'success'],
+      ['auth.login_denied', 'denied'],
+      ['auth.login_failed', 'failure'],
+      ['integration.test_connection', 'warning'],
+      ['system.backup_note', 'error'],
+      ['system.info_event', 'info'],
+    ]) {
+      insertHashedAuditLog(fx.db, {
+        actorUserId: users.sa.id,
+        actorRole: 'super_admin',
+        action: act,
+        targetType: 'user_integration',
+        targetId: String(users.emp.id),
+        status: st,
+        ipAddress: '127.0.0.1',
+        userAgent: 'v1.10.1-audit-test',
+        details: { testStatus: st },
+      });
+    }
+    const chainBefore = verifyAuditLogChain(fx.db);
+    assert.equal(chainBefore.ok, true);
+    assert.equal(chainBefore.checked, 6);
+
+    // Seed user_integrations & integration_connection_history with expanded statuses + admin_preconfigured
+    upsertIntegration(fx.db, fx.cfg, {
+      userId: users.emp.id,
+      provider: 'nextcloud',
+      baseUrl: 'https://cloud.bebest.am',
+      authType: 'admin_preconfigured',
+      accountId: 'emp1',
+      loginName: 'emp1',
+      accountEmail: users.emp.email,
+      accessSecret: 'PreconfiguredSecret!1101',
+      status: 'connected',
+    });
+    fx.db.run(
+      `INSERT INTO integration_connection_history (user_id, provider, status, sanitized_error, error_code, trigger_source)
+       VALUES (?, 'nextcloud', 'rate_limited', 'HTTP 429', 'UPSTREAM_RATE_LIMIT', 'scheduled'),
+              (?, 'nextcloud', 'temporarily_unavailable', 'HTTP 503', 'UPSTREAM_UNAVAILABLE', 'scheduled')`,
+      users.emp.id,
+      users.emp.id
+    );
+    // Seed a >10MB document record (valid in MySQL BIGINT, previously blocked by SQLite <= 10485760 CHECK)
+    fx.db.run(
+      `INSERT INTO documents (uuid, scope, owner_user_id, uploaded_by, original_name, stored_name, mime_type, size_bytes, sha256, encrypted)
+       VALUES ('doc-large-1101', 'employee_self', ?, ?, 'archive.pdf', 'doc-large-1101.bin.enc', 'application/pdf', 15728640, ?, 1)`,
+      users.emp.id,
+      users.sa.id,
+      'a'.repeat(64)
+    );
+    // Seed MCP/OAuth record
+    fx.db.run(
+      `INSERT INTO mcp_oauth_clients (client_id, client_name, redirect_uris_json, grant_types_json, scope, token_endpoint_auth_method, is_dynamic, is_verified_claude)
+       VALUES ('claude-test-client', 'Claude AI', '["https://claude.ai/api/mcp/auth_callback"]', '["authorization_code","refresh_token"]', 'pm.read', 'none', 1, 1)`
+    );
+
+    // Export through exportMysqlToSqliteSnapshot via a MySQL-compatible facade over the seeded DB
+    const fakeMysql = {
+      engine: 'mysql',
+      tx(fn) { return fn(); },
+      get(sql, ...params) {
+        if (/information_schema\.tables/i.test(sql)) {
+          const tbl = params[0];
+          return fx.db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", tbl);
+        }
+        return fx.db.get(sql, ...params);
+      },
+      all(sql, ...params) {
+        if (/information_schema\.columns/i.test(sql)) {
+          const tbl = params[0];
+          return fx.db.raw.prepare(`PRAGMA table_info("${tbl}")`).all().map(c => ({ name: c.name }));
+        }
+        return fx.db.all(sql.replace(/`/g, '"'), ...params);
+      },
+    };
+    const outPath = path.join(fx.dir, 'exported-v1101.sqlite');
+    const exp = exportMysqlToSqliteSnapshot(fakeMysql, outPath);
+    assert.equal(exp.tableCounts.audit_logs, 6);
+    assert.equal(exp.tableCounts.user_integrations, 1);
+    assert.equal(exp.tableCounts.integration_connection_history, 2);
+    assert.equal(exp.tableCounts.documents, 1);
+    assert.equal(exp.tableCounts.mcp_oauth_clients, 1);
+
+    // Verify exported SQLite preserves every audit_logs status verbatim AND passes verifyAuditLogChain()
+    const exportedDb = openDatabase(outPath);
+    try {
+      const statuses = exportedDb.all('SELECT status FROM audit_logs ORDER BY id ASC').map(r => r.status);
+      assert.deepEqual(statuses, ['success', 'denied', 'failure', 'warning', 'error', 'info']);
+      const chainAfter = verifyAuditLogChain(exportedDb);
+      assert.equal(chainAfter.ok, true, 'Audit log SHA-256 hash chain must remain 100% valid in exported SQLite backup');
+      assert.equal(chainAfter.checked, 6);
+    } finally {
+      exportedDb.close();
+    }
+
+    // Verify exact table & constraint diagnostics when a genuinely invalid CHECK value is encountered
+    const badMysql = {
+      ...fakeMysql,
+      all(sql, ...params) {
+        const rows = fakeMysql.all(sql, ...params);
+        if (/FROM\s+`?audit_logs`?/i.test(sql)) {
+          return rows.map((r, idx) => (idx === 0 ? { ...r, status: 'bogus_invalid_status' } : r));
+        }
+        return rows;
+      },
+    };
+    assert.throws(
+      () => exportMysqlToSqliteSnapshot(badMysql, path.join(fx.dir, 'bad-export.sqlite')),
+      err => err.phase === 'backup'
+        && err.table === 'audit_logs'
+        && /CHECK constraint failed/i.test(err.constraint)
+        && /table "audit_logs"/i.test(err.message)
+    );
+
+    // Verify /api/admin/system/overview surfaces failingTable & failingConstraint cleanly
+    const opsDb = openOperations(fx.cfg.sharedDir);
+    try {
+      const jid = enqueue(opsDb, 'install', String(users.sa.id));
+      opsDb.prepare('UPDATE jobs SET state = ?, progress = ?, step = ?, finished = CURRENT_TIMESTAMP WHERE id = ?')
+        .run('failed', 74, 'SQLite backup export failed on table "audit_logs": CHECK constraint failed: status', jid);
+      saveSetting(opsDb, 'lastFailure', {
+        at: '2026-12-16T12:52:46.000Z',
+        version: '1.10.0',
+        phase: 'backup',
+        table: 'audit_logs',
+        constraint: "CHECK constraint failed: status IN ('success', 'denied', 'failure')",
+        reason: 'SQLite backup export failed on table "audit_logs": CHECK constraint failed: status',
+      });
+    } finally {
+      opsDb.close();
+    }
+    const routes = createRoutes(fx.db, fx.cfg);
+    const { result: ov } = await callRoute(routes, 'GET', '/api/admin/system/overview', { user: users.sa });
+    assert.equal(ov.updates.failureDiagnostics.affectedStage, 'backup');
+    assert.equal(ov.updates.failureDiagnostics.failingTable, 'audit_logs');
+    assert.match(ov.updates.failureDiagnostics.failingConstraint, /CHECK constraint failed/i);
   } finally {
     fx.cleanup();
   }

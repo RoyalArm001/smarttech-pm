@@ -229,14 +229,16 @@ class HostRequestScheduler {
     return st;
   }
 
-  getHostCooldownState(origin) {
+  getHostCooldownState(origin, { priority = 'background' } = {}) {
     const now = Date.now();
     const st = this.hosts.get(origin);
     const cb = upstreamBreakers.getState(origin);
+    const bgCb = priority === 'background' ? upstreamBreakers.getState(`bg:${origin}`) : { open: false, openUntil: 0, retryAfterSec: 0 };
+    const effectiveCb = (cb.open && (!bgCb.open || cb.openUntil >= bgCb.openUntil)) ? cb : bgCb;
     const rateLimited = Boolean(st && st.rateLimitedUntil > now);
     const rateRetrySec = rateLimited ? Math.max(1, Math.ceil((st.rateLimitedUntil - now) / 1000)) : 0;
 
-    if (rateLimited && (!cb.open || st.rateLimitedUntil >= cb.openUntil)) {
+    if (rateLimited && (!effectiveCb.open || st.rateLimitedUntil >= effectiveCb.openUntil)) {
       return {
         coolingDown: true,
         reason: 'rate_limit',
@@ -247,12 +249,12 @@ class HostRequestScheduler {
         activeBackground: st.activeBackground,
       };
     }
-    if (cb.open) {
+    if (effectiveCb.open) {
       return {
         coolingDown: true,
         reason: 'circuit_open',
-        retryAfterSec: cb.retryAfterSec,
-        untilMs: cb.openUntil,
+        retryAfterSec: effectiveCb.retryAfterSec,
+        untilMs: effectiveCb.openUntil,
         rateLimitHits: st?.rateLimitHits || 0,
         activeInteractive: st?.activeInteractive || 0,
         activeBackground: st?.activeBackground || 0,
@@ -269,8 +271,8 @@ class HostRequestScheduler {
     };
   }
 
-  isHostCoolingDown(origin) {
-    return this.getHostCooldownState(origin).coolingDown;
+  isHostCoolingDown(origin, opts = {}) {
+    return this.getHostCooldownState(origin, opts).coolingDown;
   }
 
   recordRateLimit(origin, retryAfterSec = 0, {
@@ -330,7 +332,7 @@ class HostRequestScheduler {
       const next = st.interactiveQueue[0];
       if (st.activeInteractive >= next.maxInteractive) break;
       st.interactiveQueue.shift();
-      const cooldown = this.getHostCooldownState(origin);
+      const cooldown = this.getHostCooldownState(origin, { priority: 'interactive' });
       if (cooldown.coolingDown && cooldown.reason === 'rate_limit') {
         const err = new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT');
         err.retryAfterSec = cooldown.retryAfterSec;
@@ -345,7 +347,7 @@ class HostRequestScheduler {
       const next = st.backgroundQueue[0];
       if (st.activeBackground >= next.maxBackground) break;
       st.backgroundQueue.shift();
-      const cooldown = this.getHostCooldownState(origin);
+      const cooldown = this.getHostCooldownState(origin, { priority: 'interactive' });
       if (cooldown.coolingDown) {
         const err = cooldown.reason === 'rate_limit'
           ? new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT')
@@ -378,7 +380,7 @@ class HostRequestScheduler {
     maxBackground = DEFAULT_MAX_BACKGROUND_PER_HOST,
   } = {}) {
     const isBg = priority === 'background';
-    const cooldown = this.getHostCooldownState(origin);
+    const cooldown = this.getHostCooldownState(origin, { priority: isBg ? 'background' : 'interactive' });
     if (cooldown.coolingDown) {
       if (cooldown.reason === 'rate_limit') {
         const err = new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT');
@@ -540,7 +542,12 @@ export async function safeOutboundRequest(rawUrl, cfg, {
   let currentHeaders = { ...headers };
   const initial = validateIntegrationUrl(rawUrl, cfg, { allowedHosts });
   const breakerKey = initial.origin;
-  if (!skipCircuit) upstreamBreakers.assertClosed(breakerKey);
+  const isBg = priority === 'background';
+  const activeBreakerKey = isBg ? `bg:${breakerKey}` : breakerKey;
+  if (!skipCircuit) {
+    upstreamBreakers.assertClosed(breakerKey);
+    if (isBg) upstreamBreakers.assertClosed(activeBreakerKey);
+  }
 
   const releaseSlot = await upstreamHostScheduler.acquire(breakerKey, {
     priority,
@@ -550,7 +557,10 @@ export async function safeOutboundRequest(rawUrl, cfg, {
   let handoffStreamRelease = false;
 
   try {
-    if (!skipCircuit) upstreamBreakers.assertClosed(breakerKey);
+    if (!skipCircuit) {
+      upstreamBreakers.assertClosed(breakerKey);
+      if (isBg) upstreamBreakers.assertClosed(activeBreakerKey);
+    }
     let prevOrigin = initial.origin;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const checked = hop === 0 ? initial : validateIntegrationUrl(currentUrl, cfg, { allowedHosts });
@@ -594,12 +604,15 @@ export async function safeOutboundRequest(rawUrl, cfg, {
         res.retryAfterSec = rl.retryAfterSec;
       } else if (res.status === 502 || res.status === 503 || res.status === 504) {
         if (!skipCircuit) {
-          upstreamBreakers.recordFailure(breakerKey);
-          const cbState = upstreamBreakers.getState(breakerKey);
+          upstreamBreakers.recordFailure(activeBreakerKey);
+          const cbState = upstreamBreakers.getState(activeBreakerKey);
           if (cbState.open) upstreamHostScheduler.suspendBackgroundForCircuit(breakerKey, cbState.retryAfterSec);
         }
       } else {
-        if (!skipCircuit) upstreamBreakers.recordSuccess(breakerKey);
+        if (!skipCircuit) {
+          upstreamBreakers.recordSuccess(breakerKey);
+          upstreamBreakers.recordSuccess(`bg:${breakerKey}`);
+        }
         upstreamHostScheduler.recordHostSuccess(breakerKey);
       }
       if (stream && res.stream) {
@@ -623,8 +636,8 @@ export async function safeOutboundRequest(rawUrl, cfg, {
       && err instanceof HttpError
       && ['UPSTREAM_TIMEOUT', 'UPSTREAM_UNREACHABLE', 'UPSTREAM_DNS_ERROR'].includes(err.code)
     ) {
-      upstreamBreakers.recordFailure(breakerKey);
-      const cbState = upstreamBreakers.getState(breakerKey);
+      upstreamBreakers.recordFailure(activeBreakerKey);
+      const cbState = upstreamBreakers.getState(activeBreakerKey);
       if (cbState.open) upstreamHostScheduler.suspendBackgroundForCircuit(breakerKey, cbState.retryAfterSec);
     }
     throw err;

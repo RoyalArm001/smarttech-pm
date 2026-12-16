@@ -16,6 +16,8 @@ import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 import { createEncryptedBackup, restoreEncryptedBackup, verifyEncryptedBackup } from '../src/backup.mjs';
 import { getIntegrationWithSecrets, upsertIntegration } from '../src/integrations-store.mjs';
 import { computeMysqlLedgerChecksum } from '../src/mysql-schema.mjs';
+import { insertHashedAuditLog, verifyAuditLogChain } from '../src/audit-integrity.mjs';
+import { getIntegrationMonitoringSettings } from '../src/monitoring-and-incidents.mjs';
 
 const fixture = process.env.MARIADB_PASSENGER_FIXTURE;
 const root = process.env.MARIADB_PASSENGER_ROOT;
@@ -440,10 +442,40 @@ const maintJs = fs.readFileSync(path.join(repoDir, 'public', 'maintenance.js'), 
 assert.doesNotMatch(maintJs, /setTimeout\([^)]*(?:30000|30_000|60000|60_000)/);
 assert.doesNotMatch(maintJs, /countdown/i);
 
-// 6. Verify admin_preconfigured Nextcloud backup/restore & schema-18 records on live MariaDB 10.11
+// 6. Verify 15+ Nextcloud accounts, historical 'warning'/'error'/'info' audit_logs, MCP/OAuth & schema-19 backup/restore on live MariaDB 10.11
 const mariaSeedDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig, { queryTimeoutMs: 120000 }));
 try {
   const adminUser = mariaSeedDb.get("SELECT id FROM users WHERE email = 'upgrade-admin@bebest.am'");
+  const monDef = getIntegrationMonitoringSettings(mariaSeedDb);
+  assert.equal(monDef.checkIntervalSeconds, 3600, 'Default monitoring interval on upgraded MariaDB must normalize to 3600s');
+
+  // Seed 15 employees with encrypted admin_preconfigured Nextcloud credentials
+  const seededEmpIds = [];
+  for (let i = 1; i <= 15; i++) {
+    const email = `nc-emp-${i}@bebest.am`;
+    let row = mariaSeedDb.get('SELECT id FROM users WHERE email = ?', email);
+    if (!row) {
+      const ins = mariaSeedDb.run(
+        "INSERT INTO users (name, title, email, access, password_hash, active, must_change_password) VALUES (?, 'Engineer', ?, 'employee', ?, 1, 0)",
+        `NC Employee ${i}`,
+        email,
+        seedPwHash
+      );
+      row = { id: Number(ins.lastInsertRowid) };
+    }
+    seededEmpIds.push({ id: Number(row.id), login: `nc-emp-${i}`, email });
+    upsertIntegration(mariaSeedDb, sharedCfg, {
+      userId: Number(row.id),
+      provider: 'nextcloud',
+      baseUrl: 'https://cloud.bebest.am',
+      authType: 'admin_preconfigured',
+      accountId: `nc-emp-${i}`,
+      loginName: `nc-emp-${i}`,
+      accountEmail: email,
+      accessSecret: `MariaDbPreconfSecret#${i}`,
+      status: 'connected',
+    });
+  }
   upsertIntegration(mariaSeedDb, sharedCfg, {
     userId: adminUser.id,
     provider: 'nextcloud',
@@ -455,6 +487,27 @@ try {
     accessSecret: 'MariaDbPreconfSecret#192',
     status: 'disconnected',
   });
+  // Seed historical audit_logs rows with 'warning', 'error', 'info' + canonical statuses to prove v1.10.0 CHECK failure is permanently fixed
+  for (const st of ['success', 'denied', 'failure', 'warning', 'error', 'info']) {
+    insertHashedAuditLog(mariaSeedDb, {
+      actorUserId: adminUser.id,
+      actorRole: 'super_admin',
+      action: `upgrade.audit_${st}`,
+      targetType: 'user_integration',
+      targetId: String(adminUser.id),
+      status: st,
+      ipAddress: '127.0.0.1',
+      userAgent: 'mariadb-upgrade-ci',
+      details: { status: st },
+    });
+  }
+  mariaSeedDb.run(
+    "INSERT INTO integration_connection_history (user_id, provider, status, sanitized_error, error_code, trigger_source) VALUES (?, 'nextcloud', 'rate_limited', 'HTTP 429', 'UPSTREAM_RATE_LIMIT', 'scheduled')",
+    seededEmpIds[0].id
+  );
+  mariaSeedDb.run(
+    "INSERT IGNORE INTO mcp_oauth_clients (client_id, client_name, redirect_uris_json, grant_types_json, scope, token_endpoint_auth_method, is_dynamic, is_verified_claude) VALUES ('claude-mdb-ci', 'Claude AI', '[\"https://claude.ai/api/mcp/auth_callback\"]', '[\"authorization_code\",\"refresh_token\"]', 'pm.read', 'none', 1, 1)"
+  );
   const reqId = Number(mariaSeedDb.run(
     "INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, progress, resolution_description) VALUES ('SUP-MDB1', ?, 'MariaDB support test', 'Preserved across backup restore', 'nextcloud_problem', 'medium', 'new', 0, '')",
     adminUser.id
@@ -477,6 +530,7 @@ try {
   mariaSeedDb.run('DELETE FROM employee_incidents');
   mariaSeedDb.run('DELETE FROM support_requests');
   mariaSeedDb.run('DELETE FROM notifications');
+  mariaSeedDb.run('DELETE FROM integration_connection_history');
   mariaSeedDb.run('DELETE FROM user_integrations');
 
   const rst = restoreEncryptedBackup(isolatedCopy, sharedCfg, { liveDb: mariaSeedDb, confirm: true, forceOverwrite: true });
@@ -484,6 +538,16 @@ try {
   const ncAfter = getIntegrationWithSecrets(mariaSeedDb, sharedCfg, adminUser.id, 'nextcloud');
   assert.equal(ncAfter?.authType, 'admin_preconfigured');
   assert.equal(ncAfter?.accessSecret, 'MariaDbPreconfSecret#192');
+  for (let i = 0; i < seededEmpIds.length; i++) {
+    const empNc = getIntegrationWithSecrets(mariaSeedDb, sharedCfg, seededEmpIds[i].id, 'nextcloud');
+    assert.equal(empNc?.authType, 'admin_preconfigured');
+    assert.equal(empNc?.accessSecret, `MariaDbPreconfSecret#${i + 1}`);
+  }
+  const restoredWarnAudit = mariaSeedDb.get("SELECT status FROM audit_logs WHERE action = 'upgrade.audit_warning'");
+  assert.equal(restoredWarnAudit?.status, 'warning', 'Historical warning audit_logs row must survive backup and restore verbatim');
+  assert.equal(verifyAuditLogChain(mariaSeedDb).ok, true, 'Audit log hash chain must remain valid after backup restore');
+  assert.equal(mariaSeedDb.get("SELECT status FROM integration_connection_history WHERE user_id = ? LIMIT 1", seededEmpIds[0].id)?.status, 'rate_limited');
+  assert.equal(mariaSeedDb.get("SELECT client_name FROM mcp_oauth_clients WHERE client_id = 'claude-mdb-ci'")?.client_name, 'Claude AI');
   assert.equal(mariaSeedDb.get("SELECT subject FROM support_requests WHERE request_code = 'SUP-MDB1'")?.subject, 'MariaDB support test');
   assert.equal(mariaSeedDb.get("SELECT incident_code FROM employee_incidents WHERE incident_code = 'INC-MDB1'")?.incident_code, 'INC-MDB1');
   assert.equal(mariaSeedDb.get("SELECT title FROM notifications WHERE user_id = ?", adminUser.id)?.title, 'MariaDB Notif');

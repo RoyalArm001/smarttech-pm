@@ -44,12 +44,17 @@ function toIsoStamp(val) {
 }
 
 function classifyFailureStage(failure, latestJob) {
+  const phase = String(failure?.phase || '').toLowerCase();
+  if (['downloading', 'verifying', 'dependencies', 'building', 'backup', 'migration', 'health'].includes(phase)) {
+    return phase;
+  }
   const sub = String(failure?.subprocess || '').toLowerCase();
   const step = String(latestJob?.step || failure?.reason || '').toLowerCase();
   if (sub.includes('npm ci')) return 'dependencies';
   if (sub.includes('build.mjs') || step.includes('build')) return 'building';
+  if (sub.includes('backup.mjs') || step.includes('backup') || step.includes('sqlite backup')) return 'backup';
   if (sub.includes('migrate.mjs') || step.includes('migrat')) return 'migration';
-  if (step.includes('backup')) return 'backup';
+  if (step.includes('check constraint') || step.includes('foreign_key_check') || step.includes('integrity_check')) return 'backup';
   if (step.includes('health') || step.includes('activat')) return 'health';
   if (step.includes('verif') || step.includes('sha') || step.includes('incomplete') || step.includes('invalid')) return 'verifying';
   if (step.includes('download') || step.includes('fetch')) return 'downloading';
@@ -553,11 +558,17 @@ export function registerSystemAdminRoutes(route, deps) {
       } else {
         rollbackResult = 'manual_check_required';
       }
+      const tableMatch = rawReason.match(/table\s+["'`]?([a-z_][a-z0-9_]*)["'`]?/i);
+      const constraintMatch = rawReason.match(/(CHECK constraint failed:[^;\n]+|NOT NULL constraint failed:[^;\n]+|UNIQUE constraint failed:[^;\n]+|FOREIGN KEY constraint failed)/i);
       failureDiagnostics = {
         at: toIsoStamp(lastFailure?.at || failedJob?.finished || failedJob?.created),
         version: lastFailure?.version || opsStatus?.failedRelease?.version || null,
         attempts: Number(opsStatus?.failedRelease?.attempts || 1),
         affectedStage: stage,
+        failingTable: lastFailure?.table || (tableMatch ? tableMatch[1] : null),
+        failingConstraint: lastFailure?.constraint
+          ? sanitizeErrorMessage(lastFailure.constraint, 200)
+          : (constraintMatch ? sanitizeErrorMessage(constraintMatch[1].trim(), 200) : null),
         sanitizedError: cleanErr,
         stderrTail: lastFailure?.stderrTail ? sanitizeErrorMessage(lastFailure.stderrTail, 1000) : '',
         rollbackResult,

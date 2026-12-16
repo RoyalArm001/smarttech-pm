@@ -164,6 +164,96 @@ try {
   await page.locator('#btnCancelSysEdit').click();
   await page.locator('#btnEditSysConfig').waitFor();
 
+  // Idle #system stability: waiting 6 seconds must produce 0 repeated /api/v1/system polls, 0 aria-busy wipes, and keep Release Notes open.
+  await page.evaluate(() => { location.hash = 'system'; });
+  await page.locator('#btnToggleReleaseNotes').waitFor();
+  await page.waitForFunction(() => !document.querySelector('#view [aria-busy="true"]'));
+  await page.locator('#btnToggleReleaseNotes').click();
+  assert.equal(await page.locator('#releaseNotesBox').isVisible(), true);
+  let idleSysRequests = 0;
+  const onIdleReq = req => { if (req.url().includes('/api/v1/system')) idleSysRequests++; };
+  page.on('request', onIdleReq);
+  await page.evaluate(() => {
+    window.__busyFlashes = 0;
+    const obs = new MutationObserver(() => {
+      if (document.querySelector('#view [aria-busy="true"]')) window.__busyFlashes++;
+    });
+    obs.observe(document.getElementById('view'), { childList: true, subtree: true });
+    window.__idleObs = obs;
+  });
+  await page.waitForTimeout(5800);
+  page.off('request', onIdleReq);
+  const idleFlashes = await page.evaluate(() => { window.__idleObs?.disconnect(); return window.__busyFlashes || 0; });
+  assert.equal(idleSysRequests, 0, 'Idle #system page must not poll /api/v1/system every few seconds');
+  assert.equal(idleFlashes, 0, 'Idle #system page must not flash loading placeholder');
+  assert.equal(await page.locator('#releaseNotesBox').isVisible(), true, 'Release notes panel must stay open on idle #system');
+
+  // Active running job on #system: progress patches in-place without flashing loading or clobbering #autoUpdateForm, and stops when leaving #system.
+  let pollStep = 0;
+  await page.route('**/api/v1/system', async route => {
+    pollStep++;
+    const progress = Math.min(85, 25 + pollStep * 20);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        current: '1.10.0',
+        available: true,
+        latest: { version: '1.10.1', published: '2026-12-16T10:00:00Z', digest: 'sha256:' + 'b'.repeat(64) },
+        history: [{ id: 99, action: 'install', actor: '1', state: 'running', progress, step: `Step ${progress}%`, created: '2026-12-16T10:01:00Z' }],
+      }),
+    });
+  });
+  await page.evaluate(() => { location.hash = 'system/overview'; });
+  await page.locator('.sys-center-tabs [data-sys-tab="overview"][aria-selected="true"]').waitFor();
+  await page.evaluate(() => { location.hash = 'system'; });
+  await page.locator('#sysUpdateProgressWrap progress').waitFor();
+  await page.evaluate(() => {
+    window.__pollBusyFlashes = 0;
+    const obs = new MutationObserver(() => {
+      if (document.querySelector('#view > .empty[aria-busy="true"]')) window.__pollBusyFlashes++;
+    });
+    obs.observe(document.getElementById('view'), { childList: true, subtree: false });
+    window.__pollObs = obs;
+  });
+  await page.locator('#auInterval').fill('42');
+  const beforePollCount = pollStep;
+  await page.waitForTimeout(3600);
+  const pollDelta = pollStep - beforePollCount;
+  const pollFlashes = await page.evaluate(() => { window.__pollObs?.disconnect(); return window.__pollBusyFlashes || 0; });
+  assert.ok(pollDelta >= 1, 'Pending job on #system must poll in the background');
+  assert.equal(pollFlashes, 0, 'Pending job polling must patch in-place without wiping #view');
+  assert.equal(await page.locator('#auInterval').inputValue(), '42', 'Background update polling must preserve #autoUpdateForm input');
+  await page.unroute('**/api/v1/system');
+
+  // Navigating away to #users must immediately stop system polling and keep #users cards, menus & modals stable across background refresh events.
+  await page.evaluate(() => { location.hash = 'users'; });
+  await page.locator('.emp-card').first().waitFor();
+  await page.waitForFunction(() => !document.querySelector('#view [aria-busy="true"]'));
+  let leakedSysReqs = 0;
+  const onUsersReq = req => { if (req.url().includes('/api/v1/system')) leakedSysReqs++; };
+  page.on('request', onUsersReq);
+  await page.locator('[data-card-menu]').first().click();
+  await page.locator('#empActionMenu').waitFor({ state: 'visible' });
+  await page.evaluate(() => { window.dispatchEvent(new Event('online')); });
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('#empActionMenu').isVisible(), true, 'Background refresh must not close open #empActionMenu on #users');
+  await page.locator('#empActionMenu [data-em-act="edit"]').click();
+  await page.locator('#dlg').waitFor({ state: 'visible' });
+  await page.evaluate(() => { window.dispatchEvent(new Event('online')); });
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('#dlg').evaluate(d => d.open), true, 'Background refresh must not close open employee edit #dlg');
+  await page.locator('#fCancel').click();
+  await page.locator('.emp-card [data-card-tab="integrations"]').first().click();
+  await page.locator('#empCenterDlg').waitFor({ state: 'visible' });
+  await page.evaluate(() => { window.dispatchEvent(new Event('online')); });
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('#empCenterDlg').evaluate(d => d.open), true, 'Background refresh must not close #empCenterDlg');
+  await page.locator('#ecCloseBtn').click();
+  await page.waitForTimeout(3200);
+  page.off('request', onUsersReq);
+  assert.equal(leakedSysReqs, 0, 'System polling timer must be cancelled after navigating to #users');
+
   // Check zero Russian leftovers in EN and AM across ALL 6 tabs + admin + security
   for (const lang of ['en', 'am']) {
     await setUiLang(page, lang);

@@ -109,6 +109,45 @@
 
   let backupFilter = 'all';
 
+  function stopPolling() {
+    if (window.__sysPollTimer) {
+      clearTimeout(window.__sysPollTimer);
+      window.__sysPollTimer = null;
+    }
+  }
+
+  function renderUpdateBannerHtml(info) {
+    return info?.available
+      ? `<div class="alert-banner alert-warn">${esc(tr('Доступно обновление'))}: <b>v${esc(info.latest?.version)}</b> · ${esc(tr('Рекомендуется установить после проверки совместимости и целостности.'))}</div>`
+      : `<div class="alert-banner alert-ok">${esc(tr('Установлена актуальная версия системы'))}: <b>v${esc(info?.current || '—')}</b></div>`;
+  }
+
+  function renderUpdateProgressHtml(pending, stages) {
+    if (!pending && !stages.some(st => st.state === 'done' || st.state === 'failed')) return '';
+    return `<div class="sys-stages mt-12">
+      ${pending ? `<div class="mb-8" role="status"><progress class="pbar" max="100" value="${Number(pending.progress || 0)}"></progress> <span class="sub">${esc(pending.step || '')} (${Number(pending.progress || 0)}%)</span></div>` : ''}
+      <div class="sys-stage-list">
+        ${stages.map(st => `<div class="sys-stage-item is-${esc(st.state)}">
+          <span class="sys-stage-dot" aria-hidden="true"></span>
+          <span>${esc(tr(st.label))}</span>
+        </div>`).join('')}
+      </div>
+    </div>`;
+  }
+
+  function renderUpdateHistoryHtml(history) {
+    const list = Array.isArray(history) ? history : [];
+    return list.length ? `<table>
+      <tr><th>${esc(tr('Дата и время'))}</th><th>${esc(tr('Операция'))}</th><th class="col-emp">${esc(tr('Инициатор'))}</th><th>${esc(tr('Результат'))}</th></tr>
+      ${list.map(j => `<tr>
+        <td class="sub">${esc(formatStamp(j.finished || j.created))}</td>
+        <td>${esc(j.action)}</td>
+        <td class="col-emp">${j.actor ? esc(j.actor) : '<span class="muted">—</span>'}</td>
+        <td>${badge(tr(LOG_STATUS_META[j.state]?.label || j.state), LOG_STATUS_META[j.state]?.cls || 'b-mute')} <span class="sub">${esc(j.step || '')}</span></td>
+      </tr>`).join('')}
+    </table>` : `<div class="empty">${esc(tr('Операции обновления ещё не выполнялись'))}</div>`;
+  }
+
   function formatDuration(secRaw) {
     const s = Math.max(0, Math.floor(Number(secRaw || 0)));
     const days = Math.floor(s / 86400);
@@ -156,7 +195,8 @@
     });
   }
 
-  async function renderCenter({ activeTab = 'updates', isCurrentFn, editingConfig = false } = {}) {
+  async function renderCenter({ activeTab = 'updates', isCurrentFn, editingConfig = false, silent = false } = {}) {
+    stopPolling();
     const {
       api, S, setHeader, go, toast, fmtBytes, openForm,
       renderReleaseVersions, renderSetupWizardForm, renderSmtpAndIntegrationsPanels,
@@ -184,7 +224,9 @@
         : 'Администрирование и центр обновлений');
     setHeader(titleKey);
     const viewEl = document.getElementById('view');
-    viewEl.innerHTML = `<div class="panel empty" aria-busy="true">${esc(tr('Загрузка…'))}</div>`;
+    if (!silent) {
+      viewEl.innerHTML = `<div class="panel empty" aria-busy="true">${esc(tr('Загрузка…'))}</div>`;
+    }
 
     try {
       // Load primary APIs while handling mock environments cleanly
@@ -377,9 +419,7 @@
 
         viewEl.innerHTML = `
           ${tabsBar}
-          ${info.available
-            ? `<div class="alert-banner alert-warn">${esc(tr('Доступно обновление'))}: <b>v${esc(info.latest?.version)}</b> · ${esc(tr('Рекомендуется установить после проверки совместимости и целостности.'))}</div>`
-            : `<div class="alert-banner alert-ok">${esc(tr('Установлена актуальная версия системы'))}: <b>v${esc(info.current || '—')}</b></div>`}
+          <div id="sysUpdateBanner">${renderUpdateBannerHtml(info)}</div>
 
           ${failureDiag ? `<section class="panel sys-failure-box" role="alert">
             <div class="sec-panel-head">
@@ -392,6 +432,8 @@
             <div class="ro-grid mt-8">
               <div><span>${esc(tr('Затронутый этап'))}</span>${esc(tr(STAGE_LABEL_KEYS[failureDiag.affectedStage] || 'Не определён'))}</div>
               <div><span>${esc(tr('Результат защиты / отката'))}</span>${esc(tr(ROLLBACK_RESULT_TEXT[failureDiag.rollbackResult] || failureDiag.rollbackResult))}</div>
+              ${failureDiag.failingTable ? `<div><span>${esc(tr('Таблица БД'))}</span><code>${esc(failureDiag.failingTable)}</code></div>` : ''}
+              ${failureDiag.failingConstraint ? `<div><span>${esc(tr('Ограничение'))}</span><code>${esc(failureDiag.failingConstraint)}</code></div>` : ''}
             </div>
             <div class="mt-8"><b>${esc(tr('Причина'))}:</b> <span>${esc(failureDiag.sanitizedError || tr('Неизвестная ошибка'))}</span></div>
             <div class="sub mt-4"><b>${esc(tr('Рекомендуемое действие'))}:</b> ${esc(tr(FAILURE_ACTION_TEXT[failureDiag.recommendedAction] || FAILURE_ACTION_TEXT.action_inspect_system_logs))}</div>
@@ -457,17 +499,7 @@
               <button type="button" class="btn" id="btnJumpUpdateHistory">${esc(tr('История обновлений'))}</button>
             </div>
 
-            ${pending || stages.some(st => st.state === 'done' || st.state === 'failed') ? `
-              <div class="sys-stages mt-12">
-                ${pending ? `<div class="mb-8" role="status"><progress class="pbar" max="100" value="${Number(pending.progress || 0)}"></progress> <span class="sub">${esc(pending.step || '')} (${Number(pending.progress || 0)}%)</span></div>` : ''}
-                <div class="sys-stage-list">
-                  ${stages.map(st => `<div class="sys-stage-item is-${esc(st.state)}">
-                    <span class="sys-stage-dot" aria-hidden="true"></span>
-                    <span>${esc(tr(st.label))}</span>
-                  </div>`).join('')}
-                </div>
-              </div>
-            ` : ''}
+            <div id="sysUpdateProgressWrap">${renderUpdateProgressHtml(pending, stages)}</div>
 
             <div id="releaseNotesBox" class="mt-12" hidden>
               ${renderReleaseVersions(info)}
@@ -496,15 +528,7 @@
               <h2>${esc(tr('История обновлений'))}</h2>
               <button type="button" class="btn sm" data-sys-tab="logs">${esc(tr('Подробный журнал'))}</button>
             </div>
-            ${(info.history || []).length ? `<table>
-              <tr><th>${esc(tr('Дата и время'))}</th><th>${esc(tr('Операция'))}</th><th class="col-emp">${esc(tr('Инициатор'))}</th><th>${esc(tr('Результат'))}</th></tr>
-              ${(info.history || []).map(j => `<tr>
-                <td class="sub">${esc(formatStamp(j.finished || j.created))}</td>
-                <td>${esc(j.action)}</td>
-                <td class="col-emp">${j.actor ? esc(j.actor) : '<span class="muted">—</span>'}</td>
-                <td>${badge(tr(LOG_STATUS_META[j.state]?.label || j.state), LOG_STATUS_META[j.state]?.cls || 'b-mute')} <span class="sub">${esc(j.step || '')}</span></td>
-              </tr>`).join('')}
-            </table>` : `<div class="empty">${esc(tr('Операции обновления ещё не выполнялись'))}</div>`}
+            <div id="sysUpdateHistoryHost">${renderUpdateHistoryHtml(info.history)}</div>
           </section>`;
 
         wireTabClicks(viewEl, { isCurrent });
@@ -534,12 +558,52 @@
             } catch (err) { toast(err.message, true); }
           };
         }
-        clearTimeout(window.__sysPollTimer);
-        if (pending) {
-          window.__sysPollTimer = setTimeout(() => {
-            if (isCurrent()) renderCenter({ activeTab: 'updates', isCurrentFn: isCurrent });
-          }, 1800);
-        }
+        const scheduleUpdatesPoll = () => {
+          stopPolling();
+          window.__sysPollTimer = setTimeout(async () => {
+            window.__sysPollTimer = null;
+            if (!isCurrent()) return;
+            if (document.hidden) {
+              scheduleUpdatesPoll();
+              return;
+            }
+            try {
+              const [freshSys, freshOverview] = await Promise.all([
+                api('GET', '/api/system'),
+                api('GET', '/api/admin/system/overview').catch(() => null),
+              ]);
+              if (!isCurrent()) return;
+              const nextInfo = freshSys || {};
+              const nextPending = (nextInfo.history || []).find(job => ['queued', 'running'].includes(job.state));
+              const nextStages = freshOverview?.updates?.stageSteps || [];
+              const bannerEl = document.getElementById('sysUpdateBanner');
+              if (bannerEl) bannerEl.innerHTML = renderUpdateBannerHtml(nextInfo);
+              const progWrap = document.getElementById('sysUpdateProgressWrap');
+              if (progWrap) progWrap.innerHTML = renderUpdateProgressHtml(nextPending, nextStages);
+              const histHost = document.getElementById('sysUpdateHistoryHost');
+              if (histHost) histHost.innerHTML = renderUpdateHistoryHtml(nextInfo.history);
+              const checkBtn = viewEl.querySelector('[data-act="system-action"][data-action="check"]');
+              if (checkBtn) checkBtn.disabled = Boolean(nextPending);
+              const installBtn = viewEl.querySelector('[data-act="system-action"][data-action="install"]');
+              if (installBtn) installBtn.disabled = Boolean(nextPending || !nextInfo.available);
+              const syncBtn = viewEl.querySelector('[data-act="system-action"][data-action="sync"]');
+              if (syncBtn) syncBtn.disabled = Boolean(nextPending);
+              if (nextPending) {
+                scheduleUpdatesPoll();
+                return;
+              }
+              stopPolling();
+              const formFocused = Boolean(document.activeElement?.closest('#autoUpdateForm'));
+              if (!document.querySelector('dialog[open]') && !formFocused) {
+                await renderCenter({ activeTab: 'updates', isCurrentFn: isCurrent, silent: true });
+              }
+            } catch {
+              if (isCurrent()) scheduleUpdatesPoll();
+            }
+          }, 3000);
+        };
+        stopPolling();
+        if (pending) scheduleUpdatesPoll();
         return;
       }
 
@@ -1058,5 +1122,6 @@
   window.SmartTechSystemAdmin = {
     init(d) { deps = d; },
     renderCenter,
+    stopPolling,
   };
 })();

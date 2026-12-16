@@ -952,7 +952,7 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       token_expires_at TEXT DEFAULT NULL,
       scopes_json TEXT NOT NULL DEFAULT '[]',
       capabilities_json TEXT NOT NULL DEFAULT '{}',
-      status TEXT NOT NULL DEFAULT 'connected' CHECK(status IN ('connected', 'disconnected', 'needs_reauth', 'error', 'unknown')),
+      status TEXT NOT NULL DEFAULT 'connected' CHECK(status IN ('connected', 'disconnected', 'needs_reauth', 'error', 'unknown', 'rate_limited', 'temporarily_unavailable')),
       files_status TEXT NOT NULL DEFAULT 'unknown',
       talk_status TEXT NOT NULL DEFAULT 'unknown',
       last_error TEXT NOT NULL DEFAULT '',
@@ -967,6 +967,73 @@ export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR)
       UNIQUE(user_id, provider)
     );
     CREATE INDEX IF NOT EXISTS idx_user_integrations_provider_account ON user_integrations(provider, base_url, account_id);
+    DROP TABLE IF EXISTS integration_connection_history;
+    CREATE TABLE integration_connection_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      provider TEXT NOT NULL CHECK (provider IN ('nextcloud', 'google_drive')),
+      status TEXT NOT NULL CHECK (status IN ('connected', 'disconnected', 'needs_reauth', 'error', 'unknown', 'rate_limited', 'temporarily_unavailable')),
+      files_ok INTEGER DEFAULT NULL,
+      talk_ok INTEGER DEFAULT NULL,
+      drive_ok INTEGER DEFAULT NULL,
+      sanitized_error TEXT NOT NULL DEFAULT '',
+      error_code TEXT NOT NULL DEFAULT '',
+      checked_at TEXT NOT NULL DEFAULT (datetime('now')),
+      succeeded_at TEXT DEFAULT NULL,
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      trigger_source TEXT NOT NULL DEFAULT 'manual'
+    );
+    CREATE INDEX IF NOT EXISTS idx_ich_user_provider ON integration_connection_history(user_id, provider, checked_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_ich_checked_at ON integration_connection_history(checked_at);
+    DROP TABLE IF EXISTS audit_logs;
+    CREATE TABLE audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT NOT NULL DEFAULT (datetime('now')),
+      actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      actor_role TEXT,
+      action TEXT NOT NULL,
+      target_type TEXT,
+      target_id TEXT,
+      status TEXT NOT NULL CHECK (status IN ('success', 'denied', 'failure', 'warning', 'error', 'info')),
+      ip_address TEXT,
+      user_agent TEXT,
+      details_json TEXT,
+      prev_hash TEXT,
+      entry_hash TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts);
+    CREATE INDEX IF NOT EXISTS idx_audit_actor ON audit_logs(actor_user_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_immutable_upd
+    BEFORE UPDATE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'Audit logs are append-only');
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_audit_logs_immutable_del
+    BEFORE DELETE ON audit_logs
+    BEGIN
+      SELECT RAISE(ABORT, 'Audit logs cannot be deleted');
+    END;
+    DROP TABLE IF EXISTS documents;
+    CREATE TABLE documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      uuid TEXT NOT NULL UNIQUE,
+      scope TEXT NOT NULL CHECK (scope IN ('employee_hr', 'employee_self', 'project', 'task')),
+      owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+      task_id INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+      uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      original_name TEXT NOT NULL CHECK (length(trim(original_name)) > 0 AND length(original_name) <= 255),
+      stored_name TEXT NOT NULL UNIQUE,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+      sha256 TEXT NOT NULL,
+      encrypted INTEGER NOT NULL DEFAULT 1 CHECK (encrypted IN (0, 1)),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_user_id);
+    CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id);
+    CREATE INDEX IF NOT EXISTS idx_documents_task ON documents(task_id);
     DROP TABLE IF EXISTS backup_history;
     CREATE TABLE backup_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1081,7 +1148,17 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
               if (spec.defaults && Object.hasOwn(spec.defaults, col)) return spec.defaults[col];
               return null;
             });
-            insStmt.run(...vals);
+            try {
+              insStmt.run(...vals);
+            } catch (rowErr) {
+              const rawMsg = String(rowErr?.message || rowErr || 'SQLite insert failed');
+              const constraintMatch = rawMsg.match(/(CHECK constraint failed:[^;]+|NOT NULL constraint failed:[^;]+|UNIQUE constraint failed:[^;]+|FOREIGN KEY constraint failed)/i);
+              const wrapped = new Error(`SQLite backup export failed on table "${spec.table}": ${rawMsg}`);
+              wrapped.phase = 'backup';
+              wrapped.table = spec.table;
+              wrapped.constraint = constraintMatch ? constraintMatch[1].trim() : '';
+              throw wrapped;
+            }
           }
         };
 

@@ -356,6 +356,7 @@ export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
   for (const name of [
     'file-preview.js', 'pdfjs.js', 'pdfjs-worker.js', 'support.js',
+    'employee-monitoring.js', 'system-admin.js',
     'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
     'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
     'logo.svg', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',

@@ -16,6 +16,7 @@ import {
   listTalkRooms,
 } from '../src/integrations-nextcloud.mjs';
 import { getIntegrationWithSecrets, upsertIntegration } from '../src/integrations-store.mjs';
+import { registerIntegrationRoutes } from '../src/integrations-routes.mjs';
 import {
   runIntegrationMonitoringSweep,
   verifyEmployeeIntegrationConnection,
@@ -36,10 +37,11 @@ function makeTempDb(baseUrl) {
     SESSION_SECRET: 't'.repeat(48),
     DATA_ENCRYPTION_KEY: 'e'.repeat(64),
     INTEGRATIONS_ALLOW_LOCALHOST: '1',
-    NEXTCLOUD_DEFAULT_URL: baseUrl,
+    NEXTCLOUD_BASE_URL: baseUrl,
     NEXTCLOUD_ALLOWED_HOSTS: new URL(baseUrl).host,
   });
   cfg.integrations.allowLocalInTest = true;
+  cfg.integrations.nextcloud.defaultBaseUrl = baseUrl;
   cfg.integrations.backgroundSpacingMs = 0;
   cfg.integrations.rateLimitBaseBackoffSec = 2;
   cfg.integrations.rateLimitJitterRatio = 0;
@@ -389,6 +391,232 @@ test('Nextcloud 16-employee monitoring regression: scheduler, 429 cooldown, cent
       appPassword: `app-secret-${employees[0].login}`,
     }, env.cfg, { priority: 'interactive' });
     assert.equal(prof.accountId, employees[0].login);
+  } finally {
+    upstreamBreakers.clear();
+    upstreamHostScheduler.clear();
+    clearNextcloudCapabilitiesCache();
+    env?.cleanup();
+    await mock.close();
+  }
+});
+
+test('Nextcloud admin-preconfigured auto-connect across integrations, Files, Talk, legacy needs_reauth, singleFlight, 429 cooldown & case sensitivity', async () => {
+  upstreamBreakers.clear();
+  upstreamHostScheduler.clear();
+  clearNextcloudCapabilitiesCache();
+
+  const mock = await createMockNextcloudServer();
+  let env = null;
+  try {
+    env = makeTempDb(mock.baseUrl);
+    const employees = await seedEmployees(env.db, 5);
+    const superAdmin = { id: employees[0].id, email: employees[0].email, access: 'super_admin', name: 'Employee 1' };
+    const emp1 = { id: employees[1].id, email: employees[1].email, access: 'employee', name: 'Employee 2' };
+    const emp2 = { id: employees[2].id, email: employees[2].email, access: 'employee', name: 'Employee 3' };
+    const emp3 = { id: employees[3].id, email: employees[3].email, access: 'employee', name: 'Employee 4' };
+    const emp4 = { id: employees[4].id, email: employees[4].email, access: 'employee', name: 'Employee 5' };
+
+    const registered = [];
+    registerIntegrationRoutes((method, pattern, opts, handler) => {
+      registered.push({ method, pattern, opts, handler });
+    }, { db: env.db, workDb: env.db, cfg: env.cfg });
+
+    const findRoute = (method, pattern) => registered.find(r => r.method === method && r.pattern === pattern);
+    const putAdminUserNc = findRoute('PUT', '/api/admin/integrations/nextcloud/users/:id');
+    const getAdminUsersNc = findRoute('GET', '/api/admin/integrations/nextcloud/users');
+    const getAdminUserNc = findRoute('GET', '/api/admin/integrations/nextcloud/users/:id');
+    const getIntegrations = findRoute('GET', '/api/integrations');
+    const getNcFiles = findRoute('GET', '/api/integrations/nextcloud/files');
+    const getTalkRooms = findRoute('GET', '/api/chat/talk/rooms');
+
+    // 1. Preconfigured employee saved with verifyNow: false (status='connected', lastCheckedAt=null, capabilities={})
+    //    must show configured=true, connected=false to admin, then auto-connect and hydrate on GET /api/integrations
+    const preRes = await putAdminUserNc.handler({
+      user: superAdmin,
+      params: { id: String(emp1.id) },
+      body: { loginName: 'Armen.S', password: 'SecretPassword!1', verifyNow: false },
+      ip: '127.0.0.1',
+      userAgent: 'test',
+    });
+    assert.equal(preRes.reasonCode, 'PENDING_VERIFY');
+    // Case-sensitive custom Nextcloud username must be preserved verbatim
+    assert.equal(preRes.integration.loginName, 'Armen.S');
+
+    const adminOneBefore = await getAdminUserNc.handler({ params: { id: String(emp1.id) } });
+    assert.equal(adminOneBefore.configured, true);
+    assert.equal(adminOneBefore.connected, false, 'Unverified verifyNow:false account must report connected=false until hydrated');
+
+    const adminListBefore = await getAdminUsersNc.handler({ user: superAdmin });
+    const emp1AdminRow = adminListBefore.users.find(u => u.userId === emp1.id);
+    assert.equal(emp1AdminRow.configured, true);
+    assert.equal(emp1AdminRow.connected, false);
+    assert.equal(emp1AdminRow.loginName, 'Armen.S');
+
+    const intRes1 = await getIntegrations.handler({ user: emp1 });
+    assert.equal(intRes1.nextcloud.status, 'connected');
+    assert.equal(intRes1.nextcloud.connected, true);
+    assert.equal(intRes1.nextcloud.capabilities.talkInstalled, true);
+    assert.equal(intRes1.nextcloud.accountId, 'Armen.S');
+    assert.ok(intRes1.nextcloud.lastCheckedAt);
+
+    const files1 = await getNcFiles.handler({ user: emp1, url: new URL('http://127.0.0.1/api/integrations/nextcloud/files') });
+    assert.equal(files1.path, '/');
+
+    const rooms1 = await getTalkRooms.handler({ user: emp1, url: new URL('http://127.0.0.1/api/chat/talk/rooms') });
+    assert.equal(rooms1.connected, true);
+    assert.equal(rooms1.available, true);
+
+    // 2. Legacy preconfigured employee previously stuck in status='needs_reauth' (last_checked_at > 60s ago)
+    //    must automatically reconnect when opening GET /api/integrations/nextcloud/files or GET /api/chat/talk/rooms
+    upsertIntegration(env.db, env.cfg, {
+      userId: emp2.id,
+      provider: 'nextcloud',
+      baseUrl: mock.baseUrl,
+      authType: 'admin_preconfigured',
+      accountId: 'emp3',
+      loginName: 'emp3',
+      accountEmail: emp2.email,
+      accountName: '',
+      accessSecret: 'SecretPassword!2',
+      capabilities: {},
+      status: 'needs_reauth',
+      lastError: 'Old transient auth error',
+      lastCheckedAt: '2020-01-01 00:00:00',
+    });
+
+    const files2 = await getNcFiles.handler({ user: emp2, url: new URL('http://127.0.0.1/api/integrations/nextcloud/files') });
+    assert.equal(files2.path, '/');
+    const emp2After = getIntegrationWithSecrets(env.db, env.cfg, emp2.id, 'nextcloud');
+    assert.equal(emp2After.status, 'connected');
+    assert.equal(emp2After.capabilities.talkInstalled, true);
+
+    // 3. Concurrent calls (GET /api/integrations + GET /api/chat/talk/rooms + GET /api/integrations/nextcloud/files)
+    //    deduplicate via singleFlight into a single /cloud/user call and reuse cached /cloud/capabilities
+    upsertIntegration(env.db, env.cfg, {
+      userId: emp3.id,
+      provider: 'nextcloud',
+      baseUrl: mock.baseUrl,
+      authType: 'admin_preconfigured',
+      accountId: 'emp4',
+      loginName: 'emp4',
+      accountEmail: emp3.email,
+      accountName: '',
+      accessSecret: 'SecretPassword!3',
+      capabilities: {},
+      status: 'needs_reauth',
+      lastError: 'Legacy state',
+      lastCheckedAt: '2020-01-01 00:00:00',
+    });
+    mock.state.delayMs = 20;
+    mock.state.requestOrder = [];
+    const [cInt, cRooms, cFiles] = await Promise.all([
+      getIntegrations.handler({ user: emp3 }),
+      getTalkRooms.handler({ user: emp3, url: new URL('http://127.0.0.1/api/chat/talk/rooms') }),
+      getNcFiles.handler({ user: emp3, url: new URL('http://127.0.0.1/api/integrations/nextcloud/files') }),
+    ]);
+    mock.state.delayMs = 0;
+    assert.equal(cInt.nextcloud.connected, true);
+    assert.equal(cRooms.connected, true);
+    assert.equal(cFiles.path, '/');
+    const userReqsEmp3 = mock.state.requestOrder.filter(r => r.login === 'emp4' && r.url.includes('/cloud/user'));
+    const capReqsEmp3 = mock.state.requestOrder.filter(r => r.login === 'emp4' && r.url.includes('/cloud/capabilities'));
+    assert.equal(userReqsEmp3.length, 1, 'Concurrent auto-connect calls for the same employee must deduplicate into 1 /cloud/user request');
+    assert.equal(capReqsEmp3.length, 0, 'Cached Nextcloud server capabilities must be reused across employees');
+
+    // 4. When Nextcloud host is in 429 cooldown, auto-connect cleanly skips upstream without hammering Nextcloud or marking needs_reauth
+    upsertIntegration(env.db, env.cfg, {
+      userId: emp4.id,
+      provider: 'nextcloud',
+      baseUrl: mock.baseUrl,
+      authType: 'admin_preconfigured',
+      accountId: 'emp5',
+      loginName: 'emp5',
+      accountEmail: emp4.email,
+      accountName: '',
+      accessSecret: 'SecretPassword!4',
+      capabilities: {},
+      status: 'connected',
+      lastError: '',
+      lastCheckedAt: null,
+    });
+    upstreamHostScheduler.recordRateLimit(mock.origin, 5);
+    const reqsBeforeCooling = mock.state.totalRequests;
+    const coolingInt = await getIntegrations.handler({ user: emp4 });
+    assert.equal(mock.state.totalRequests, reqsBeforeCooling, 'Must not call Nextcloud while host is in 429 cooldown');
+    assert.notEqual(coolingInt.nextcloud.status, 'needs_reauth');
+  } finally {
+    upstreamBreakers.clear();
+    upstreamHostScheduler.clear();
+    clearNextcloudCapabilitiesCache();
+    env?.cleanup();
+    await mock.close();
+  }
+});
+
+test('Nextcloud v1.10.1 monitoring isolation: 3600s default interval, background 503 never blocks interactive auth/Files/Talk or disconnects connected employees', async () => {
+  const { getIntegrationMonitoringSettings, saveIntegrationMonitoringSettings } = await import('../src/monitoring-and-incidents.mjs');
+  upstreamBreakers.clear();
+  upstreamHostScheduler.clear();
+  clearNextcloudCapabilitiesCache();
+
+  const mock = await createMockNextcloudServer();
+  let env = null;
+  try {
+    env = makeTempDb(mock.baseUrl);
+    const employees = await seedEmployees(env.db, 16);
+
+    // 1. Default monitoring interval auto-upgrades untouched legacy 300s default to 3600s,
+    //    while preserving any admin-customized interval.
+    const defSettings = getIntegrationMonitoringSettings(env.db);
+    assert.equal(defSettings.checkIntervalSeconds, 3600, 'Default monitoring interval must be 3600s');
+    const savedCustom = saveIntegrationMonitoringSettings(env.db, { id: employees[0].id }, { checkIntervalSeconds: 900 });
+    assert.equal(savedCustom.checkIntervalSeconds, 900);
+    assert.equal(getIntegrationMonitoringSettings(env.db).checkIntervalSeconds, 900, 'Admin-configured monitoring interval must be preserved');
+
+    // Seed 16 connected employees
+    for (const emp of employees) {
+      upsertIntegration(env.db, env.cfg, {
+        userId: emp.id,
+        provider: 'nextcloud',
+        baseUrl: mock.baseUrl,
+        authType: 'admin_preconfigured',
+        accountId: emp.login,
+        loginName: emp.login,
+        accountEmail: emp.email,
+        accessSecret: `iso-secret-${emp.login}`,
+        status: 'connected',
+      });
+    }
+
+    // 2. Simulate repeated background 503 errors that trip the BACKGROUND circuit breaker:
+    //    - Connected employee DB status MUST stay 'connected' (never overwritten to 'error' or 'needs_reauth')
+    //    - Credentials MUST remain intact & decryptable
+    //    - Interactive employee Files & Talk requests MUST NOT be blocked by the background circuit breaker!
+    mock.state.mode = 'outage_503';
+    for (let i = 0; i < 4; i++) {
+      await verifyEmployeeIntegrationConnection({
+        db: env.db,
+        cfg: env.cfg,
+        userId: employees[i].id,
+        provider: 'nextcloud',
+        triggerSource: 'scheduled',
+      });
+    }
+    assert.equal(upstreamHostScheduler.isHostCoolingDown(mock.origin, { priority: 'background' }), true, 'Background circuit should open after repeated background 503s');
+    assert.equal(upstreamHostScheduler.isHostCoolingDown(mock.origin, { priority: 'interactive' }), false, 'Background 503s must NEVER trip the interactive circuit breaker');
+
+    for (let i = 0; i < 4; i++) {
+      const row = env.db.get("SELECT status FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'", employees[i].id);
+      assert.equal(row.status, 'connected', 'Temporary 503 outage must keep employee user_integrations.status=connected');
+      const secretConn = getIntegrationWithSecrets(env.db, env.cfg, employees[i].id, 'nextcloud');
+      assert.equal(secretConn.accessSecret, `iso-secret-${employees[i].login}`, 'Credentials must stay intact');
+    }
+
+    // Nextcloud recovers; interactive request succeeds IMMEDIATELY even while background breaker was open!
+    mock.state.mode = 'ok';
+    const interactiveConn = getIntegrationWithSecrets(env.db, env.cfg, employees[0].id, 'nextcloud');
+    const filesRes = await listNextcloudFiles(interactiveConn, env.cfg, '/', { priority: 'interactive' });
+    assert.ok(Array.isArray(filesRes.items), 'Interactive Nextcloud Files must work immediately without waiting for background circuit cooldown');
   } finally {
     upstreamBreakers.clear();
     upstreamHostScheduler.clear();
