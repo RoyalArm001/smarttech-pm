@@ -1432,6 +1432,7 @@ export function upgradeMysqlSchema(db) {
   db.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
   db.raw.query("INSERT IGNORE INTO reminder_settings (id, escalation_user_ids_json) VALUES (1, '[]')");
   db.raw.query('INSERT IGNORE INTO integration_monitoring_settings (id) VALUES (1)');
+  db.raw.query(`INSERT IGNORE INTO mcp_settings (id, enabled, allowed_roles_json, allowed_scopes_json, personal_tokens_enabled, rate_limit_per_min) VALUES (1, 1, '["super_admin","admin","manager","employee"]', '["pm.read","pm.write","chat.read"]', 0, 120)`);
 
   // Upgrade pre-existing tables non-destructively with any missing columns
   const userAdditions = [

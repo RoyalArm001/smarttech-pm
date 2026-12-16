@@ -215,10 +215,14 @@ export function analyzeSqliteToMysqlMigration(source, mysqlDb, { upgradeStubAuth
           continue;
         }
 
-        // storage_settings / reminder_settings / integration_monitoring_settings seed rows id=1 in initialized MySQL can differ only on auto-seed updated_at timestamp
-        const isSeedSingleton = (spec.table === 'storage_settings' || spec.table === 'reminder_settings' || spec.table === 'integration_monitoring_settings')
+        // storage_settings / reminder_settings / integration_monitoring_settings / mcp_settings seed rows id=1 in initialized MySQL can differ only on auto-seed updated_at timestamp
+        const isSingletonTable = spec.table === 'storage_settings'
+          || spec.table === 'reminder_settings'
+          || spec.table === 'integration_monitoring_settings'
+          || spec.table === 'mcp_settings';
+        const isSeedSingleton = isSingletonTable
           && Number(row.id) === 1 && tgt.rows.length === 1 && targetUsers.rows.length === 0;
-        const compareCols = (spec.table === 'storage_settings' || spec.table === 'reminder_settings' || spec.table === 'integration_monitoring_settings')
+        const compareCols = isSingletonTable
           ? spec.cols.filter(c => c !== 'updated_at')
           : spec.cols;
         const srcSig = rowSignature(spec, row, compareCols);
