@@ -602,3 +602,19 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 
 
+
+---
+
+## 28. 2026-12-16 — Antigravity: `v1.10.0` Complete Claude AI / MCP Server (`https://bebest.am/mcp`) & Nextcloud Monitoring Regression Fix
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.0 MCP & Nextcloud Fix log](worklogs/antigravity-2026-12-16-v1100-mcp-and-nextcloud-fix.md)
+- **Nextcloud Integration Monitoring Regression (Permanently Resolved):**
+  - Implemented centralized per-host request scheduler (`upstreamHostScheduler` in `src/integrations-net.mjs`) with bounded interactive vs background concurrency, interactive priority for employee login/Files/Talk, shared HTTP `429` + `Retry-After` cooldown with exponential backoff + jitter, and immediate background suspension on cooldown.
+  - Added in-process guard + MySQL `GET_LOCK` cross-process lock in `runIntegrationMonitoringSweep` (`src/monitoring-and-incidents.mjs`), separated credential persistence from verification (`src/integrations-store.mjs`, `src/integrations-routes.mjs`), separated `authStatus` from `serviceStatus` (never marking temporary `429`/`503`/`UPSTREAM_*` as `needs_reauth`), preserved `last_sync_at`, exposed independent Profile/Files/Talk statuses, grouped shared Nextcloud outages into one centralized system incident (`employee_id IS NULL`), and auto-resolved on verified recovery.
+  - Verified with 16 simultaneously configured employees (`tests/nextcloud-monitoring-regression.test.mjs`).
+- **Complete Claude AI / MCP Integration (`https://bebest.am/mcp`, Schema `019`):**
+  - Implemented stateless Streamable HTTP MCP endpoint (`src/mcp-server.mjs`, `src/http.mjs`) + OAuth 2.1 + PKCE `S256` + RFC 9728/8414/7591 + mandatory password & TOTP 2FA consent + rotating 90d refresh tokens with family reuse detection + optional admin-gated personal API tokens (`src/mcp-oauth.mjs`).
+  - Implemented all 18 authorized MCP tools across Phases 1–3 (`pm.read`, `pm.write`, `chat.read`) with strict RBAC/project isolation, idempotency keys, optimistic concurrency (`expectedUpdatedAt`), distributed 120 req/min rate limit, `created_source` attribution, audit logging, and Nextcloud Talk/Files integration.
+  - Added Settings → Integrations Claude AI / MCP UI + Super Admin MCP Management panel (`public/integrations.js`, `public/i18n.js`) and permanent `308` redirect for `www.bebest.am` → `bebest.am` (`src/http.mjs`).
+  - Added additive schema `019_mcp_claude_integration.sql` (`src/mysql-schema.mjs`, `src/sqlite-backup.mjs`) preserving all historical checksums and encrypted backup/restore compatibility.
+  - Created full multilingual MCP docs in `docs/integrations/` and end-to-end regression suite (`tests/mcp-claude-integration.test.mjs`).

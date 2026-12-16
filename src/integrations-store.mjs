@@ -99,28 +99,38 @@ export function upsertIntegration(db, cfg, {
   accessSecret,
   refreshSecret,
   preserveRefreshIfEmpty = false,
+  preserveMetadataIfEmpty = false,
   tokenExpiresAt = null,
   scopes = [],
   capabilities = {},
   status = 'connected',
   lastError = '',
+  lastCheckedAt = undefined,
 }) {
   if (!VALID_PROVIDERS.has(provider)) throw new Error(`Unsupported provider: ${provider}`);
   const key = integrationSubkey(cfg);
   const nowSql = utcNowSql();
+  const checkedAtSql = lastCheckedAt === undefined ? nowSql : lastCheckedAt;
   const accessEnc = accessSecret ? encryptField(accessSecret, key, aadFor(userId, provider, 'access')) : null;
   let refreshEnc = refreshSecret ? encryptField(refreshSecret, key, aadFor(userId, provider, 'refresh')) : null;
   const scopesJson = JSON.stringify(Array.isArray(scopes) ? scopes : []);
-  const capsJson = JSON.stringify(capabilities && typeof capabilities === 'object' ? capabilities : {});
+  let capsJson = JSON.stringify(capabilities && typeof capabilities === 'object' ? capabilities : {});
+  let effAccountName = String(accountName || '');
 
   db.tx(() => {
     const existing = db.get(
-      'SELECT id, refresh_secret_enc FROM user_integrations WHERE user_id = ? AND provider = ?',
+      'SELECT id, refresh_secret_enc, account_name, capabilities_json FROM user_integrations WHERE user_id = ? AND provider = ?',
       userId,
       provider
     );
     if (!refreshEnc && preserveRefreshIfEmpty && existing?.refresh_secret_enc) {
       refreshEnc = existing.refresh_secret_enc;
+    }
+    if (preserveMetadataIfEmpty && existing) {
+      if (!effAccountName && existing.account_name) effAccountName = String(existing.account_name);
+      if ((!capabilities || Object.keys(capabilities).length === 0) && existing.capabilities_json) {
+        capsJson = existing.capabilities_json;
+      }
     }
     if (existing) {
       db.run(
@@ -135,7 +145,7 @@ export function upsertIntegration(db, cfg, {
         String(accountId || ''),
         String(loginName || ''),
         String(accountEmail || ''),
-        String(accountName || ''),
+        effAccountName,
         accessEnc,
         refreshEnc,
         tokenExpiresAt || null,
@@ -143,7 +153,7 @@ export function upsertIntegration(db, cfg, {
         capsJson,
         status,
         String(lastError || '').slice(0, 300),
-        nowSql,
+        checkedAtSql,
         nowSql,
         userId,
         provider
@@ -162,7 +172,7 @@ export function upsertIntegration(db, cfg, {
         String(accountId || ''),
         String(loginName || ''),
         String(accountEmail || ''),
-        String(accountName || ''),
+        effAccountName,
         accessEnc,
         refreshEnc,
         tokenExpiresAt || null,
@@ -170,7 +180,7 @@ export function upsertIntegration(db, cfg, {
         capsJson,
         status,
         String(lastError || '').slice(0, 300),
-        nowSql,
+        checkedAtSql,
         nowSql,
         nowSql
       );

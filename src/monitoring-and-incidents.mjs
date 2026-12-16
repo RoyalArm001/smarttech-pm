@@ -3,7 +3,7 @@ import { utcNowSql, utcShiftSql } from './db.mjs';
 import { ensureFreshGoogleConnection, listGoogleFiles } from './integrations-google.mjs';
 import { fetchNextcloudProfileAndCapabilities, listNextcloudFiles, listTalkRooms } from './integrations-nextcloud.mjs';
 import { getIntegrationWithSecrets, listPublicIntegrations, updateIntegrationStatus } from './integrations-store.mjs';
-import { SingleFlight } from './integrations-net.mjs';
+import { SingleFlight, upstreamHostScheduler } from './integrations-net.mjs';
 import { isAdminOrAbove, isMissingSchemaError, hasPermission } from './rbac.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
@@ -266,10 +266,53 @@ export function normalizeExternalStatus(row) {
   return 'unknown';
 }
 
-function isAuthError(err) {
+const TEMPORARY_UPSTREAM_CODES = new Set([
+  'UPSTREAM_RATE_LIMIT',
+  'UPSTREAM_CIRCUIT_OPEN',
+  'UPSTREAM_UNAVAILABLE',
+  'UPSTREAM_TIMEOUT',
+  'UPSTREAM_UNREACHABLE',
+  'UPSTREAM_DNS_ERROR',
+]);
+
+export function isTemporaryUpstreamError(err) {
   const st = Number(err?.status || 0);
   const code = String(err?.code || '');
-  return st === 401 || st === 403 || code === 'INTEGRATION_REAUTH_REQUIRED' || code === 'NEXTCLOUD_CLOUD_APPROVAL_REQUIRED';
+  return st === 429 || st === 502 || st === 503 || st === 504 || TEMPORARY_UPSTREAM_CODES.has(code);
+}
+
+function isAuthError(err) {
+  if (isTemporaryUpstreamError(err)) return false;
+  const st = Number(err?.status || 0);
+  const code = String(err?.code || '');
+  return st === 401
+    || code === 'INTEGRATION_REAUTH_REQUIRED'
+    || code === 'NEXTCLOUD_CLOUD_APPROVAL_REQUIRED'
+    || code === 'NEXTCLOUD_LOGIN_MISMATCH';
+}
+
+function safeParseJsonObj(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object') return { ...raw };
+  try {
+    const parsed = JSON.parse(String(raw));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function extractOriginSafe(rawUrl) {
+  if (!rawUrl) return '';
+  try { return new URL(String(rawUrl)).origin; } catch { return ''; }
+}
+
+function delayMs(ms) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise(resolve => {
+    const t = setTimeout(resolve, ms);
+    if (typeof t.unref === 'function') t.unref();
+  });
 }
 
 function getSuperAdminIds(db) {
@@ -324,6 +367,7 @@ export async function verifyEmployeeIntegrationConnection({
   try {
     existingMeta = db.get(
       `SELECT status, files_status AS filesStatus, talk_status AS talkStatus,
+              capabilities_json AS capabilitiesJson, base_url AS baseUrl,
               error_count AS errorCount, consecutive_failures AS consecutiveFailures,
               last_error AS lastError, last_checked_at AS lastCheckedAt,
               last_sync_at AS lastSyncAt
@@ -333,12 +377,13 @@ export async function verifyEmployeeIntegrationConnection({
     );
   } catch {
     existingMeta = db.get(
-      'SELECT status, last_error AS lastError, last_checked_at AS lastCheckedAt FROM user_integrations WHERE user_id = ? AND provider = ?',
+      'SELECT status, capabilities_json AS capabilitiesJson, base_url AS baseUrl, last_error AS lastError, last_checked_at AS lastCheckedAt FROM user_integrations WHERE user_id = ? AND provider = ?',
       userId,
       provider
     );
   }
   const prevStatus = existingMeta?.status || 'disconnected';
+  const existingCaps = safeParseJsonObj(existingMeta?.capabilitiesJson);
 
   const conn = getIntegrationWithSecrets(db, cfg, userId, provider);
   if (!conn || (!conn.accessSecret && !conn.refreshSecret)) {
@@ -347,6 +392,9 @@ export async function verifyEmployeeIntegrationConnection({
       provider,
       userId,
       status: existingMeta?.status === 'needs_reauth' ? 'needs_reauth' : 'disconnected',
+      authStatus: existingMeta?.status === 'needs_reauth' ? 'needs_reauth' : 'disconnected',
+      serviceStatus: 'unknown',
+      profileStatus: 'disconnected',
       filesStatus: 'disconnected',
       talkStatus: 'disconnected',
       lastError: existingMeta?.lastError || 'Интеграция не подключена',
@@ -360,56 +408,100 @@ export async function verifyEmployeeIntegrationConnection({
   const ncTalkFn = ncProbes?.listTalkRooms || listTalkRooms;
   const gdEnsureFn = gdProbes?.ensureFresh || ensureFreshGoogleConnection;
   const gdFilesFn = gdProbes?.listFiles || listGoogleFiles;
+  const requestPriority = (triggerSource === 'manual' || isReconnect) ? 'interactive' : 'background';
 
   let nextStatus = 'connected';
-  let filesStatus = 'unknown';
-  let talkStatus = 'unknown';
+  let profileStatus = 'unknown';
+  let filesStatus = existingMeta?.filesStatus || 'unknown';
+  let talkStatus = existingMeta?.talkStatus || 'unknown';
+  let authStatus = prevStatus === 'needs_reauth' ? 'needs_reauth' : 'valid';
+  let serviceStatus = 'available';
+  let temporaryOutage = false;
+  let isRateLimited = false;
+  let retryAfterSec = 0;
   let driveOk = null;
   let filesOk = null;
   let talkOk = null;
   let sanitizedErr = '';
   let errorCode = '';
+  let updatedCaps = { ...existingCaps };
 
   if (provider === 'nextcloud') {
+    const targetBaseUrl = conn.baseUrl || cfg.integrations?.nextcloud?.defaultBaseUrl || '';
+    const hostOrigin = extractOriginSafe(targetBaseUrl);
     try {
       const profile = await ncProfileFn({
-        baseUrl: conn.baseUrl || cfg.integrations?.nextcloud?.defaultBaseUrl,
+        baseUrl: targetBaseUrl,
         loginName: conn.loginName || conn.accountId || targetUser.email,
         appPassword: conn.accessSecret,
-      }, probeCfg);
+      }, probeCfg, { priority: requestPriority });
+
+      profileStatus = 'connected';
+      authStatus = 'valid';
+      serviceStatus = 'available';
 
       const liveConn = {
         ...conn,
-        baseUrl: profile.baseUrl || conn.baseUrl,
+        baseUrl: profile.baseUrl || targetBaseUrl,
         accountId: profile.accountId || conn.accountId,
         loginName: profile.loginName || conn.loginName,
         capabilities: profile.capabilities || conn.capabilities || {},
       };
+      updatedCaps = { ...existingCaps, ...(profile.capabilities || {}) };
 
-      // Verify Nextcloud Files WebDAV endpoint
+      // Verify Nextcloud Files WebDAV endpoint independently
       try {
-        await ncFilesFn(liveConn, probeCfg, '/');
+        await ncFilesFn(liveConn, probeCfg, '/', { priority: requestPriority });
         filesOk = 1;
         filesStatus = 'connected';
       } catch (filesErr) {
         filesOk = 0;
-        filesStatus = isAuthError(filesErr) ? 'needs_reauth' : 'error';
+        if (isTemporaryUpstreamError(filesErr)) {
+          temporaryOutage = true;
+          isRateLimited = Number(filesErr?.status) === 429 || filesErr?.code === 'UPSTREAM_RATE_LIMIT';
+          retryAfterSec = Math.max(retryAfterSec, Number(filesErr?.retryAfterSec || 0));
+          serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
+          filesStatus = serviceStatus;
+        } else if (isAuthError(filesErr)) {
+          authStatus = 'needs_reauth';
+          filesStatus = 'needs_reauth';
+        } else {
+          filesStatus = 'error';
+        }
         sanitizedErr = sanitizeErrorMessage(filesErr?.message || 'Nextcloud Files error', 300);
         errorCode = String(filesErr?.code || 'NC_FILES_ERROR');
       }
 
-      // Verify Nextcloud Talk endpoint if Talk is installed
+      // Verify Nextcloud Talk endpoint independently if Talk is installed
       if (liveConn.capabilities?.talkInstalled) {
-        try {
-          await ncTalkFn(liveConn, probeCfg, {});
-          talkOk = 1;
-          talkStatus = 'connected';
-        } catch (talkErr) {
-          talkOk = 0;
-          talkStatus = isAuthError(talkErr) ? 'needs_reauth' : 'error';
-          if (!sanitizedErr) {
-            sanitizedErr = sanitizeErrorMessage(talkErr?.message || 'Nextcloud Talk error', 300);
-            errorCode = String(talkErr?.code || 'NC_TALK_ERROR');
+        const hostCoolingNow = hostOrigin && upstreamHostScheduler.isHostCoolingDown(hostOrigin);
+        if (temporaryOutage && hostCoolingNow) {
+          talkStatus = existingMeta?.talkStatus && existingMeta.talkStatus !== 'needs_reauth'
+            ? existingMeta.talkStatus
+            : serviceStatus;
+        } else {
+          try {
+            await ncTalkFn(liveConn, probeCfg, { priority: requestPriority });
+            talkOk = 1;
+            talkStatus = 'connected';
+          } catch (talkErr) {
+            talkOk = 0;
+            if (isTemporaryUpstreamError(talkErr)) {
+              temporaryOutage = true;
+              isRateLimited = isRateLimited || Number(talkErr?.status) === 429 || talkErr?.code === 'UPSTREAM_RATE_LIMIT';
+              retryAfterSec = Math.max(retryAfterSec, Number(talkErr?.retryAfterSec || 0));
+              serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
+              talkStatus = serviceStatus;
+            } else if (isAuthError(talkErr)) {
+              authStatus = 'needs_reauth';
+              talkStatus = 'needs_reauth';
+            } else {
+              talkStatus = 'error';
+            }
+            if (!sanitizedErr) {
+              sanitizedErr = sanitizeErrorMessage(talkErr?.message || 'Nextcloud Talk error', 300);
+              errorCode = String(talkErr?.code || 'NC_TALK_ERROR');
+            }
           }
         }
       } else {
@@ -417,29 +509,61 @@ export async function verifyEmployeeIntegrationConnection({
         talkStatus = 'disconnected';
       }
 
-      if (filesStatus === 'needs_reauth' || talkStatus === 'needs_reauth') nextStatus = 'needs_reauth';
-      else if (filesStatus === 'error' || talkStatus === 'error') nextStatus = 'error';
-      else nextStatus = 'connected';
+      if (authStatus === 'needs_reauth' || filesStatus === 'needs_reauth' || talkStatus === 'needs_reauth') {
+        nextStatus = 'needs_reauth';
+      } else if (temporaryOutage || filesStatus === 'error' || talkStatus === 'error') {
+        nextStatus = 'error';
+      } else {
+        nextStatus = 'connected';
+      }
 
       // Refresh account/capabilities metadata without mutating encrypted password
       try {
         db.run(
           `UPDATE user_integrations
-           SET account_id = ?, account_name = ?, account_email = ?, capabilities_json = ?
+           SET account_id = ?, account_name = ?, account_email = ?
            WHERE user_id = ? AND provider = 'nextcloud'`,
           profile.accountId || conn.accountId || '',
           profile.accountName || conn.accountName || '',
           profile.accountEmail || conn.accountEmail || '',
-          JSON.stringify(profile.capabilities || {}),
           userId
         );
       } catch { /* non-fatal */ }
     } catch (err) {
-      nextStatus = isAuthError(err) ? 'needs_reauth' : 'error';
-      filesStatus = nextStatus;
-      talkStatus = nextStatus;
-      filesOk = 0;
-      talkOk = 0;
+      if (isTemporaryUpstreamError(err)) {
+        temporaryOutage = true;
+        isRateLimited = Number(err?.status) === 429 || err?.code === 'UPSTREAM_RATE_LIMIT';
+        retryAfterSec = Number(err?.retryAfterSec || 0);
+        serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
+        // Separate authentication status from temporary service availability:
+        // NEVER classify 429 / 503 / circuit-open as expired credentials!
+        authStatus = prevStatus === 'needs_reauth' ? 'needs_reauth' : 'valid';
+        profileStatus = serviceStatus;
+        filesStatus = existingMeta?.filesStatus && existingMeta.filesStatus !== 'needs_reauth'
+          ? existingMeta.filesStatus
+          : serviceStatus;
+        talkStatus = existingMeta?.talkStatus && existingMeta.talkStatus !== 'needs_reauth'
+          ? existingMeta.talkStatus
+          : serviceStatus;
+        nextStatus = 'error';
+      } else if (isAuthError(err)) {
+        authStatus = 'needs_reauth';
+        serviceStatus = 'available';
+        profileStatus = 'needs_reauth';
+        filesStatus = 'needs_reauth';
+        talkStatus = 'needs_reauth';
+        filesOk = 0;
+        talkOk = 0;
+        nextStatus = 'needs_reauth';
+      } else {
+        serviceStatus = 'error';
+        profileStatus = 'error';
+        filesStatus = 'error';
+        talkStatus = 'error';
+        filesOk = 0;
+        talkOk = 0;
+        nextStatus = 'error';
+      }
       sanitizedErr = sanitizeErrorMessage(err?.message || 'Ошибка подключения к Nextcloud', 300);
       errorCode = String(err?.code || 'NEXTCLOUD_CHECK_FAILED');
     }
@@ -449,27 +573,65 @@ export async function verifyEmployeeIntegrationConnection({
       const freshConn = await gdEnsureFn(db, probeCfg, userId, singleFlight, { forceRefresh: Boolean(isReconnect) });
       await gdFilesFn(freshConn.accessSecret, probeCfg, { pageSize: 1 });
       nextStatus = 'connected';
+      profileStatus = 'connected';
+      authStatus = 'valid';
+      serviceStatus = 'available';
       driveOk = 1;
       filesStatus = 'connected';
       talkStatus = 'disconnected';
     } catch (err) {
-      nextStatus = isAuthError(err) ? 'needs_reauth' : 'error';
+      if (isTemporaryUpstreamError(err)) {
+        temporaryOutage = true;
+        isRateLimited = Number(err?.status) === 429 || err?.code === 'UPSTREAM_RATE_LIMIT';
+        retryAfterSec = Number(err?.retryAfterSec || 0);
+        serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
+        authStatus = prevStatus === 'needs_reauth' ? 'needs_reauth' : 'valid';
+        profileStatus = serviceStatus;
+        filesStatus = serviceStatus;
+        nextStatus = 'error';
+      } else if (isAuthError(err)) {
+        authStatus = 'needs_reauth';
+        profileStatus = 'needs_reauth';
+        filesStatus = 'needs_reauth';
+        nextStatus = 'needs_reauth';
+      } else {
+        serviceStatus = 'error';
+        profileStatus = 'error';
+        filesStatus = 'error';
+        nextStatus = 'error';
+      }
       driveOk = 0;
-      filesStatus = nextStatus;
       talkStatus = 'disconnected';
       sanitizedErr = sanitizeErrorMessage(err?.message || 'Ошибка подключения к Google Drive', 300);
       errorCode = String(err?.code || 'GOOGLE_DRIVE_CHECK_FAILED');
     }
   }
 
+  updatedCaps._monitoring = {
+    profileStatus,
+    authStatus,
+    serviceStatus,
+    temporary: temporaryOutage,
+    errorCode: nextStatus === 'connected' ? '' : errorCode,
+    retryAfterSec: temporaryOutage ? retryAfterSec : 0,
+    checkedAt: nowSql,
+  };
+
   const durationMs = Math.max(0, Date.now() - startedMs);
   const prevErrorCount = Number(existingMeta?.errorCount || 0);
   const prevConsec = Number(existingMeta?.consecutiveFailures || 0);
   const nextConsec = nextStatus === 'connected' ? 0 : (prevConsec + 1);
   const nextErrorCount = nextStatus === 'connected' ? prevErrorCount : (prevErrorCount + 1);
-  const backoffDelaySec = nextStatus === 'connected'
+  const baseBackoffSec = nextStatus === 'connected'
     ? 0
-    : Math.min(86400, settings.retryBackoffSeconds * Math.pow(2, Math.min(4, Math.max(0, nextConsec - 1))));
+    : Math.max(
+        retryAfterSec,
+        Math.min(86400, settings.retryBackoffSeconds * Math.pow(2, Math.min(4, Math.max(0, nextConsec - 1))))
+      );
+  // Add up to 20% jitter to avoid thundering-herd retries across employees.
+  const backoffDelaySec = baseBackoffSec > 0
+    ? Math.min(86400, baseBackoffSec + Math.floor(Math.random() * Math.max(1, Math.round(baseBackoffSec * 0.2))))
+    : 0;
   const nextRetrySql = backoffDelaySec > 0 ? utcShiftSql(backoffDelaySec * 1000) : null;
 
   try {
@@ -478,6 +640,7 @@ export async function verifyEmployeeIntegrationConnection({
        SET status = ?,
            files_status = ?,
            talk_status = ?,
+           capabilities_json = ?,
            last_error = ?,
            last_checked_at = ?,
            last_attempt_at = ?,
@@ -491,6 +654,7 @@ export async function verifyEmployeeIntegrationConnection({
       nextStatus,
       filesStatus,
       talkStatus,
+      JSON.stringify(updatedCaps),
       nextStatus === 'connected' ? '' : sanitizedErr,
       nowSql,
       nowSql,
@@ -551,7 +715,22 @@ export async function verifyEmployeeIntegrationConnection({
          WHERE employee_id = ? AND component IN (${ph}) AND status IN ('new', 'investigating', 'in_progress')`,
         nowSql, nowSql, userId, ...comps
       )?.changes || 0);
-      if ((prevStatus === 'error' || prevStatus === 'needs_reauth' || resolvedCount > 0) && typeof notify === 'function') {
+      // Also auto-resolve centralized shared host outage incidents once live verification succeeds.
+      let resolvedShared = 0;
+      if (provider === 'nextcloud') {
+        resolvedShared = Number(db.run(
+          `UPDATE employee_incidents
+           SET status = 'resolved',
+               resolution_notes = CASE WHEN COALESCE(resolution_notes, '') = '' THEN 'Восстановление сервера Nextcloud подтверждено проверкой подключения' ELSE resolution_notes END,
+               resolved_at = ?,
+               updated_at = ?
+           WHERE employee_id IS NULL AND component = 'nextcloud'
+             AND category IN ('rate_limited', 'upstream_outage')
+             AND status IN ('new', 'investigating', 'in_progress')`,
+          nowSql, nowSql
+        )?.changes || 0);
+      }
+      if ((prevStatus === 'error' || prevStatus === 'needs_reauth' || resolvedCount > 0 || resolvedShared > 0) && typeof notify === 'function') {
         notify({
           recipientIds: [userId],
           type: 'integration_recovered',
@@ -568,6 +747,38 @@ export async function verifyEmployeeIntegrationConnection({
         });
       }
     } catch { /* non-fatal */ }
+  } else if (provider === 'nextcloud' && temporaryOutage) {
+    // Group shared Nextcloud server rate-limits / outages into ONE centralized system incident
+    // instead of generating per-employee critical incidents for every employee.
+    const sharedInc = recordEmployeeIncident(db, {
+      employeeId: null,
+      component: 'nextcloud',
+      category: isRateLimited ? 'rate_limited' : 'upstream_outage',
+      severity: 'high',
+      message: sanitizedErr || (isRateLimited ? 'Nextcloud ограничил частоту запросов' : 'Сервер Nextcloud временно недоступен'),
+      errorCode,
+      nowSql,
+    });
+    if (settings.notifySuperAdminOnFailure && sharedInc && !sharedInc.deduplicated && typeof notify === 'function') {
+      const saIds = getSuperAdminIds(db);
+      if (saIds.length) {
+        notify({
+          recipientIds: saIds,
+          type: 'integration_failure',
+          i18n: {
+            key: 'integration_failure',
+            params: {
+              provider,
+              providerLabel: 'Nextcloud',
+              employeeName: 'Nextcloud Server',
+              error: sanitizedErr || errorCode || serviceStatus,
+            },
+          },
+          url: '/#problems',
+          allowDuplicate: false,
+        });
+      }
+    }
   } else {
     recordEmployeeIncident(db, {
       employeeId: userId,
@@ -604,9 +815,15 @@ export async function verifyEmployeeIntegrationConnection({
     ok: nextStatus === 'connected',
     provider,
     userId,
-    status: nextStatus,
+    status: temporaryOutage ? serviceStatus : nextStatus,
+    dbStatus: nextStatus,
+    authStatus,
+    serviceStatus,
+    profileStatus,
     filesStatus,
     talkStatus,
+    temporary: temporaryOutage,
+    retryAfterSec,
     lastError: nextStatus === 'connected' ? '' : sanitizedErr,
     errorCode,
     checkedAt: nowSql,
@@ -616,68 +833,165 @@ export async function verifyEmployeeIntegrationConnection({
   };
 }
 
-/**
- * Background sweep over active employees with configured integrations, honoring configured interval & backoff.
- */
-export async function runIntegrationMonitoringSweep(db, cfg, { notify = null, force = false } = {}) {
-  const settings = getIntegrationMonitoringSettings(db);
-  if (!settings.enabled && !force) return { checked: 0, connected: 0, failed: 0, skipped: 0 };
+let sweepInProgress = false;
+const SWEEP_LOCK_NAME = 'stpm_integration_monitoring_sweep';
 
-  const summary = { checked: 0, connected: 0, failed: 0, skipped: 0 };
-  let rows = [];
+function tryAcquireCrossProcessSweepLock(db) {
+  if (!db || db.engine !== 'mysql') return { acquired: true, isMysqlLock: false };
   try {
-    rows = db.all(
-      `SELECT ui.user_id AS userId, ui.provider, ui.last_checked_at AS lastCheckedAt,
-              ui.next_retry_after AS nextRetryAfter, ui.consecutive_failures AS consecutiveFailures
-       FROM user_integrations ui
-       JOIN users u ON u.id = ui.user_id
-       WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
-         AND ui.access_secret_enc IS NOT NULL AND ui.access_secret_enc != ''
-       ORDER BY ui.last_checked_at ASC, ui.user_id ASC
-       LIMIT 60`
-    );
-  } catch (err) {
-    if (isMissingSchemaError(err)) return summary;
-    return summary;
+    const row = db.get('SELECT GET_LOCK(?, 0) AS locked', SWEEP_LOCK_NAME);
+    return { acquired: Number(row?.locked) === 1, isMysqlLock: true };
+  } catch {
+    return { acquired: true, isMysqlLock: false };
+  }
+}
+
+function releaseCrossProcessSweepLock(db, lockInfo) {
+  if (!lockInfo?.isMysqlLock || !db) return;
+  try {
+    db.get('SELECT RELEASE_LOCK(?) AS released', SWEEP_LOCK_NAME);
+  } catch { /* non-fatal */ }
+}
+
+/**
+ * Background sweep over active employees with configured integrations:
+ * - Prevents overlapping sweeps within the process AND across Passenger workers (MySQL GET_LOCK).
+ * - Respects centralized per-host rate limits & circuit-breaker cooldowns, suspending remaining
+ *   background checks for any cooling-down host immediately.
+ * - Spaces requests with jitter so sweeps never burst Nextcloud.
+ */
+export async function runIntegrationMonitoringSweep(db, cfg, {
+  notify = null,
+  force = false,
+  ncProbes = null,
+  gdProbes = null,
+} = {}) {
+  const settings = getIntegrationMonitoringSettings(db);
+  if (!settings.enabled && !force) {
+    return { checked: 0, connected: 0, failed: 0, skipped: 0, deferred: 0, suspendedHosts: [], lockedByOtherProcess: false };
+  }
+  if (sweepInProgress) {
+    return { checked: 0, connected: 0, failed: 0, skipped: 0, deferred: 0, suspendedHosts: [], lockedByOtherProcess: true };
   }
 
-  const nowMs = Date.now();
-  const minIntervalMs = settings.checkIntervalSeconds * 1000;
+  const lockInfo = tryAcquireCrossProcessSweepLock(db);
+  if (!lockInfo.acquired) {
+    return { checked: 0, connected: 0, failed: 0, skipped: 0, deferred: 0, suspendedHosts: [], lockedByOtherProcess: true };
+  }
 
-  for (const r of rows) {
-    if (!force) {
-      if (r.consecutiveFailures > settings.maxRetries && r.nextRetryAfter) {
-        const retryMs = Date.parse(String(r.nextRetryAfter).replace(' ', 'T') + 'Z');
-        if (!Number.isNaN(retryMs) && retryMs > nowMs) {
-          summary.skipped++;
-          continue;
-        }
-      }
-      if (r.lastCheckedAt) {
-        const lastMs = Date.parse(String(r.lastCheckedAt).replace(' ', 'T') + 'Z');
-        if (!Number.isNaN(lastMs) && (nowMs - lastMs) < minIntervalMs) {
-          summary.skipped++;
-          continue;
-        }
-      }
-    }
+  sweepInProgress = true;
+  const summary = {
+    checked: 0,
+    connected: 0,
+    failed: 0,
+    skipped: 0,
+    deferred: 0,
+    suspendedHosts: [],
+    lockedByOtherProcess: false,
+  };
+  const suspendedSet = new Set();
+
+  try {
+    let rows = [];
     try {
-      const res = await verifyEmployeeIntegrationConnection({
-        db,
-        cfg,
-        userId: Number(r.userId),
-        provider: r.provider,
-        triggerSource: force ? 'manual_sweep' : 'scheduled',
-        notify,
-      });
-      summary.checked++;
-      if (res.ok) summary.connected++;
-      else summary.failed++;
-    } catch {
-      summary.failed++;
+      rows = db.all(
+        `SELECT ui.user_id AS userId, ui.provider, ui.base_url AS baseUrl,
+                ui.last_checked_at AS lastCheckedAt,
+                ui.next_retry_after AS nextRetryAfter,
+                ui.consecutive_failures AS consecutiveFailures
+         FROM user_integrations ui
+         JOIN users u ON u.id = ui.user_id
+         WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
+           AND ui.access_secret_enc IS NOT NULL AND ui.access_secret_enc != ''
+         ORDER BY ui.last_checked_at ASC, ui.user_id ASC
+         LIMIT 60`
+      );
+    } catch (err) {
+      if (isMissingSchemaError(err)) return summary;
+      return summary;
     }
+
+    const nowMs = Date.now();
+    const minIntervalMs = settings.checkIntervalSeconds * 1000;
+    const baseSpacingMs = cfg?.integrations?.backgroundSpacingMs !== undefined
+      ? Math.max(0, Number(cfg.integrations.backgroundSpacingMs))
+      : (cfg?.isTest ? 0 : 250);
+    const checkedByHost = new Map();
+
+    for (const r of rows) {
+      const hostOrigin = r.provider === 'nextcloud'
+        ? extractOriginSafe(r.baseUrl || cfg?.integrations?.nextcloud?.defaultBaseUrl)
+        : '';
+
+      // Immediately defer remaining background checks for any host in 429 or circuit-breaker cooldown.
+      if (hostOrigin && (suspendedSet.has(hostOrigin) || upstreamHostScheduler.isHostCoolingDown(hostOrigin))) {
+        suspendedSet.add(hostOrigin);
+        summary.deferred++;
+        continue;
+      }
+
+      if (!force) {
+        if (r.nextRetryAfter) {
+          const retryMs = Date.parse(String(r.nextRetryAfter).replace(' ', 'T') + 'Z');
+          if (!Number.isNaN(retryMs) && retryMs > nowMs) {
+            summary.skipped++;
+            continue;
+          }
+        }
+        if (r.lastCheckedAt) {
+          const lastMs = Date.parse(String(r.lastCheckedAt).replace(' ', 'T') + 'Z');
+          if (!Number.isNaN(lastMs) && (nowMs - lastMs) < minIntervalMs) {
+            summary.skipped++;
+            continue;
+          }
+        }
+      }
+
+      // Apply bounded jittered spacing between consecutive checks to the same host.
+      if (hostOrigin && baseSpacingMs > 0 && (checkedByHost.get(hostOrigin) || 0) > 0) {
+        const jitter = Math.floor(Math.random() * Math.max(1, Math.round(baseSpacingMs * 0.4)));
+        await delayMs(baseSpacingMs + jitter);
+        if (upstreamHostScheduler.isHostCoolingDown(hostOrigin)) {
+          suspendedSet.add(hostOrigin);
+          summary.deferred++;
+          continue;
+        }
+      }
+
+      try {
+        const res = await verifyEmployeeIntegrationConnection({
+          db,
+          cfg,
+          userId: Number(r.userId),
+          provider: r.provider,
+          triggerSource: force ? 'manual_sweep' : 'scheduled',
+          notify,
+          ncProbes,
+          gdProbes,
+        });
+        summary.checked++;
+        if (hostOrigin) checkedByHost.set(hostOrigin, (checkedByHost.get(hostOrigin) || 0) + 1);
+        if (res.ok) {
+          summary.connected++;
+        } else {
+          summary.failed++;
+          if (hostOrigin && (res.temporary || upstreamHostScheduler.isHostCoolingDown(hostOrigin))) {
+            suspendedSet.add(hostOrigin);
+          }
+        }
+      } catch {
+        summary.failed++;
+        if (hostOrigin && upstreamHostScheduler.isHostCoolingDown(hostOrigin)) {
+          suspendedSet.add(hostOrigin);
+        }
+      }
+    }
+    summary.suspendedHosts = [...suspendedSet];
+    return summary;
+  } finally {
+    sweepInProgress = false;
+    releaseCrossProcessSweepLock(db, lockInfo);
   }
-  return summary;
 }
 
 function formatIncidentRow(r, { simplified = false } = {}) {
@@ -721,8 +1035,9 @@ function buildIntegrationSnapshotForUser(db, userId) {
   try {
     rows = db.all(
       `SELECT provider, base_url, auth_type, account_id, login_name, account_email, account_name,
-              status, files_status, talk_status, last_error, last_checked_at, last_attempt_at,
-              last_sync_at, error_count, consecutive_failures, next_retry_after, connected_at, updated_at,
+              capabilities_json, status, files_status, talk_status, last_error, last_checked_at,
+              last_attempt_at, last_sync_at, error_count, consecutive_failures, next_retry_after,
+              connected_at, updated_at,
               CASE WHEN access_secret_enc IS NOT NULL AND access_secret_enc != '' THEN 1 ELSE 0 END AS has_creds
        FROM user_integrations WHERE user_id = ?`,
       userId
@@ -740,6 +1055,9 @@ function buildIntegrationSnapshotForUser(db, userId) {
       return {
         provider,
         status: 'disconnected',
+        authStatus: 'disconnected',
+        serviceStatus: 'unknown',
+        profileStatus: 'disconnected',
         connected: false,
         accountIdentifier: '',
         filesStatus: 'disconnected',
@@ -753,18 +1071,33 @@ function buildIntegrationSnapshotForUser(db, userId) {
         hasCredentials: false,
       };
     }
-    const status = r.has_creds
+    const caps = safeParseJsonObj(r.capabilities_json || r.capabilities);
+    const mon = caps._monitoring && typeof caps._monitoring === 'object' ? caps._monitoring : null;
+    const baseStatus = r.has_creds
       ? normalizeExternalStatus(r)
       : (r.status === 'needs_reauth' ? 'needs_reauth' : 'disconnected');
+    const isTemp = baseStatus === 'error' && Boolean(mon?.temporary);
+    const effectiveStatus = isTemp
+      ? (mon.serviceStatus || 'temporarily_unavailable')
+      : baseStatus;
+    const authStatus = mon?.authStatus
+      || (baseStatus === 'needs_reauth' ? 'needs_reauth' : (r.has_creds ? 'valid' : 'disconnected'));
+    const serviceStatus = mon?.serviceStatus
+      || (baseStatus === 'connected' ? 'available' : (baseStatus === 'error' ? 'error' : 'unknown'));
+    const profileStatus = mon?.profileStatus
+      || (baseStatus === 'connected' ? 'connected' : effectiveStatus);
     return {
       provider,
-      status,
-      connected: status === 'connected',
+      status: effectiveStatus,
+      authStatus,
+      serviceStatus,
+      profileStatus,
+      connected: baseStatus === 'connected',
       baseUrl: r.base_url || r.baseUrl || '',
       accountIdentifier: r.login_name || r.loginName || r.account_email || r.accountEmail || r.account_id || r.accountId || '',
       accountName: r.account_name || r.accountName || '',
-      filesStatus: r.files_status || (status === 'connected' ? 'connected' : status),
-      talkStatus: provider === 'nextcloud' ? (r.talk_status || (status === 'connected' ? 'connected' : status)) : 'none',
+      filesStatus: r.files_status || (baseStatus === 'connected' ? 'connected' : effectiveStatus),
+      talkStatus: provider === 'nextcloud' ? (r.talk_status || (baseStatus === 'connected' ? 'connected' : effectiveStatus)) : 'none',
       lastSuccessAt: r.last_sync_at || r.connected_at || r.connectedAt || null,
       lastAttemptAt: r.last_attempt_at || r.last_checked_at || r.lastCheckedAt || null,
       lastSyncAt: r.last_sync_at || null,
@@ -947,14 +1280,23 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
         try {
           for (const ir of db.all(
             `SELECT user_id AS userId, provider, status, files_status AS filesStatus, talk_status AS talkStatus,
+                    capabilities_json AS capabilitiesJson,
                     last_checked_at AS lastCheckedAt, last_error AS lastError, error_count AS errorCount,
                     CASE WHEN access_secret_enc IS NOT NULL AND access_secret_enc != '' THEN 1 ELSE 0 END AS hasCreds
              FROM user_integrations`
           )) {
             const uid = Number(ir.userId);
             if (!intByUid.has(uid)) intByUid.set(uid, {});
+            const caps = safeParseJsonObj(ir.capabilitiesJson);
+            const mon = caps._monitoring && typeof caps._monitoring === 'object' ? caps._monitoring : null;
+            const baseStatus = ir.hasCreds ? normalizeExternalStatus(ir) : (ir.status === 'needs_reauth' ? 'needs_reauth' : 'disconnected');
+            const isTemp = baseStatus === 'error' && Boolean(mon?.temporary);
+            const effectiveStatus = isTemp ? (mon.serviceStatus || 'temporarily_unavailable') : baseStatus;
             intByUid.get(uid)[ir.provider] = {
-              status: ir.hasCreds ? normalizeExternalStatus(ir) : (ir.status === 'needs_reauth' ? 'needs_reauth' : 'disconnected'),
+              status: effectiveStatus,
+              authStatus: mon?.authStatus || (baseStatus === 'needs_reauth' ? 'needs_reauth' : (ir.hasCreds ? 'valid' : 'disconnected')),
+              serviceStatus: mon?.serviceStatus || (baseStatus === 'connected' ? 'available' : (baseStatus === 'error' ? 'error' : 'unknown')),
+              profileStatus: mon?.profileStatus || (baseStatus === 'connected' ? 'connected' : effectiveStatus),
               filesStatus: ir.filesStatus || 'unknown',
               talkStatus: ir.talkStatus || 'unknown',
               lastCheckedAt: ir.lastCheckedAt || null,

@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.9.3">
-    <img alt="Release" src="https://img.shields.io/badge/release-v1.9.3-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.10.0">
+    <img alt="Release" src="https://img.shields.io/badge/release-v1.10.0-2f81f7?style=for-the-badge">
   </a>
-  <img alt="Source Version" src="https://img.shields.io/badge/source-1.9.3-1f6feb?style=for-the-badge">
+  <img alt="Source Version" src="https://img.shields.io/badge/source-1.10.0-1f6feb?style=for-the-badge">
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
   </a>

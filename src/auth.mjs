@@ -828,6 +828,17 @@ export async function disableMfa(db, cfg, auth, { currentPassword, code }, ip = 
   });
 }
 
+function revokeUserMcpConnectionsSafe(db, userId, reason) {
+  try {
+    const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    db.run(
+      'UPDATE mcp_connections SET revoked_at = ?, revoked_reason = ?, updated_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+      nowSql, String(reason || 'security_change').slice(0, 120), nowSql, userId
+    );
+    db.run('UPDATE mcp_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', nowSql, userId);
+  } catch { /* non-fatal on pre-019 schemas */ }
+}
+
 /** Administrative MFA reset (lost authenticator). Hierarchy is checked by the caller. */
 export function resetUserMfa(db, actor, targetId, ip = '', userAgent = '') {
   db.tx(() => {
@@ -839,6 +850,7 @@ export function resetUserMfa(db, actor, targetId, ip = '', userAgent = '') {
     db.run('DELETE FROM mfa_recovery_codes WHERE user_id = ?', targetId);
     db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'mfa_reset_by_admin' WHERE user_id = ? AND revoked_at IS NULL", Date.now(), targetId);
     db.run('DELETE FROM trusted_devices WHERE user_id = ?', targetId);
+    revokeUserMcpConnectionsSafe(db, targetId, 'mfa_reset_by_admin');
   });
   db.appendAuditLog({
     actorUserId: actor?.id ?? null, actorRole: actor?.access ?? 'cli', action: 'user.mfa_reset', targetType: 'user',
@@ -1052,6 +1064,7 @@ export async function consumePasswordResetToken(db, { token, newPassword, ip = '
       newHash, row.user_id
     );
     db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'password_reset' WHERE user_id = ? AND revoked_at IS NULL", now, row.user_id);
+    revokeUserMcpConnectionsSafe(db, row.user_id, 'password_reset');
   });
   clearLoginProtection(db, row.email);
   db.appendAuditLog({

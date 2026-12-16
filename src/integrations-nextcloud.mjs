@@ -1,6 +1,11 @@
 import { version } from '../lib/operations.mjs';
-import { safeOutboundRequest, validateIntegrationUrl } from './integrations-net.mjs';
+import { safeOutboundRequest, TtlLruCache, validateIntegrationUrl } from './integrations-net.mjs';
 import { HttpError } from './validation.mjs';
+
+const capabilitiesCache = new TtlLruCache(32, 10 * 60_000);
+export function clearNextcloudCapabilitiesCache() {
+  capabilitiesCache.clear();
+}
 
 const USER_AGENT = `SmartTechPM/${version}`;
 const ROOM_TOKEN_RE = /^[A-Za-z0-9_-]{2,128}$/;
@@ -298,30 +303,84 @@ export async function pollNextcloudLoginFlow({ baseUrl, pollEndpoint, pollToken 
   return out;
 }
 
-export async function fetchNextcloudProfileAndCapabilities({ baseUrl, loginName, appPassword }, cfg) {
+export async function fetchNextcloudProfileAndCapabilities(
+  { baseUrl, loginName, appPassword },
+  cfg,
+  { priority = 'interactive', useCapabilitiesCache = priority === 'background' } = {}
+) {
   const base = validateIntegrationUrl(baseUrl, cfg, { allowedHosts: ncAllowedHosts(cfg), asBaseUrl: true });
   const conn = { baseUrl: base.normalized, loginName, accessSecret: appPassword };
-  const [capRes, userRes] = await Promise.all([
-    safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/capabilities?format=json`, cfg, {
+  const timeoutMs = Number(cfg?.integrations?.requestTimeoutMs) || undefined;
+  let capJson = useCapabilitiesCache ? capabilitiesCache.get(base.origin) : null;
+  let userRes;
+  let capRes = null;
+
+  if (priority === 'background') {
+    // Sequential in background mode so a single employee never bursts 2 parallel requests
+    // and never calls /capabilities if /user fails or triggers rate limiting.
+    userRes = await safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/user?format=json`, cfg, {
       method: 'GET',
       headers: ocsHeaders(conn),
       allowedHosts: ncAllowedHosts(cfg),
-      maxBytes: 1024 * 1024,
-    }),
-    safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/user?format=json`, cfg, {
-      method: 'GET',
-      headers: ocsHeaders(conn),
-      allowedHosts: ncAllowedHosts(cfg),
+      timeoutMs,
       maxBytes: 256 * 1024,
-    }),
-  ]);
-  if (userRes.status < 200 || userRes.status >= 300) {
-    throw mapNextcloudError(userRes.status, userRes.retryAfterSec, 'Не удалось проверить аккаунт Nextcloud');
+      priority: 'background',
+    });
+    if (userRes.status < 200 || userRes.status >= 300) {
+      throw mapNextcloudError(userRes.status, userRes.retryAfterSec, 'Не удалось проверить аккаунт Nextcloud');
+    }
+    if (!capJson) {
+      capRes = await safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/capabilities?format=json`, cfg, {
+        method: 'GET',
+        headers: ocsHeaders(conn),
+        allowedHosts: ncAllowedHosts(cfg),
+        timeoutMs,
+        maxBytes: 1024 * 1024,
+        priority: 'background',
+      });
+      if (capRes.status < 200 || capRes.status >= 300) {
+        throw mapNextcloudError(capRes.status, capRes.retryAfterSec, 'Не удалось получить возможности Nextcloud');
+      }
+      capJson = parseJsonSafe(capRes.body)?.ocs?.data || {};
+      capabilitiesCache.set(base.origin, capJson);
+    }
+  } else {
+    const reqs = [
+      safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/user?format=json`, cfg, {
+        method: 'GET',
+        headers: ocsHeaders(conn),
+        allowedHosts: ncAllowedHosts(cfg),
+        timeoutMs,
+        maxBytes: 256 * 1024,
+        priority: 'interactive',
+      }),
+    ];
+    if (!capJson) {
+      reqs.push(
+        safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/capabilities?format=json`, cfg, {
+          method: 'GET',
+          headers: ocsHeaders(conn),
+          allowedHosts: ncAllowedHosts(cfg),
+          timeoutMs,
+          maxBytes: 1024 * 1024,
+          priority: 'interactive',
+        })
+      );
+    }
+    const results = await Promise.all(reqs);
+    userRes = results[0];
+    capRes = results[1] || null;
+    if (userRes.status < 200 || userRes.status >= 300) {
+      throw mapNextcloudError(userRes.status, userRes.retryAfterSec, 'Не удалось проверить аккаунт Nextcloud');
+    }
+    if (capRes) {
+      if (capRes.status < 200 || capRes.status >= 300) {
+        throw mapNextcloudError(capRes.status, capRes.retryAfterSec, 'Не удалось получить возможности Nextcloud');
+      }
+      capJson = parseJsonSafe(capRes.body)?.ocs?.data || {};
+      capabilitiesCache.set(base.origin, capJson);
+    }
   }
-  if (capRes.status < 200 || capRes.status >= 300) {
-    throw mapNextcloudError(capRes.status, capRes.retryAfterSec, 'Не удалось получить возможности Nextcloud');
-  }
-  const capJson = parseJsonSafe(capRes.body)?.ocs?.data || {};
   const userJson = parseJsonSafe(userRes.body)?.ocs?.data || {};
   const caps = capJson.capabilities || {};
   const spreed = caps.spreed && typeof caps.spreed === 'object' ? caps.spreed : null;
@@ -448,15 +507,18 @@ function talkRoomApiVersion(conn) {
   return conn?.capabilities?.talkRoomApiVersion === 'v1' ? 'v1' : 'v4';
 }
 
-export async function listTalkRooms(conn, cfg, { etag = '' } = {}) {
+export async function listTalkRooms(conn, cfg, { etag = '', priority = 'interactive' } = {}) {
   const apiVer = talkRoomApiVersion(conn);
   const headers = ocsHeaders(conn);
   if (etag) headers['If-None-Match'] = etag;
+  const timeoutMs = Number(cfg?.integrations?.requestTimeoutMs) || undefined;
   const res = await safeOutboundRequest(`${conn.baseUrl}/ocs/v2.php/apps/spreed/api/${apiVer}/room?format=json`, cfg, {
     method: 'GET',
     headers,
     allowedHosts: ncAllowedHosts(cfg),
+    timeoutMs,
     maxBytes: 2 * 1024 * 1024,
+    priority,
   });
   if (res.status === 304) return { notModified: true, etag, rooms: [] };
   if (res.status < 200 || res.status >= 300) {
@@ -668,10 +730,11 @@ function buildDavRootPath(conn) {
   return `${basePath}/remote.php/dav/files/${davUserSegment(conn)}`;
 }
 
-export async function listNextcloudFiles(conn, cfg, rawPath = '/') {
+export async function listNextcloudFiles(conn, cfg, rawPath = '/', { priority = 'interactive' } = {}) {
   const normPath = normalizeNextcloudPath(rawPath);
   const davRootPath = buildDavRootPath(conn);
   const targetUrl = `${new URL(conn.baseUrl).origin}${davRootPath}${encodeDavPath(normPath)}`;
+  const timeoutMs = Number(cfg?.integrations?.requestTimeoutMs) || undefined;
   const res = await safeOutboundRequest(targetUrl, cfg, {
     method: 'PROPFIND',
     headers: {
@@ -683,7 +746,9 @@ export async function listNextcloudFiles(conn, cfg, rawPath = '/') {
     },
     body: PROPFIND_BODY,
     allowedHosts: ncAllowedHosts(cfg),
+    timeoutMs,
     maxBytes: 2 * 1024 * 1024,
+    priority,
   });
   if (res.status !== 207 && (res.status < 200 || res.status >= 300)) {
     throw mapNextcloudError(res.status, res.retryAfterSec, 'Не удалось открыть папку Nextcloud Files');

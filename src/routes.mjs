@@ -10,6 +10,7 @@ import { registerStorageRoutes } from './storage-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
+import { registerMcpManagementRoutes } from './mcp-server.mjs';
 import { registerInternalSupportRoutes, registerSupportRoutes } from './support-routes.mjs';
 import {
   cleanupExpiredIncidents,
@@ -6594,6 +6595,7 @@ export function createRoutes(db, cfg, opts = {}) {
   registerInternalSupportRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
+  registerMcpManagementRoutes(route, { db, cfg });
   registerPositionRoutes(route, { db, workDb });
   registerDepartmentRoutes(route, { db, workDb });
   registerSystemAdminRoutes(route, {

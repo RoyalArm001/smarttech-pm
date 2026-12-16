@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '018';
+export const MYSQL_SCHEMA_VERSION = '019';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -987,6 +987,118 @@ export const UNIFIED_TABLES_DDL = [
     CONSTRAINT fk_ei_task FOREIGN KEY (converted_task_id) REFERENCES tasks(id) ON DELETE SET NULL,
     CONSTRAINT fk_ei_request FOREIGN KEY (linked_request_id) REFERENCES support_requests(id) ON DELETE SET NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS mcp_settings (
+    id INT PRIMARY KEY,
+    enabled TINYINT NOT NULL DEFAULT 1,
+    allowed_roles_json TEXT NULL,
+    allowed_scopes_json TEXT NULL,
+    personal_tokens_enabled TINYINT NOT NULL DEFAULT 0,
+    rate_limit_per_min INT NOT NULL DEFAULT 120,
+    updated_by BIGINT NULL DEFAULT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_mcp_set_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+    client_id VARCHAR(128) PRIMARY KEY,
+    client_name VARCHAR(200) NOT NULL DEFAULT '',
+    client_uri VARCHAR(512) NOT NULL DEFAULT '',
+    redirect_uris_json TEXT NULL,
+    grant_types_json TEXT NULL,
+    scope VARCHAR(255) NOT NULL DEFAULT 'pm.read',
+    token_endpoint_auth_method VARCHAR(64) NOT NULL DEFAULT 'none',
+    client_secret_hash VARCHAR(128) NOT NULL DEFAULT '',
+    is_dynamic TINYINT NOT NULL DEFAULT 1,
+    is_verified_claude TINYINT NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS mcp_oauth_codes (
+    code_hash VARCHAR(128) PRIMARY KEY,
+    client_id VARCHAR(128) NOT NULL,
+    user_id BIGINT NOT NULL,
+    redirect_uri VARCHAR(512) NOT NULL,
+    scope VARCHAR(255) NOT NULL DEFAULT 'pm.read',
+    resource VARCHAR(512) NOT NULL DEFAULT '',
+    code_challenge VARCHAR(255) NOT NULL,
+    code_challenge_method VARCHAR(16) NOT NULL DEFAULT 'S256',
+    mfa_verified TINYINT NOT NULL DEFAULT 1,
+    expires_at DATETIME NOT NULL,
+    consumed_at DATETIME NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_mcp_codes_user (user_id, expires_at),
+    CONSTRAINT fk_mcp_codes_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS mcp_connections (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    client_id VARCHAR(128) NOT NULL,
+    client_name VARCHAR(200) NOT NULL DEFAULT '',
+    connection_type VARCHAR(24) NOT NULL DEFAULT 'oauth',
+    label VARCHAR(160) NOT NULL DEFAULT '',
+    scopes VARCHAR(255) NOT NULL DEFAULT 'pm.read',
+    resource VARCHAR(512) NOT NULL DEFAULT '',
+    is_verified_claude TINYINT NOT NULL DEFAULT 0,
+    token_family_id VARCHAR(64) NOT NULL DEFAULT '',
+    total_requests INT NOT NULL DEFAULT 0,
+    last_request_at DATETIME NULL DEFAULT NULL,
+    last_error VARCHAR(500) NOT NULL DEFAULT '',
+    expires_at DATETIME NULL DEFAULT NULL,
+    revoked_at DATETIME NULL DEFAULT NULL,
+    revoked_by BIGINT NULL DEFAULT NULL,
+    revoked_reason VARCHAR(120) NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_mcp_conn_user (user_id, revoked_at, id),
+    KEY idx_mcp_conn_family (token_family_id),
+    CONSTRAINT fk_mcp_conn_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mcp_conn_revoker FOREIGN KEY (revoked_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS mcp_tokens (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    connection_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    token_type VARCHAR(24) NOT NULL,
+    token_hash VARCHAR(128) NOT NULL UNIQUE,
+    token_prefix VARCHAR(16) NOT NULL DEFAULT '',
+    token_family_id VARCHAR(64) NOT NULL DEFAULT '',
+    scopes VARCHAR(255) NOT NULL DEFAULT 'pm.read',
+    resource VARCHAR(512) NOT NULL DEFAULT '',
+    expires_at DATETIME NOT NULL,
+    rotated_at DATETIME NULL DEFAULT NULL,
+    revoked_at DATETIME NULL DEFAULT NULL,
+    last_used_at DATETIME NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_mcp_tokens_conn (connection_id, token_type, revoked_at),
+    KEY idx_mcp_tokens_family (token_family_id, revoked_at),
+    CONSTRAINT fk_mcp_tokens_conn FOREIGN KEY (connection_id) REFERENCES mcp_connections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_mcp_tokens_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS mcp_idempotency_keys (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    tool_name VARCHAR(64) NOT NULL,
+    idempotency_key VARCHAR(128) NOT NULL,
+    request_hash VARCHAR(64) NOT NULL,
+    response_json MEDIUMTEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at DATETIME NOT NULL,
+    UNIQUE KEY uq_mcp_idem (user_id, tool_name, idempotency_key),
+    KEY idx_mcp_idem_expires (expires_at),
+    CONSTRAINT fk_mcp_idem_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS mcp_rate_limits (
+    bucket_key VARCHAR(128) PRIMARY KEY,
+    window_start BIGINT NOT NULL,
+    request_count INT NOT NULL DEFAULT 1,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -1010,6 +1122,7 @@ const SCHEMA_LEDGER = [
   ['016', '016_internal_attachment_storage.sql'],
   ['017', '017_task_reminders_and_positions.sql'],
   ['018', '018_employee_support_and_monitoring.sql'],
+  ['019', '019_mcp_claude_integration.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1358,6 +1471,7 @@ export function upgradeMysqlSchema(db) {
   ensureIndex(db, 'users', 'idx_users_manager', 'manager_id');
   ensureIndex(db, 'users', 'idx_users_director', 'director_id');
   if (ensureColumn(db, 'comments', 'mentions_json', 'MEDIUMTEXT NULL')) changed = true;
+  if (ensureColumn(db, 'comments', 'created_source', "VARCHAR(32) NOT NULL DEFAULT 'web'")) changed = true;
 
   const userIntAdditions = [
     ['files_status', "VARCHAR(32) NOT NULL DEFAULT 'unknown'"],
@@ -1385,6 +1499,7 @@ export function upgradeMysqlSchema(db) {
     ['checklist_total', 'INT NOT NULL DEFAULT 0'],
     ['checklist_done', 'INT NOT NULL DEFAULT 0'],
     ['reminder_version', 'INT NOT NULL DEFAULT 1'],
+    ['created_source', "VARCHAR(32) NOT NULL DEFAULT 'web'"],
   ];
   for (const [col, def] of taskAdditions) {
     if (ensureColumn(db, 'tasks', col, def)) changed = true;
@@ -1405,6 +1520,12 @@ export function upgradeMysqlSchema(db) {
   }
   ensureColumn(db, 'external_file_links', 'internal_file_id', 'BIGINT NULL DEFAULT NULL');
   ensureIndex(db, 'external_file_links', 'idx_efl_internal_file', 'internal_file_id');
+  try {
+    db.run(
+      `INSERT IGNORE INTO mcp_settings (id, enabled, allowed_roles_json, allowed_scopes_json, personal_tokens_enabled, rate_limit_per_min)
+       VALUES (1, 1, '["super_admin","admin","manager","employee"]', '["pm.read","pm.write","chat.read"]', 0, 120)`
+    );
+  } catch { /* non-fatal if table newly initialized */ }
 
   // Guard InnoDB row-size limits on upgrades from pre-v1.5.5 schemas where approval_note might be VARCHAR(1000)
   if (mysqlColumnExists(db, 'tasks', 'approval_note')) {

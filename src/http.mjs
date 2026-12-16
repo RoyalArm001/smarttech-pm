@@ -5,6 +5,7 @@ import { admitRequest, readMaintenance } from '../lib/maintenance.mjs';
 import { version } from '../lib/operations.mjs';
 import { authenticateRequest, verifyCookieCsrf } from './auth.mjs';
 import { isLoopbackHost, normalizeIp } from './config.mjs';
+import { handleMcpProtocolHttp } from './mcp-server.mjs';
 import { recordEmployeeIncident } from './monitoring-and-incidents.mjs';
 import { HttpError } from './validation.mjs';
 
@@ -392,6 +393,19 @@ export function createRequestHandler({ db, cfg, routes }) {
       parsedPath = url.pathname;
 
       if (cfg.isProduction && cfg.appOrigin) {
+        // Permanent canonical redirect for www.<canonical-host> -> https://<canonical-host>
+        // Target is strictly cfg.appOrigin (never the Host header), preserving path & query safely.
+        const reqHost = getRequestHost(cfg, req);
+        let reqHostname = '';
+        let canonicalHostname = '';
+        try { reqHostname = new URL(`http://${reqHost}`).hostname.toLowerCase(); } catch { /* ignore */ }
+        try { canonicalHostname = new URL(cfg.appOrigin).hostname.toLowerCase(); } catch { /* ignore */ }
+        if (canonicalHostname && !canonicalHostname.startsWith('www.') && reqHostname === `www.${canonicalHostname}`) {
+          const target = new URL(url.pathname + url.search, cfg.appOrigin);
+          if (target.origin !== cfg.appOrigin) throw new HttpError(400, 'Неверный адрес');
+          res.writeHead(308, { Location: target.href, 'Cache-Control': 'public, max-age=3600' });
+          return res.end();
+        }
         // Host Header Injection: only the configured origin (plus loopback for on-server probes) is served.
         if (!isAllowedHost(cfg, req)) {
           throw new HttpError(421, 'Неизвестный адрес сайта', 'MISDIRECTED_REQUEST');
@@ -405,6 +419,47 @@ export function createRequestHandler({ db, cfg, routes }) {
           res.writeHead(308, { Location: target.href });
           return res.end();
         }
+      }
+
+      // Remote MCP Server & OAuth 2.1 Discovery/Authorize/Token/Revoke endpoints (stateless, Passenger-safe)
+      if (
+        !cfg.setupMode
+        && (
+          url.pathname === '/mcp'
+          || url.pathname === '/.well-known/oauth-protected-resource'
+          || url.pathname === '/.well-known/oauth-protected-resource/mcp'
+          || url.pathname === '/.well-known/oauth-authorization-server'
+          || url.pathname === '/oauth/register'
+          || url.pathname === '/oauth/authorize'
+          || url.pathname === '/oauth/token'
+          || url.pathname === '/oauth/revoke'
+        )
+      ) {
+        if (url.pathname.startsWith('/oauth/')) {
+          sensitiveLimiter.check(`oauth:${ip}`);
+        } else {
+          globalLimiter.check(`mcp:${ip}`);
+        }
+        if (shared) {
+          const admission = admitRequest(shared);
+          if (admission.status.active) {
+            res.setHeader('Retry-After', '2');
+            return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: admission.status });
+          }
+          releaseRequest = admission.release;
+        }
+        const handled = await handleMcpProtocolHttp({
+          db,
+          workDb: db,
+          cfg,
+          req,
+          res,
+          url,
+          ip,
+          userAgent: String(req.headers['user-agent'] || '').slice(0, 250),
+          notify: routes.sendTaskNotifications || null,
+        });
+        if (handled) return;
       }
 
       url.pathname = url.pathname.replace(/^\/api\/v1(?=\/|$)/, '/api');

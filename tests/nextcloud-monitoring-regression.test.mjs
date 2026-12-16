@@ -1,0 +1,399 @@
+import './isolated-env.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { loadConfig } from '../src/config.mjs';
+import { openDatabase } from '../src/db.mjs';
+import { initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
+import { upstreamBreakers, upstreamHostScheduler } from '../src/integrations-net.mjs';
+import {
+  clearNextcloudCapabilitiesCache,
+  fetchNextcloudProfileAndCapabilities,
+  listNextcloudFiles,
+  listTalkRooms,
+} from '../src/integrations-nextcloud.mjs';
+import { getIntegrationWithSecrets, upsertIntegration } from '../src/integrations-store.mjs';
+import {
+  runIntegrationMonitoringSweep,
+  verifyEmployeeIntegrationConnection,
+} from '../src/monitoring-and-incidents.mjs';
+import { hashPassword } from '../src/crypto.mjs';
+
+function makeTempDb(baseUrl) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stpm-nc-mon-'));
+  const cfg = loadConfig({
+    NODE_ENV: 'test',
+    SMARTTECH_DATA_DIR: dir,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'cfg_only_nc_mon',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-config-password',
+    SESSION_SECRET: 't'.repeat(48),
+    DATA_ENCRYPTION_KEY: 'e'.repeat(64),
+    INTEGRATIONS_ALLOW_LOCALHOST: '1',
+    NEXTCLOUD_DEFAULT_URL: baseUrl,
+    NEXTCLOUD_ALLOWED_HOSTS: new URL(baseUrl).host,
+  });
+  cfg.integrations.allowLocalInTest = true;
+  cfg.integrations.backgroundSpacingMs = 0;
+  cfg.integrations.rateLimitBaseBackoffSec = 2;
+  cfg.integrations.rateLimitJitterRatio = 0;
+  const db = openDatabase(path.join(dir, 'test.sqlite'));
+  initSqliteBackupSchema(db.raw);
+  return {
+    dir,
+    cfg,
+    db,
+    cleanup() {
+      try { db.close(); } catch { /* ignore */ }
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    },
+  };
+}
+
+async function seedEmployees(db, count = 16) {
+  const pwd = await hashPassword('StrongPass!2026');
+  const ids = [];
+  for (let i = 1; i <= count; i++) {
+    const email = `emp${i}@bebest.am`;
+    const res = db.run(
+      `INSERT INTO users (name, email, password_hash, access, active, account_status)
+       VALUES (?, ?, ?, ?, 1, 'active')`,
+      `Employee ${i}`,
+      email,
+      pwd,
+      i === 1 ? 'super_admin' : 'employee'
+    );
+    ids.push({ id: Number(res.lastInsertRowid), email, login: `emp${i}` });
+  }
+  return ids;
+}
+
+function createMockNextcloudServer() {
+  const state = {
+    mode: 'ok', // 'ok' | 'rate_limit' | 'outage_503' | 'talk_503' | 'auth_401_user'
+    retryAfterSec: 2,
+    auth401Login: '',
+    delayMs: 0,
+    totalRequests: 0,
+    inFlight: 0,
+    maxInFlight: 0,
+    requestOrder: [],
+  };
+
+  const server = http.createServer((req, res) => {
+    state.totalRequests += 1;
+    state.inFlight += 1;
+    if (state.inFlight > state.maxInFlight) state.maxInFlight = state.inFlight;
+
+    const auth = String(req.headers.authorization || '');
+    let login = '';
+    if (auth.startsWith('Basic ')) {
+      const dec = Buffer.from(auth.slice(6), 'base64').toString('utf8');
+      login = dec.split(':')[0] || '';
+    }
+    state.requestOrder.push({ method: req.method, url: req.url, login });
+
+    const finish = () => {
+      state.inFlight = Math.max(0, state.inFlight - 1);
+      if (state.mode === 'rate_limit') {
+        res.writeHead(429, {
+          'Content-Type': 'application/json',
+          'Retry-After': String(state.retryAfterSec),
+        });
+        res.end(JSON.stringify({ message: 'Too Many Requests' }));
+        return;
+      }
+      if (state.mode === 'outage_503') {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'Service Unavailable' }));
+        return;
+      }
+      if (state.mode === 'auth_401_user' && login === state.auth401Login) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'Unauthorized' }));
+        return;
+      }
+      if (req.url.startsWith('/ocs/v2.php/cloud/user')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ocs: { data: { id: login, 'display-name': `NC ${login}`, email: `${login}@bebest.am` } },
+        }));
+        return;
+      }
+      if (req.url.startsWith('/ocs/v2.php/cloud/capabilities')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ocs: {
+            data: {
+              version: { string: '29.0.4' },
+              capabilities: {
+                files: {},
+                files_sharing: { api_enabled: true },
+                spreed: { features: ['conversation-v4', 'chat-v2'] },
+              },
+            },
+          },
+        }));
+        return;
+      }
+      if (req.method === 'PROPFIND' && req.url.startsWith('/remote.php/dav/files/')) {
+        res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
+        res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
+          <d:response>
+            <d:href>/remote.php/dav/files/${encodeURIComponent(login)}/</d:href>
+            <d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+          </d:response>
+        </d:multistatus>`);
+        return;
+      }
+      if (req.url.startsWith('/ocs/v2.php/apps/spreed/api/')) {
+        if (state.mode === 'talk_503') {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Talk temporarily unavailable' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ocs: { data: [] } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    };
+
+    if (state.delayMs > 0) setTimeout(finish, state.delayMs);
+    else finish();
+  });
+
+  return new Promise(resolve => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        origin: `http://127.0.0.1:${addr.port}`,
+        state,
+        close: () => new Promise(r => server.close(r)),
+      });
+    });
+  });
+}
+
+test('Nextcloud 16-employee monitoring regression: scheduler, 429 cooldown, centralized incidents, restart recovery', async () => {
+  upstreamBreakers.clear();
+  upstreamHostScheduler.clear();
+  clearNextcloudCapabilitiesCache();
+
+  const mock = await createMockNextcloudServer();
+  let env = null;
+  try {
+    env = makeTempDb(mock.baseUrl);
+    const employees = await seedEmployees(env.db, 16);
+
+    // 1. Persist encrypted credentials for 16 employees WITHOUT verifying yet (separated from verification).
+    for (const emp of employees) {
+      upsertIntegration(env.db, env.cfg, {
+        userId: emp.id,
+        provider: 'nextcloud',
+        baseUrl: mock.baseUrl,
+        authType: 'admin_preconfigured',
+        accountId: emp.login,
+        loginName: emp.login,
+        accountEmail: emp.email,
+        accountName: '',
+        accessSecret: `app-secret-${emp.login}`,
+        capabilities: {},
+        status: 'connected',
+        lastError: '',
+        lastCheckedAt: null,
+      });
+    }
+
+    // Verify all 16 encrypted credentials decrypt properly and NONE are marked needs_reauth.
+    for (const emp of employees) {
+      const conn = getIntegrationWithSecrets(env.db, env.cfg, emp.id, 'nextcloud');
+      assert.ok(conn, `conn exists for ${emp.login}`);
+      assert.equal(conn.accessSecret, `app-secret-${emp.login}`);
+      assert.notEqual(conn.status, 'needs_reauth');
+    }
+
+    // 2. Healthy sweep across all 16 employees succeeds cleanly with capabilities caching & bounded concurrency.
+    const t0 = Date.now();
+    const healthySummary = await runIntegrationMonitoringSweep(env.db, env.cfg, { force: true });
+    assert.equal(healthySummary.checked, 16);
+    assert.equal(healthySummary.connected, 16);
+    assert.equal(healthySummary.failed, 0);
+    assert.equal(healthySummary.deferred, 0);
+    assert.equal(mock.state.maxInFlight, 1, 'Background sweep must never burst parallel requests to the same host');
+    assert.ok(Date.now() - t0 < 5000, 'Healthy 16-employee verification should complete rapidly');
+
+    // Record each employee's verified last_sync_at before injecting an outage.
+    const prevSyncByUser = new Map();
+    for (const emp of employees) {
+      const row = env.db.get(
+        "SELECT last_sync_at AS lastSyncAt, status, files_status AS filesStatus, talk_status AS talkStatus FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'",
+        emp.id
+      );
+      assert.equal(row.status, 'connected');
+      assert.equal(row.filesStatus, 'connected');
+      assert.equal(row.talkStatus, 'connected');
+      assert.ok(row.lastSyncAt, 'last_sync_at must be set after verified connection');
+      prevSyncByUser.set(emp.id, row.lastSyncAt);
+    }
+
+    // 3. Independent Profile / Files / Talk status: Talk returns 503 while Profile & Files stay connected.
+    mock.state.mode = 'talk_503';
+    const partialRes = await verifyEmployeeIntegrationConnection({
+      db: env.db,
+      cfg: env.cfg,
+      userId: employees[0].id,
+      provider: 'nextcloud',
+      triggerSource: 'manual',
+    });
+    assert.equal(partialRes.profileStatus, 'connected');
+    assert.equal(partialRes.filesStatus, 'connected');
+    assert.equal(partialRes.talkStatus, 'temporarily_unavailable');
+    assert.equal(partialRes.authStatus, 'valid', 'Temporary Talk 503 must NOT mark credentials expired');
+    assert.notEqual(partialRes.status, 'needs_reauth');
+
+    // 4. HTTP 429 + Retry-After shared across all 16 employees:
+    //    - Background sweep suspends remaining employees immediately after first 429
+    //    - Zero employees marked needs_reauth
+    //    - last_sync_at preserved for all 16 employees
+    //    - Single centralized system incident (employee_id IS NULL), NOT 16 per-employee incidents!
+    upstreamBreakers.clear();
+    upstreamHostScheduler.clear();
+    mock.state.mode = 'rate_limit';
+    mock.state.retryAfterSec = 2;
+    const reqBefore429 = mock.state.totalRequests;
+    const notifications = [];
+    const rlSummary = await runIntegrationMonitoringSweep(env.db, env.cfg, {
+      force: true,
+      notify: payload => notifications.push(payload),
+    });
+    const reqDuring429 = mock.state.totalRequests - reqBefore429;
+    assert.equal(rlSummary.checked, 1, 'Sweep must stop immediately after host enters 429 cooldown');
+    assert.equal(rlSummary.deferred, 15, 'Remaining 15 employees must be deferred cleanly');
+    assert.deepEqual(rlSummary.suspendedHosts, [mock.origin]);
+    assert.equal(reqDuring429, 1, 'Must not hammer Nextcloud after receiving HTTP 429');
+    assert.equal(upstreamHostScheduler.isHostCoolingDown(mock.origin), true);
+
+    // Confirm NO employee was misclassified as needs_reauth and all last_sync_at values were preserved.
+    for (const emp of employees) {
+      const row = env.db.get(
+        "SELECT status, last_sync_at AS lastSyncAt FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'",
+        emp.id
+      );
+      assert.notEqual(row.status, 'needs_reauth', `Employee ${emp.login} must not become needs_reauth on 429`);
+      assert.equal(row.lastSyncAt, prevSyncByUser.get(emp.id), `last_sync_at must be preserved for ${emp.login}`);
+    }
+
+    // Confirm ONE centralized rate_limited system incident (employee_id IS NULL) and ZERO per-employee incidents!
+    const sharedRateLimitIncidents = env.db.all(
+      "SELECT * FROM employee_incidents WHERE employee_id IS NULL AND component = 'nextcloud' AND category = 'rate_limited' AND status IN ('new', 'investigating', 'in_progress')"
+    );
+    const perEmployeeIncidents = env.db.all(
+      "SELECT * FROM employee_incidents WHERE employee_id IS NOT NULL AND component LIKE 'nextcloud%' AND status IN ('new', 'investigating', 'in_progress')"
+    );
+    assert.equal(sharedRateLimitIncidents.length, 1, 'Shared 429 must be grouped into a single centralized system incident');
+    assert.equal(perEmployeeIncidents.length, 0, 'Must not generate per-employee incidents for shared Nextcloud 429');
+
+    // 5. Simulate application restart (clear in-memory scheduler/breakers), restore Nextcloud to 200 OK:
+    //    - Credentials persist & decrypt across restart
+    //    - Reconnection succeeds for all 16 employees
+    //    - Centralized system incident auto-resolves after verified recovery!
+    upstreamBreakers.clear();
+    upstreamHostScheduler.clear();
+    clearNextcloudCapabilitiesCache();
+    mock.state.mode = 'ok';
+
+    const recoveredSummary = await runIntegrationMonitoringSweep(env.db, env.cfg, { force: true });
+    assert.equal(recoveredSummary.checked, 16);
+    assert.equal(recoveredSummary.connected, 16);
+    assert.equal(recoveredSummary.failed, 0);
+
+    const openSharedAfterRecovery = env.db.all(
+      "SELECT * FROM employee_incidents WHERE employee_id IS NULL AND component = 'nextcloud' AND status IN ('new', 'investigating', 'in_progress')"
+    );
+    const resolvedShared = env.db.all(
+      "SELECT * FROM employee_incidents WHERE employee_id IS NULL AND component = 'nextcloud' AND status = 'resolved'"
+    );
+    assert.equal(openSharedAfterRecovery.length, 0, 'Centralized Nextcloud incidents must auto-resolve after verified recovery');
+    assert.equal(resolvedShared.length, 2, 'Both centralized upstream_outage and rate_limited incidents must auto-resolve');
+
+    // 6. Genuine 401 auth error for ONE employee marks ONLY that employee needs_reauth.
+    mock.state.mode = 'auth_401_user';
+    mock.state.auth401Login = employees[3].login;
+    const authFailRes = await verifyEmployeeIntegrationConnection({
+      db: env.db,
+      cfg: env.cfg,
+      userId: employees[3].id,
+      provider: 'nextcloud',
+      triggerSource: 'manual',
+    });
+    assert.equal(authFailRes.status, 'needs_reauth');
+    assert.equal(authFailRes.authStatus, 'needs_reauth');
+    const unaffected = env.db.get(
+      "SELECT status FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'",
+      employees[4].id
+    );
+    assert.equal(unaffected.status, 'connected');
+    mock.state.mode = 'ok';
+
+    // 7. Interactive priority ahead of queued background requests & overlapping sweep prevention.
+    mock.state.delayMs = 25;
+    mock.state.requestOrder = [];
+    const bgConn1 = getIntegrationWithSecrets(env.db, env.cfg, employees[1].id, 'nextcloud');
+    const bgConn2 = getIntegrationWithSecrets(env.db, env.cfg, employees[2].id, 'nextcloud');
+    const interactiveConn = getIntegrationWithSecrets(env.db, env.cfg, employees[5].id, 'nextcloud');
+
+    // Fill the single background slot, queue a 2nd background request, then immediately fire an interactive Files call.
+    const pBg1 = listNextcloudFiles(bgConn1, env.cfg, '/', { priority: 'background' });
+    const pBg2 = listNextcloudFiles(bgConn2, env.cfg, '/', { priority: 'background' });
+    const pInteractive = listTalkRooms(interactiveConn, env.cfg, { priority: 'interactive' });
+    await Promise.all([pBg1, pBg2, pInteractive]);
+
+    const idxInteractive = mock.state.requestOrder.findIndex(r => r.login === employees[5].login);
+    const idxBg2 = mock.state.requestOrder.findIndex(r => r.login === employees[2].login);
+    assert.ok(idxInteractive >= 0 && idxBg2 >= 0);
+    assert.ok(idxInteractive < idxBg2, 'Interactive employee request must run ahead of queued background monitoring');
+
+    // Overlapping sweep guard (in-process)
+    const [s1, s2] = await Promise.all([
+      runIntegrationMonitoringSweep(env.db, env.cfg, { force: true }),
+      runIntegrationMonitoringSweep(env.db, env.cfg, { force: true }),
+    ]);
+    assert.equal(s1.lockedByOtherProcess || s2.lockedByOtherProcess, true, 'Overlapping sweeps must be prevented');
+
+    // Cross-process MySQL GET_LOCK simulation
+    const fakeMysqlDb = {
+      engine: 'mysql',
+      get(sql) {
+        if (sql.includes('GET_LOCK')) return { locked: 0 };
+        return env.db.get(sql);
+      },
+    };
+    const lockedRes = await runIntegrationMonitoringSweep(fakeMysqlDb, env.cfg, { force: true });
+    assert.equal(lockedRes.lockedByOtherProcess, true);
+    assert.equal(lockedRes.checked, 0);
+
+    // Interactive login/profile works fast when healthy
+    mock.state.delayMs = 0;
+    const prof = await fetchNextcloudProfileAndCapabilities({
+      baseUrl: mock.baseUrl,
+      loginName: employees[0].login,
+      appPassword: `app-secret-${employees[0].login}`,
+    }, env.cfg, { priority: 'interactive' });
+    assert.equal(prof.accountId, employees[0].login);
+  } finally {
+    upstreamBreakers.clear();
+    upstreamHostScheduler.clear();
+    clearNextcloudCapabilitiesCache();
+    env?.cleanup();
+    await mock.close();
+  }
+});

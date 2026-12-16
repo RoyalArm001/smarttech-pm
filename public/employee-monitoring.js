@@ -66,6 +66,8 @@
     ['notification_failed', 'Ошибка уведомлений'],
     ['storage_full', 'Недостаточно места'],
     ['sync_error', 'Ошибка синхронизации'],
+    ['rate_limited', 'Ограничение частоты запросов'],
+    ['upstream_outage', 'Недоступность внешнего сервиса'],
     ['server_error', 'Ошибка сервера'],
     ['client_error', 'Ошибка клиента'],
     ['application_error', 'Ошибка приложения'],
@@ -94,7 +96,7 @@
 
   function integrationTone(status) {
     if (status === 'connected') return 'ok';
-    if (status === 'needs_reauth') return 'warn';
+    if (status === 'needs_reauth' || status === 'rate_limited' || status === 'temporarily_unavailable') return 'warn';
     if (status === 'error') return 'bad';
     if (status === 'disconnected') return 'off';
     return 'unknown';
@@ -103,7 +105,16 @@
   function integrationLabel(status) {
     if (status === 'connected') return tr('Подключено и работает');
     if (status === 'needs_reauth') return tr('Требуется повторный вход');
+    if (status === 'rate_limited') return tr('Ограничение частоты запросов');
+    if (status === 'temporarily_unavailable') return tr('Временно недоступен');
     if (status === 'error') return tr('Ошибка подключения');
+    if (status === 'disconnected') return tr('Не подключено');
+    return tr('Не проверено');
+  }
+
+  function authStatusLabel(status) {
+    if (status === 'valid') return tr('Учётные данные действительны');
+    if (status === 'needs_reauth') return tr('Требуется повторный вход');
     if (status === 'disconnected') return tr('Не подключено');
     return tr('Не проверено');
   }
@@ -467,6 +478,8 @@
             </div>
             <div class="ro-grid mt-8">
               <div><span>${esc(tr('Учётная запись'))}</span>${esc(item.accountIdentifier || '—')}</div>
+              <div><span>${esc(tr('Авторизация'))}</span>${esc(authStatusLabel(item.authStatus))}</div>
+              <div><span>${esc(tr('Профиль'))}</span>${esc(integrationLabel(item.profileStatus || item.status))}</div>
               <div><span>${esc(tr('Файлы'))}</span>${esc(integrationLabel(item.filesStatus))}</div>
               ${provKey === 'nextcloud' ? `<div><span>Nextcloud Talk</span>${esc(integrationLabel(item.talkStatus))}</div>` : ''}
               <div><span>${esc(tr('Последний успех'))}</span>${esc(item.lastSuccessAt ? fmtDateTime(item.lastSuccessAt) : '—')}</div>

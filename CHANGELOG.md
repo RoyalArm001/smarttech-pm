@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.10.0 — 2026-12-16
+
+- **Complete Remote Claude AI / MCP Server (`https://bebest.am/mcp`, Schema `019`):**
+  - Implemented stateless Streamable HTTP MCP endpoint (`POST /mcp`, `GET /mcp`, `DELETE /mcp`) compatible with Apache Passenger, CloudLinux, Node.js 22/24, and MariaDB 10.11 (`src/mcp-server.mjs`, `src/mcp-oauth.mjs`, `src/http.mjs`).
+  - Implemented OAuth 2.1 Authorization Code + mandatory PKCE `S256`, RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`), RFC 8414 Authorization Server Metadata (`/.well-known/oauth-authorization-server`), RFC 7591 Dynamic Client Registration (`/oauth/register`) with strict official Claude callback verification (`https://claude.ai/api/mcp/auth_callback`), mandatory password + TOTP 2FA consent screen (`/oauth/authorize`), 1h access tokens, 90d rotating refresh tokens with family reuse detection, immediate revocation (`/oauth/revoke`), SHA-256 hash-only token storage, and optional admin-gated personal MCP API tokens for Claude Code.
+  - Implemented all 18 authorized MCP tools across 3 phases (`pm.read`, `pm.write`, `chat.read`) with strict per-request RBAC, project membership isolation, idempotency keys (`mcp_idempotency_keys`), optimistic concurrency (`expectedUpdatedAt`), distributed 120 req/min rate limiting (`mcp_rate_limits`), `Asia/Yerevan` ISO 8601 dates, `created_source` attribution (`claude` / `mcp`), and full audit logging.
+  - Added Claude AI / MCP management panel in `Settings → Integrations` and Super Admin centralized MCP governance dashboard (`public/integrations.js`, `public/i18n.js` with full HY/RU/EN translations).
+  - Added permanent `308` HTTPS canonical redirect from `https://www.bebest.am/*` to `https://bebest.am/*` (preserving path & query string, fixing `421 MISDIRECTED_REQUEST`).
+  - Added additive migration `019_mcp_claude_integration.sql` (`src/mysql-schema.mjs`, `src/sqlite-backup.mjs`) preserving all historical migration checksums and encrypted backup/restore compatibility.
+  - Created complete multilingual MCP documentation in `docs/integrations/` (`MCP-ARCHITECTURE.md`, `MCP-SECURITY.md`, `CLAUDE-SETUP.md`, `MCP-TOOLS.md`, `MCP-TROUBLESHOOTING.md`).
+- **Critical Nextcloud Integration Monitoring Regression Fix (`src/integrations-net.mjs`, `src/integrations-nextcloud.mjs`, `src/integrations-routes.mjs`, `src/integrations-store.mjs`, `src/monitoring-and-incidents.mjs`, `public/employee-monitoring.js`):**
+  - Added centralized per-host request scheduler (`upstreamHostScheduler`) with bounded interactive vs background concurrency, strict interactive priority for employee login/Files/Talk, shared per-host HTTP `429` + `Retry-After` cooldown with exponential backoff + jitter, and immediate background sweep suspension during cooldown.
+  - Added in-process mutex + cross-process MySQL `GET_LOCK` advisory lock on `runIntegrationMonitoringSweep` to prevent overlapping sweeps across Passenger workers.
+  - Separated credential persistence from connection verification, separated authentication status (`authStatus`) from temporary service availability (`serviceStatus` — never classifying `429`/`503`/`UPSTREAM_*` as `needs_reauth`), preserved `last_sync_at` / `lastSuccessAt`, exposed independent Profile/Files/Talk statuses, grouped shared Nextcloud outages into a single centralized system incident (`employee_id IS NULL`), and auto-resolved incidents upon verified recovery.
+  - Added dedicated 16-employee Nextcloud monitoring regression test (`tests/nextcloud-monitoring-regression.test.mjs`) and end-to-end MCP/OAuth 2.1/RBAC/redirect regression suite (`tests/mcp-claude-integration.test.mjs`).
+
 ## 1.9.3 — 2026-12-15
 
 - **Critical `v1.8.2`–`v1.8.5` → `v1.9.3` Migration Checksum Fix & Permanent Virtual-Ledger Decoupling (`src/mysql-schema.mjs`):**

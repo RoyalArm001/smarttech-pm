@@ -135,17 +135,31 @@ class CircuitBreakerRegistry {
     this.map = new Map();
   }
 
-  assertClosed(key) {
+  getState(key) {
     const entry = this.map.get(key);
-    if (!entry) return;
-    if (entry.openUntil && Date.now() < entry.openUntil) {
-      const retryAfterSec = Math.max(1, Math.ceil((entry.openUntil - Date.now()) / 1000));
-      const err = new HttpError(503, 'Внешний сервис временно недоступен. Повторите позже.', 'UPSTREAM_CIRCUIT_OPEN');
-      err.retryAfterSec = retryAfterSec;
-      throw err;
+    if (!entry) return { open: false, openUntil: 0, retryAfterSec: 0, failures: 0 };
+    const now = Date.now();
+    if (entry.openUntil && now < entry.openUntil) {
+      return {
+        open: true,
+        openUntil: entry.openUntil,
+        retryAfterSec: Math.max(1, Math.ceil((entry.openUntil - now) / 1000)),
+        failures: entry.failures,
+      };
     }
-    if (entry.openUntil && Date.now() >= entry.openUntil) {
+    if (entry.openUntil && now >= entry.openUntil) {
       this.map.delete(key);
+      return { open: false, openUntil: 0, retryAfterSec: 0, failures: 0 };
+    }
+    return { open: false, openUntil: 0, retryAfterSec: 0, failures: entry.failures };
+  }
+
+  assertClosed(key) {
+    const st = this.getState(key);
+    if (st.open) {
+      const err = new HttpError(503, 'Внешний сервис временно недоступен. Повторите позже.', 'UPSTREAM_CIRCUIT_OPEN');
+      err.retryAfterSec = st.retryAfterSec;
+      throw err;
     }
   }
 
@@ -171,6 +185,244 @@ class CircuitBreakerRegistry {
 }
 
 export const upstreamBreakers = new CircuitBreakerRegistry();
+
+const DEFAULT_MAX_INTERACTIVE_PER_HOST = 3;
+const DEFAULT_MAX_BACKGROUND_PER_HOST = 1;
+const DEFAULT_RATE_LIMIT_BASE_SEC = 5;
+const DEFAULT_RATE_LIMIT_MAX_SEC = 300;
+const MAX_SCHEDULER_HOSTS = 128;
+
+/**
+ * Centralized per-host outbound request scheduler:
+ * - Enforces bounded per-host concurrency (interactive vs background).
+ * - Strictly prioritizes interactive employee requests ahead of background monitoring.
+ * - Shares HTTP 429 / Retry-After cooldown with exponential backoff + jitter across all employees
+ *   targeting the same upstream host.
+ * - Immediately suspends queued background requests when rate limiting or circuit-breaker cooldown triggers.
+ */
+class HostRequestScheduler {
+  constructor() {
+    this.hosts = new Map();
+  }
+
+  _getHost(origin) {
+    let st = this.hosts.get(origin);
+    if (!st) {
+      if (this.hosts.size >= MAX_SCHEDULER_HOSTS) {
+        for (const [k, v] of this.hosts.entries()) {
+          if (v.activeInteractive === 0 && v.activeBackground === 0 && v.interactiveQueue.length === 0 && v.backgroundQueue.length === 0) {
+            this.hosts.delete(k);
+            break;
+          }
+        }
+      }
+      st = {
+        activeInteractive: 0,
+        activeBackground: 0,
+        interactiveQueue: [],
+        backgroundQueue: [],
+        rateLimitedUntil: 0,
+        rateLimitHits: 0,
+      };
+      this.hosts.set(origin, st);
+    }
+    return st;
+  }
+
+  getHostCooldownState(origin) {
+    const now = Date.now();
+    const st = this.hosts.get(origin);
+    const cb = upstreamBreakers.getState(origin);
+    const rateLimited = Boolean(st && st.rateLimitedUntil > now);
+    const rateRetrySec = rateLimited ? Math.max(1, Math.ceil((st.rateLimitedUntil - now) / 1000)) : 0;
+
+    if (rateLimited && (!cb.open || st.rateLimitedUntil >= cb.openUntil)) {
+      return {
+        coolingDown: true,
+        reason: 'rate_limit',
+        retryAfterSec: rateRetrySec,
+        untilMs: st.rateLimitedUntil,
+        rateLimitHits: st.rateLimitHits,
+        activeInteractive: st.activeInteractive,
+        activeBackground: st.activeBackground,
+      };
+    }
+    if (cb.open) {
+      return {
+        coolingDown: true,
+        reason: 'circuit_open',
+        retryAfterSec: cb.retryAfterSec,
+        untilMs: cb.openUntil,
+        rateLimitHits: st?.rateLimitHits || 0,
+        activeInteractive: st?.activeInteractive || 0,
+        activeBackground: st?.activeBackground || 0,
+      };
+    }
+    return {
+      coolingDown: false,
+      reason: '',
+      retryAfterSec: 0,
+      untilMs: 0,
+      rateLimitHits: st?.rateLimitHits || 0,
+      activeInteractive: st?.activeInteractive || 0,
+      activeBackground: st?.activeBackground || 0,
+    };
+  }
+
+  isHostCoolingDown(origin) {
+    return this.getHostCooldownState(origin).coolingDown;
+  }
+
+  recordRateLimit(origin, retryAfterSec = 0, {
+    baseBackoffSec = DEFAULT_RATE_LIMIT_BASE_SEC,
+    maxBackoffSec = DEFAULT_RATE_LIMIT_MAX_SEC,
+    jitterRatio = 0.2,
+  } = {}) {
+    const st = this._getHost(origin);
+    st.rateLimitHits = Math.min(10, st.rateLimitHits + 1);
+    const expSec = Math.min(maxBackoffSec, baseBackoffSec * Math.pow(2, Math.max(0, st.rateLimitHits - 1)));
+    const headerSec = Number.isFinite(Number(retryAfterSec)) && Number(retryAfterSec) > 0
+      ? Math.min(maxBackoffSec, Math.ceil(Number(retryAfterSec)))
+      : 0;
+    const effectiveBaseSec = Math.max(headerSec, expSec);
+    const jitterMs = jitterRatio > 0 ? Math.floor(Math.random() * effectiveBaseSec * 1000 * jitterRatio) : 0;
+    const delayMs = Math.min(maxBackoffSec * 1000, effectiveBaseSec * 1000 + jitterMs);
+    const until = Date.now() + delayMs;
+    if (until > st.rateLimitedUntil) {
+      st.rateLimitedUntil = until;
+    }
+    const finalRetrySec = Math.max(1, Math.ceil((st.rateLimitedUntil - Date.now()) / 1000));
+    // Immediately suspend all queued background monitoring requests for this host.
+    while (st.backgroundQueue.length > 0) {
+      const waiter = st.backgroundQueue.shift();
+      const err = new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT');
+      err.retryAfterSec = finalRetrySec;
+      waiter.reject(err);
+    }
+    return { retryAfterSec: finalRetrySec, untilMs: st.rateLimitedUntil, hits: st.rateLimitHits };
+  }
+
+  recordHostSuccess(origin) {
+    const st = this.hosts.get(origin);
+    if (!st) return;
+    st.rateLimitHits = 0;
+    if (st.rateLimitedUntil && Date.now() >= st.rateLimitedUntil) {
+      st.rateLimitedUntil = 0;
+    }
+  }
+
+  suspendBackgroundForCircuit(origin, retryAfterSec = 25) {
+    const st = this.hosts.get(origin);
+    if (!st) return;
+    while (st.backgroundQueue.length > 0) {
+      const waiter = st.backgroundQueue.shift();
+      const err = new HttpError(503, 'Внешний сервис временно недоступен. Повторите позже.', 'UPSTREAM_CIRCUIT_OPEN');
+      err.retryAfterSec = Math.max(1, retryAfterSec);
+      waiter.reject(err);
+    }
+  }
+
+  _drain(origin) {
+    const st = this.hosts.get(origin);
+    if (!st) return;
+    // Always prioritize interactive requests ahead of background monitoring.
+    while (st.interactiveQueue.length > 0) {
+      const next = st.interactiveQueue[0];
+      if (st.activeInteractive >= next.maxInteractive) break;
+      st.interactiveQueue.shift();
+      const cooldown = this.getHostCooldownState(origin);
+      if (cooldown.coolingDown && cooldown.reason === 'rate_limit') {
+        const err = new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT');
+        err.retryAfterSec = cooldown.retryAfterSec;
+        next.reject(err);
+        continue;
+      }
+      st.activeInteractive += 1;
+      next.resolve(this._makeReleaser(origin, 'interactive'));
+    }
+    // Background requests only proceed when no interactive requests are waiting and host is not cooling down.
+    while (st.backgroundQueue.length > 0 && st.interactiveQueue.length === 0) {
+      const next = st.backgroundQueue[0];
+      if (st.activeBackground >= next.maxBackground) break;
+      st.backgroundQueue.shift();
+      const cooldown = this.getHostCooldownState(origin);
+      if (cooldown.coolingDown) {
+        const err = cooldown.reason === 'rate_limit'
+          ? new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT')
+          : new HttpError(503, 'Внешний сервис временно недоступен. Повторите позже.', 'UPSTREAM_CIRCUIT_OPEN');
+        err.retryAfterSec = cooldown.retryAfterSec;
+        next.reject(err);
+        continue;
+      }
+      st.activeBackground += 1;
+      next.resolve(this._makeReleaser(origin, 'background'));
+    }
+  }
+
+  _makeReleaser(origin, priority) {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const st = this.hosts.get(origin);
+      if (!st) return;
+      if (priority === 'background') st.activeBackground = Math.max(0, st.activeBackground - 1);
+      else st.activeInteractive = Math.max(0, st.activeInteractive - 1);
+      this._drain(origin);
+    };
+  }
+
+  acquire(origin, {
+    priority = 'interactive',
+    maxInteractive = DEFAULT_MAX_INTERACTIVE_PER_HOST,
+    maxBackground = DEFAULT_MAX_BACKGROUND_PER_HOST,
+  } = {}) {
+    const isBg = priority === 'background';
+    const cooldown = this.getHostCooldownState(origin);
+    if (cooldown.coolingDown) {
+      if (cooldown.reason === 'rate_limit') {
+        const err = new HttpError(429, 'Nextcloud ограничил частоту запросов. Повторите позже.', 'UPSTREAM_RATE_LIMIT');
+        err.retryAfterSec = cooldown.retryAfterSec;
+        return Promise.reject(err);
+      }
+      if (isBg) {
+        const err = new HttpError(503, 'Внешний сервис временно недоступен. Повторите позже.', 'UPSTREAM_CIRCUIT_OPEN');
+        err.retryAfterSec = cooldown.retryAfterSec;
+        return Promise.reject(err);
+      }
+    }
+
+    const st = this._getHost(origin);
+    const maxI = Math.max(1, Number(maxInteractive) || DEFAULT_MAX_INTERACTIVE_PER_HOST);
+    const maxB = Math.max(1, Number(maxBackground) || DEFAULT_MAX_BACKGROUND_PER_HOST);
+
+    if (!isBg && st.activeInteractive < maxI) {
+      st.activeInteractive += 1;
+      return Promise.resolve(this._makeReleaser(origin, 'interactive'));
+    }
+    if (isBg && st.activeBackground < maxB && st.interactiveQueue.length === 0) {
+      st.activeBackground += 1;
+      return Promise.resolve(this._makeReleaser(origin, 'background'));
+    }
+
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, maxInteractive: maxI, maxBackground: maxB };
+      if (isBg) st.backgroundQueue.push(waiter);
+      else st.interactiveQueue.push(waiter);
+    });
+  }
+
+  clear() {
+    for (const st of this.hosts.values()) {
+      for (const w of [...st.interactiveQueue, ...st.backgroundQueue]) {
+        w.reject(new HttpError(503, 'Запрос к внешнему серверу отменён', 'UPSTREAM_ABORTED'));
+      }
+    }
+    this.hosts.clear();
+  }
+}
+
+export const upstreamHostScheduler = new HostRequestScheduler();
 
 function parseRetryAfter(raw) {
   if (!raw) return 0;
@@ -280,6 +532,7 @@ export async function safeOutboundRequest(rawUrl, cfg, {
   allowedHosts = null,
   stream = false,
   skipCircuit = false,
+  priority = 'interactive',
 } = {}) {
   let currentUrl = rawUrl;
   let currentMethod = String(method || 'GET').toUpperCase();
@@ -289,7 +542,15 @@ export async function safeOutboundRequest(rawUrl, cfg, {
   const breakerKey = initial.origin;
   if (!skipCircuit) upstreamBreakers.assertClosed(breakerKey);
 
+  const releaseSlot = await upstreamHostScheduler.acquire(breakerKey, {
+    priority,
+    maxInteractive: cfg?.integrations?.hostMaxInteractiveConcurrency,
+    maxBackground: cfg?.integrations?.hostMaxBackgroundConcurrency,
+  });
+  let handoffStreamRelease = false;
+
   try {
+    if (!skipCircuit) upstreamBreakers.assertClosed(breakerKey);
     let prevOrigin = initial.origin;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const checked = hop === 0 ? initial : validateIntegrationUrl(currentUrl, cfg, { allowedHosts });
@@ -324,12 +585,35 @@ export async function safeOutboundRequest(rawUrl, cfg, {
         }
         continue;
       }
-      if (res.status === 502 || res.status === 503 || res.status === 504) {
-        if (!skipCircuit) upstreamBreakers.recordFailure(breakerKey);
+      res.retryAfterSec = res.status === 429 ? parseRetryAfter(res.headers['retry-after']) : 0;
+      if (res.status === 429) {
+        const rl = upstreamHostScheduler.recordRateLimit(breakerKey, res.retryAfterSec, {
+          baseBackoffSec: cfg?.integrations?.rateLimitBaseBackoffSec ?? DEFAULT_RATE_LIMIT_BASE_SEC,
+          jitterRatio: cfg?.integrations?.rateLimitJitterRatio ?? 0.2,
+        });
+        res.retryAfterSec = rl.retryAfterSec;
+      } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+        if (!skipCircuit) {
+          upstreamBreakers.recordFailure(breakerKey);
+          const cbState = upstreamBreakers.getState(breakerKey);
+          if (cbState.open) upstreamHostScheduler.suspendBackgroundForCircuit(breakerKey, cbState.retryAfterSec);
+        }
       } else {
         if (!skipCircuit) upstreamBreakers.recordSuccess(breakerKey);
+        upstreamHostScheduler.recordHostSuccess(breakerKey);
       }
-      res.retryAfterSec = res.status === 429 ? parseRetryAfter(res.headers['retry-after']) : 0;
+      if (stream && res.stream) {
+        handoffStreamRelease = true;
+        const origDestroy = res.destroy;
+        const onDone = () => releaseSlot();
+        res.stream.once('end', onDone);
+        res.stream.once('close', onDone);
+        res.stream.once('error', onDone);
+        res.destroy = () => {
+          onDone();
+          origDestroy();
+        };
+      }
       return res;
     }
     throw new HttpError(502, 'Не удалось выполнить запрос к внешнему серверу', 'UPSTREAM_ERROR');
@@ -340,8 +624,12 @@ export async function safeOutboundRequest(rawUrl, cfg, {
       && ['UPSTREAM_TIMEOUT', 'UPSTREAM_UNREACHABLE', 'UPSTREAM_DNS_ERROR'].includes(err.code)
     ) {
       upstreamBreakers.recordFailure(breakerKey);
+      const cbState = upstreamBreakers.getState(breakerKey);
+      if (cbState.open) upstreamHostScheduler.suspendBackgroundForCircuit(breakerKey, cbState.retryAfterSec);
     }
     throw err;
+  } finally {
+    if (!handoffStreamRelease) releaseSlot();
   }
 }
 

@@ -952,9 +952,12 @@
     stopNcFlowPoll();
     shell(`<div class="panel empty" aria-busy="true">${tr('Загрузка…')}</div>`);
     const isSuperAdmin = ctx.getMe?.()?.access === 'super_admin';
-    const [info, adminGoogleCfg] = await Promise.all([
+    const isAdminOrSuper = isSuperAdmin || ctx.getMe?.()?.access === 'admin';
+    const [info, adminGoogleCfg, mcpStatus, mcpAdminOverview] = await Promise.all([
       fetchStatus(true),
       isSuperAdmin ? ctx.api('GET', '/api/admin/integrations/google/config').catch(() => null) : Promise.resolve(null),
+      ctx.api('GET', '/api/mcp/status').catch(() => null),
+      isAdminOrSuper ? ctx.api('GET', '/api/admin/mcp/overview').catch(() => null) : Promise.resolve(null),
     ]);
     if (!isCurrent()) return;
     const nc = info.nextcloud || {};
@@ -1100,7 +1103,133 @@
             <button type="button" class="btn primary" id="btnGdConnect">${tr('Подключить Google Drive')}</button>
           </div>` : '')}
         ${adminGoogleHtml}
-      </section>`);
+      </section>
+      ${mcpStatus ? (() => {
+        const mcpConns = Array.isArray(mcpStatus.connections) ? mcpStatus.connections : [];
+        const fmtDt = v => {
+          if (!v) return '—';
+          const d = new Date(v);
+          return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleString();
+        };
+        const mcpBadge = !mcpStatus.enabled
+          ? `<span class="badge b-mute">${tr('Отключено администратором')}</span>`
+          : (mcpConns.length ? `<span class="badge b-ok">${tr('Подключено')} (${mcpConns.length})</span>` : `<span class="badge b-mute">${tr('Не подключено')}</span>`);
+        const connRowsHtml = mcpConns.length ? mcpConns.map(c => `
+          <div class="card mt-8">
+            <div class="integ-head">
+              <div>
+                <strong>${esc(c.clientName || c.label)}</strong>
+                ${c.isVerifiedClaude ? ' <span class="badge b-ok">Claude</span>' : ''}
+                ${c.connectionType === 'personal_token' ? ` <span class="badge b-mute">${tr('Персональный токен')}</span>` : ''}
+              </div>
+              <button type="button" class="btn sm danger-ghost" data-mcp-revoke="${c.id}">${tr('Отключить')}</button>
+            </div>
+            <div class="ro-grid mt-8">
+              <div><span>${tr('Подключённый пользователь')}</span>${esc(c.userName || ctx.getMe?.()?.name || '—')}</div>
+              <div><span>${tr('Права доступа (Scopes)')}</span>${esc((c.scopes || []).join(', ') || 'pm.read')}</div>
+              <div><span>${tr('Дата подключения')}</span>${esc(fmtDt(c.createdAt))}</div>
+              <div><span>${tr('Последний запрос')}</span>${esc(fmtDt(c.lastRequestAt))}</div>
+              <div><span>${tr('Срок действия токена')}</span>${esc(fmtDt(c.expiresAt))}</div>
+              <div><span>${tr('Всего запросов')}</span>${Number(c.totalRequests || 0)}</div>
+            </div>
+            ${c.lastError ? `<div class="alert-banner alert-warn mt-8">${esc(c.lastError)}</div>` : ''}
+          </div>`).join('') : `<div class="sub mt-8">${tr('Нет активных подключений Claude AI / MCP. Добавьте URL сервера выше в Claude (Custom Connector) и подтвердите вход паролем и 2FA.')}</div>`;
+
+        const personalTokenHtml = mcpStatus.enabled && mcpStatus.personalTokensEnabled && mcpStatus.roleAllowed ? `
+          <details class="gd-admin-box mt-12">
+            <summary><strong>${tr('Персональный API-токен MCP (Claude Code)')}</strong></summary>
+            <form id="mcpPersonalTokenForm" class="mt-8">
+              <div class="row">
+                <label>${tr('Название токена')}<input name="label" required maxlength="120" value="Claude Code"></label>
+                <label>${tr('Срок действия (дней, 1–90)')}<input name="expiresInDays" type="number" min="1" max="90" value="30"></label>
+                <label>${tr('Код 2FA (TOTP)')}<input name="totpCode" required maxlength="8" placeholder="000000" inputmode="numeric"></label>
+              </div>
+              <div class="integ-caps mt-8">
+                ${(mcpStatus.allowedScopes || ['pm.read']).map(sc => `<label class="badge b-mute"><input type="checkbox" name="scopes" value="${esc(sc)}" ${sc === 'pm.read' ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
+              </div>
+              <div class="actions mt-8">
+                <button type="submit" class="btn sm primary">${tr('Создать токен MCP')}</button>
+              </div>
+              <div id="mcpTokenOnceBox" class="mt-8"></div>
+            </form>
+          </details>` : '';
+
+        const adminMcpHtml = isAdminOrSuper && mcpAdminOverview ? (() => {
+          const st = mcpAdminOverview.settings || {};
+          const allConns = Array.isArray(mcpAdminOverview.connections) ? mcpAdminOverview.connections : [];
+          const logs = Array.isArray(mcpAdminOverview.auditLogs) ? mcpAdminOverview.auditLogs : [];
+          return `
+            <details class="gd-admin-box mt-12">
+              <summary><strong>${tr('Управление MCP (Super Admin)')}</strong> · ${allConns.length} ${tr('активных подключений')}</summary>
+              ${isSuperAdmin ? `
+                <form id="mcpAdminSettingsForm" class="mt-8">
+                  <div class="mt-8"><label><input type="checkbox" name="enabled" ${st.enabled ? 'checked' : ''}> ${tr('Включить MCP сервер глобально')}</label></div>
+                  <div class="mt-8"><label><input type="checkbox" name="personalTokensEnabled" ${st.personalTokensEnabled ? 'checked' : ''}> ${tr('Разрешить персональные API-токены MCP (Claude Code)')}</label></div>
+                  <div class="integ-caps mt-8">
+                    <span class="sub">${tr('Разрешённые роли MCP')}:</span>
+                    ${['super_admin', 'admin', 'manager', 'employee'].map(r => `<label class="badge b-mute"><input type="checkbox" name="allowedRoles" value="${r}" ${(st.allowedRoles || []).includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join(' ')}
+                  </div>
+                  <div class="integ-caps mt-8">
+                    <span class="sub">${tr('Разрешённые права (Scopes)')}:</span>
+                    ${['pm.read', 'pm.write', 'chat.read'].map(sc => `<label class="badge b-mute"><input type="checkbox" name="allowedScopes" value="${sc}" ${(st.allowedScopes || []).includes(sc) ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
+                  </div>
+                  <div class="row mt-8">
+                    <label>${tr('Лимит запросов в минуту')}<input type="number" name="rateLimitPerMin" min="10" max="1200" value="${Number(st.rateLimitPerMin || 120)}"></label>
+                  </div>
+                  <div class="actions mt-8">
+                    <button type="submit" class="btn sm primary">${tr('Сохранить настройки MCP')}</button>
+                  </div>
+                </form>` : ''}
+              <div class="mt-12">
+                <strong>${tr('Авторизованные подключения сотрудников')}</strong>
+                ${allConns.length ? `<table class="mt-8">
+                  <tr><th>${tr('Сотрудник')}</th><th>${tr('Клиент')}</th><th>Scopes</th><th>${tr('Запросов')}</th><th></th></tr>
+                  ${allConns.slice(0, 30).map(c => `<tr>
+                    <td>${esc(c.userName)} <span class="sub">(${esc(c.userRole)})</span></td>
+                    <td>${esc(c.clientName)}</td>
+                    <td class="sub">${esc((c.scopes || []).join(', '))}</td>
+                    <td>${Number(c.totalRequests || 0)}</td>
+                    <td>${isSuperAdmin ? `<button type="button" class="btn sm danger-ghost" data-mcp-revoke="${c.id}">${tr('Отключить')}</button> <button type="button" class="btn sm" data-mcp-revoke-user="${c.userId}">${tr('Отозвать все')}</button>` : ''}</td>
+                  </tr>`).join('')}
+                </table>` : `<div class="sub mt-8">${tr('Нет активных подключений MCP')}</div>`}
+              </div>
+              <div class="mt-12">
+                <strong>${tr('Журнал MCP')}</strong>
+                ${logs.length ? `<table class="mt-8">
+                  <tr><th>${tr('Время')}</th><th>${tr('Сотрудник')}</th><th>${tr('Действие')}</th><th>${tr('Статус')}</th></tr>
+                  ${logs.slice(0, 20).map(l => `<tr>
+                    <td class="sub">${esc(fmtDt(l.createdAt))}</td>
+                    <td>${esc(l.userName || '—')}</td>
+                    <td><code>${esc(l.action)}</code></td>
+                    <td><span class="badge ${l.status === 'success' ? 'b-ok' : 'b-warn'}">${esc(l.status)}</span></td>
+                  </tr>`).join('')}
+                </table>` : `<div class="sub mt-8">${tr('Записей аудита MCP пока нет')}</div>`}
+              </div>
+            </details>`;
+        })() : '';
+
+        return `
+        <section class="panel" id="mcpIntegrationPanel">
+          <div class="integ-head">
+            <div>
+              <h2>Claude AI / MCP</h2>
+              <div class="sub">${tr('Удалённый MCP-сервер (OAuth 2.1 + обязательная 2FA) для безопасной работы Claude AI с проектами, задачами, заявками и Nextcloud в пределах ваших прав.')}</div>
+            </div>
+            ${mcpBadge}
+          </div>
+          <div class="ro-grid mt-12">
+            <div><span>${tr('Адрес MCP-сервера')}</span><code id="mcpEndpointDisplay">${esc(mcpStatus.endpointUrl || '')}</code></div>
+            <div><span>${tr('Двухфакторная аутентификация (2FA)')}</span>${mcpStatus.mfaEnabled ? tr('Включена') : tr('Требуется включить 2FA')}</div>
+            <div><span>${tr('Лимит запросов в минуту')}</span>${Number(mcpStatus.rateLimitPerMin || 120)} / мин</div>
+          </div>
+          <div class="actions mt-8">
+            <button type="button" class="btn sm" id="btnCopyMcpUrl">${tr('Скопировать адрес MCP')}</button>
+          </div>
+          ${connRowsHtml}
+          ${personalTokenHtml}
+          ${adminMcpHtml}
+        </section>`;
+      })() : ''}`);
 
     flushOAuthNotice();
 
@@ -1167,6 +1296,93 @@
         ctx.toast('Скопируйте адрес из поля вручную');
       }
     };
+
+    const copyMcpBtn = document.getElementById('btnCopyMcpUrl');
+    if (copyMcpBtn) copyMcpBtn.onclick = async () => {
+      const val = document.getElementById('mcpEndpointDisplay')?.textContent?.trim() || '';
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        ctx.toast('Скопировано');
+      } catch { /* ignore */ }
+    };
+
+    document.querySelectorAll('[data-mcp-revoke]').forEach(btn => {
+      btn.onclick = async () => {
+        const cid = Number(btn.getAttribute('data-mcp-revoke'));
+        if (!cid || !confirm(AppI18n.translate('Отключить выбранное подключение MCP?'))) return;
+        btn.disabled = true;
+        try {
+          await ctx.api('DELETE', `/api/mcp/connections/${cid}`);
+          ctx.toast('Подключение MCP отключено');
+          if (isCurrent()) renderIntegrationsSettings({ shell, isCurrent });
+        } catch (err) {
+          btn.disabled = false;
+          ctx.toast(err.message, true);
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-mcp-revoke-user]').forEach(btn => {
+      btn.onclick = async () => {
+        const uid = Number(btn.getAttribute('data-mcp-revoke-user'));
+        if (!uid || !confirm(AppI18n.translate('Отозвать все подключения MCP этого сотрудника?'))) return;
+        btn.disabled = true;
+        try {
+          await ctx.api('POST', `/api/admin/mcp/users/${uid}/revoke-all`, {});
+          ctx.toast('Все подключения MCP отозваны');
+          if (isCurrent()) renderIntegrationsSettings({ shell, isCurrent });
+        } catch (err) {
+          btn.disabled = false;
+          ctx.toast(err.message, true);
+        }
+      };
+    });
+
+    const mcpTokenForm = document.getElementById('mcpPersonalTokenForm');
+    if (mcpTokenForm) {
+      mcpTokenForm.onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(mcpTokenForm);
+        const scopes = fd.getAll('scopes').map(String);
+        try {
+          const out = await ctx.api('POST', '/api/mcp/personal-tokens', {
+            label: String(fd.get('label') || '').trim(),
+            expiresInDays: Number(fd.get('expiresInDays') || 30),
+            totpCode: String(fd.get('totpCode') || '').trim(),
+            scopes,
+          });
+          const box = document.getElementById('mcpTokenOnceBox');
+          if (box) {
+            box.innerHTML = `<div class="alert-banner alert-warn"><strong>${tr('Сохраните токен сейчас — он больше не будет показан:')}</strong><br><code>${esc(out.token)}</code></div>`;
+          }
+          ctx.toast('Персональный токен MCP создан');
+        } catch (err) {
+          ctx.toast(err.message, true);
+        }
+      };
+    }
+
+    const mcpAdminForm = document.getElementById('mcpAdminSettingsForm');
+    if (mcpAdminForm) {
+      mcpAdminForm.onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(mcpAdminForm);
+        try {
+          await ctx.api('PUT', '/api/admin/mcp/settings', {
+            enabled: mcpAdminForm.enabled.checked,
+            personalTokensEnabled: mcpAdminForm.personalTokensEnabled.checked,
+            allowedRoles: fd.getAll('allowedRoles').map(String),
+            allowedScopes: fd.getAll('allowedScopes').map(String),
+            rateLimitPerMin: Number(fd.get('rateLimitPerMin') || 120),
+          });
+          ctx.toast('Настройки MCP сохранены');
+          if (isCurrent()) renderIntegrationsSettings({ shell, isCurrent });
+        } catch (err) {
+          ctx.toast(err.message, true);
+        }
+      };
+    }
 
     const adminGoogleForm = document.getElementById('adminGoogleCfgForm');
     if (adminGoogleForm) {

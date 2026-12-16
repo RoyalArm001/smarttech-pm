@@ -25,6 +25,7 @@ import {
   sanitizeContentDispositionFilename,
   SingleFlight,
   TtlLruCache,
+  upstreamHostScheduler,
   UserRateLimiter,
   validateIntegrationUrl,
 } from './integrations-net.mjs';
@@ -190,21 +191,49 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return conn;
   }
 
+  const TEMPORARY_UPSTREAM_CODES = new Set([
+    'UPSTREAM_RATE_LIMIT',
+    'UPSTREAM_CIRCUIT_OPEN',
+    'UPSTREAM_UNAVAILABLE',
+    'UPSTREAM_TIMEOUT',
+    'UPSTREAM_UNREACHABLE',
+    'UPSTREAM_DNS_ERROR',
+  ]);
+
+  function isTemporaryUpstreamErr(err) {
+    const st = Number(err?.status || 0);
+    const code = String(err?.code || '');
+    return st === 429 || st === 502 || st === 503 || st === 504 || TEMPORARY_UPSTREAM_CODES.has(code);
+  }
+
   async function withNextcloudGuard(userId, fn, component = 'nextcloud') {
     try {
       return await fn();
     } catch (err) {
-      if (err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED') {
+      const temporary = isTemporaryUpstreamErr(err);
+      if (!temporary && err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED') {
         try { updateIntegrationStatus(db, userId, 'nextcloud', 'needs_reauth', err.message); } catch { /* ignore */ }
       }
-      recordEmployeeIncident(workDb || db, {
-        employeeId: userId,
-        component,
-        category: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'auth_expired' : 'integration_error',
-        severity: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'high' : 'medium',
-        message: err?.message || 'Ошибка Nextcloud',
-        errorCode: err?.code || String(err?.status || ''),
-      });
+      if (temporary) {
+        const isRateLimit = Number(err?.status) === 429 || err?.code === 'UPSTREAM_RATE_LIMIT';
+        recordEmployeeIncident(workDb || db, {
+          employeeId: null,
+          component: 'nextcloud',
+          category: isRateLimit ? 'rate_limited' : 'upstream_outage',
+          severity: 'high',
+          message: err?.message || 'Сервер Nextcloud временно недоступен',
+          errorCode: err?.code || String(err?.status || ''),
+        });
+      } else {
+        recordEmployeeIncident(workDb || db, {
+          employeeId: userId,
+          component,
+          category: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'auth_expired' : 'integration_error',
+          severity: err?.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'high' : 'medium',
+          message: err?.message || 'Ошибка Nextcloud',
+          errorCode: err?.code || String(err?.status || ''),
+        });
+      }
       throw err;
     }
   }
@@ -563,12 +592,30 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   }) {
     const cleanEmail = String(targetEmail || '').trim().toLowerCase();
     const cleanLogin = String(loginName || cleanEmail).trim().toLowerCase();
+    // 1. Always persist encrypted credentials BEFORE attempting live verification,
+    // so temporary upstream errors can never lose saved credentials or metadata.
+    const persisted = upsertIntegration(db, cfg, {
+      userId,
+      provider: 'nextcloud',
+      baseUrl,
+      authType: 'admin_preconfigured',
+      accountId: cleanLogin,
+      loginName: cleanLogin,
+      accountEmail: cleanEmail,
+      accountName: '',
+      accessSecret: password,
+      preserveMetadataIfEmpty: true,
+      capabilities: {},
+      status: 'connected',
+      lastError: '',
+      lastCheckedAt: null,
+    });
     try {
       const profile = await fetchNextcloudProfileAndCapabilities({
         baseUrl,
         loginName: cleanLogin,
         appPassword: password,
-      }, cfg);
+      }, cfg, { priority: 'interactive' });
       if (enforceEmailMatch && cfg.integrations.nextcloud.lockLoginName) {
         const matched = [profile.loginName, profile.accountId, profile.accountEmail]
           .map(v => String(v || '').trim().toLowerCase())
@@ -600,33 +647,26 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         ok: true,
         connected: true,
         needsCloudApproval: false,
+        temporary: false,
         reasonCode: '',
         message: '',
         integration: saved,
       };
     } catch (err) {
+      const temporary = isTemporaryUpstreamErr(err);
       const reasonCode = String(err?.code || 'UPSTREAM_ERROR');
-      const needsCloudApproval = reasonCode === 'INTEGRATION_REAUTH_REQUIRED' || reasonCode === 'NEXTCLOUD_LOGIN_MISMATCH';
+      const needsCloudApproval = !temporary && (reasonCode === 'INTEGRATION_REAUTH_REQUIRED' || reasonCode === 'NEXTCLOUD_LOGIN_MISMATCH');
       const nextStatus = needsCloudApproval ? 'needs_reauth' : 'error';
       const message = String(err?.message || 'Не удалось проверить подключение Nextcloud').slice(0, 280);
-      const saved = upsertIntegration(db, cfg, {
-        userId,
-        provider: 'nextcloud',
-        baseUrl,
-        authType: 'admin_preconfigured',
-        accountId: cleanLogin,
-        loginName: cleanLogin,
-        accountEmail: cleanEmail,
-        accountName: '',
-        accessSecret: password,
-        capabilities: {},
-        status: nextStatus,
-        lastError: message,
-      });
+      // Update status without destroying previously discovered capabilities/accountName or encrypted credentials.
+      try { updateIntegrationStatus(db, userId, 'nextcloud', nextStatus, message); } catch { /* ignore */ }
+      const saved = listPublicIntegrations(db, userId).nextcloud || persisted;
       return {
         ok: true,
         connected: false,
         needsCloudApproval,
+        temporary,
+        retryAfterSec: Number(err?.retryAfterSec || 0),
         reasonCode,
         message,
         integration: saved,
@@ -734,11 +774,13 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         accountEmail: targetEmail,
         accountName: '',
         accessSecret: password,
+        preserveMetadataIfEmpty: true,
         capabilities: {},
-        status: 'needs_reauth',
-        lastError: 'Ожидает проверки подключения Nextcloud',
+        status: 'connected',
+        lastError: '',
+        lastCheckedAt: null,
       });
-      result = { ok: true, connected: false, needsCloudApproval: false, reasonCode: 'PENDING_VERIFY', message: saved.lastError, integration: saved };
+      result = { ok: true, connected: false, needsCloudApproval: false, reasonCode: 'PENDING_VERIFY', message: 'Ожидает проверки подключения Nextcloud', integration: saved };
     } else {
       result = await applyPreconfiguredNextcloudCheck({
         userId,
@@ -1657,17 +1699,22 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const force = url.searchParams.get('force') === '1';
     let ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
     if (ncConn && ncConn.authType === 'admin_preconfigured' && ncConn.status !== 'connected' && ncConn.accessSecret) {
+      const targetBaseUrl = ncConn.baseUrl || resolveNextcloudBaseUrl();
+      let hostCooling = false;
+      try {
+        hostCooling = upstreamHostScheduler.isHostCoolingDown(new URL(targetBaseUrl).origin);
+      } catch { /* ignore */ }
       const checkedStr = String(ncConn.lastCheckedAt || '').trim();
       const checkedMs = checkedStr ? Date.parse(checkedStr.includes('T') ? checkedStr : checkedStr.replace(' ', 'T') + 'Z') : 0;
-      const cooldownOk = force || (ncConn.status === 'error' && (!checkedMs || Date.now() - checkedMs > 15_000));
+      const cooldownOk = !hostCooling && (force || (ncConn.status === 'error' && (!checkedMs || Date.now() - checkedMs > 15_000)));
       if (cooldownOk) {
         await singleFlight.run(`nc-auto-connect:${user.id}`, async () => {
           try {
             const profile = await fetchNextcloudProfileAndCapabilities({
-              baseUrl: ncConn.baseUrl || resolveNextcloudBaseUrl(),
+              baseUrl: targetBaseUrl,
               loginName: ncConn.loginName || String(user.email || '').trim().toLowerCase(),
               appPassword: ncConn.accessSecret,
-            }, cfg);
+            }, cfg, { priority: 'interactive' });
             upsertIntegration(db, cfg, {
               userId: user.id,
               provider: 'nextcloud',
@@ -1684,7 +1731,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
             });
             ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
           } catch (autoErr) {
-            const isAuth = autoErr?.code === 'INTEGRATION_REAUTH_REQUIRED';
+            const temporary = isTemporaryUpstreamErr(autoErr);
+            const isAuth = !temporary && autoErr?.code === 'INTEGRATION_REAUTH_REQUIRED';
             const nextStatus = isAuth ? 'needs_reauth' : 'error';
             const msg = isAuth
               ? 'Войдите в Nextcloud и выдайте доступ (или проверьте App Password)'
