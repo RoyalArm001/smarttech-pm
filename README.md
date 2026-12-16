@@ -345,7 +345,7 @@ The repository uses AI-assisted development where it is documented by Git histor
       <a href="https://openai.com/codex/">
         <img src="docs/assets/ai/codex.svg" alt="Codex" width="64" height="64"><br>
         <strong>Codex</strong><br>
-        <sub>OpenAI · Pro ($200/mo) / Plus ($20/mo)</sub>
+        <sub>OpenAI · Plus ($20/mo)</sub>
       </a>
     </td>
     <td align="center" width="20%">
@@ -371,7 +371,7 @@ The repository uses AI-assisted development where it is documented by Git histor
 |---|---|---|---|---|
 | **Claude Code** | Anthropic | Pro | **$20 / month** ($17/mo annual) | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
 | **Gemini (Antigravity)** | Google | Google AI Pro | **$19.99 / month** per account | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
-| **Codex** | OpenAI | ChatGPT Pro / Plus | **$200 / month** (Pro; entry Pro $100/mo · Plus $20/mo) | `royalarm001@gmail.com` |
+| **Codex** | OpenAI | ChatGPT Plus | **$20 / month** | `royalarm001@gmail.com` |
 | **GitHub Copilot** | GitHub | Copilot Pro | **$10 / month** ($100/year) | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
 | **Cursor** | Cursor | Cursor Pro | **$20 / month** | `itarmenia001@gmail.com` |
 
