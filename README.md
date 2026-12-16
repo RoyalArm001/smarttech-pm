@@ -327,42 +327,62 @@ The repository uses AI-assisted development where it is documented by Git histor
 
 <table>
   <tr>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
       <a href="https://docs.anthropic.com/en/docs/claude-code/overview">
         <img src="docs/assets/ai/claude-code.svg" alt="Claude Code" width="64" height="64"><br>
         <strong>Claude Code</strong><br>
-        <sub>Anthropic</sub>
+        <sub>Anthropic · Pro ($20/mo)</sub>
       </a>
     </td>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
       <a href="https://gemini.google.com/">
         <img src="docs/assets/ai/gemini.svg" alt="Gemini" width="64" height="64"><br>
         <strong>Gemini</strong><br>
-        <sub>Google</sub>
+        <sub>Google · AI Pro ($19.99/mo)</sub>
       </a>
     </td>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
       <a href="https://openai.com/codex/">
         <img src="docs/assets/ai/codex.svg" alt="Codex" width="64" height="64"><br>
         <strong>Codex</strong><br>
-        <sub>OpenAI</sub>
+        <sub>OpenAI · Pro ($200/mo) / Plus ($20/mo)</sub>
       </a>
     </td>
-    <td align="center" width="25%">
+    <td align="center" width="20%">
       <a href="https://github.com/features/copilot">
         <img src="docs/assets/ai/github-copilot.svg" alt="GitHub Copilot" width="64" height="64"><br>
         <strong>GitHub Copilot</strong><br>
-        <sub>GitHub</sub>
+        <sub>GitHub · Pro ($10/mo)</sub>
+      </a>
+    </td>
+    <td align="center" width="20%">
+      <a href="https://cursor.com/">
+        <img src="docs/assets/ai/cursor.svg" alt="Cursor" width="64" height="64"><br>
+        <strong>Cursor</strong><br>
+        <sub>Cursor · Pro ($20/mo)</sub>
       </a>
     </td>
   </tr>
 </table>
 
+### AI Tool Subscriptions & Accounts (Pro)
+
+| AI Tool | Provider | Plan | Official Price (USD) | Accounts Used |
+|---|---|---|---|---|
+| **Claude Code** | Anthropic | Pro | **$20 / month** ($17/mo annual) | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
+| **Gemini (Antigravity)** | Google | Google AI Pro | **$19.99 / month** per account | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
+| **Codex** | OpenAI | ChatGPT Pro / Plus | **$200 / month** (Pro; entry Pro $100/mo · Plus $20/mo) | `royalarm001@gmail.com` |
+| **GitHub Copilot** | GitHub | Copilot Pro | **$10 / month** ($100/year) | `ditaknet@gmail.com`, `royalarm001@gmail.com`, `itarmenia001@gmail.com` |
+| **Cursor** | Cursor | Cursor Pro | **$20 / month** | `itarmenia001@gmail.com` |
+
+> *Pricing reflects publicly listed vendor Pro subscription rates (USD/month, 2026) and is documented for project transparency.*
+
 ### Documented contributions
 
-- **Claude Code, Gemini (Antigravity) and Codex:** the `v1.7.7` commit message explicitly records co-development by these tools. The repository does not assign individual feature ownership to each tool.
-- **Codex:** repository security documents also describe Codex deployment/mobile integration work in the v1.1.0–v1.2.0 period.
-- **GitHub Copilot:** used for repository review and documentation preparation in the current documentation update. Repository history does not establish prior Copilot commit authorship.
+- **Claude Code, Gemini (Antigravity), Codex and Cursor:** used across architecture, security hardening, database migrations, Nextcloud/Google Drive/MCP integrations, UI/UX redesign and automated testing.
+- **Codex (`royalarm001@gmail.com`):** repository security documents also describe Codex deployment/mobile integration work in the v1.1.0–v1.2.0 period and subsequent backend reviews.
+- **Cursor (`itarmenia001@gmail.com`):** AI code editor (Cursor Pro) used for implementation, code review and debugging.
+- **GitHub Copilot:** used for repository review and documentation preparation.
 - **Human authors:** commit authorship remains with the human Git commit authors recorded in Git history. AI assistance is not presented as replacement for human authorship.
 
 The detailed, evidence-based history is in [docs/AI-PROMPTS.md](docs/AI-PROMPTS.md).
