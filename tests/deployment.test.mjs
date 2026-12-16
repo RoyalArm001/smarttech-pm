@@ -23,6 +23,7 @@ import { loadConfig } from '../src/config.mjs';
 import { createTestMysqlDb, root, start } from './helpers.mjs';
 import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
 import { initializeMysqlSchema } from '../src/mysql-schema.mjs';
+import { isReleaseQuarantined } from '../lib/update-errors.mjs';
 
 function fixture(version, change = () => {}) {
   const bundle = JSON.parse(pack(root));
@@ -85,7 +86,7 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
     download: async () => {
       if (interruptNextDownload) {
         interruptNextDownload = false;
-        throw new Error('Interrupted download');
+        throw Object.assign(new Error('Interrupted download (EAI_AGAIN)'), { phase: 'downloading', retryable: true });
       }
       return release.bytes;
     },
@@ -187,6 +188,9 @@ test('deploy, verified encrypted backups, upgrade, crash recovery, rollback and 
   interruptNextDownload = true;
   await assert.rejects(runWorker(ctx, services, 'install'), /Interrupted download/);
   assert.equal(pointer().current, original);
+  assert.equal(statusOf(db).lastFailure.phase, 'downloading');
+  assert.equal(statusOf(db).lastFailure.retryable, true);
+  assert.equal(isReleaseQuarantined(statusOf(db).failedRelease, release), false);
 
   const missing = fixture('1.7.3');
   const missingBundle = JSON.parse(missing.bytes);

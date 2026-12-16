@@ -70,7 +70,7 @@ import {
 } from './rbac.mjs';
 import { handleStreamingUpload } from './storage.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
-import { classifyNextcloudError, recordEmployeeIncident } from './monitoring-and-incidents.mjs';
+import { classifyNextcloudError, recordEmployeeIncident, resolveIntegrationIncidents } from './monitoring-and-incidents.mjs';
 
 function wrapSchemaGuard(fn) {
   return async ctx => {
@@ -159,6 +159,14 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   const notifiedIdCache = new TtlLruCache(256, 6 * 3600_000);
   const sentRefCache = new TtlLruCache(500, 5 * 60_000);
   const singleFlight = new SingleFlight();
+  const resolvedGuardCache = new Set();
+
+  function clearResolvedGuardForUser(userId) {
+    const prefix = `${userId}:`;
+    for (const key of resolvedGuardCache) {
+      if (key.startsWith(prefix)) resolvedGuardCache.delete(key);
+    }
+  }
 
   // Per-user rate limiters protecting both cPanel workers and upstream API quotas
   const authLimiter = new UserRateLimiter(15 * 60_000, 30);
@@ -175,6 +183,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     talkPageCache.deletePrefix(prefix);
     notifiedIdCache.deletePrefix(prefix);
     sentRefCache.deletePrefix(prefix);
+    clearResolvedGuardForUser(userId);
   }
 
   const TEMPORARY_UPSTREAM_CODES = new Set([
@@ -282,6 +291,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
           lastError: '',
         });
         clearUserCaches(userId);
+        resolveIntegrationIncidents(workDb || db, {
+          employeeId: userId,
+          provider: 'nextcloud',
+          scope: 'all',
+          reason: 'Автоматическое подключение Nextcloud выполнено успешно',
+        });
         return getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
       } catch (autoErr) {
         const temporary = isTemporaryUpstreamErr(autoErr);
@@ -321,8 +336,29 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   async function withNextcloudGuard(userId, fn, component = 'nextcloud') {
     try {
-      return await fn();
+      const result = await fn();
+      const cacheKey = `${userId}:${component}`;
+      if (!resolvedGuardCache.has(cacheKey)) {
+        if (resolvedGuardCache.size >= 512) resolvedGuardCache.clear();
+        resolvedGuardCache.add(cacheKey);
+        resolveIntegrationIncidents(workDb || db, {
+          employeeId: userId,
+          provider: 'nextcloud',
+          scope: 'auth',
+          reason: 'Подключение Nextcloud активно',
+        });
+        if (component === 'nextcloud_files' || component === 'nextcloud_talk') {
+          resolveIntegrationIncidents(workDb || db, {
+            employeeId: userId,
+            provider: 'nextcloud',
+            scope: component === 'nextcloud_files' ? 'files' : 'talk',
+            reason: 'Подключение Nextcloud активно',
+          });
+        }
+      }
+      return result;
     } catch (err) {
+      clearResolvedGuardForUser(userId);
       // Do not spam duplicate incidents when requireNextcloudConn already rejected locally without calling upstream.
       if (err?._localNeedsReauth) throw err;
       const cls = classifyNextcloudError(err);
@@ -615,6 +651,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
                 appPassword: ncConn.accessSecret,
               }, cfg);
               updateIntegrationStatus(db, user.id, 'nextcloud', 'connected', '', prof.capabilities);
+              resolveIntegrationIncidents(workDb || db, {
+                employeeId: user.id,
+                provider: 'nextcloud',
+                scope: 'all',
+                reason: 'Подключение Nextcloud подтверждено проверкой',
+              });
               nextcloud.accountOk = true;
               nextcloud.talkInstalled = Boolean(prof.capabilities?.talkInstalled);
             } catch (accErr) {
@@ -664,6 +706,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
           try {
             const profile = await withGoogleCall(user.id, c => fetchGoogleUserInfo(c.accessSecret, cfg));
             updateIntegrationStatus(db, user.id, 'google_drive', 'connected', '');
+            resolveIntegrationIncidents(workDb || db, {
+              employeeId: user.id,
+              provider: 'google_drive',
+              scope: 'all',
+              reason: 'Подключение Google Drive подтверждено проверкой',
+            });
             google.accountOk = true;
             google.accountEmail = profile?.email || google.accountEmail;
           } catch (accErr) {
@@ -765,6 +813,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         capabilities: profile.capabilities,
         status: 'connected',
         lastError: '',
+      });
+      resolveIntegrationIncidents(workDb || db, {
+        employeeId: userId,
+        provider: 'nextcloud',
+        scope: 'all',
+        reason: 'Подключение Nextcloud подтверждено',
       });
       return {
         ok: true,
@@ -899,14 +953,29 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     if (!target) {
       throw new HttpError(404, 'Сотрудник не найден');
     }
-    const password = str(body?.password, 'Nextcloud password', { required: true, min: 1, max: 512 });
+    const existingNc = getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
+    const rawPassword = body?.password;
+    let password = '';
+    if (rawPassword !== undefined && rawPassword !== null && rawPassword !== '') {
+      if (typeof rawPassword !== 'string') {
+        throw new HttpError(400, 'Поле «Nextcloud password» заполнено неверно');
+      }
+      password = rawPassword.replace(/\0/g, '');
+      if (password.length > 512) {
+        throw new HttpError(400, 'Поле «Nextcloud password» длиннее 512 символов');
+      }
+    } else if (existingNc && !existingNc.decryptError && existingNc.accessSecret) {
+      password = existingNc.accessSecret;
+    } else {
+      throw new HttpError(400, 'Поле «Nextcloud password» обязательно');
+    }
     const targetEmail = String(target.email || '').trim().toLowerCase();
     const customLogin = str(body?.loginName || '', 'Nextcloud login', { max: 190 }).trim();
     const effectiveLogin = customLogin || targetEmail;
     if (!effectiveLogin) {
       throw new HttpError(409, 'У сотрудника отсутствует логин или email для входа в Nextcloud');
     }
-    const baseUrl = resolveNextcloudBaseUrl();
+    const baseUrl = resolveNextcloudBaseUrl(existingNc?.baseUrl || '');
     let result;
     if (body?.verifyNow === false) {
       const saved = upsertIntegration(db, cfg, {
@@ -1057,6 +1126,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       status: 'connected',
     });
     clearUserCaches(user.id);
+    resolveIntegrationIncidents(workDb || db, {
+      employeeId: user.id,
+      provider: 'nextcloud',
+      scope: 'all',
+      reason: 'Вход в Nextcloud выполнен успешно',
+    });
     audit(user, 'integration.connected', 'integration', 'nextcloud', 'success', ip, userAgent, {
       baseUrl: profile.baseUrl,
       authType: 'login_flow_v2',
@@ -1086,6 +1161,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       }, cfg, { priority: 'interactive', useCapabilitiesCache: false });
       updateIntegrationStatus(db, user.id, 'nextcloud', 'connected', '', profile.capabilities);
       clearUserCaches(user.id);
+      resolveIntegrationIncidents(workDb || db, {
+        employeeId: user.id,
+        provider: 'nextcloud',
+        scope: 'all',
+        reason: 'Подключение Nextcloud подтверждено',
+      });
       return { ok: true, integration: listPublicIntegrations(db, user.id).nextcloud };
     } catch (err) {
       const cls = classifyNextcloudError(err);
@@ -1240,6 +1321,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         status: 'connected',
       });
       clearUserCaches(targetUser.id);
+      resolveIntegrationIncidents(workDb || db, {
+        employeeId: targetUser.id,
+        provider: 'google_drive',
+        scope: 'all',
+        reason: 'Подключение Google Drive выполнено успешно',
+      });
       audit(targetUser, 'integration.connected', 'integration', 'google_drive', 'success', ip, userAgent, {
         accountEmail: profile.accountEmail,
       });
@@ -1271,6 +1358,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     try {
       const profile = await withGoogleCall(user.id, conn => fetchGoogleUserInfo(conn.accessSecret, cfg));
       updateIntegrationStatus(db, user.id, 'google_drive', 'connected', '');
+      resolveIntegrationIncidents(workDb || db, {
+        employeeId: user.id,
+        provider: 'google_drive',
+        scope: 'all',
+        reason: 'Подключение Google Drive подтверждено',
+      });
       return { ok: true, profile, integration: listPublicIntegrations(db, user.id).google_drive };
     } catch (err) {
       const nextStatus = err instanceof HttpError && err.code === 'INTEGRATION_REAUTH_REQUIRED' ? 'needs_reauth' : 'error';

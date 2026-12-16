@@ -48,15 +48,23 @@ if (action === 'health') {
   if (action === 'sync') {
     await runCpanelGitSync(ctx, services);
   } else if (action === 'cron') {
+    let firstErr = null;
+    const capture = async fn => {
+      try { await fn(); }
+      catch (err) { if (!firstErr) firstErr = err; }
+    };
     const opsPre = openOperations(ctx.shared);
     let nextQueuedAction = null;
     try { nextQueuedAction = opsPre.prepare("SELECT action FROM jobs WHERE state='queued' ORDER BY id LIMIT 1").get()?.action || null; }
     finally { opsPre.close(); }
-    if (nextQueuedAction === 'sync') await runCpanelGitSync(ctx, services);
-    await runWorker(ctx, services, undefined, candidate);
-    if (nextQueuedAction === 'install' || nextQueuedAction === 'deploy') await syncPostInstallGit(ctx, services);
-    await runAutoUpdateCron(ctx, services);
-    if (url) await runHealthWatchdogWithSelfHeal(ctx, services, url, { trigger: 'cron_watchdog' });
+    if (nextQueuedAction === 'sync') await capture(() => runCpanelGitSync(ctx, services));
+    await capture(() => runWorker(ctx, services, undefined, candidate));
+    if (!firstErr && (nextQueuedAction === 'install' || nextQueuedAction === 'deploy')) {
+      await syncPostInstallGit(ctx, services).catch(() => null);
+    }
+    await capture(() => runAutoUpdateCron(ctx, services));
+    if (url) await capture(() => runHealthWatchdogWithSelfHeal(ctx, services, url, { trigger: 'cron_watchdog' }));
+    if (firstErr) throw firstErr;
   } else if (action === 'recover') {
     await runWorker(ctx, services, 'recover', candidate);
   } else {

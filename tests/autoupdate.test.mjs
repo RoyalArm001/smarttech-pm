@@ -10,6 +10,7 @@ import path from 'node:path';
 import {
   runCpanelGitSync,
   runHealthWatchdogWithSelfHeal,
+  installationStatus,
   verifyRuntimeMysqlHealth,
 } from '../lib/autoupdate.mjs';
 import { installation, readValidPointer, runWorker } from '../lib/deployment.mjs';
@@ -324,14 +325,27 @@ test('Self-Recovery: boot crash auto-rollback, watchdog HTTP 500 auto-rollback, 
     mdb.close();
   }
 
-  // N02: Up-to-date cPanel sync must not activate maintenance 503
+  // A runtime-unhealthy release must not immediately reinstall after watchdog rollback.
   await runCpanelGitSync(ctx, services, { actor: 'super_admin' });
   const opsNoop = openOperations(ctx.shared);
   try {
-    const stNoop = statusOf(opsNoop);
-    assert.equal(stNoop.available, false);
+    const stNoop = installationStatus(ctx, opsNoop);
+    assert.equal(stNoop.current, '1.6.0');
+    assert.equal(stNoop.available, true);
+    assert.equal(stNoop.failedRelease.version, '1.6.1');
+    assert.equal(stNoop.failedRelease.phase, 'health');
     assert.equal(stNoop.history[0].action, 'sync');
     assert.equal(stNoop.history[0].state, 'done');
+    assert.match(stNoop.history[0].step, /карантин/);
+    assert.equal(JSON.parse(fs.readFileSync(ctx.pointer)).current, id1);
+    // N02: A genuinely up-to-date sync also remains a no-op (latest equals active).
+    rel = fixture('1.6.0');
+    await runCpanelGitSync(ctx, services, { actor: 'super_admin' });
+    const current = installationStatus(ctx, opsNoop);
+    assert.equal(current.available, false);
+    assert.equal(current.history[0].action, 'sync');
+    assert.equal(current.history[0].state, 'done');
+    assert.equal(JSON.parse(fs.readFileSync(ctx.pointer)).current, id1);
   } finally {
     opsNoop.close();
   }

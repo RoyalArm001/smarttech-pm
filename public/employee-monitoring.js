@@ -541,9 +541,15 @@
             </table>` : `<div class="sub">${esc(tr('История проверок пока пуста'))}</div>`}
           </div>`;
       } else if (state.tab === 'incidents') {
-        bodyHtml = state.incidents.length ? `<div class="inc-list mt-12">
-          ${state.incidents.map(inc => renderIncidentRowHtml(inc, { canEdit: isSA })).join('')}
-        </div>` : `<div class="empty mt-12">${esc(tr('Технических проблем не зафиксировано'))}</div>`;
+        const activeIncs = state.incidents.filter(i => !['resolved', 'archived'].includes(i.status));
+        const closedIncs = state.incidents.filter(i => ['resolved', 'archived'].includes(i.status));
+        const activeHtml = activeIncs.length
+          ? `<div class="inc-list mt-12">${activeIncs.map(inc => renderIncidentRowHtml(inc, { canEdit: isSA })).join('')}</div>`
+          : `<div class="empty mt-12">${esc(tr('Активных технических проблем нет'))}</div>`;
+        const closedHtml = closedIncs.length
+          ? `<details class="sec-expand mt-12"><summary>${esc(tr('Решённые и в архиве'))} (${closedIncs.length})</summary><div class="inc-list mt-8">${closedIncs.map(inc => renderIncidentRowHtml(inc, { canEdit: isSA })).join('')}</div></details>`
+          : '';
+        bodyHtml = `${activeHtml}${closedHtml}`;
       }
 
       dlg.innerHTML = `<div class="emp-center-wrap">
@@ -587,6 +593,7 @@
           try {
             const res = await api('POST', `/api/employees/${userId}/integrations/${prov}/${act}`);
             state.integrations = res.snapshot || state.integrations;
+            state.overview = await api('GET', `/api/employees/${userId}/overview`).catch(() => state.overview);
             toast(res.ok ? 'Подключение проверено: работает' : (res.lastError || 'Обнаружена ошибка подключения'), !res.ok);
           } catch (err) { toast(err.message, true); }
           finally { state.busy = false; paint(); }
@@ -1284,7 +1291,7 @@
     integration: '',
     category: '',
     severity: '',
-    status: '',
+    status: 'active',
     dateFrom: '',
     dateTo: '',
   };
@@ -1339,7 +1346,11 @@
             </select>
             <select id="pdCat"><option value="">${esc(tr('Все типы ошибок'))}</option>${INC_CAT_DEFS.map(([v, l]) => `<option value="${v}" ${dashFilter.category === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
             <select id="pdSev"><option value="">${esc(tr('Любая критичность'))}</option>${PRIORITY_DEFS.map(([v, l]) => `<option value="${v}" ${dashFilter.severity === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
-            <select id="pdStatus"><option value="">${esc(tr('Любой статус'))}</option>${INC_STATUS_DEFS.map(([v, l]) => `<option value="${v}" ${dashFilter.status === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}</select>
+            <select id="pdStatus">
+              <option value="active" ${dashFilter.status === 'active' ? 'selected' : ''}>${esc(tr('Активные (нерешённые)'))}</option>
+              <option value="" ${dashFilter.status === '' ? 'selected' : ''}>${esc(tr('Все статусы (включая решённые)'))}</option>
+              ${INC_STATUS_DEFS.map(([v, l]) => `<option value="${v}" ${dashFilter.status === v ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}
+            </select>
             <input type="date" id="pdFrom" value="${esc(dashFilter.dateFrom)}">
             <input type="date" id="pdTo" value="${esc(dashFilter.dateTo)}">
             <button type="button" class="btn sm" id="pdResetBtn">${esc(tr('Сбросить'))}</button>
@@ -1385,7 +1396,7 @@
       document.getElementById('pdFrom').onchange = e => { dashFilter.dateFrom = e.target.value; reload(); };
       document.getElementById('pdTo').onchange = e => { dashFilter.dateTo = e.target.value; reload(); };
       document.getElementById('pdResetBtn').onclick = () => {
-        Object.keys(dashFilter).forEach(k => { dashFilter[k] = ''; });
+        Object.keys(dashFilter).forEach(k => { dashFilter[k] = k === 'status' ? 'active' : ''; });
         reload();
       };
       document.querySelectorAll('[data-kpi-filter]').forEach(btn => {

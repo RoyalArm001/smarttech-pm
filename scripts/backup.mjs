@@ -6,7 +6,7 @@ const kindArg = process.argv.find(a => a.startsWith('--kind='));
 const rawKind = kindArg ? kindArg.split('=')[1] : 'weekly';
 const kind = rawKind === 'daily' ? 'weekly' : rawKind;
 
-const cfg = loadConfig(process.env);
+const cfg = loadConfig(process.env, { lenientSmtp: true });
 const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig, { queryTimeoutMs: 120000 }));
 
 try {
@@ -17,7 +17,8 @@ try {
   }
   console.log(JSON.stringify({ ok: true, ...res, pruned }, null, 2));
 } catch (err) {
-  console.error(JSON.stringify({ ok: false, error: err.message }));
+  console.error(JSON.stringify({ ok: false, phase: 'backup', error: err.message,
+    table: err.table || null, constraint: err.constraint || null }));
   process.exitCode = 1;
 } finally {
   db.close();

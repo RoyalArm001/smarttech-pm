@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.10.4 — 2026-12-16
+
+- Retry transient GitHub DNS, connection, HTTP and interrupted asset-transfer failures within a bounded deadline; report sanitized underlying error codes instead of only `fetch failed`.
+- Do not permanently quarantine a release for transient download failures. Recognize legacy bare `fetch failed` quarantine records while retaining quarantine for failed integrity, backup, build, migration and health checks.
+- Compare Git/cron update availability against the activated release, not the repository worker's version.
+- Execute pre-update backup with the verified target release in a fresh process, then independently verify the encrypted archive before migration. Record worker/backup versions and exact failure phases. No historical migration or schema changes.
+- **Automatic Update Scheduler & Passenger Worker Reliability (`lib/operations.mjs`, `lib/autoupdate.mjs`, `lib/deployment.mjs`, `lib/git.mjs`, `scripts/worker.mjs`, `src/routes.mjs`, `src/app.mjs`, `tests/autoupdate-scheduler.test.mjs`):**
+  - Fixed `autoUpdateScheduleDue` so `"Any hour"` (`preferredHourLocal: null`) remains eligible for automatic installation even immediately after a recent check (`/api/system/offer`, `check.sh`, or UI check).
+  - Added an in-app periodic auto-update sweep (`src/app.mjs`, `routes.triggerAutoUpdateSweep`) and triggers from `/api/system/offer` and `/api/system/settings` to execute due updates and rescue queued deployment jobs even when cPanel Cron is absent or delayed.
+  - Hardened detached Passenger worker spawning (`PATH` resolution from `shared/node.path`, `process.execPath`, and `realpathSync`, `HOME` fallback, bounded `shared/logs/worker.log`, `npm-cli.js` POSIX fallback), made pre-install Git sync errors non-fatal when a verified GitHub Release is ready to install, avoided 12-hour install cooldown on Git-only syncs, and ensured `cron` health watchdog runs even after transient check/install errors.
+- **Nextcloud Credential Preservation & Immediate Incident Auto-Resolution (`src/monitoring-and-incidents.mjs`, `src/integrations-routes.mjs`, `public/app.js`, `public/employee-monitoring.js`, `public/i18n.js`, `tests/nextcloud-monitoring-regression.test.mjs`):**
+  - Auto-resolve open `INTEGRATION_REAUTH_REQUIRED` and integration incidents immediately across all successful Nextcloud and Google Drive connection/verification paths (`login/poll`, admin save/verify, user test, auto-connect, OAuth callback, first successful live API call, and partial monitoring checks where profile auth succeeds).
+  - Preserved exact Nextcloud password characters (stopped trimming leading/trailing spaces) and allowed updating an employee's Nextcloud login without forcing password re-entry when an encrypted password is already saved.
+  - Defaulted the Problems Dashboard (`#problems`) to active unresolved incidents (`status=active`, with full resolved history still accessible) and separated resolved incidents in the Employee Center modal.
+- Regression coverage includes the genuine v1.10.2 worker upgrading with historical audit statuses and encrypted Nextcloud credentials, staged backup failure preserving the active app, auto-update scheduling & worker spawn, Nextcloud credential preservation & immediate incident resolution, and existing migration/restart/rollback tests.
+- Production observations and remaining server-side limitations are documented in `docs/audit/worklogs/codex-2026-12-16-update-investigation.md` and `docs/audit/worklogs/antigravity-2026-12-16-auto-update-fix.md`. A release does not itself prove production activation or fix persistent hosting DNS outages.
+
 ## 1.10.3 — 2026-12-16
 
 - **Nextcloud Error Classification, Incident Integrity & Brute-Force Prevention (`src/monitoring-and-incidents.mjs`, `src/integrations-routes.mjs`, `src/integrations-store.mjs`, `public/employee-monitoring.js`, `public/i18n.js`):**

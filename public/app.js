@@ -2669,14 +2669,17 @@ function bindSmtpAndIntegrationsHandlers({ isCurrent }) {
             const uid = Number(btn.dataset.ncSave);
             const trEl = btn.closest('tr');
             const loginName = String(trEl?.querySelector('.nc-row-login')?.value || '').trim();
-            const password = String(trEl?.querySelector('.nc-row-pass')?.value || '').trim();
-            if (!password) { toast('Введите пароль Nextcloud', true); return; }
+            const password = String(trEl?.querySelector('.nc-row-pass')?.value || '');
+            const rowInfo = rows.find(x => Number(x.userId) === uid);
+            const loginChanged = Boolean(rowInfo?.configured && loginName && loginName !== String(rowInfo.loginName || rowInfo.email || '').trim());
+            if (!password && !loginChanged) { toast('Введите пароль Nextcloud', true); return; }
             btn.disabled = true;
             try {
-              const resSave = await api('PUT', `/api/admin/integrations/nextcloud/users/${uid}`, {
+              const payload = {
                 ...(loginName ? { loginName } : {}),
-                password,
-              });
+                ...(password ? { password } : {}),
+              };
+              const resSave = await api('PUT', `/api/admin/integrations/nextcloud/users/${uid}`, payload);
               if (resSave?.connected) toast('Пароль Nextcloud сохранён и подключение активно');
               else toast(`${AppI18n.translate('Пароль сохранён, но требуется проверка Nextcloud')}: ${AppI18n.translate(resSave?.message || 'Сервер недоступен')}`, true);
               await loadNcUsersList();
@@ -7050,6 +7053,8 @@ function editUser(id) {
         .map(x => ({ value: String(x.id), label: x.title ? `${x.name} · ${x.title}` : x.name })),
     ];
   };
+  let loadedNcConfigured = false;
+  let loadedNcLogin = '';
   openForm({
     title: u ? 'Редактировать сотрудника' : 'Новый сотрудник',
     headerHtml: previewBannerHtml,
@@ -7157,7 +7162,7 @@ function editUser(id) {
     ],
     onSave: async d => {
       const nextcloudLogin = isSuperAdmin() ? String(d.nextcloudLogin || '').trim() : '';
-      const nextcloudPassword = isSuperAdmin() ? String(d.nextcloudPassword || '').trim() : '';
+      const nextcloudPassword = isSuperAdmin() ? String(d.nextcloudPassword || '') : '';
       delete d.nextcloudLogin;
       delete d.nextcloudPassword;
       const rawQuotaMb = canEditQuota ? String(d.maxStorageMb ?? '').trim() : '';
@@ -7195,10 +7200,11 @@ function editUser(id) {
       }
       const savedUser = await (u ? api('PUT', `/api/users/${u.id}`, d) : api('POST', '/api/users', d));
       const targetUid = savedUser?.id || u?.id;
-      if (isSuperAdmin() && nextcloudPassword && targetUid) {
+      const ncLoginChanged = Boolean(u && loadedNcConfigured && nextcloudLogin && nextcloudLogin !== loadedNcLogin);
+      if (isSuperAdmin() && (nextcloudPassword || ncLoginChanged) && targetUid) {
         const ncRes = await api('PUT', `/api/admin/integrations/nextcloud/users/${targetUid}`, {
           ...(nextcloudLogin ? { loginName: nextcloudLogin } : {}),
-          password: nextcloudPassword,
+          ...(nextcloudPassword ? { password: nextcloudPassword } : {}),
         });
         if (ncRes && ncRes.connected === false && savedUser && typeof savedUser === 'object') {
           savedUser.__ncWarning = `${AppI18n.translate('Пароль сохранён, но требуется проверка Nextcloud')}: ${AppI18n.translate(ncRes.message || 'Сервер недоступен')}`;
@@ -7454,6 +7460,8 @@ function editUser(id) {
           const out = $('#nextcloudPasswordStatus');
           const verifyBtn = $('#btnVerifyUserNextcloud');
           const loginInp = $('#dlgForm [name=nextcloudLogin]');
+          loadedNcConfigured = Boolean(status?.configured);
+          loadedNcLogin = String(status?.loginName || '').trim();
           if (loginInp && status?.loginName && !loginInp.value) loginInp.value = status.loginName;
           if (verifyBtn) verifyBtn.hidden = !status?.configured;
           if (!out) return;

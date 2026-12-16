@@ -1,7 +1,9 @@
 import { healthDiagnostics } from './health.mjs';
 import { verifyHealthProbe } from '../lib/health-protocol.mjs';
+import { isReleaseQuarantined } from '../lib/update-errors.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -911,6 +913,55 @@ export function createRoutes(db, cfg, opts = {}) {
     return resolveMobileConfig();
   });
 
+  function buildWorkerEnv(deploymentRoot, sharedDir, repoRoot) {
+    const execDir = path.dirname(process.execPath);
+    let realExecDir = execDir;
+    try { realExecDir = path.dirname(fs.realpathSync(process.execPath)); } catch { /* ignore */ }
+    let savedNodeDir = '';
+    if (sharedDir) {
+      try {
+        const nodePathFile = path.join(sharedDir, 'node.path');
+        if (fs.existsSync(nodePathFile)) {
+          const savedBin = fs.readFileSync(nodePathFile, 'utf8').trim();
+          if (savedBin) savedNodeDir = path.dirname(savedBin);
+        }
+      } catch { /* ignore */ }
+    }
+    const pathParts = [
+      savedNodeDir,
+      execDir,
+      realExecDir,
+      ...(process.env.PATH ? process.env.PATH.split(path.delimiter) : []),
+      ...(process.platform === 'win32' ? [] : ['/usr/local/bin', '/usr/bin', '/bin']),
+    ].filter(Boolean);
+    return {
+      ...process.env,
+      HOME: process.env.HOME || os.homedir(),
+      PATH: [...new Set(pathParts)].join(path.delimiter),
+      SMARTTECH_ROOT: deploymentRoot,
+      ...(repoRoot ? { SMARTTECH_REPO: repoRoot } : {}),
+    };
+  }
+
+  function openWorkerLogFd(sharedDir) {
+    if (!sharedDir) return null;
+    try {
+      const logsDir = path.join(sharedDir, 'logs');
+      fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
+      const logPath = path.join(logsDir, 'worker.log');
+      try {
+        const st = fs.statSync(logPath);
+        if (st.size > 512 * 1024) {
+          const tail = fs.readFileSync(logPath);
+          fs.writeFileSync(logPath, tail.subarray(Math.max(0, tail.length - 128 * 1024)), { mode: 0o600 });
+        }
+      } catch { /* log file does not exist yet */ }
+      return fs.openSync(logPath, 'a', 0o600);
+    } catch {
+      return null;
+    }
+  }
+
   function triggerDeploymentWorker(mode = 'cron') {
     if (!cfg.deploymentRoot || process.env.SMARTTECH_DISABLE_AUTO_WORKER === '1') return false;
     // Only spawn detached deployment worker when running under an actual releases/shared deployment root.
@@ -924,19 +975,86 @@ export function createRoutes(db, cfg, opts = {}) {
     ].filter(Boolean);
     const workerScript = workerCandidates.find(p => fs.existsSync(p));
     if (!workerScript) return false;
-    const child = spawn(process.execPath, [workerScript, mode, cfg.deploymentRoot], {
-      cwd: cfg.deploymentRoot,
-      env: {
-        ...process.env,
-        SMARTTECH_ROOT: cfg.deploymentRoot,
-        ...(cfg.repoRoot ? { SMARTTECH_REPO: cfg.repoRoot } : {}),
-      },
-      detached: true,
-      stdio: 'ignore',
-      shell: false,
-    });
-    child.unref();
-    return true;
+    const sharedDir = cfg.sharedDir || path.join(cfg.deploymentRoot, 'shared');
+    const logFd = openWorkerLogFd(sharedDir);
+    try {
+      const child = spawn(process.execPath, [workerScript, mode, cfg.deploymentRoot], {
+        cwd: cfg.deploymentRoot,
+        env: buildWorkerEnv(cfg.deploymentRoot, sharedDir, cfg.repoRoot),
+        detached: true,
+        stdio: logFd !== null ? ['ignore', logFd, logFd] : 'ignore',
+        shell: false,
+        windowsHide: true,
+      });
+      child.on('error', err => {
+        console.error(`[WORKER SPAWN ERROR] mode=${mode}: ${err.message}`);
+      });
+      child.unref();
+      return true;
+    } catch (err) {
+      console.error(`[WORKER SPAWN ERROR] mode=${mode}: ${err.message}`);
+      return false;
+    } finally {
+      if (logFd !== null) {
+        try { fs.closeSync(logFd); } catch { /* ignore */ }
+      }
+    }
+  }
+
+  async function triggerAutoUpdateSweep({ allowInTest = false } = {}) {
+    if ((!allowInTest && cfg.isTest) || cfg.setupMode || !cfg.deploymentRoot || process.env.SMARTTECH_DISABLE_AUTO_WORKER === '1') {
+      return { triggered: false, reason: 'disabled' };
+    }
+    if (!fs.existsSync(path.join(cfg.deploymentRoot, 'shared')) || !fs.existsSync(path.join(cfg.deploymentRoot, 'releases'))) {
+      return { triggered: false, reason: 'not_managed' };
+    }
+    const opsMod = await loadOpsModule().catch(() => null);
+    if (!opsMod) return { triggered: false, reason: 'no_ops_module' };
+    const sharedDir = cfg.sharedDir || path.join(cfg.deploymentRoot, 'shared');
+    let shouldTrigger = false;
+    let triggerReason = 'not_due';
+    const opsDb = opsMod.openOperations(sharedDir);
+    try {
+      const running = opsDb.prepare("SELECT id, created FROM jobs WHERE state='running' ORDER BY id DESC LIMIT 1").get();
+      if (running) {
+        const createdIso = opsMod.isoUtc(running.created);
+        const ageMs = createdIso ? Date.now() - Date.parse(createdIso) : 0;
+        if (ageMs < 15 * 60_000) {
+          return { triggered: false, reason: 'running' };
+        }
+        shouldTrigger = true;
+        triggerReason = 'recover_stale_running';
+      } else {
+        const queued = opsDb.prepare("SELECT id FROM jobs WHERE state='queued' LIMIT 1").get();
+        if (queued) {
+          shouldTrigger = true;
+          triggerReason = 'queued_job';
+        } else {
+          const autoCfg = opsMod.getAutoUpdateSettings(opsDb);
+          if (!autoCfg.enabled) {
+            return { triggered: false, reason: 'auto_update_disabled' };
+          }
+          const due = opsMod.autoUpdateScheduleDue(autoCfg);
+          if (due.checkDue) {
+            shouldTrigger = true;
+            triggerReason = 'check_due';
+          } else if (due.installDue) {
+            const st = opsMod.statusOf(opsDb);
+            const hasWork = Boolean(st.available || (autoCfg.syncGit && st.git?.updateAvailable));
+            const quarantined = isReleaseQuarantined(st.failedRelease, st.latest);
+            if (hasWork && !quarantined) {
+              shouldTrigger = true;
+              triggerReason = 'install_due';
+            }
+          }
+        }
+      }
+    } finally {
+      opsDb.close();
+    }
+    if (!shouldTrigger) return { triggered: false, reason: triggerReason };
+    const triggered = triggerDeploymentWorker('cron');
+    return { triggered, reason: triggerReason };
   }
 
   route('GET', '/api/system', { roles: ['super_admin'] }, async () => {
@@ -962,6 +1080,8 @@ export function createRoutes(db, cfg, opts = {}) {
     const opsMod = await loadOpsModule();
     if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
     const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    let payload;
+    let shouldTriggerAuto = false;
     const opsDb = opsMod.openOperations(sharedDir);
     try {
       let status = opsMod.statusOf(opsDb);
@@ -1000,7 +1120,16 @@ export function createRoutes(db, cfg, opts = {}) {
           status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false, cacheMs: 15000 }).catch(() => null);
         }
       }
-      return {
+      shouldTriggerAuto = Boolean(
+        !busy
+        && !cfg.isTest
+        && cfg.deploymentRoot
+        && status.autoUpdate?.enabled
+        && status.autoUpdate?.autoInstall
+        && (status.available || (status.autoUpdate.syncGit && status.git?.updateAvailable))
+        && !isReleaseQuarantined(status.failedRelease, status.latest)
+      );
+      payload = {
         current: status.current,
         available: status.available,
         latest: status.latest,
@@ -1011,6 +1140,10 @@ export function createRoutes(db, cfg, opts = {}) {
         canWorkerUpdate: Boolean(cfg.deploymentRoot),
       };
     } finally { opsDb.close(); }
+    if (shouldTriggerAuto) {
+      triggerAutoUpdateSweep().catch(() => {});
+    }
+    return payload;
   });
 
   route('PUT', '/api/system/settings', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
@@ -1020,6 +1153,8 @@ export function createRoutes(db, cfg, opts = {}) {
       'enabled', 'autoInstall', 'intervalMinutes', 'preferredHourLocal',
       'timezoneOffsetMin', 'windowMinutes', 'selfHeal', 'syncGit',
     ]);
+    let statusOut;
+    let shouldTriggerAuto = false;
     const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
     try {
       const updated = opsMod.saveAutoUpdateSettings(opsDb, clean);
@@ -1042,12 +1177,17 @@ export function createRoutes(db, cfg, opts = {}) {
           syncGit: updated.syncGit,
         },
       });
-      return opsMod.statusOf(opsDb);
+      shouldTriggerAuto = Boolean(!cfg.isTest && cfg.deploymentRoot && updated.enabled && updated.autoInstall);
+      statusOut = opsMod.statusOf(opsDb);
     } catch (e) {
       throw new HttpError(400, e.message);
     } finally {
       opsDb.close();
     }
+    if (shouldTriggerAuto) {
+      triggerAutoUpdateSweep().catch(() => {});
+    }
+    return statusOut;
   });
 
   for (const action of ['check', 'install', 'backup', 'rollback', 'sync', 'recover']) {
@@ -6692,5 +6832,6 @@ export function createRoutes(db, cfg, opts = {}) {
   routes.sendTaskNotifications = sendTaskNotifications;
   routes.runIntegrationMonitoringSweep = () => runIntegrationMonitoringSweep(workDb, cfg, { notify: sendTaskNotifications });
   routes.cleanupExpiredIncidents = () => cleanupExpiredIncidents(workDb);
+  routes.triggerAutoUpdateSweep = triggerAutoUpdateSweep;
   return routes;
 }

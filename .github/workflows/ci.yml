@@ -30,6 +30,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci --ignore-scripts
+      - run: git fetch --no-tags --depth=1 origin refs/tags/v1.10.2:refs/tags/v1.10.2
       - run: node -e "require('node:sqlite')"
       - run: npm run build
       - run: npm test

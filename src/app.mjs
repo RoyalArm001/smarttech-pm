@@ -243,6 +243,8 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
   let reminderTimer = null;
   let startupReminderTimer = null;
   let monitoringTimer = null;
+  let startupAutoUpdateTimer = null;
+  let autoUpdateTimer = null;
   const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
   if (!cfg.isTest) {
     // On cPanel/Passenger where workers recycle when idle, check the 7-day weekly backup schedule shortly after boot.
@@ -283,6 +285,17 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
       } catch { /* non-fatal periodic sweep when DB temporarily down */ }
     }, 3600_000);
     cleanupTimer.unref();
+
+    // Run scheduled auto-update checks/installs and rescue queued deployment jobs even if cPanel Cron is absent or delayed.
+    const triggerAutoUpdate = () => {
+      if (cfg.setupMode || !cfg.deploymentRoot) return;
+      routes.triggerAutoUpdateSweep?.().catch(() => { /* non-fatal periodic auto-update sweep */ });
+    };
+    startupAutoUpdateTimer = setTimeout(triggerAutoUpdate, 45_000);
+    startupAutoUpdateTimer.unref();
+
+    autoUpdateTimer = setInterval(triggerAutoUpdate, 300_000);
+    autoUpdateTimer.unref();
   }
 
   const handler = createRequestHandler({ db: dbProxy, cfg, routes });
@@ -316,6 +329,8 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
       if (reminderTimer) clearInterval(reminderTimer);
       if (monitoringTimer) clearInterval(monitoringTimer);
       if (cleanupTimer) clearInterval(cleanupTimer);
+      if (startupAutoUpdateTimer) clearTimeout(startupAutoUpdateTimer);
+      if (autoUpdateTimer) clearInterval(autoUpdateTimer);
       return new Promise(resolve => {
         server.close(() => {
           try { dbProxy.close(); } catch { /* ignore */ }

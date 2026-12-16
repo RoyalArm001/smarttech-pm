@@ -18,6 +18,8 @@ import {
 import { getIntegrationWithSecrets, upsertIntegration } from '../src/integrations-store.mjs';
 import { registerIntegrationRoutes } from '../src/integrations-routes.mjs';
 import {
+  recordEmployeeIncident,
+  registerMonitoringAndIncidentRoutes,
   runIntegrationMonitoringSweep,
   verifyEmployeeIntegrationConnection,
 } from '../src/monitoring-and-incidents.mjs';
@@ -807,6 +809,164 @@ test('Nextcloud v1.10.3 error classification & INC-B7D768B8/INC-9CF16A85 prevent
     } finally {
       reopened.close();
     }
+  } finally {
+    upstreamBreakers.clear();
+    upstreamHostScheduler.clear();
+    clearNextcloudCapabilitiesCache();
+    env?.cleanup();
+    await mock.close();
+  }
+});
+
+test('Nextcloud password preservation (spaces & login-only update) and immediate incident auto-resolution on connect', async () => {
+  const mock = await createMockNextcloudServer();
+  let env;
+  try {
+    env = makeTempDb(mock.baseUrl);
+    const seeded = await seedEmployees(env.db, 2);
+    const admin = { id: seeded[0].id, email: seeded[0].email, access: 'super_admin' };
+    const emp = { id: seeded[1].id, email: seeded[1].email, access: 'employee' };
+
+    const routes = [];
+    const rawRoute = (method, pattern, opts, handler) => routes.push({ method, pattern, opts, handler });
+    registerIntegrationRoutes(rawRoute, { db: env.db, workDb: env.db, cfg: env.cfg });
+    registerMonitoringAndIncidentRoutes(rawRoute, { db: env.db, workDb: env.db, cfg: env.cfg, notify: () => {} });
+    const findRoute = (method, pattern) => routes.find(r => r.method === method && r.pattern === pattern);
+
+    const putAdminNc = findRoute('PUT', '/api/admin/integrations/nextcloud/users/:id');
+    const postNcTest = findRoute('POST', '/api/integrations/nextcloud/test');
+    const getNcFiles = findRoute('GET', '/api/integrations/nextcloud/files');
+    const getDash = findRoute('GET', '/api/admin/problems/dashboard');
+    const getEmpInc = findRoute('GET', '/api/employees/:id/incidents');
+
+    // 1. Seed an open INTEGRATION_REAUTH_REQUIRED incident for emp
+    recordEmployeeIncident(env.db, {
+      employeeId: emp.id,
+      component: 'nextcloud',
+      category: 'auth_expired',
+      severity: 'high',
+      message: 'Требуется повторная авторизация Nextcloud',
+      errorCode: 'INTEGRATION_REAUTH_REQUIRED',
+    });
+    const dashBefore = await getDash.handler({
+      user: admin,
+      url: new URL('http://localhost/api/admin/problems/dashboard?status=active'),
+    });
+    assert.equal(dashBefore.incidents.length, 1);
+
+    // 2. Save Nextcloud password containing leading/trailing spaces -> exact characters must be preserved,
+    //    AND successful connect must immediately auto-resolve the open INTEGRATION_REAUTH_REQUIRED incident!
+    const exactPass = '  NcPass With Spaces!  ';
+    const saveRes = await putAdminNc.handler({
+      user: admin,
+      params: { id: String(emp.id) },
+      body: { loginName: 'emp-nc@smarttech.local', password: exactPass },
+      ip: '127.0.0.1',
+      userAgent: 'test',
+    });
+    assert.equal(saveRes.connected, true);
+    const stored1 = getIntegrationWithSecrets(env.db, env.cfg, emp.id, 'nextcloud');
+    assert.equal(stored1.accessSecret, exactPass, 'Password leading/trailing spaces must never be trimmed');
+
+    const dashAfterConnect = await getDash.handler({
+      user: admin,
+      url: new URL('http://localhost/api/admin/problems/dashboard?status=active'),
+    });
+    assert.equal(dashAfterConnect.incidents.length, 0, 'Active problems dashboard must clear resolved INTEGRATION_REAUTH_REQUIRED immediately');
+    const empResolved = await getEmpInc.handler({
+      user: admin,
+      params: { id: String(emp.id) },
+      url: new URL(`http://localhost/api/employees/${emp.id}/incidents?status=resolved`),
+    });
+    assert.equal(empResolved.incidents.length, 1, 'Resolved incident history must be preserved');
+
+    // 3. Updating ONLY loginName (without resending password) must reuse saved password cleanly
+    const loginOnlyRes = await putAdminNc.handler({
+      user: admin,
+      params: { id: String(emp.id) },
+      body: { loginName: 'emp.alias@smarttech.local' },
+      ip: '127.0.0.1',
+      userAgent: 'test',
+    });
+    assert.equal(loginOnlyRes.connected, true);
+    const stored2 = getIntegrationWithSecrets(env.db, env.cfg, emp.id, 'nextcloud');
+    assert.equal(stored2.loginName, 'emp.alias@smarttech.local');
+    assert.equal(stored2.accessSecret, exactPass, 'Login-only update must preserve existing encrypted password');
+
+    // 4. POST /api/integrations/nextcloud/test immediately resolves open INTEGRATION_REAUTH_REQUIRED
+    recordEmployeeIncident(env.db, {
+      employeeId: emp.id,
+      component: 'nextcloud',
+      category: 'auth_expired',
+      severity: 'high',
+      message: 'Требуется повторная авторизация Nextcloud',
+      errorCode: 'INTEGRATION_REAUTH_REQUIRED',
+    });
+    const testRes = await postNcTest.handler({ user: emp });
+    assert.equal(testRes.ok, true);
+    const activeAfterTest = await getEmpInc.handler({
+      user: admin,
+      params: { id: String(emp.id) },
+      url: new URL(`http://localhost/api/employees/${emp.id}/incidents?status=active`),
+    });
+    assert.equal(activeAfterTest.incidents.length, 0, 'POST /api/integrations/nextcloud/test must resolve open reauth incidents');
+
+    // 5. Successful live Nextcloud Files call auto-resolves stale INTEGRATION_REAUTH_REQUIRED for already-connected users
+    recordEmployeeIncident(env.db, {
+      employeeId: emp.id,
+      component: 'nextcloud',
+      category: 'auth_expired',
+      severity: 'high',
+      message: 'Старая ошибка авторизации Nextcloud',
+      errorCode: 'INTEGRATION_REAUTH_REQUIRED',
+    });
+    await getNcFiles.handler({
+      user: emp,
+      url: new URL('http://localhost/api/integrations/nextcloud/files?path=/&force=1'),
+    });
+    const activeAfterLiveCall = await getEmpInc.handler({
+      user: admin,
+      params: { id: String(emp.id) },
+      url: new URL(`http://localhost/api/employees/${emp.id}/incidents?status=active`),
+    });
+    assert.equal(activeAfterLiveCall.incidents.length, 0, 'Successful live Nextcloud API call must auto-resolve stale reauth incidents');
+
+    // 6. Partial verification (profile connected, Files returns 403 access_denied) MUST still resolve auth_expired incident!
+    recordEmployeeIncident(env.db, {
+      employeeId: emp.id,
+      component: 'nextcloud',
+      category: 'auth_expired',
+      severity: 'high',
+      message: 'Требуется повторная авторизация Nextcloud',
+      errorCode: 'INTEGRATION_REAUTH_REQUIRED',
+    });
+    const partialRes = await verifyEmployeeIntegrationConnection({
+      db: env.db,
+      cfg: env.cfg,
+      userId: emp.id,
+      provider: 'nextcloud',
+      triggerSource: 'manual',
+      ncProbes: {
+        fetchProfile: async () => ({
+          baseUrl: mock.baseUrl,
+          accountId: 'emp.alias@smarttech.local',
+          loginName: 'emp.alias@smarttech.local',
+          accountEmail: 'emp-nc@smarttech.local',
+          accountName: 'Connected Employee',
+          capabilities: { talkInstalled: false },
+        }),
+        listFiles: async () => {
+          const { HttpError } = await import('../src/validation.mjs');
+          throw new HttpError(403, 'Нет доступа к папке', 'REMOTE_ACCESS_REQUIRED');
+        },
+      },
+    });
+    assert.equal(partialRes.profileStatus, 'connected');
+    const openReauth = env.db.all(
+      "SELECT id FROM employee_incidents WHERE employee_id = ? AND error_code = 'INTEGRATION_REAUTH_REQUIRED' AND status IN ('new', 'investigating', 'in_progress')",
+      emp.id
+    );
+    assert.equal(openReauth.length, 0, 'Verified Nextcloud profile auth must resolve INTEGRATION_REAUTH_REQUIRED even if Files has 403');
   } finally {
     upstreamBreakers.clear();
     upstreamHostScheduler.clear();

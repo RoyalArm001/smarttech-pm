@@ -260,6 +260,80 @@ export function recordEmployeeIncident(db, {
 }
 
 /**
+ * Auto-resolves open integration incidents once live authentication or service connectivity is confirmed.
+ * Never throws upstream so diagnostic updates cannot disrupt interactive logins or probes.
+ */
+export function resolveIntegrationIncidents(db, {
+  employeeId = null,
+  provider = 'nextcloud',
+  scope = 'all',
+  reason = 'Подключение восстановлено и подтверждено',
+  nowSql = utcNowSql(),
+} = {}) {
+  try {
+    let resolvedEmployee = 0;
+    let resolvedShared = 0;
+    const empId = Number(employeeId);
+    if (Number.isInteger(empId) && empId > 0) {
+      if (scope === 'auth') {
+        const comps = provider === 'nextcloud' ? ['nextcloud', 'nextcloud_files', 'nextcloud_talk'] : ['google_drive'];
+        const ph = comps.map(() => '?').join(',');
+        resolvedEmployee = Number(db.run(
+          `UPDATE employee_incidents
+           SET status = 'resolved',
+               resolution_notes = CASE WHEN COALESCE(resolution_notes, '') = '' THEN ? ELSE resolution_notes END,
+               resolved_at = ?,
+               updated_at = ?
+           WHERE employee_id = ?
+             AND component IN (${ph})
+             AND (
+               category IN ('auth_expired', 'auth_failed', 'credential_decryption_error', 'connection_error')
+               OR error_code IN ('INTEGRATION_REAUTH_REQUIRED', 'NEXTCLOUD_CLOUD_APPROVAL_REQUIRED', 'NEXTCLOUD_LOGIN_MISMATCH', 'INTEGRATION_DECRYPT_ERROR')
+             )
+             AND status IN ('new', 'investigating', 'in_progress')`,
+          reason, nowSql, nowSql, empId, ...comps
+        )?.changes || 0);
+      } else {
+        const comps = scope === 'files'
+          ? ['nextcloud_files']
+          : (scope === 'talk'
+            ? ['nextcloud_talk']
+            : (provider === 'nextcloud' ? ['nextcloud', 'nextcloud_files', 'nextcloud_talk'] : ['google_drive']));
+        const ph = comps.map(() => '?').join(',');
+        resolvedEmployee = Number(db.run(
+          `UPDATE employee_incidents
+           SET status = 'resolved',
+               resolution_notes = CASE WHEN COALESCE(resolution_notes, '') = '' THEN ? ELSE resolution_notes END,
+               resolved_at = ?,
+               updated_at = ?
+           WHERE employee_id = ?
+             AND component IN (${ph})
+             AND status IN ('new', 'investigating', 'in_progress')`,
+          reason, nowSql, nowSql, empId, ...comps
+        )?.changes || 0);
+      }
+    }
+    if (provider === 'nextcloud' && (scope === 'all' || scope === 'auth')) {
+      resolvedShared = Number(db.run(
+        `UPDATE employee_incidents
+         SET status = 'resolved',
+             resolution_notes = CASE WHEN COALESCE(resolution_notes, '') = '' THEN ? ELSE resolution_notes END,
+             resolved_at = ?,
+             updated_at = ?
+         WHERE employee_id IS NULL AND component = 'nextcloud'
+           AND category IN ('rate_limited', 'upstream_outage', 'upstream_timeout', 'circuit_breaker_open')
+           AND status IN ('new', 'investigating', 'in_progress')`,
+        'Восстановление сервера Nextcloud подтверждено проверкой подключения',
+        nowSql, nowSql
+      )?.changes || 0);
+    }
+    return { resolvedEmployee, resolvedShared };
+  } catch {
+    return { resolvedEmployee: 0, resolvedShared: 0 };
+  }
+}
+
+/**
  * Purges expired resolved/archived technical incidents & old connection history according to retention policy.
  */
 export function cleanupExpiredIncidents(db) {
@@ -941,51 +1015,59 @@ export async function verifyEmployeeIntegrationConnection({
 
   if (checkSucceeded) {
     // Only mark open integration incidents resolved AFTER live verification passed!
-    try {
-      const comps = provider === 'nextcloud' ? ['nextcloud', 'nextcloud_files', 'nextcloud_talk'] : ['google_drive'];
-      const ph = comps.map(() => '?').join(',');
-      const resolvedCount = Number(db.run(
-        `UPDATE employee_incidents
-         SET status = 'resolved',
-             resolution_notes = CASE WHEN COALESCE(resolution_notes, '') = '' THEN 'Восстановление подтверждено проверкой подключения' ELSE resolution_notes END,
-             resolved_at = ?,
-             updated_at = ?
-         WHERE employee_id = ? AND component IN (${ph}) AND status IN ('new', 'investigating', 'in_progress')`,
-        nowSql, nowSql, userId, ...comps
-      )?.changes || 0);
-      // Also auto-resolve centralized shared host outage incidents once live verification succeeds.
-      let resolvedShared = 0;
-      if (provider === 'nextcloud') {
-        resolvedShared = Number(db.run(
-          `UPDATE employee_incidents
-           SET status = 'resolved',
-               resolution_notes = CASE WHEN COALESCE(resolution_notes, '') = '' THEN 'Восстановление сервера Nextcloud подтверждено проверкой подключения' ELSE resolution_notes END,
-               resolved_at = ?,
-               updated_at = ?
-           WHERE employee_id IS NULL AND component = 'nextcloud'
-             AND category IN ('rate_limited', 'upstream_outage', 'upstream_timeout', 'circuit_breaker_open')
-             AND status IN ('new', 'investigating', 'in_progress')`,
-          nowSql, nowSql
-        )?.changes || 0);
-      }
-      if ((prevStatus === 'error' || prevStatus === 'needs_reauth' || resolvedCount > 0 || resolvedShared > 0) && typeof notify === 'function') {
-        notify({
-          recipientIds: [userId],
-          type: 'integration_recovered',
-          i18n: {
-            key: 'integration_recovered',
-            params: {
-              provider,
-              providerLabel: provider === 'nextcloud' ? 'Nextcloud' : 'Google Drive',
-              employeeName: targetUser.name,
-            },
+    const { resolvedEmployee: resolvedCount, resolvedShared } = resolveIntegrationIncidents(db, {
+      employeeId: userId,
+      provider,
+      scope: 'all',
+      reason: 'Восстановление подтверждено проверкой подключения',
+      nowSql,
+    });
+    if ((prevStatus === 'error' || prevStatus === 'needs_reauth' || resolvedCount > 0 || resolvedShared > 0) && typeof notify === 'function') {
+      notify({
+        recipientIds: [userId],
+        type: 'integration_recovered',
+        i18n: {
+          key: 'integration_recovered',
+          params: {
+            provider,
+            providerLabel: provider === 'nextcloud' ? 'Nextcloud' : 'Google Drive',
+            employeeName: targetUser.name,
           },
-          url: '/#settings/integrations',
-          allowDuplicate: false,
+        },
+        url: '/#settings/integrations',
+        allowDuplicate: false,
+      });
+    }
+  } else if (provider === 'nextcloud') {
+    // Even if Files or Talk had an independent issue, once profile authentication succeeded,
+    // stale auth_expired / INTEGRATION_REAUTH_REQUIRED incidents must be resolved immediately.
+    if (profileStatus === 'connected') {
+      resolveIntegrationIncidents(db, {
+        employeeId: userId,
+        provider: 'nextcloud',
+        scope: 'auth',
+        reason: 'Авторизация Nextcloud подтверждена проверкой подключения',
+        nowSql,
+      });
+      if (filesStatus === 'connected') {
+        resolveIntegrationIncidents(db, {
+          employeeId: userId,
+          provider: 'nextcloud',
+          scope: 'files',
+          reason: 'Подключение к Nextcloud Файлам подтверждено',
+          nowSql,
         });
       }
-    } catch { /* non-fatal */ }
-  } else if (provider === 'nextcloud') {
+      if (talkStatus === 'connected') {
+        resolveIntegrationIncidents(db, {
+          employeeId: userId,
+          provider: 'nextcloud',
+          scope: 'talk',
+          reason: 'Подключение к Nextcloud Talk подтверждено',
+          nowSql,
+        });
+      }
+    }
     // 1. Record temporary shared upstream failures strictly with their own classified code & message
     //    (NEVER mixing in Files/Talk errors or INTEGRATION_REAUTH_REQUIRED).
     if (temporaryOutage && temporaryFailure) {
@@ -1882,7 +1964,8 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     const statusFilter = String(url.searchParams.get('status') || '').trim();
     const where = ['ei.employee_id = ?'];
     const args = [uid];
-    if (INCIDENT_STATUSES.includes(statusFilter)) { where.push('ei.status = ?'); args.push(statusFilter); }
+    if (statusFilter === 'active') { where.push("ei.status IN ('new', 'investigating', 'in_progress')"); }
+    else if (INCIDENT_STATUSES.includes(statusFilter)) { where.push('ei.status = ?'); args.push(statusFilter); }
     const rows = workDb.all(
       `SELECT ei.id, ei.incident_code AS incidentCode, ei.employee_id AS employeeId,
               u.name AS employeeName, COALESCE(ua.version, 0) AS employeeAvatarVersion,
@@ -1950,7 +2033,8 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     if (component) { where.push('ei.component = ?'); args.push(component); }
     if (category) { where.push('ei.category = ?'); args.push(category); }
     if (INCIDENT_SEVERITIES.includes(severity)) { where.push('ei.severity = ?'); args.push(severity); }
-    if (INCIDENT_STATUSES.includes(status)) { where.push('ei.status = ?'); args.push(status); }
+    if (status === 'active') { where.push("ei.status IN ('new', 'investigating', 'in_progress')"); }
+    else if (INCIDENT_STATUSES.includes(status)) { where.push('ei.status = ?'); args.push(status); }
     if (/^\d{4}-\d{2}-\d{2}/.test(dateFrom)) { where.push('ei.last_seen_at >= ?'); args.push(`${dateFrom.slice(0, 10)} 00:00:00`); }
     if (/^\d{4}-\d{2}-\d{2}/.test(dateTo)) { where.push('ei.last_seen_at <= ?'); args.push(`${dateTo.slice(0, 10)} 23:59:59`); }
 
@@ -2225,7 +2309,8 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     if (INCIDENT_COMPONENTS.includes(component)) { where.push('ei.component = ?'); args.push(component); }
     if (category) { where.push('ei.category = ?'); args.push(category); }
     if (INCIDENT_SEVERITIES.includes(severity)) { where.push('ei.severity = ?'); args.push(severity); }
-    if (INCIDENT_STATUSES.includes(status)) { where.push('ei.status = ?'); args.push(status); }
+    if (status === 'active') { where.push("ei.status IN ('new', 'investigating', 'in_progress')"); }
+    else if (INCIDENT_STATUSES.includes(status)) { where.push('ei.status = ?'); args.push(status); }
     if (/^\d{4}-\d{2}-\d{2}/.test(dateFrom)) { where.push('ei.last_seen_at >= ?'); args.push(`${dateFrom.slice(0, 10)} 00:00:00`); }
     if (/^\d{4}-\d{2}-\d{2}/.test(dateTo)) { where.push('ei.last_seen_at <= ?'); args.push(`${dateTo.slice(0, 10)} 23:59:59`); }
 
