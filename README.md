@@ -317,51 +317,52 @@ The repository uses AI-assisted development where it is documented by Git histor
   <tr>
     <td align="center" width="20%">
       <a href="https://docs.anthropic.com/en/docs/claude-code/overview">
-        <img src="docs/assets/ai/claude-code.svg" alt="Claude Code" width="64" height="64"><br>
+        <img src="docs/assets/ai/brand-claude.svg" alt="Claude Code" width="64" height="64"><br>
         <strong>Claude Code</strong><br>
-        <sub>Anthropic · Pro ($20/mo)</sub>
+        <sub>Anthropic</sub>
       </a>
     </td>
     <td align="center" width="20%">
       <a href="https://gemini.google.com/">
-        <img src="docs/assets/ai/gemini.svg" alt="Gemini" width="64" height="64"><br>
+        <img src="docs/assets/ai/brand-gemini.svg" alt="Gemini" width="64" height="64"><br>
         <strong>Gemini</strong><br>
-        <sub>Google · AI Pro ($19.99/mo)</sub>
+        <sub>Google · 3× Pro</sub>
       </a>
     </td>
     <td align="center" width="20%">
       <a href="https://openai.com/codex/">
-        <img src="docs/assets/ai/codex.svg" alt="Codex" width="64" height="64"><br>
+        <img src="docs/assets/ai/brand-codex.svg" alt="Codex" width="64" height="64"><br>
         <strong>Codex</strong><br>
-        <sub>OpenAI · Plus ($20/mo)</sub>
+        <sub>OpenAI · Plus</sub>
       </a>
     </td>
     <td align="center" width="20%">
       <a href="https://github.com/features/copilot">
-        <img src="docs/assets/ai/github-copilot.svg" alt="GitHub Copilot" width="64" height="64"><br>
+        <img src="docs/assets/ai/brand-copilot.svg" alt="GitHub Copilot" width="64" height="64"><br>
         <strong>GitHub Copilot</strong><br>
-        <sub>GitHub · Pro ($10/mo)</sub>
+        <sub>GitHub · 3× Pro</sub>
       </a>
     </td>
     <td align="center" width="20%">
       <a href="https://cursor.com/">
-        <img src="docs/assets/ai/cursor.svg" alt="Cursor" width="64" height="64"><br>
+        <img src="docs/assets/ai/brand-cursor.svg" alt="Cursor" width="64" height="64"><br>
         <strong>Cursor</strong><br>
-        <sub>Cursor · Pro ($20/mo)</sub>
+        <sub>Cursor · Pro</sub>
       </a>
     </td>
   </tr>
 </table>
 
-### AI Tool Subscriptions & Accounts
+### AI Tool Subscriptions & Monthly Cost
 
-| AI Tool | Provider | Plan | Official Price (USD) | Accounts |
-|---|---|---|---|---|
-| **Claude Code** | Anthropic | Pro | **$20 / month** ($17/mo annual) | — |
-| **Gemini (Antigravity)** | Google | Google AI Pro | **$19.99 / month** | `ditaknet`, `royalarm001`, `itarmenia001` |
-| **Codex** | OpenAI | ChatGPT Plus | **$20 / month** | `royalarm001` |
-| **GitHub Copilot** | GitHub | Copilot Pro | **$10 / month** ($100/year) | `ditaknet`, `royalarm001`, `itarmenia001` |
-| **Cursor** | Cursor | Cursor Pro | **$20 / month** | `itarmenia001` |
+| AI Tool | Provider | Plan | Unit Price | Users | Monthly Total | Accounts |
+|---|---|---|---|---:|---:|---|
+| **Claude Code** | Anthropic | Pro | $20 / mo | — | — | — |
+| **Gemini (Antigravity)** | Google | Google AI Pro | $19.99 / mo | 3 | **$59.97 / mo** | `ditaknet`, `royalarm001`, `itarmenia001` |
+| **Codex** | OpenAI | ChatGPT Plus | $20.00 / mo | 1 | **$20.00 / mo** | `royalarm001` |
+| **GitHub Copilot** | GitHub | Copilot Pro | $10.00 / mo | 3 | **$30.00 / mo** | `ditaknet`, `royalarm001`, `itarmenia001` |
+| **Cursor** | Cursor | Cursor Pro | $20.00 / mo | 1 | **$20.00 / mo** | `itarmenia001` |
+| **Total (Active Paid Subscriptions)** | | | | **8** | **$129.97 / mo** | |
 
 > *Pricing reflects publicly listed vendor subscription rates (USD/month, 2026). Full email addresses and private credentials are intentionally hidden for privacy and security.*
 
