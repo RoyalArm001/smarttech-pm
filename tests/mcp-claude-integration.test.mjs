@@ -494,3 +494,284 @@ test('MCP OAuth 2.1 + 2FA, all 18 tools, RBAC isolation, concurrency, Nextcloud 
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('Claude MCP 2025-11-25 connector compatibility: CIMD, client_secret_basic, GET/HEAD 401 WWW-Authenticate, CORS, CSP form-action & .htaccess', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-compat-'));
+  const dbPath = path.join(dir, 'compat.db');
+  const db = openDatabase(dbPath);
+  initSqliteBackupSchema(db.raw);
+
+  const cfg = loadConfig({
+    NODE_ENV: 'test',
+    SMARTTECH_DATA_DIR: dir,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'cfg_only_mcp_compat',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-config-password',
+    SESSION_SECRET: 's'.repeat(48),
+    DATA_ENCRYPTION_KEY: 'c'.repeat(64),
+  });
+  cfg.integrations.allowLocalInTest = true;
+
+  const dirSecret = generateTotpSecret();
+  const dirHash = await hashPassword('DirectorPass!2026');
+  const dirId = Number(db.run(
+    `INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, mfa_secret_enc, account_status)
+     VALUES ('Director User', 'Director', 'dir@bebest.am', ?, 'super_admin', 1, 1, ?, 'active')`,
+    dirHash, encryptField(dirSecret, mfaSubkey(cfg), 'user:1')
+  ).lastInsertRowid);
+  db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(dirSecret, mfaSubkey(cfg), `user:${dirId}`), dirId);
+
+  // Local mock CIMD metadata server (simulates Claude Client ID Metadata Document)
+  let cimdOrigin = '';
+  const cimdSrv = http.createServer((req, res) => {
+    if (req.url === '/oauth/claude-client.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        client_id: `${cimdOrigin}/oauth/claude-client.json`,
+        client_name: 'Claude CIMD Connector',
+        client_uri: 'https://claude.ai',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback'],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+        scope: 'pm.read pm.write',
+      }));
+      return;
+    }
+    if (req.url === '/oauth/spoofed-client.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        client_id: 'https://someone-else.example/wrong-id.json',
+        client_name: 'Spoofed',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(r => cimdSrv.listen(0, '127.0.0.1', r));
+  cimdOrigin = `http://127.0.0.1:${cimdSrv.address().port}`;
+
+  const routes = createRoutes(db, cfg);
+  const handler = createRequestHandler({ db, cfg, routes });
+  const appServer = http.createServer(handler);
+  await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+  cfg.appOrigin = baseUrl;
+
+  try {
+    // 1. All discovery endpoints support GET & HEAD and cross-origin CORS headers
+    for (const p of [
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-protected-resource/mcp',
+      '/.well-known/oauth-authorization-server',
+      '/.well-known/oauth-authorization-server/mcp',
+      '/.well-known/openid-configuration',
+    ]) {
+      const g = await httpReq(baseUrl, 'GET', p, { headers: { Origin: 'https://claude.ai' } });
+      assert.equal(g.status, 200, `GET ${p} must return 200`);
+      assert.equal(g.headers['access-control-allow-origin'], 'https://claude.ai');
+      assert.equal(g.headers['cross-origin-resource-policy'], 'cross-origin');
+      assert.equal(g.headers['access-control-allow-credentials'], undefined, 'Discovery CORS must never allow credentials');
+      const h = await httpReq(baseUrl, 'HEAD', p);
+      assert.equal(h.status, 200, `HEAD ${p} must return 200`);
+    }
+
+    // 2. OPTIONS CORS preflight on /mcp works for Claude & MCP Inspector, rejects evil origins
+    for (const allowedOrigin of ['https://claude.ai', 'https://claude.com', 'http://localhost:6274']) {
+      const opt = await httpReq(baseUrl, 'OPTIONS', '/mcp', {
+        headers: {
+          Origin: allowedOrigin,
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'content-type,authorization,mcp-protocol-version',
+        },
+      });
+      assert.equal(opt.status, 204, `OPTIONS /mcp must succeed for ${allowedOrigin}`);
+      assert.equal(opt.headers['access-control-allow-origin'], allowedOrigin);
+      assert.match(String(opt.headers['access-control-expose-headers'] || ''), /WWW-Authenticate/);
+      assert.match(String(opt.headers['access-control-allow-headers'] || ''), /MCP-Protocol-Version/);
+    }
+    const evilOpt = await httpReq(baseUrl, 'OPTIONS', '/mcp', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(evilOpt.status, 403, 'Disallowed foreign Origin on /mcp must return 403');
+
+    // 3. Unauthenticated GET, HEAD, DELETE, POST /mcp ALL return 401 + RFC 9728 WWW-Authenticate
+    for (const m of ['GET', 'HEAD', 'DELETE', 'POST']) {
+      const r = await httpReq(baseUrl, m, '/mcp', {
+        headers: m === 'POST' ? { 'Content-Type': 'application/json' } : {},
+        body: m === 'POST' ? JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }) : null,
+      });
+      assert.equal(r.status, 401, `Unauthenticated ${m} /mcp must return 401 (never 405/204)`);
+      assert.match(String(r.headers['www-authenticate'] || ''), /resource_metadata="[^"]+\/\.well-known\/oauth-protected-resource\/mcp"/);
+    }
+    const badTok = await httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: 'Bearer stpm_mcpa_invalid', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    assert.equal(badTok.status, 401);
+    assert.match(String(badTok.headers['www-authenticate'] || ''), /error="invalid_token"/);
+
+    // 4. Client ID Metadata Document (CIMD) end-to-end OAuth 2.1 + 2FA + CSP form-action + MCP 2025-11-25
+    const cimdClientId = `${cimdOrigin}/oauth/claude-client.json`;
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+
+    // Spoofed CIMD (mismatched client_id inside document) must be rejected
+    const spoofRes = await httpReq(
+      baseUrl,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(`${cimdOrigin}/oauth/spoofed-client.json`)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&code_challenge=${challenge}&code_challenge_method=S256`
+    );
+    assert.equal(spoofRes.status, 400);
+
+    // Valid CIMD authorize GET — also tests origin-level resource normalization (baseUrl -> baseUrl/mcp)
+    const authGet = await httpReq(
+      baseUrl,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdClientId)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(baseUrl)}&scope=${encodeURIComponent('claudeai pm.read')}&state=cimd_st_1`
+    );
+    assert.equal(authGet.status, 200);
+    assert.match(String(authGet.headers['content-security-policy'] || ''), /form-action 'self' https:\/\/claude\.ai/, 'CSP form-action must allow validated OAuth callback origin');
+    assert.match(String(authGet.headers['content-security-policy'] || ''), /style-src 'unsafe-inline'/);
+    const csrfCookie = (authGet.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    const csrfMatch = /name="csrf_token" value="([^"]+)"/.exec(authGet.text);
+    assert.ok(csrfMatch?.[1]);
+
+    const authPost = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: csrfCookie },
+      body: new URLSearchParams({
+        csrf_token: csrfMatch[1],
+        response_type: 'code',
+        client_id: cimdClientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        scope: 'pm.read',
+        state: 'cimd_st_1',
+        email: 'dir@bebest.am',
+        password: 'DirectorPass!2026',
+        totp_code: generateTotpAt(dirSecret, -1),
+        approved_scopes: 'pm.read',
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(authPost.status, 302);
+    const cbUrl = new URL(authPost.headers.location);
+    assert.equal(cbUrl.origin + cbUrl.pathname, 'https://claude.ai/api/mcp/auth_callback');
+    assert.equal(cbUrl.searchParams.get('state'), 'cimd_st_1');
+    const cimdCode = cbUrl.searchParams.get('code');
+    assert.ok(cimdCode);
+
+    const cimdTok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: cimdCode,
+        client_id: cimdClientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: verifier,
+        resource: baseUrl,
+      }).toString(),
+    });
+    assert.equal(cimdTok.status, 200);
+    assert.ok(cimdTok.json.access_token.startsWith('stpm_mcpa_'));
+
+    // Authenticated Streamable HTTP MCP 2025-11-25 negotiation + GET/HEAD/DELETE semantics
+    const init202511 = await httpReq(baseUrl, 'POST', '/mcp', {
+      headers: {
+        Authorization: `Bearer ${cimdTok.json.access_token}`,
+        'Content-Type': 'application/json',
+        'MCP-Protocol-Version': '2025-11-25',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Claude', version: '2.0' } },
+      }),
+    });
+    assert.equal(init202511.status, 200);
+    assert.equal(init202511.json.result.protocolVersion, '2025-11-25');
+    assert.equal(init202511.headers['mcp-protocol-version'], '2025-11-25');
+
+    const authGetMcp = await httpReq(baseUrl, 'GET', '/mcp', { headers: { Authorization: `Bearer ${cimdTok.json.access_token}` } });
+    assert.equal(authGetMcp.status, 405, 'Authenticated GET /mcp on stateless server must return 405');
+    const authHeadMcp = await httpReq(baseUrl, 'HEAD', '/mcp', { headers: { Authorization: `Bearer ${cimdTok.json.access_token}` } });
+    assert.equal(authHeadMcp.status, 200);
+    const authDelMcp = await httpReq(baseUrl, 'DELETE', '/mcp', { headers: { Authorization: `Bearer ${cimdTok.json.access_token}` } });
+    assert.equal(authDelMcp.status, 204);
+
+    // 5. Confidential client_secret_basic DCR + token exchange WITHOUT client_id in form body
+    const basicReg = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude Basic Confidential',
+        redirect_uris: ['https://claude.com/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'client_secret_basic',
+      }),
+    });
+    assert.equal(basicReg.status, 201);
+    assert.ok(basicReg.json.client_id && basicReg.json.client_secret);
+
+    const v2 = crypto.randomBytes(32).toString('base64url');
+    const c2 = crypto.createHash('sha256').update(v2, 'ascii').digest('base64url');
+    const ag2 = await httpReq(
+      baseUrl,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(basicReg.json.client_id)}&redirect_uri=${encodeURIComponent('https://claude.com/api/mcp/auth_callback')}&code_challenge=${c2}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}`
+    );
+    assert.equal(ag2.status, 200);
+    const ck2 = (ag2.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    const cs2 = /name="csrf_token" value="([^"]+)"/.exec(ag2.text)[1];
+    const ap2 = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: ck2 },
+      body: new URLSearchParams({
+        csrf_token: cs2,
+        response_type: 'code',
+        client_id: basicReg.json.client_id,
+        redirect_uri: 'https://claude.com/api/mcp/auth_callback',
+        code_challenge: c2,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        scope: 'pm.read',
+        email: 'dir@bebest.am',
+        password: 'DirectorPass!2026',
+        totp_code: generateTotpAt(dirSecret, 0),
+        approved_scopes: 'pm.read',
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(ap2.status, 302);
+    const code2 = new URL(ap2.headers.location).searchParams.get('code');
+    const basicHeader = 'Basic ' + Buffer.from(`${encodeURIComponent(basicReg.json.client_id)}:${encodeURIComponent(basicReg.json.client_secret)}`).toString('base64');
+    // Note: client_id intentionally omitted from POST body — must be read from Authorization: Basic header!
+    const basicTok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: basicHeader },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: code2,
+        redirect_uri: 'https://claude.com/api/mcp/auth_callback',
+        code_verifier: v2,
+      }).toString(),
+    });
+    assert.equal(basicTok.status, 200, 'client_secret_basic token exchange without body.client_id must succeed');
+    assert.ok(basicTok.json.access_token.startsWith('stpm_mcpa_'));
+
+    // 6. Verify deploy/cpanel-security.htaccess permits OAuth/MCP .well-known discovery while blocking dotfiles
+    const htaccess = fs.readFileSync(path.join(process.cwd(), 'deploy', 'cpanel-security.htaccess'), 'utf8');
+    assert.match(htaccess, /oauth-protected-resource/);
+    assert.match(htaccess, /oauth-authorization-server/);
+    assert.match(htaccess, /openid-configuration/);
+    assert.ok(htaccess.includes('RewriteRule "(^|/)\\." - [F,L]'), '.htaccess must continue blocking dotfiles');
+  } finally {
+    await new Promise(r => appServer.close(r));
+    await new Promise(r => cimdSrv.close(r));
+    try { db.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

@@ -104,7 +104,32 @@ class BoundedRateLimiter {
   }
 }
 
-export function applySecurityHeaders(cfg, req, res) {
+const MCP_DISCOVERY_CORS_PATHS = new Set([
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-protected-resource/mcp',
+  '/.well-known/oauth-authorization-server',
+  '/.well-known/oauth-authorization-server/mcp',
+  '/.well-known/openid-configuration',
+  '/oauth/register',
+  '/oauth/token',
+  '/oauth/revoke',
+]);
+
+function isMcpPublicOriginAllowed(cfg, req, origin) {
+  if (!origin) return true;
+  if (cfg?.appOrigin && origin === cfg.appOrigin.replace(/\/+$/, '')) return true;
+  if (origin === 'https://claude.ai' || origin === 'https://claude.com' || origin === 'https://inspector.modelcontextprotocol.io') return true;
+  if (/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return true;
+  const reqHost = getRequestHost(cfg, req);
+  if (reqHost) {
+    try {
+      if (new URL(origin).host.toLowerCase() === reqHost) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
+export function applySecurityHeaders(cfg, req, res, pathname = '') {
   const googleConfigured = Boolean(cfg.integrations?.google?.configured);
   const pickerOn = Boolean(cfg.integrations?.google?.pickerEnabled);
   const csp = pickerOn
@@ -118,13 +143,36 @@ export function applySecurityHeaders(cfg, req, res) {
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('Cross-Origin-Opener-Policy', googleConfigured ? 'same-origin-allow-popups' : 'same-origin');
-  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  const isMcpCors = pathname === '/mcp' || MCP_DISCOVERY_CORS_PATHS.has(pathname);
+  res.setHeader('Cross-Origin-Resource-Policy', isMcpCors ? 'cross-origin' : 'same-origin');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   if (cfg.cookieSecure) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
 
   const origin = req.headers.origin;
+  if (isMcpCors) {
+    // OAuth discovery, DCR, token, and Streamable HTTP /mcp endpoints never use browser cookies.
+    // Expose standard MCP & OAuth headers cross-origin for Claude web and MCP Inspector without credentials.
+    if (MCP_DISCOVERY_CORS_PATHS.has(pathname)) {
+      res.setHeader('Access-Control-Allow-Origin', origin || '*');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Session-Id');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate, MCP-Protocol-Version');
+      res.setHeader('Vary', 'Origin');
+      return true;
+    }
+    if (origin) {
+      if (!isMcpPublicOriginAllowed(cfg, req, origin)) return false;
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, HEAD, OPTIONS');
+      res.setHeader('Access-Control-Expose-Headers', 'WWW-Authenticate, MCP-Protocol-Version, Mcp-Session-Id');
+      res.setHeader('Vary', 'Origin');
+    }
+    return true;
+  }
+
   if (origin) {
     if (cfg.corsOrigins.has(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -377,7 +425,12 @@ export function createRequestHandler({ db, cfg, routes }) {
     let releaseRequest;
     let activeAuthCtx = null;
     let parsedPath = '';
-    const corsOk = applySecurityHeaders(cfg, req, res);
+    let preParsedUrl = null;
+    try {
+      preParsedUrl = new URL(req.url || '/', 'http://localhost');
+      parsedPath = preParsedUrl.pathname;
+    } catch { /* handled below */ }
+    const corsOk = applySecurityHeaders(cfg, req, res, parsedPath);
     const ip = getClientIp(cfg, req);
 
     if (req.method === 'OPTIONS') {
@@ -390,7 +443,7 @@ export function createRequestHandler({ db, cfg, routes }) {
     }
 
     try {
-      const url = new URL(req.url || '/', 'http://localhost');
+      const url = preParsedUrl || new URL(req.url || '/', 'http://localhost');
       parsedPath = url.pathname;
 
       if (cfg.isProduction && cfg.appOrigin) {
@@ -430,6 +483,8 @@ export function createRequestHandler({ db, cfg, routes }) {
           || url.pathname === '/.well-known/oauth-protected-resource'
           || url.pathname === '/.well-known/oauth-protected-resource/mcp'
           || url.pathname === '/.well-known/oauth-authorization-server'
+          || url.pathname === '/.well-known/oauth-authorization-server/mcp'
+          || url.pathname === '/.well-known/openid-configuration'
           || url.pathname === '/oauth/register'
           || url.pathname === '/oauth/authorize'
           || url.pathname === '/oauth/token'

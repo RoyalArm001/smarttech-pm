@@ -82,6 +82,18 @@ echo "PASS R45 concurrent Passenger health burst (40/40 x HTTP 200)"
 node -e "const fs=require('fs'),r=JSON.parse(fs.readFileSync(process.argv[1],'utf8')),a=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));if(!r.ok||r.status!=='healthy'||Object.keys(r).length!==2||a.current!==process.argv[3])process.exit(1)" "$fixture/response" "$root/active.json" "$id"
 check bebest.am / 200
 check bebest.am /.well-known/acme-challenge/test-token 200
+check bebest.am /.well-known/oauth-protected-resource 200
+check bebest.am /.well-known/oauth-protected-resource/mcp 200
+check bebest.am /.well-known/oauth-authorization-server 200
+check bebest.am /.well-known/openid-configuration 200
+check bebest.am /mcp 401
+mcp_post_code="$(curl --noproxy '*' --max-time 30 --silent -D "$fixture/mcp_headers" -H "Host: bebest.am" -H 'X-Forwarded-Proto: https' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}' -o "$fixture/mcp_body" -w '%{http_code}' "$url/mcp")"
+[[ "$mcp_post_code" == "401" ]] || { echo "FAIL POST /mcp expected 401 received $mcp_post_code"; exit 1; }
+grep -qi 'www-authenticate:.*resource_metadata="https://bebest\.am/\.well-known/oauth-protected-resource/mcp"' "$fixture/mcp_headers" || { echo "FAIL POST /mcp missing RFC 9728 WWW-Authenticate"; cat "$fixture/mcp_headers"; exit 1; }
+mcp_opt_code="$(curl --noproxy '*' --max-time 30 --silent -X OPTIONS -D "$fixture/mcp_opt_headers" -H "Host: bebest.am" -H 'X-Forwarded-Proto: https' -H 'Origin: https://claude.ai' -H 'Access-Control-Request-Method: POST' -o /dev/null -w '%{http_code}' "$url/mcp")"
+[[ "$mcp_opt_code" == "204" ]] || { echo "FAIL OPTIONS /mcp expected 204 received $mcp_opt_code"; exit 1; }
+grep -qi 'access-control-allow-origin: https://claude\.ai' "$fixture/mcp_opt_headers" || { echo "FAIL OPTIONS /mcp missing Claude CORS header"; cat "$fixture/mcp_opt_headers"; exit 1; }
+echo "PASS Claude MCP discovery, 401 WWW-Authenticate, and CORS through Apache/Passenger + .htaccess"
 check bebest.am /.env 403
 check wrong.example.invalid /api/v1/health 421
 

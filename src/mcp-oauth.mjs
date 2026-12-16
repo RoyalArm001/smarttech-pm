@@ -10,6 +10,7 @@ import {
 } from './crypto.mjs';
 import { mfaSubkey } from './auth.mjs';
 import { utcNowSql, utcShiftSql } from './db.mjs';
+import { allowLocalIntegrations, safeOutboundRequest } from './integrations-net.mjs';
 import { isMissingSchemaError, resolveUserPermissions } from './rbac.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
@@ -168,6 +169,7 @@ export function buildAuthorizationServerMetadata(cfg, req) {
     grant_types_supported: ['authorization_code', 'refresh_token'],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
+    revocation_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
     scopes_supported: [...MCP_SCOPES],
     client_id_metadata_document_supported: true,
     service_documentation: `${origin}/#settings/integrations`,
@@ -278,7 +280,116 @@ export function getOAuthClient(db, clientId) {
     tokenEndpointAuthMethod: row.token_endpoint_auth_method || 'none',
     clientSecretHash: row.client_secret_hash || '',
     isVerifiedClaude: Boolean(row.is_verified_claude),
+    updatedAt: row.updated_at || '',
   };
+}
+
+export function isClientIdMetadataUrl(rawClientId, cfg = null) {
+  const s = String(rawClientId || '').trim();
+  if (!s || s.length > 128) return false;
+  if (!s.startsWith('https://') && !(allowLocalIntegrations(cfg) && s.startsWith('http://'))) return false;
+  let u;
+  try { u = new URL(s); } catch { return false; }
+  if (u.username || u.password || u.hash) return false;
+  if (!u.pathname || u.pathname === '/' || u.pathname.includes('..')) return false;
+  if (u.protocol !== 'https:' && !(allowLocalIntegrations(cfg) && (u.hostname === '127.0.0.1' || u.hostname === 'localhost'))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Resolves an OAuth client from the local DB (RFC 7591 DCR) or via SSRF-protected
+ * Client ID Metadata Document (MCP 2025-11-25 / draft-ietf-oauth-client-id-metadata-document).
+ */
+export async function resolveOAuthClient(db, cfg, clientId) {
+  const cleanId = String(clientId || '').trim();
+  if (!cleanId || cleanId.length > 128) return null;
+  const existing = getOAuthClient(db, cleanId);
+  const isCimd = isClientIdMetadataUrl(cleanId, cfg);
+  if (existing && !isCimd) return existing;
+  if (existing && isCimd) {
+    const ageMs = Date.now() - parseSqlUtcMs(existing.updatedAt);
+    if (ageMs >= 0 && ageMs < 3600_000) return existing;
+  }
+  if (!isCimd) return null;
+
+  let res;
+  try {
+    res = await safeOutboundRequest(cleanId, cfg, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      timeoutMs: 5_000,
+      maxBytes: 32 * 1024,
+      skipCircuit: true,
+      priority: 'interactive',
+    });
+  } catch {
+    return existing || null;
+  }
+  if (!res || res.status !== 200) return existing || null;
+  let doc;
+  try {
+    doc = JSON.parse(res.body.toString('utf8'));
+  } catch {
+    return existing || null;
+  }
+  if (!doc || typeof doc !== 'object' || String(doc.client_id || '').trim() !== cleanId) {
+    return null;
+  }
+  const authMethod = String(doc.token_endpoint_auth_method || 'none').trim();
+  // Per CIMD specification, symmetric shared-secret auth methods MUST NOT be used with public metadata docs.
+  if (authMethod !== 'none') return null;
+  const rawRedirects = Array.isArray(doc.redirect_uris) ? doc.redirect_uris : [];
+  if (!rawRedirects.length || rawRedirects.length > 10) return null;
+  let redirectUris;
+  try {
+    redirectUris = [...new Set(rawRedirects.map(validateRedirectUri))];
+  } catch {
+    return null;
+  }
+  const grantTypes = Array.isArray(doc.grant_types) && doc.grant_types.length
+    ? doc.grant_types.map(g => String(g || '').trim()).filter(Boolean)
+    : ['authorization_code', 'refresh_token'];
+  if (!grantTypes.includes('authorization_code')) return null;
+
+  const clientName = String(doc.client_name || new URL(cleanId).hostname || 'MCP Client').trim().slice(0, 180);
+  const clientUri = doc.client_uri ? String(doc.client_uri).trim().slice(0, 500) : '';
+  const reqScopes = parseScopesString(doc.scope || MCP_SCOPES.join(' '), MCP_SCOPES);
+  const scopeStr = (reqScopes.length ? reqScopes : ['pm.read']).join(' ');
+  const isVerifiedClaude = redirectUris.length > 0 && redirectUris.every(isOfficialClaudeRedirectUri) ? 1 : 0;
+  const nowSql = utcNowSql();
+
+  if (existing) {
+    db.run(
+      `UPDATE mcp_oauth_clients
+       SET client_name = ?, client_uri = ?, redirect_uris_json = ?, grant_types_json = ?,
+           scope = ?, token_endpoint_auth_method = 'none', is_verified_claude = ?, updated_at = ?
+       WHERE client_id = ?`,
+      clientName, clientUri, JSON.stringify(redirectUris), JSON.stringify(grantTypes),
+      scopeStr, isVerifiedClaude, nowSql, cleanId
+    );
+  } else {
+    db.run(
+      `INSERT INTO mcp_oauth_clients (
+         client_id, client_name, client_uri, redirect_uris_json, grant_types_json,
+         scope, token_endpoint_auth_method, client_secret_hash, is_dynamic, is_verified_claude,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 'none', '', 1, ?, ?, ?)`,
+      cleanId, clientName, clientUri, JSON.stringify(redirectUris), JSON.stringify(grantTypes),
+      scopeStr, isVerifiedClaude, nowSql, nowSql
+    );
+  }
+  return getOAuthClient(db, cleanId);
+}
+
+function normalizeExpectedMcpResource(cfg, req, rawResource) {
+  const origin = resolveMcpOrigin(cfg, req).replace(/\/+$/, '');
+  const expectedResource = `${origin}/mcp`;
+  const supplied = String(rawResource || '').trim().replace(/\/+$/, '');
+  if (!supplied) return expectedResource;
+  if (supplied === expectedResource || supplied === origin) return expectedResource;
+  return null;
 }
 
 export function parseScopesString(rawScope, allowedList = MCP_SCOPES) {
@@ -307,7 +418,7 @@ function buildOAuthCsrfCookie(cfg, value) {
   return parts.join('; ');
 }
 
-export function validateAuthorizeParams(db, cfg, req, params) {
+export async function validateAuthorizeParams(db, cfg, req, params) {
   const settings = getMcpSettings(db);
   if (!settings.enabled) {
     throw new HttpError(503, 'Интеграция MCP отключена администратором', 'MCP_DISABLED');
@@ -317,7 +428,7 @@ export function validateAuthorizeParams(db, cfg, req, params) {
     throw new HttpError(400, 'Поддерживается только response_type=code', 'UNSUPPORTED_RESPONSE_TYPE');
   }
   const clientId = String(params.client_id || '').trim();
-  const client = getOAuthClient(db, clientId);
+  const client = await resolveOAuthClient(db, cfg, clientId);
   if (!client) {
     throw new HttpError(400, 'Неизвестный OAuth client_id', 'INVALID_CLIENT');
   }
@@ -330,9 +441,8 @@ export function validateAuthorizeParams(db, cfg, req, params) {
   if (!codeChallenge || codeChallenge.length < 43 || codeChallenge.length > 128 || codeChallengeMethod !== 'S256') {
     throw new HttpError(400, 'Требуется PKCE с методом S256', 'INVALID_REQUEST');
   }
-  const expectedResource = resolveMcpResource(cfg, req);
-  const resource = String(params.resource || expectedResource).trim().replace(/\/+$/, '');
-  if (resource !== expectedResource.replace(/\/+$/, '')) {
+  const resource = normalizeExpectedMcpResource(cfg, req, params.resource);
+  if (!resource) {
     throw new HttpError(400, 'Недопустимый параметр resource для MCP сервера', 'INVALID_TARGET');
   }
   const requested = parseScopesString(params.scope || 'pm.read', settings.allowedScopes);
@@ -350,8 +460,21 @@ export function validateAuthorizeParams(db, cfg, req, params) {
   };
 }
 
+function applyOAuthAuthorizeCsp(res, redirectUri) {
+  let redirectOrigin = '';
+  try {
+    redirectOrigin = new URL(redirectUri).origin;
+  } catch { /* ignore */ }
+  const formAction = redirectOrigin ? `'self' ${redirectOrigin}` : "'self'";
+  res.setHeader(
+    'Content-Security-Policy',
+    `default-src 'none'; style-src 'unsafe-inline'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`
+  );
+}
+
 export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = '' }) {
   const csrfToken = randomToken(24);
+  applyOAuthAuthorizeCsp(res, authParams.redirectUri);
   res.setHeader('Set-Cookie', buildOAuthCsrfCookie(cfg, csrfToken));
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Pragma', 'no-cache');
@@ -425,7 +548,8 @@ export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = 
 }
 
 export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, userAgent) {
-  const authParams = validateAuthorizeParams(db, cfg, req, body);
+  const authParams = await validateAuthorizeParams(db, cfg, req, body);
+  applyOAuthAuthorizeCsp(res, authParams.redirectUri);
   const cookies = parseCookiesSimple(req.headers.cookie);
   const cookieCsrf = cookies[OAUTH_CSRF_COOKIE] || '';
   const formCsrf = String(body.csrf_token || '');
@@ -566,18 +690,29 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
   res.end();
 }
 
+function parseBasicClientCredentials(req) {
+  const auth = String(req?.headers?.authorization || '');
+  if (!auth.startsWith('Basic ')) return null;
+  try {
+    const dec = Buffer.from(auth.slice(6).trim(), 'base64').toString('utf8');
+    const idx = dec.indexOf(':');
+    if (idx <= 0) return null;
+    return {
+      clientId: decodeURIComponent(dec.slice(0, idx)),
+      clientSecret: decodeURIComponent(dec.slice(idx + 1)),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function authenticateOAuthClientCredentials(req, body, client) {
   if (client.tokenEndpointAuthMethod === 'none') return true;
+  const basic = parseBasicClientCredentials(req);
   let suppliedSecret = String(body.client_secret || '');
-  const auth = String(req.headers.authorization || '');
-  if (auth.startsWith('Basic ')) {
-    const dec = Buffer.from(auth.slice(6), 'base64').toString('utf8');
-    const idx = dec.indexOf(':');
-    if (idx > 0) {
-      const id = decodeURIComponent(dec.slice(0, idx));
-      if (id !== client.clientId) return false;
-      suppliedSecret = decodeURIComponent(dec.slice(idx + 1));
-    }
+  if (basic) {
+    if (basic.clientId !== client.clientId) return false;
+    suppliedSecret = basic.clientSecret;
   }
   if (!suppliedSecret || !client.clientSecretHash) return false;
   return constantTimeEqual(sha256Hex(suppliedSecret), client.clientSecretHash);
@@ -586,7 +721,7 @@ function authenticateOAuthClientCredentials(req, body, client) {
 /**
  * OAuth 2.1 Token Endpoint: supports authorization_code (PKCE S256) and refresh_token (with rotation + reuse detection).
  */
-export function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAgent = '') {
+export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAgent = '') {
   const settings = getMcpSettings(db);
   if (!settings.enabled) {
     throw new HttpError(503, 'Интеграция MCP отключена администратором', 'MCP_DISABLED');
@@ -594,16 +729,17 @@ export function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAgent = '
   const grantType = String(body.grant_type || '').trim();
   const nowSql = utcNowSql();
   const nowMs = Date.now();
+  const basicAuth = parseBasicClientCredentials(req);
 
   if (grantType === 'authorization_code') {
     const rawCode = String(body.code || '').trim();
-    const clientId = String(body.client_id || '').trim();
+    const clientId = String(body.client_id || basicAuth?.clientId || '').trim();
     const redirectUri = String(body.redirect_uri || '').trim();
     const codeVerifier = String(body.code_verifier || '').trim();
     if (!rawCode || !clientId || !redirectUri || !codeVerifier) {
       throw new HttpError(400, 'Отсутствуют обязательные параметры OAuth token', 'INVALID_REQUEST');
     }
-    const client = getOAuthClient(db, clientId);
+    const client = await resolveOAuthClient(db, cfg, clientId);
     if (!client || !authenticateOAuthClientCredentials(req, body, client)) {
       throw new HttpError(401, 'Неверные учётные данные OAuth клиента', 'INVALID_CLIENT');
     }
@@ -643,8 +779,11 @@ export function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAgent = '
     if (codeRow.client_id !== clientId || codeRow.redirect_uri !== redirectUri) {
       throw new HttpError(400, 'Несовпадение клиента или redirect_uri', 'INVALID_GRANT');
     }
-    if (body.resource && String(body.resource).replace(/\/+$/, '') !== String(codeRow.resource).replace(/\/+$/, '')) {
-      throw new HttpError(400, 'Несовпадение resource', 'INVALID_GRANT');
+    if (body.resource) {
+      const normRes = normalizeExpectedMcpResource(cfg, req, body.resource);
+      if (!normRes || normRes !== String(codeRow.resource).replace(/\/+$/, '')) {
+        throw new HttpError(400, 'Несовпадение resource', 'INVALID_GRANT');
+      }
     }
     if (!constantTimeEqual(pkceS256(codeVerifier), codeRow.code_challenge)) {
       throw new HttpError(400, 'Проверка PKCE (code_verifier) не пройдена', 'INVALID_GRANT');
@@ -772,8 +911,13 @@ export function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAgent = '
     if (parseSqlUtcMs(tok.expires_at) < nowMs) {
       throw new HttpError(400, 'Срок действия refresh_token истёк', 'INVALID_GRANT');
     }
-    if (body.client_id && String(body.client_id).trim() !== tok.clientId) {
+    const reqClientId = String(body.client_id || basicAuth?.clientId || '').trim();
+    if (reqClientId && reqClientId !== tok.clientId) {
       throw new HttpError(400, 'Несовпадение client_id', 'INVALID_GRANT');
+    }
+    const refreshClient = getOAuthClient(db, tok.clientId);
+    if (refreshClient && refreshClient.tokenEndpointAuthMethod !== 'none' && !authenticateOAuthClientCredentials(req, body, refreshClient)) {
+      throw new HttpError(401, 'Неверные учётные данные OAuth клиента', 'INVALID_CLIENT');
     }
 
     const user = db.get(

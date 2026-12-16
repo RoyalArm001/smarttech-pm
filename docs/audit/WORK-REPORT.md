@@ -638,3 +638,18 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - **Admin Panel `#users` & `#system` UI Stability Fix:**
   - `public/system-admin.js`, `public/app.js`, `public/employee-monitoring.js`, `src/http.mjs`: Removed obsolete 5s `renderSystem()` loop, implemented in-place progress patching when an update job is active, cancelled polling on navigation/logout, and preserved open modals/menus/inputs across background refreshes.
 - **Verification:** Offline regression suites, Playwright real-Chromium tests (`tests/browser-system-admin.mjs`, `tests/browser-ui-local.mjs`), and GitHub Actions 9/9 matrix (including real MariaDB 10.11 direct upgrade + backup/restore with 15 `admin_preconfigured` employees and historical `'warning'`/`'error'`/`'info'` hash-chained audit logs in `tests/mariadb-upgrade-ci.mjs`).
+
+---
+
+## 30. 2026-12-16 — Antigravity: `v1.10.2` Critical Claude Custom Connector & MCP `2025-11-25` Compatibility Fix
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.2 Claude MCP Compatibility log](worklogs/antigravity-2026-12-16-v1102-claude-mcp-compat.md)
+- **Reported Issue:** Claude rejected `https://bebest.am/mcp` with `"Bebest MCP doesn't seem to be a connector that Claude supports"` (reference `ofid_4ef367a0d4d509aa`).
+- **Confirmed Root Causes & Fixes:**
+  1. **Production Deployment State:** Production `bebest.am` had failed installing `v1.10.0` (`audit_logs` CHECK failure resolved in `v1.10.1`), so `/mcp` & `/.well-known/oauth-*` were not yet deployed; additionally direct TCP probing to `2.56.204.8:443` from the local environment returned `ECONNREFUSED` (ICMP reachable, TCP 80/443 closed/blocked to local IP).
+  2. **`deploy/cpanel-security.htaccess`:** Previously blocked all `/.well-known/oauth-*` & `/.well-known/openid-configuration` paths with HTTP `403` via `RewriteRule "(^|/)\." - [F,L]`. Updated allowlist while keeping `.env`/`.git` blocked.
+  3. **Unimplemented CIMD (`src/mcp-oauth.mjs`):** Previously advertised `client_id_metadata_document_supported: true` while `getOAuthClient` only checked local DB. Implemented SSRF-hardened `resolveOAuthClient` via `safeOutboundRequest` (exact `client_id` check, public-client-only, DNS-pinned, cached in `mcp_oauth_clients`).
+  4. **Unauthenticated `GET`/`HEAD`/`DELETE` `/mcp` (`src/mcp-server.mjs`):** Previously returned `405`/`204` before auth check without `WWW-Authenticate`. Now authenticates first and returns `401` + RFC 9728 `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"`.
+  5. **CORS & Chrome CSP `form-action` (`src/http.mjs`, `src/mcp-oauth.mjs`):** Added cookie-free CORS (`OPTIONS -> 204`, `Access-Control-Expose-Headers: WWW-Authenticate, MCP-Protocol-Version, Mcp-Session-Id`, `Cross-Origin-Resource-Policy: cross-origin`) for Claude & MCP Inspector, and updated `/oauth/authorize` CSP `form-action` to permit `'self'` + validated callback origin.
+  6. **Protocol `2025-11-25`, OIDC Fallback & `client_secret_basic` (`src/mcp-server.mjs`, `src/mcp-oauth.mjs`):** Added `2025-11-25` negotiation, `/.well-known/openid-configuration` + `HEAD` probes, `Authorization: Basic` `client_id` extraction on `/oauth/token`, and origin-level `resource` normalization.
+- **Verification:** Verified locally via `tests/mcp-claude-integration.test.mjs` (full CIMD, DCR, `client_secret_basic`, CORS, CSP, `401` `WWW-Authenticate`, 2FA) and via real Apache 2 + Phusion Passenger + `deploy/cpanel-security.htaccess` in GitHub Actions `hosting` (`tests/passenger.sh`). Live `https://bebest.am` & Claude web UI test remain pending production update to `v1.10.2` + `.htaccess` sync.

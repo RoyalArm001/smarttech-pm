@@ -5,8 +5,8 @@
 <IfModule mod_rewrite.c>
   RewriteEngine On
 
-  # AutoSSL HTTP-01 tokens and RFC 9116 security.txt must stay reachable; no other dot-directory is allowed.
-  RewriteRule "^\.well-known/(?:acme-challenge/[A-Za-z0-9_-]+|security\.txt)$" - [L]
+  # AutoSSL HTTP-01 tokens, RFC 9116 security.txt, and OAuth 2.1 / MCP discovery metadata must stay reachable; no other dot-directory is allowed.
+  RewriteRule "^\.well-known/(?:acme-challenge/[A-Za-z0-9_-]+|security\.txt|oauth-protected-resource(?:/mcp)?|oauth-authorization-server(?:/mcp)?|openid-configuration)$" - [L]
   # Block all other dotfiles and dot-directories (.git, .env, .htaccess, etc.)
   RewriteRule "(^|/)\." - [F,L]
 
