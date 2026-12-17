@@ -54,8 +54,25 @@ try {
   assert.equal(manifestCheck.json.display, 'standalone');
   assert.equal(manifestCheck.json.start_url, '/');
   assert.equal(manifestCheck.json.version, versionPkg);
+  assert.equal(manifestCheck.json.lang, 'ru');
+  assert.equal(manifestCheck.json.dir, 'ltr');
+  assert.equal(manifestCheck.json.prefer_related_applications, false);
+  assert.ok(Array.isArray(manifestCheck.json.categories) && manifestCheck.json.categories.includes('productivity'));
+  assert.ok(Array.isArray(manifestCheck.json.display_override) && manifestCheck.json.display_override.includes('standalone'));
+  assert.ok(Array.isArray(manifestCheck.json.shortcuts) && manifestCheck.json.shortcuts.length >= 3);
+  assert.ok(Array.isArray(manifestCheck.json.screenshots) && manifestCheck.json.screenshots.some(s => s.form_factor === 'wide') && manifestCheck.json.screenshots.some(s => s.form_factor === 'narrow'));
+  assert.equal(manifestCheck.json.launch_handler?.client_mode?.[0], 'focus-existing');
   assert.ok(manifestCheck.json.icons.some(i => i.sizes === '192x192'));
   assert.ok(manifestCheck.json.icons.some(i => i.sizes === '512x512'));
+  for (const shot of manifestCheck.json.screenshots) {
+    const shotRes = await page.evaluate(async u => {
+      const r = await fetch(u);
+      return { status: r.status, ct: r.headers.get('content-type') || '', size: (await r.arrayBuffer()).byteLength };
+    }, shot.src);
+    assert.equal(shotRes.status, 200, `Screenshot ${shot.src} must return HTTP 200`);
+    assert.ok(shotRes.ct.includes('image/png'), `Screenshot ${shot.src} must be image/png`);
+    assert.ok(shotRes.size > 1024, `Screenshot ${shot.src} must be non-empty PNG`);
+  }
 
   // 2. Verify Service Worker registration, activation & cache security (no /api/ responses cached)
   const swCheck = await page.evaluate(async () => {
@@ -109,5 +126,7 @@ try {
   await browser?.close();
   await app.stop().catch(() => {});
   mysql.drop();
-  fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {}
 }

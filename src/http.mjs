@@ -377,11 +377,20 @@ export function serveStaticFile(cfg, req, res, url) {
       const m = JSON.parse(buf.toString('utf8'));
       m.version = appVer;
       m.version_name = `v${appVer}`;
+      const stampLocalAsset = item => (
+        item && typeof item.src === 'string' && item.src.startsWith('/') && !item.src.includes('?')
+          ? { ...item, src: `${item.src}?v=${cfg.webBuildId}` }
+          : item
+      );
       if (cfg.webBuildId && Array.isArray(m.icons)) {
-        m.icons = m.icons.map(icon => (
-          icon && typeof icon.src === 'string' && icon.src.startsWith('/') && !icon.src.includes('?')
-            ? { ...icon, src: `${icon.src}?v=${cfg.webBuildId}` }
-            : icon
+        m.icons = m.icons.map(stampLocalAsset);
+      }
+      if (cfg.webBuildId && Array.isArray(m.screenshots)) {
+        m.screenshots = m.screenshots.map(stampLocalAsset);
+      }
+      if (cfg.webBuildId && Array.isArray(m.shortcuts)) {
+        m.shortcuts = m.shortcuts.map(sc => (
+          sc && Array.isArray(sc.icons) ? { ...sc, icons: sc.icons.map(stampLocalAsset) } : sc
         ));
       }
       buf = Buffer.from(JSON.stringify(m, null, 2) + '\n');
@@ -409,6 +418,7 @@ export function createRequestHandler({ db, cfg, routes }) {
     'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
     'logo.svg', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
     'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png',
+    'screenshot-wide.png', 'screenshot-narrow.png',
   ]) {
     const file = path.join(cfg.publicDir, name);
     if (fs.existsSync(file)) buildHash.update(fs.readFileSync(file));

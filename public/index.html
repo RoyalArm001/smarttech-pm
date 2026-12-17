@@ -27,6 +27,11 @@
   <div class="top-bar-controls">
     <div class="top-bar-collapsibles" id="topBarCollapsibles">
       <div class="top-bar-collapsibles-inner">
+        <button type="button" class="btn sm icon-btn icon-accent" id="quickInstallPwaBtn" title="Установить приложение (PWA)" aria-label="Установить приложение (PWA)" hidden>
+          <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+        </button>
         <button type="button" class="btn sm icon-btn icon-accent" id="quickNotifBtn" title="Включить уведомления о задачах" aria-label="Включить уведомления о задачах" hidden>
           <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M10.27 21a2 2 0 0 0 3.46 0"/><path d="M15 8h6"/><path d="M18 5v6"/><path d="M20 14.46a9 9 0 0 0 .74.87A1 1 0 0 1 20 17H4a1 1 0 0 1-.74-1.67C4.59 13.96 6 12.5 6 8a6 6 0 0 1 8.75-5.33"/>
@@ -273,6 +278,8 @@
   <main>
     <div class="area-context" id="areaContext">Рабочее пространство</div>
     <header class="top"><h1 id="title"></h1><div id="topActions"></div></header>
+    <div id="pwaClientUpdateBanner" class="alert-banner alert-warn update-offer-banner" hidden></div>
+    <div id="pwaInstallBanner" class="alert-banner alert-ok update-offer-banner" hidden></div>
     <div id="updateOfferBanner" class="alert-banner alert-warn update-offer-banner" hidden></div>
     <div id="offlineBanner" class="alert-banner alert-bad" hidden>Нет подключения к интернету — приложение работает онлайн</div>
     <div id="view"></div>

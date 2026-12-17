@@ -26,7 +26,7 @@ const CRITICAL_SHELL_ASSETS = [
   '/manifest.webmanifest',
   '/logo.svg',
 ];
-const SHELL_ASSET_RE = /^\/(support\.js|employee-monitoring\.js|system-admin\.js|file-preview\.js|pdfjs\.js|pdfjs-worker\.js|index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$/;
+const SHELL_ASSET_RE = /^\/(support\.js|employee-monitoring\.js|system-admin\.js|file-preview\.js|pdfjs\.js|pdfjs-worker\.js|index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png|screenshot-wide\.png|screenshot-narrow\.png)$/;
 
 function isAppCacheName(name) {
   return /^(smarttech|smart-tech|workbox|pwa-shell)/i.test(String(name || ''));
@@ -298,6 +298,30 @@ self.addEventListener('notificationclick', event => {
     }
     if (self.clients.openWindow) {
       await self.clients.openWindow(targetUrl);
+    }
+  })());
+});
+
+// Background Sync: notify open clients to refresh state and check for updates after connectivity returns.
+self.addEventListener('sync', event => {
+  if (event.tag !== 'smarttech-reconnect-sync') return;
+  event.waitUntil((async () => {
+    try { await self.registration.update(); } catch { /* ignore offline */ }
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clients) {
+      client.postMessage({ type: 'smarttech:bg-sync', version: APP_VERSION, build: APP_BUILD });
+    }
+  })());
+});
+
+// Periodic Background Sync: keep installed PWA shell up to date without caching private API responses.
+self.addEventListener('periodicsync', event => {
+  if (event.tag !== 'smarttech-version-sync') return;
+  event.waitUntil((async () => {
+    try { await self.registration.update(); } catch { /* ignore transient offline */ }
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const client of clients) {
+      client.postMessage({ type: 'smarttech:periodic-sync', version: APP_VERSION, build: APP_BUILD });
     }
   })());
 });

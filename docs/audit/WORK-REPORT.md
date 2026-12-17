@@ -670,3 +670,33 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Preserved `user_integrations.status = 'connected'` when Profile auth succeeds even if Files/Talk fails; preserved encrypted ciphertext on local decryption errors with `INTEGRATION_DECRYPT_ERROR`.
   - Skipped `needs_reauth` accounts in scheduled background sweeps (`!force`), raised `needs_reauth` auto-connect retry cooldown from `60s` to `3600s`, suppressed duplicate incident writes on local `requireNextcloudConn` rejections, and updated Problems Dashboard (`public/employee-monitoring.js`, `public/i18n.js`) with System vs Employee badges and HY/RU/EN category translations.
 - **Verification:** Extended `tests/nextcloud-monitoring-regression.test.mjs` with a 16-account suite verifying all 7 error classes, `INC-B7D768B8`/`INC-9CF16A85` prevention, ciphertext preservation, overlapping sweep mutex, auto-resolution, and restart survival; full local suite + 9/9 GitHub Actions CI required before publication.
+
+---
+
+## 32. 2026-12-16 — Codex & Antigravity: `v1.10.4` Automatic Update Reliability, Passenger Worker Hardening & Nextcloud Credential / Incident Auto-Resolution
+
+- **Worker identities:** Codex & Antigravity (Google DeepMind agent) · **Worker logs:** [Codex Update Investigation log](worklogs/codex-2026-12-16-update-investigation.md), [Antigravity Auto-Update & Nextcloud Fix log](worklogs/antigravity-2026-12-16-auto-update-fix.md), [Armenian Investigation Summary](update-investigation-2026-12-16.hy.md)
+- **Publication:** Committed on `main` as `98a1a82` and pushed with tag `v1.10.4`.
+- **Auto-Update Reliability Fixes (`lib/update-errors.mjs`, `lib/release.mjs`, `lib/operations.mjs`, `lib/autoupdate.mjs`, `lib/deployment.mjs`, `lib/git.mjs`, `scripts/backup.mjs`, `scripts/worker.mjs`, `src/routes.mjs`, `src/app.mjs`):**
+  - Bounded transient GitHub DNS/HTTP/download retries with sanitized underlying error codes; prevented transient download failures from quarantining a release; compared update availability against the active release rather than the repository worker's version; executed pre-update backup using the staged target release in a fresh process.
+  - Fixed `autoUpdateScheduleDue` so `"Any hour"` (`preferredHourLocal: null`) stays install-eligible even immediately after a recent check; added in-app periodic auto-update sweep (`src/app.mjs`, `routes.triggerAutoUpdateSweep`); hardened detached Passenger worker `PATH`/`HOME`/`worker.log` and POSIX `npm-cli.js` fallback; made pre-install Git sync non-fatal when a verified GitHub Release is ready; avoided 12h install cooldown on Git-only syncs; kept health watchdog active in `cron` mode after transient errors.
+- **Nextcloud Credential Preservation & Immediate Incident Auto-Resolution (`src/monitoring-and-incidents.mjs`, `src/integrations-routes.mjs`, `public/app.js`, `public/employee-monitoring.js`, `public/i18n.js`):**
+  - Stopped trimming Nextcloud passwords so leading/trailing spaces are preserved; allowed login-only updates reusing existing encrypted `accessSecret`.
+  - Exported `resolveIntegrationIncidents()` and wired immediate auto-resolution of open `INTEGRATION_REAUTH_REQUIRED` and integration incidents across all successful Nextcloud/Google connect, verify, test, OAuth, live API, and partial monitoring recovery (`profileStatus === 'connected'`) paths.
+  - Defaulted Problems Dashboard (`#problems`) to `status=active` and separated resolved/archived incidents in the Employee Center modal.
+- **Verification:** Verified locally with `tests/autoupdate-scheduler.test.mjs`, `tests/autoupdate.test.mjs`, `tests/deployment.test.mjs`, `tests/update-transport.test.mjs`, `tests/installed-version-upgrade.test.mjs`, `tests/nextcloud-monitoring-regression.test.mjs`, `tests/employee-support-monitoring.test.mjs`, `tests/system-admin-center.test.mjs`, `tests/i18n-ui.test.mjs`, and `tests/external-security.test.mjs` (Node v24.19.0 + isolated MariaDB 11.4.14).
+
+---
+
+## 33. 2026-12-17 — Antigravity: `v1.10.5` PWA Install Prompt, Rich Manifest, Screenshots & Installed App Update Flow
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.5 PWA Install & Update log](worklogs/antigravity-2026-12-17-v1105-pwa-install-update.md)
+- **Root Causes Addressed:**
+  1. `beforeinstallprompt` was intercepted with `event.preventDefault()` while `#btnInstallPwa` was only shown inside `#settings/notifications`, and `manifest.webmanifest` lacked `screenshots` (`wide` + `narrow`) needed for Chrome's Richer Install UI and PWABuilder.
+  2. `smarttech:sw-version` (after `controllerchange` → `GET_VERSION`) did not schedule an update reload on newer builds, and non-super-admin users had no persistent update banner when auto-reload was deferred by an open modal or draft.
+- **Implemented Fixes (`public/manifest.webmanifest`, `public/sw.js`, `public/index.html`, `public/app.js`, `public/i18n.js`, `public/screenshot-wide.png`, `public/screenshot-narrow.png`, `src/http.mjs`, `scripts/build.mjs`, `.github/workflows/ci.yml`, `tests/browser-pwa.mjs`):**
+  - Added top-bar `#quickInstallPwaBtn` (Chrome/Edge/Android + iOS Safari guidance), dismissible workspace `#pwaInstallBanner`, and universal `#pwaClientUpdateBanner` with 1-click **"Обновить приложение"**.
+  - Added branded zero-PII `screenshot-wide.png` (1280×720) & `screenshot-narrow.png` (540×960) with `webBuildId` cache busting and build/CI bundle verification.
+  - Added applicable PWABuilder manifest fields (`lang`, `dir`, `display_override`, `categories`, `prefer_related_applications`, `related_applications`, `launch_handler`, `edge_side_panel`, `screenshots`, 4 `shortcuts`) and safe Service Worker `sync` / `periodicsync` handlers (without caching `/api/` JSON).
+  - Intentionally omitted non-applicable PWABuilder items (`iarc_rating_id`, `scope_extensions`, `file_handlers`, `protocol_handlers`, `share_target`, `widgets`, `window-controls-overlay`, `tabbed`, `note_taking`).
+- **Verification:** Verified locally with `npm run build`, `npm run release`, `tests/i18n-ui.test.mjs`, `tests/external-security.test.mjs`, `tests/system-admin-center.test.mjs`, and Playwright `tests/browser-pwa.mjs` on isolated MariaDB 11.4.14. Real-device HTTPS install prompt and live PWABuilder rescan await production deployment after CI publication of `v1.10.5`.

@@ -756,7 +756,7 @@ test('SQLite backup accepts admin_preconfigured & expanded integration statuses 
     currentPacked.files['public/robots.txt'] = Buffer.from('User-agent: *\nDisallow: /\n').toString('base64');
     const badCurrentBytes = Buffer.from(JSON.stringify(currentPacked));
     const badCurrentDigest = 'sha256:' + crypto.createHash('sha256').update(badCurrentBytes).digest('hex');
-    assert.throws(() => inspect(badCurrentBytes, { version: '1.10.3', digest: badCurrentDigest }, { requireCurrentManifest: true }), /Invalid release file/);
+    assert.throws(() => inspect(badCurrentBytes, { version: '1.10.5', digest: badCurrentDigest }, { requireCurrentManifest: true }), /Invalid release file/);
 
     const opsDb = openOperations(retCtx.shared);
     try {

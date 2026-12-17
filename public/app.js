@@ -793,11 +793,41 @@ function isReleaseNewer(nextBuild, nextVersion) {
   return { changed: buildChanged || versionChanged || legacyUpgrade, build: cleanBuild, version: cleanVer, key: cleanBuild || cleanVer };
 }
 
+function renderPwaClientUpdateBanner() {
+  const banner = $('#pwaClientUpdateBanner');
+  if (!banner) return;
+  if (!availablePwaRelease) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+  const nextVer = availablePwaRelease.version ? `v${availablePwaRelease.version}` : '';
+  const curVer = appVersionLabel ? `v${appVersionLabel}` : '';
+  const verHint = nextVer && nextVer !== curVer ? ` (${curVer ? `${curVer} → ` : ''}${nextVer})` : (nextVer ? ` (${nextVer})` : '');
+  banner.innerHTML = `
+    <div>
+      <b>${esc(AppI18n.translate('Доступна новая версия приложения'))}${esc(verHint)}</b>
+      <span class="sub">· ${esc(AppI18n.translate('Обновите, чтобы загрузить последние исправления.'))}</span>
+    </div>
+    <div class="hdr-actions">
+      <button type="button" class="btn sm primary" id="btnApplyPwaClientUpdate">${esc(AppI18n.translate('Обновить приложение'))}</button>
+    </div>`;
+  banner.hidden = false;
+  const applyBtn = $('#btnApplyPwaClientUpdate');
+  if (applyBtn) {
+    applyBtn.onclick = () => {
+      applyBtn.disabled = true;
+      window.SmartTechPwaUpdate?.applyNow?.().catch(() => { applyBtn.disabled = false; });
+    };
+  }
+}
+
 function schedulePwaReload(nextBuild, nextVersion, { force = false } = {}) {
   if (swUpdateReloading || window.SmartTechMaintenance?.active) return false;
   const diff = isReleaseNewer(nextBuild, nextVersion);
   if (!diff.changed) return false;
   availablePwaRelease = { build: diff.build, version: diff.version || appVersionLabel };
+  renderPwaClientUpdateBanner();
   if (!force && window.SmartTechMaintenance?.canAutoReload && !window.SmartTechMaintenance.canAutoReload(diff.key)) {
     return false;
   }
@@ -918,8 +948,15 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
         appVersionLabel = String(msg.version);
         renderFooters();
       }
-      if (msg.type === 'smarttech:sw-waiting' || msg.type === 'smarttech:sw-activated') {
+      if (msg.type === 'smarttech:sw-waiting' || msg.type === 'smarttech:sw-activated' || isReleaseNewer(msg.build, msg.version).changed) {
         schedulePwaReload(msg.build, msg.version);
+      }
+      return;
+    }
+    if (msg.type === 'smarttech:bg-sync' || msg.type === 'smarttech:periodic-sync') {
+      checkPwaSwUpdate().catch(() => {});
+      if (S.me && !S.setupMode && !hasBlockingUiInteraction()) {
+        syncNotifications({ notify: false }).catch(() => {});
       }
       return;
     }
@@ -980,10 +1017,18 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
       });
     });
     reg.update().catch(() => {});
+    if ('periodicSync' in reg && navigator.permissions?.query) {
+      navigator.permissions.query({ name: 'periodic-background-sync' }).then(st => {
+        if (st.state === 'granted') {
+          reg.periodicSync.register('smarttech-version-sync', { minInterval: 12 * 3600_000 }).catch(() => {});
+        }
+      }).catch(() => {});
+    }
   }).catch(() => {});
 }
 
 let deferredPwaInstallPrompt = null;
+const PWA_INSTALL_DISMISSED_KEY = 'smarttech-pwa-install-dismissed';
 function isStandalonePwa() {
   try {
     return Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true);
@@ -991,15 +1036,88 @@ function isStandalonePwa() {
     return false;
   }
 }
+function isIosSafariPwaCandidate() {
+  try {
+    const ua = navigator.userAgent || '';
+    const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isSafari = /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/i.test(ua);
+    return Boolean(isIos && isSafari && !isStandalonePwa());
+  } catch {
+    return false;
+  }
+}
+async function triggerPwaInstallFlow() {
+  const promptEv = deferredPwaInstallPrompt;
+  if (promptEv) {
+    try {
+      await promptEv.prompt();
+      const choice = await promptEv.userChoice;
+      if (choice?.outcome === 'accepted') {
+        try { localStorage.removeItem(PWA_INSTALL_DISMISSED_KEY); } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    deferredPwaInstallPrompt = null;
+    renderPwaInstallUi();
+    if (typeof view === 'string' && view === 'settings' && String(location.hash || '').startsWith('#settings/notifications')) {
+      renderSettings('notifications').catch(() => {});
+    }
+    return;
+  }
+  if (isIosSafariPwaCandidate()) {
+    toast('В Safari нажмите «Поделиться» → «На экран „Домой“»');
+    return;
+  }
+  toast('Можно установить через меню браузера «Установить приложение»');
+}
+function renderPwaInstallUi() {
+  const standalone = isStandalonePwa();
+  const canPrompt = Boolean(!standalone && (deferredPwaInstallPrompt || isIosSafariPwaCandidate()));
+  const topBtn = $('#quickInstallPwaBtn');
+  if (topBtn) topBtn.hidden = !canPrompt;
+  const banner = $('#pwaInstallBanner');
+  if (!banner) return;
+  let dismissed = false;
+  try { dismissed = localStorage.getItem(PWA_INSTALL_DISMISSED_KEY) === '1'; } catch { /* ignore */ }
+  if (!canPrompt || dismissed || !S.me || S.setupMode) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+  const iosMode = !deferredPwaInstallPrompt && isIosSafariPwaCandidate();
+  banner.innerHTML = `
+    <div>
+      <b>${esc(AppI18n.translate('Установить приложение Smart Tech PM'))}</b>
+      <span class="sub">· ${esc(AppI18n.translate(iosMode ? 'В Safari нажмите «Поделиться» → «На экран „Домой“»' : 'Быстрый запуск с рабочего стола или экрана телефона и мгновенные уведомления.'))}</span>
+    </div>
+    <div class="hdr-actions">
+      ${iosMode ? '' : `<button type="button" class="btn sm primary" id="btnBannerInstallPwa">${esc(AppI18n.translate('Установить'))}</button>`}
+      <button type="button" class="btn sm" id="btnBannerDismissPwa">${esc(AppI18n.translate('Позже'))}</button>
+    </div>`;
+  banner.hidden = false;
+  const instBtn = $('#btnBannerInstallPwa');
+  if (instBtn) instBtn.onclick = () => triggerPwaInstallFlow();
+  const dismBtn = $('#btnBannerDismissPwa');
+  if (dismBtn) {
+    dismBtn.onclick = () => {
+      try { localStorage.setItem(PWA_INSTALL_DISMISSED_KEY, '1'); } catch { /* ignore */ }
+      banner.hidden = true;
+    };
+  }
+}
+$('#quickInstallPwaBtn')?.addEventListener('click', () => { triggerPwaInstallFlow(); });
 window.addEventListener('beforeinstallprompt', event => {
   event.preventDefault();
   deferredPwaInstallPrompt = event;
+  renderPwaInstallUi();
   if (typeof view === 'string' && view === 'settings' && String(location.hash || '').startsWith('#settings/notifications')) {
     renderSettings('notifications').catch(() => {});
   }
 });
 window.addEventListener('appinstalled', () => {
   deferredPwaInstallPrompt = null;
+  try { localStorage.removeItem(PWA_INSTALL_DISMISSED_KEY); } catch { /* ignore */ }
+  renderPwaInstallUi();
+  toast('Приложение Smart Tech PM установлено');
   if (typeof view === 'string' && view === 'settings' && String(location.hash || '').startsWith('#settings/notifications')) {
     renderSettings('notifications').catch(() => {});
   }
@@ -1035,11 +1153,16 @@ function updateQuickActionIcons() {
   if (!S.me) closeMobileSheet();
   if (!activeSession) closeTopProfilePopover();
   syncTopBarScrollState();
+  renderPwaInstallUi();
+  renderPwaClientUpdateBanner();
 }
 
 function syncOnlineStatus() {
   const banner = $('#offlineBanner');
   if (banner) banner.hidden = navigator.onLine !== false;
+  if (navigator.onLine === false && swRegistration && 'sync' in swRegistration) {
+    swRegistration.sync.register('smarttech-reconnect-sync').catch(() => {});
+  }
 }
 window.addEventListener('offline', syncOnlineStatus);
 window.addEventListener('online', () => {
@@ -3214,6 +3337,7 @@ async function loadAppVersion(force = false, { forceReload = false } = {}) {
       } else {
         availablePwaRelease = null;
         pendingSwUpdate = null;
+        renderPwaClientUpdateBanner();
       }
       return h;
     }

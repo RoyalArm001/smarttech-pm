@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.10.5 — 2026-12-17
+
+- **PWA Install Experience & Richer Install UI (`public/index.html`, `public/app.js`, `public/i18n.js`, `public/manifest.webmanifest`, `public/screenshot-wide.png`, `public/screenshot-narrow.png`, `src/http.mjs`):**
+  - Added a visible top-bar install button (`#quickInstallPwaBtn`) and a dismissible workspace install banner (`#pwaInstallBanner`, persisted in `localStorage` under `smarttech-pwa-install-dismissed` and cleared on `appinstalled`) so Chrome, Edge, Android, and iOS Safari users can install Smart Tech PM directly without navigating into Settings.
+  - Generated branded zero-PII desktop (`1280×720`, `wide`) and mobile (`540×960`, `narrow`) screenshots (`public/screenshot-wide.png`, `public/screenshot-narrow.png`), included them in build/release verification (`scripts/build.mjs`, `.github/workflows/ci.yml`), and stamped them with `webBuildId` cache busting in `src/http.mjs`.
+  - Completed applicable PWABuilder manifest enhancements: `lang`, `dir`, `display_override` (`["standalone", "minimal-ui"]`), `categories` (`["business", "productivity"]`), `prefer_related_applications: false`, `related_applications: []`, `launch_handler` (`focus-existing`), `edge_side_panel`, `screenshots`, and 4 app `shortcuts` (`/#dashboard`, `/#board`, `/#projects`, `/#chat`).
+- **Installed PWA App Update Reliability & Background Sync (`public/sw.js`, `public/app.js`, `public/index.html`, `public/i18n.js`, `tests/browser-pwa.mjs`):**
+  - Added a universal `#pwaClientUpdateBanner` with a one-click **"Обновить приложение"** action visible to all users whenever a newer PWA release is detected and auto-reload is deferred by an open modal or unsaved draft.
+  - Fixed `smarttech:sw-version` handling after `controllerchange` so a newly activated Service Worker build reliably schedules an update reload (`schedulePwaReload`).
+  - Added safe Service Worker `sync` (`smarttech-reconnect-sync`) and `periodicsync` (`smarttech-version-sync`, 12h when permission is granted) handlers that trigger `self.registration.update()` and notify clients without caching `/api/` JSON responses.
+  - Extended Playwright R35 PWA verification (`tests/browser-pwa.mjs`) to verify all new manifest fields and live HTTP 200 PNG screenshot delivery.
+- **Audit & Worklog Organization (`docs/audit/WORK-REPORT.md`, `docs/audit/worklogs/antigravity-2026-12-17-v1105-pwa-install-update.md`):**
+  - Consolidated `v1.10.4` and `v1.10.5` entries into `docs/audit/WORK-REPORT.md` and separated the `v1.10.5` worklog into its own dedicated file under `docs/audit/worklogs/`.
+
 ## 1.10.4 — 2026-12-16
 
 - Retry transient GitHub DNS, connection, HTTP and interrupted asset-transfer failures within a bounded deadline; report sanitized underlying error codes instead of only `fetch failed`.

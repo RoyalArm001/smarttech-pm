@@ -56,3 +56,4 @@
   - `tests/nextcloud-monitoring-regression.test.mjs`: added regression test covering password space preservation, login-only update, immediate `INTEGRATION_REAUTH_REQUIRED` resolution on admin save, user test, live Files call, and partial monitoring check, plus `status=active` vs `status=resolved` filtering.
   - `CHANGELOG.md`: updated `1.10.4` release notes with auto-update and Nextcloud fixes.
 - DB/API/config/dependency impact: Additive query filter `status=active` only; no schema, config, secret, or dependency changes.
+- Publication: Committed on `main` as `98a1a82` and pushed to `origin` with tag `v1.10.4` (`6f7ec25..98a1a82`). Subsequent `v1.10.5` PWA work is tracked separately in `docs/audit/worklogs/antigravity-2026-12-17-v1105-pwa-install-update.md`.
