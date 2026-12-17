@@ -276,7 +276,7 @@ export function resolveIntegrationIncidents(db, {
     const empId = Number(employeeId);
     if (Number.isInteger(empId) && empId > 0) {
       if (scope === 'auth') {
-        const comps = provider === 'nextcloud' ? ['nextcloud', 'nextcloud_files', 'nextcloud_talk'] : ['google_drive'];
+        const comps = provider === 'nextcloud' ? ['nextcloud'] : ['google_drive'];
         const ph = comps.map(() => '?').join(',');
         resolvedEmployee = Number(db.run(
           `UPDATE employee_incidents
@@ -313,7 +313,7 @@ export function resolveIntegrationIncidents(db, {
         )?.changes || 0);
       }
     }
-    if (provider === 'nextcloud' && (scope === 'all' || scope === 'auth')) {
+    if (provider === 'nextcloud' && scope === 'all') {
       resolvedShared = Number(db.run(
         `UPDATE employee_incidents
          SET status = 'resolved',

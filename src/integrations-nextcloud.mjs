@@ -105,6 +105,19 @@ function parseJsonSafe(buf) {
   try { return JSON.parse(buf.toString('utf8')); } catch { return null; }
 }
 
+function verifiedOcsData(body, kind) {
+  const ocs = parseJsonSafe(body)?.ocs;
+  const data = ocs?.data;
+  const metaOk = !ocs?.meta || (ocs.meta.status === 'ok' && [100, 200].includes(Number(ocs.meta.statuscode)));
+  const valid = data && typeof data === 'object' && !Array.isArray(data)
+    && (kind === 'profile' ? typeof data.id === 'string' && data.id.trim().length > 0
+      : data.capabilities && typeof data.capabilities === 'object' && !Array.isArray(data.capabilities));
+  if (!metaOk || !valid) {
+    throw new HttpError(502, 'Nextcloud вернул некорректный ответ OCS', 'UPSTREAM_INVALID_RESPONSE');
+  }
+  return data;
+}
+
 function mapNextcloudError(status, retryAfterSec = 0, fallback = 'Ошибка запроса к Nextcloud') {
   if (status === 401) return new HttpError(401, 'Требуется повторная авторизация Nextcloud', 'INTEGRATION_REAUTH_REQUIRED');
   if (status === 403) return new HttpError(403, 'Недостаточно прав в Nextcloud для этого ресурса', 'REMOTE_ACCESS_REQUIRED');
@@ -311,7 +324,9 @@ export async function fetchNextcloudProfileAndCapabilities(
   const base = validateIntegrationUrl(baseUrl, cfg, { allowedHosts: ncAllowedHosts(cfg), asBaseUrl: true });
   const conn = { baseUrl: base.normalized, loginName, accessSecret: appPassword };
   const timeoutMs = Number(cfg?.integrations?.requestTimeoutMs) || undefined;
-  let capJson = useCapabilitiesCache ? capabilitiesCache.get(base.origin) : null;
+  // Capabilities can differ by user/group and by installations hosted under different paths.
+  const capabilitiesKey = JSON.stringify([base.normalized, String(loginName)]);
+  let capJson = useCapabilitiesCache ? capabilitiesCache.get(capabilitiesKey) : null;
   let userRes;
   let capRes = null;
 
@@ -341,8 +356,8 @@ export async function fetchNextcloudProfileAndCapabilities(
       if (capRes.status < 200 || capRes.status >= 300) {
         throw mapNextcloudError(capRes.status, capRes.retryAfterSec, 'Не удалось получить возможности Nextcloud');
       }
-      capJson = parseJsonSafe(capRes.body)?.ocs?.data || {};
-      capabilitiesCache.set(base.origin, capJson);
+      capJson = verifiedOcsData(capRes.body, 'capabilities');
+      capabilitiesCache.set(capabilitiesKey, capJson);
     }
   } else {
     const reqs = [
@@ -377,11 +392,11 @@ export async function fetchNextcloudProfileAndCapabilities(
       if (capRes.status < 200 || capRes.status >= 300) {
         throw mapNextcloudError(capRes.status, capRes.retryAfterSec, 'Не удалось получить возможности Nextcloud');
       }
-      capJson = parseJsonSafe(capRes.body)?.ocs?.data || {};
-      capabilitiesCache.set(base.origin, capJson);
+      capJson = verifiedOcsData(capRes.body, 'capabilities');
+      capabilitiesCache.set(capabilitiesKey, capJson);
     }
   }
-  const userJson = parseJsonSafe(userRes.body)?.ocs?.data || {};
+  const userJson = verifiedOcsData(userRes.body, 'profile');
   const caps = capJson.capabilities || {};
   const spreed = caps.spreed && typeof caps.spreed === 'object' ? caps.spreed : null;
   const rawFeatures = Array.isArray(spreed?.features) ? spreed.features.map(String) : [];

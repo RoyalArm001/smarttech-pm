@@ -159,14 +159,6 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   const notifiedIdCache = new TtlLruCache(256, 6 * 3600_000);
   const sentRefCache = new TtlLruCache(500, 5 * 60_000);
   const singleFlight = new SingleFlight();
-  const resolvedGuardCache = new Set();
-
-  function clearResolvedGuardForUser(userId) {
-    const prefix = `${userId}:`;
-    for (const key of resolvedGuardCache) {
-      if (key.startsWith(prefix)) resolvedGuardCache.delete(key);
-    }
-  }
 
   // Per-user rate limiters protecting both cPanel workers and upstream API quotas
   const authLimiter = new UserRateLimiter(15 * 60_000, 30);
@@ -183,7 +175,6 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     talkPageCache.deletePrefix(prefix);
     notifiedIdCache.deletePrefix(prefix);
     sentRefCache.deletePrefix(prefix);
-    clearResolvedGuardForUser(userId);
   }
 
   const TEMPORARY_UPSTREAM_CODES = new Set([
@@ -294,7 +285,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         resolveIntegrationIncidents(workDb || db, {
           employeeId: userId,
           provider: 'nextcloud',
-          scope: 'all',
+          scope: 'auth',
           reason: 'Автоматическое подключение Nextcloud выполнено успешно',
         });
         return getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
@@ -337,31 +328,26 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   async function withNextcloudGuard(userId, fn, component = 'nextcloud') {
     try {
       const result = await fn();
-      const cacheKey = `${userId}:${component}`;
-      if (!resolvedGuardCache.has(cacheKey)) {
-        if (resolvedGuardCache.size >= 512) resolvedGuardCache.clear();
-        resolvedGuardCache.add(cacheKey);
+      // Only real upstream calls reach this guard; route response caches return before it.
+      // Resolve each time: monitoring or another Passenger worker can open incidents meanwhile.
+      resolveIntegrationIncidents(workDb || db, {
+        employeeId: userId, provider: 'nextcloud', scope: 'auth', reason: 'Подключение Nextcloud активно',
+      });
+      if (component === 'nextcloud_files' || component === 'nextcloud_talk') {
         resolveIntegrationIncidents(workDb || db, {
-          employeeId: userId,
-          provider: 'nextcloud',
-          scope: 'auth',
-          reason: 'Подключение Nextcloud активно',
+          employeeId: userId, provider: 'nextcloud',
+          scope: component === 'nextcloud_files' ? 'files' : 'talk', reason: 'Подключение Nextcloud активно',
         });
-        if (component === 'nextcloud_files' || component === 'nextcloud_talk') {
-          resolveIntegrationIncidents(workDb || db, {
-            employeeId: userId,
-            provider: 'nextcloud',
-            scope: component === 'nextcloud_files' ? 'files' : 'talk',
-            reason: 'Подключение Nextcloud активно',
-          });
-        }
       }
       return result;
     } catch (err) {
-      clearResolvedGuardForUser(userId);
       // Do not spam duplicate incidents when requireNextcloudConn already rejected locally without calling upstream.
       if (err?._localNeedsReauth) throw err;
       const cls = classifyNextcloudError(err);
+      const subAuthAsAccess = cls.isAuth && (component === 'nextcloud_files' || component === 'nextcloud_talk');
+      if (subAuthAsAccess) {
+        err = new HttpError(403, 'Недостаточно прав в Nextcloud для этого ресурса', 'REMOTE_ACCESS_REQUIRED');
+      }
       if (cls.isAuth && component === 'nextcloud') {
         try { updateIntegrationStatus(db, userId, 'nextcloud', 'needs_reauth', err.message); } catch { /* ignore */ }
       }
@@ -375,7 +361,6 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
           errorCode: cls.errorCode,
         });
       } else {
-        const subAuthAsAccess = cls.isAuth && (component === 'nextcloud_files' || component === 'nextcloud_talk');
         recordEmployeeIncident(workDb || db, {
           employeeId: userId,
           component,
@@ -462,7 +447,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const cached = roomsCache.get(cacheKey);
     if (!force && cached) return cached.rooms;
     return singleFlight.run(cacheKey, async () => {
-      const res = await withNextcloudGuard(userId, () => listTalkRooms(conn, cfg, { etag: cached?.etag || '' }));
+      const res = await withNextcloudGuard(userId, () => listTalkRooms(conn, cfg, { etag: cached?.etag || '' }), 'nextcloud_talk');
       if (res.notModified && cached) {
         roomsCache.set(cacheKey, cached);
         return cached.rooms;
@@ -654,7 +639,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
               resolveIntegrationIncidents(workDb || db, {
                 employeeId: user.id,
                 provider: 'nextcloud',
-                scope: 'all',
+                scope: 'auth',
                 reason: 'Подключение Nextcloud подтверждено проверкой',
               });
               nextcloud.accountOk = true;
@@ -817,7 +802,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       resolveIntegrationIncidents(workDb || db, {
         employeeId: userId,
         provider: 'nextcloud',
-        scope: 'all',
+        scope: 'auth',
         reason: 'Подключение Nextcloud подтверждено',
       });
       return {
@@ -1129,7 +1114,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     resolveIntegrationIncidents(workDb || db, {
       employeeId: user.id,
       provider: 'nextcloud',
-      scope: 'all',
+      scope: 'auth',
       reason: 'Вход в Nextcloud выполнен успешно',
     });
     audit(user, 'integration.connected', 'integration', 'nextcloud', 'success', ip, userAgent, {
@@ -1164,7 +1149,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       resolveIntegrationIncidents(workDb || db, {
         employeeId: user.id,
         provider: 'nextcloud',
-        scope: 'all',
+        scope: 'auth',
         reason: 'Подключение Nextcloud подтверждено',
       });
       return { ok: true, integration: listPublicIntegrations(db, user.id).nextcloud };
@@ -1395,11 +1380,11 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       if (hit) return hit;
     }
     const result = await singleFlight.run(cacheKey, () =>
-      withNextcloudGuard(user.id, () =>
+      withNextcloudGuard(user.id, () => (
         query
           ? searchNextcloudFiles(conn, cfg, { query, folderPath: normPath })
           : listNextcloudFiles(conn, cfg, normPath).then(r => ({ ...r, searchMode: 'browse' }))
-      )
+      ), 'nextcloud_files')
     );
     return metaCache.set(cacheKey, { ...result, baseUrl: conn.baseUrl });
   });
@@ -1410,7 +1395,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const filePath = normalizeNextcloudPath(url.searchParams.get('path') || '');
     const mode = url.searchParams.get('mode') === 'preview' ? 'preview' : 'download';
     const fileId = str(url.searchParams.get('fileId') || '', 'fileId', { max: 80 });
-    const up = await withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath, mode, fileId }));
+    const up = await withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath, mode, fileId }), 'nextcloud_files');
     audit(user, `integration.nextcloud_file_${mode}`, 'nextcloud_file', filePath, 'success', ip, userAgent);
     return pipeUpstreamStream(res, up, { inline: up.inline, cacheControl: up.inline ? 'private, max-age=60' : 'no-store' });
   });
@@ -1893,7 +1878,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     // Authoritative read-only WebDAV stat against the employee's connected Nextcloud account,
     // followed by automatic encrypted storage in SmartTech PM (`files` + `uploads/blobs/`).
     const conn = await requireNextcloudConn(user);
-    const meta = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath));
+    const meta = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath), 'nextcloud_files');
     if (meta.isDir) {
       throw new HttpError(400, 'Нельзя прикрепить папку — выберите конкретный файл');
     }
@@ -1904,7 +1889,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const result = await storeCloudAttachment({
       provider: 'nextcloud', user, targetType, projectId, taskId, commentId, ownerUserId, docScope, ip, userAgent,
       remoteId: remoteFileId, name: meta.name, webUrl: safeWebUrl, previewUrl: storedPath,
-      openDownload: () => withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath: storedPath, mode: 'download', fileId: remoteFileId })),
+      openDownload: () => withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath: storedPath, mode: 'download', fileId: remoteFileId }), 'nextcloud_files'),
     });
     if (result.imported) audit(user, 'integration.nextcloud_attach', targetType, String(commentId || taskId || projectId || ownerUserId || result.attachment.id), 'success', ip, userAgent, {
       fileId: remoteFileId,
@@ -2042,7 +2027,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     if (roomType === 1 && !invite) {
       throw new HttpError(400, 'Укажите логин Nextcloud или сотрудника с подключённым Nextcloud');
     }
-    const created = await withNextcloudGuard(user.id, () => createTalkRoom(conn, cfg, { roomType, invite, roomName }));
+    const created = await withNextcloudGuard(user.id, () => createTalkRoom(conn, cfg, { roomType, invite, roomName }), 'nextcloud_talk');
     roomsCache.deletePrefix(`u:${user.id}:`);
     audit(user, 'chat.talk_room_create', 'nextcloud_talk', created.token, 'success', ip, userAgent, { roomType });
     return { room: created };
@@ -2062,8 +2047,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const res = (!force && !lookIntoFuture && talkPageCache.get(cacheKey))
       || await singleFlight.run(cacheKey, () =>
         withNextcloudGuard(user.id, () =>
-          fetchTalkMessages(conn, cfg, { token, lookIntoFuture, limit, lastKnownMessageId: cursor, setReadMarker: false })
-        )
+          fetchTalkMessages(conn, cfg, { token, lookIntoFuture, limit, lastKnownMessageId: cursor, setReadMarker: false }),
+        'nextcloud_talk')
       );
     if (!lookIntoFuture) talkPageCache.set(cacheKey, res);
     const messages = decorateTalkMessagesWithLocalUsers(conn.baseUrl, res.messages);
@@ -2112,7 +2097,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       rejectUnknownFields(attachment, ['provider', 'path', 'fileId']);
       if (attachment.provider === 'nextcloud') {
         const normPath = normalizeNextcloudPath(attachment.path || '');
-        const stat = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath));
+        const stat = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath), 'nextcloud_files');
         if (stat.isDir) throw new HttpError(400, 'Выберите файл, а не папку');
         const talkMetaData = { messageType: 'comment' };
         if (text) talkMetaData.caption = text.slice(0, 1000);
@@ -2124,8 +2109,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
             shareType: 10, // official Nextcloud Talk conversation share; preserves original ACLs & forbids public links
             shareWith: roomToken,
             talkMetaData,
-          })
-        );
+          }),
+        'nextcloud_files');
         audit(user, 'chat.talk_file_shared', 'nextcloud_talk', roomToken, 'success', ip, userAgent, { provider: 'nextcloud' });
         messageToSend = '';
         if (text && conn.capabilities?.serverVersion && Number(conn.capabilities.serverVersion.split('.')[0]) < 27) {
@@ -2147,8 +2132,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     let message = null;
     if (messageToSend) {
       message = await withNextcloudGuard(user.id, () =>
-        sendTalkMessage(conn, cfg, { token: roomToken, message: messageToSend, replyTo: replyTo || null, referenceId })
-      );
+        sendTalkMessage(conn, cfg, { token: roomToken, message: messageToSend, replyTo: replyTo || null, referenceId }),
+      'nextcloud_talk');
       if (message) {
         [message] = decorateTalkMessagesWithLocalUsers(conn.baseUrl, [message]);
         const nk = `u:${user.id}:notif:${conn.baseUrl}:${roomToken}`;
@@ -2170,7 +2155,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     if (!Number.isSafeInteger(lastReadMessage) || lastReadMessage <= 0) {
       throw new HttpError(400, 'Укажите корректный ID сообщения');
     }
-    const result = await withNextcloudGuard(user.id, () => markTalkRead(conn, cfg, { token, lastReadMessage }));
+    const result = await withNextcloudGuard(user.id, () => markTalkRead(conn, cfg, { token, lastReadMessage }), 'nextcloud_talk');
     const nk = `u:${user.id}:notif:${conn.baseUrl}:${token}`;
     notifiedIdCache.set(nk, Math.max(Number(notifiedIdCache.get(nk) || 0), lastReadMessage));
     roomsCache.deletePrefix(`u:${user.id}:rooms:`);

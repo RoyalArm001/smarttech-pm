@@ -36,3 +36,9 @@
 - Initial broad targeted run before DB access worked: **14 pass / 3 infrastructure failures / 1 skip**; the three failed suites subsequently passed with reachable isolated MariaDB.
 - Added `v1.10.2` tag fetch to each CI server matrix job so the installed-version test cannot silently substitute current code. Existing nine-job release gate retained.
 - Candidate version **1.10.4**, schema remains **019**. Full regression run and release build in progress; final CI/production status must be recorded separately from these local results.
+
+## Follow-up recorded 2026-12-17
+
+- The full updater regression run subsequently completed **141 passed / 0 failed / 3 Windows skips**, 313.2 s (`tmp/update-full-final.log`). These are historical results for the updater changes, not the later Nextcloud follow-up.
+- Concurrent Antigravity incorporated this work into release commit `98a1a828d2dcefd2c3ad7ba67d3d1fa06dade075` (v1.10.4). The next v1.10.5 commit `dfd14df3096949af6a047dc596f3e7f1a96fc89a` was verified live on GitHub with **9/9 successful jobs**, run `49975138917`. Its PWA and updater changes are preserved.
+- Production installation remains unverified after the user's Git-only restriction. Latest user scope also requests Nextcloud investigation; see [2026-12-17 follow-up](codex-2026-12-17-nextcloud.md) for new defects, reproductions and candidate verification.

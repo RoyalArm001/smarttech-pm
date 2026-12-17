@@ -78,6 +78,93 @@ async function seedEmployees(db, count = 16) {
   return ids;
 }
 
+test('Nextcloud follow-up: capabilities cache is isolated per login on the same server', async () => {
+  const mock = await createMockNextcloudServer();
+  const env = makeTempDb(mock.baseUrl);
+  try {
+    clearNextcloudCapabilitiesCache();
+    mock.state.capabilitiesByLogin.set('files-only', { files: {}, files_sharing: { api_enabled: true } });
+    const one = await fetchNextcloudProfileAndCapabilities({ baseUrl: mock.baseUrl, loginName: 'files-only', appPassword: 'synthetic' }, env.cfg);
+    const two = await fetchNextcloudProfileAndCapabilities({ baseUrl: mock.baseUrl, loginName: 'talk-user', appPassword: 'synthetic' }, env.cfg);
+    assert.equal(one.capabilities.talkInstalled, false);
+    assert.equal(two.capabilities.talkInstalled, true, 'One user without Talk must not disable Talk for other users');
+    const before = mock.state.totalRequests;
+    await fetchNextcloudProfileAndCapabilities({ baseUrl: mock.baseUrl, loginName: 'talk-user', appPassword: 'synthetic' }, env.cfg);
+    assert.equal(mock.state.totalRequests - before, 1, 'Same-user capability caching remains enabled');
+  } finally { env.cleanup(); clearNextcloudCapabilitiesCache(); upstreamHostScheduler.clear(); upstreamBreakers.clear(); await mock.close(); }
+});
+
+test('Nextcloud follow-up: HTTP 200 with HTML, invalid capabilities or failed OCS metadata is not a verified account', async () => {
+  const mock = await createMockNextcloudServer();
+  const env = makeTempDb(mock.baseUrl);
+  try {
+    for (const mode of ['invalid_profile', 'invalid_capabilities', 'failed_ocs']) {
+      clearNextcloudCapabilitiesCache();
+      mock.state.mode = mode;
+      await assert.rejects(fetchNextcloudProfileAndCapabilities({ baseUrl: mock.baseUrl, loginName: 'test', appPassword: 'synthetic' }, env.cfg),
+        error => error.code === 'UPSTREAM_INVALID_RESPONSE' && !error.message.includes('Upstream sign-in page'), mode);
+    }
+  } finally { env.cleanup(); clearNextcloudCapabilitiesCache(); upstreamHostScheduler.clear(); upstreamBreakers.clear(); await mock.close(); }
+});
+
+async function nextcloudRouteFixture() {
+  const mock = await createMockNextcloudServer();
+  const env = makeTempDb(mock.baseUrl);
+  const [user] = await seedEmployees(env.db, 1);
+  upsertIntegration(env.db, env.cfg, { userId: user.id, provider: 'nextcloud', baseUrl: mock.baseUrl,
+    authType: 'app_password', accountId: 'fixture', loginName: 'fixture', accessSecret: 'preserved-fixture-secret',
+    status: 'connected', capabilities: { talkInstalled: true, talkRoomApiVersion: 'v4' } });
+  const routes = [];
+  registerIntegrationRoutes((method, pattern, opts, handler) => routes.push({ method, pattern, handler }), { db: env.db, workDb: env.db, cfg: env.cfg });
+  const call = (method, pattern, query = '') => routes.find(r => r.method === method && r.pattern === pattern).handler({ user, url: new URL('http://localhost' + pattern + query) });
+  return { mock, env, user, call, async close() { env.cleanup(); clearNextcloudCapabilitiesCache(); upstreamHostScheduler.clear(); upstreamBreakers.clear(); await mock.close(); } };
+}
+
+test('Nextcloud follow-up: live Files and Talk 401 remain component failures and preserve the connected account', async () => {
+  const fx = await nextcloudRouteFixture();
+  try {
+    const encrypted = fx.env.db.get('SELECT access_secret_enc FROM user_integrations WHERE user_id = ?', fx.user.id).access_secret_enc;
+    fx.mock.state.mode = 'files_401';
+    await assert.rejects(fx.call('GET', '/api/integrations/nextcloud/files', '?force=1'), error => error.status === 403 && error.code === 'REMOTE_ACCESS_REQUIRED');
+    assert.equal(getIntegrationWithSecrets(fx.env.db, fx.env.cfg, fx.user.id, 'nextcloud').status, 'connected');
+    assert.equal(fx.env.db.get("SELECT component FROM employee_incidents WHERE employee_id = ? ORDER BY id DESC LIMIT 1", fx.user.id).component, 'nextcloud_files');
+    fx.mock.state.mode = 'talk_401';
+    const talk = await fx.call('GET', '/api/chat/talk/rooms', '?force=1');
+    assert.equal(talk.code, 'REMOTE_ACCESS_REQUIRED');
+    assert.equal(talk.connected, true);
+    assert.equal(getIntegrationWithSecrets(fx.env.db, fx.env.cfg, fx.user.id, 'nextcloud').status, 'connected');
+    assert.equal(fx.env.db.get("SELECT component FROM employee_incidents WHERE employee_id = ? ORDER BY id DESC LIMIT 1", fx.user.id).component, 'nextcloud_talk');
+    assert.equal(fx.env.db.get('SELECT access_secret_enc FROM user_integrations WHERE user_id = ?', fx.user.id).access_secret_enc, encrypted);
+    fx.mock.state.mode = 'ok';
+    await fx.call('GET', '/api/integrations/nextcloud/files', '?force=1');
+    assert.equal(getIntegrationWithSecrets(fx.env.db, fx.env.cfg, fx.user.id, 'nextcloud').accessSecret, 'preserved-fixture-secret');
+  } finally { await fx.close(); }
+});
+
+test('Nextcloud follow-up: profile-only checks preserve Files/Talk incidents and repeated live recovery clears new incidents', async () => {
+  const fx = await nextcloudRouteFixture();
+  try {
+    const incident = component => recordEmployeeIncident(fx.env.db, { employeeId: fx.user.id, component,
+      category: component === 'nextcloud' ? 'auth_expired' : 'access_denied', severity: 'medium', message: 'Synthetic incident',
+      errorCode: component === 'nextcloud' ? 'INTEGRATION_REAUTH_REQUIRED' : 'REMOTE_ACCESS_REQUIRED' });
+    const open = component => fx.env.db.all("SELECT id FROM employee_incidents WHERE employee_id = ? AND component = ? AND status IN ('new','investigating','in_progress')", fx.user.id, component).length;
+    incident('nextcloud'); incident('nextcloud_files'); incident('nextcloud_talk');
+    await fx.call('POST', '/api/integrations/nextcloud/test');
+    assert.equal(open('nextcloud'), 0);
+    assert.equal(open('nextcloud_files'), 1, 'A profile check did not verify WebDAV access');
+    assert.equal(open('nextcloud_talk'), 1, 'A profile check did not verify Talk access');
+    await fx.call('GET', '/api/integrations/nextcloud/files', '?force=1');
+    assert.equal(open('nextcloud_files'), 0);
+    assert.equal(open('nextcloud_talk'), 1);
+    // Monitoring (or another Passenger process) records a new incident after the first successful guard.
+    incident('nextcloud'); incident('nextcloud_files');
+    await fx.call('GET', '/api/integrations/nextcloud/files', '?force=1');
+    assert.equal(open('nextcloud'), 0);
+    assert.equal(open('nextcloud_files'), 0);
+    assert.equal(open('nextcloud_talk'), 1);
+  } finally { await fx.close(); }
+});
+
 function createMockNextcloudServer() {
   const state = {
     mode: 'ok', // 'ok' | 'rate_limit' | 'outage_503' | 'talk_503' | 'auth_401_user'
@@ -88,6 +175,7 @@ function createMockNextcloudServer() {
     inFlight: 0,
     maxInFlight: 0,
     requestOrder: [],
+    capabilitiesByLogin: new Map(),
   };
 
   const server = http.createServer((req, res) => {
@@ -124,9 +212,14 @@ function createMockNextcloudServer() {
         return;
       }
       if (req.url.startsWith('/ocs/v2.php/cloud/user')) {
+        if (state.mode === 'invalid_profile') {
+          res.writeHead(200, { 'Content-Type': 'text/html' });
+          res.end('<html>Upstream sign-in page</html>');
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          ocs: { data: { id: login, 'display-name': `NC ${login}`, email: `${login}@bebest.am` } },
+          ocs: { meta: { status: state.mode === 'failed_ocs' ? 'failure' : 'ok', statuscode: state.mode === 'failed_ocs' ? 997 : 200 }, data: { id: login, 'display-name': `NC ${login}`, email: `${login}@bebest.am` } },
         }));
         return;
       }
@@ -134,9 +227,10 @@ function createMockNextcloudServer() {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           ocs: {
+            meta: { status: 'ok', statuscode: 200 },
             data: {
               version: { string: '29.0.4' },
-              capabilities: {
+              capabilities: state.mode === 'invalid_capabilities' ? null : state.capabilitiesByLogin.get(login) || {
                 files: {},
                 files_sharing: { api_enabled: true },
                 spreed: { features: ['conversation-v4', 'chat-v2'] },
@@ -147,6 +241,9 @@ function createMockNextcloudServer() {
         return;
       }
       if (req.method === 'PROPFIND' && req.url.startsWith('/remote.php/dav/files/')) {
+        if (state.mode === 'files_401') {
+          res.writeHead(401); res.end(); return;
+        }
         res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
         res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">
           <d:response>
@@ -157,6 +254,9 @@ function createMockNextcloudServer() {
         return;
       }
       if (req.url.startsWith('/ocs/v2.php/apps/spreed/api/')) {
+        if (state.mode === 'talk_401') {
+          res.writeHead(401); res.end(); return;
+        }
         if (state.mode === 'talk_503') {
           res.writeHead(503, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ message: 'Talk temporarily unavailable' }));
@@ -523,7 +623,7 @@ test('Nextcloud admin-preconfigured auto-connect across integrations, Files, Tal
     const userReqsEmp3 = mock.state.requestOrder.filter(r => r.login === 'emp4' && r.url.includes('/cloud/user'));
     const capReqsEmp3 = mock.state.requestOrder.filter(r => r.login === 'emp4' && r.url.includes('/cloud/capabilities'));
     assert.equal(userReqsEmp3.length, 1, 'Concurrent auto-connect calls for the same employee must deduplicate into 1 /cloud/user request');
-    assert.equal(capReqsEmp3.length, 0, 'Cached Nextcloud server capabilities must be reused across employees');
+    assert.equal(capReqsEmp3.length, 1, 'Concurrent calls must fetch capabilities once for this employee instead of reusing another employee\'s permissions');
 
     // 4. When Nextcloud host is in 429 cooldown, auto-connect cleanly skips upstream without hammering Nextcloud or marking needs_reauth
     upsertIntegration(env.db, env.cfg, {

@@ -93,7 +93,9 @@ async function api(method, url, body) {
     stale.stale = true;
     throw stale;
   }
-  if (res.status === 401 && url !== '/api/login' && url !== '/api/auth/mfa/verify' && url !== '/api/setup/bootstrap' && url !== '/api/setup/status') {
+  // External account credentials are independent of the current SmartTech session.
+  const integrationAuthFailure = data?.code === 'INTEGRATION_REAUTH_REQUIRED';
+  if (res.status === 401 && !integrationAuthFailure && url !== '/api/login' && url !== '/api/auth/mfa/verify' && url !== '/api/setup/bootstrap' && url !== '/api/setup/status') {
     showLogin();
     throw new Error('Сессия истекла, войдите снова');
   }

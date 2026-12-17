@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.10.6 — 2026-12-17
+
+- Isolate Nextcloud capabilities caches by normalized installation URL and login so one employee's disabled Talk app cannot disable it for another. Preserve same-user caching, request deduplication and rate-limit protection.
+- Label every live Nextcloud Files/Talk operation with its actual component. Resource-level 401 failures preserve the connected account and encrypted credentials, and incidents identify the affected service.
+- Return resource access errors to the UI as `REMOTE_ACCESS_REQUIRED` (403). An external integration's authentication failure no longer logs the user out of SmartTech; actual SmartTech session failures still require sign-in. Cover both cases in real Chromium.
+- Resolve only verified incident scopes: profile checks confirm authentication, Files/Talk requests confirm their respective service, and full monitoring confirms shared recovery. Repeated live successes can resolve incidents created by monitoring or another Passenger process after an earlier success.
+- Reject HTTP 200 HTML, malformed OCS profile/capabilities data and explicit OCS failure metadata with a sanitized error instead of falsely confirming a connected account.
+- Add targeted Nextcloud regression coverage for user-specific capabilities, malformed upstream responses, credential preservation and partial/repeated recovery. Preserve existing updater, backup/migration verification, PWA and other integration behavior; no schema, dependency or credential changes.
+
 ## 1.10.5 — 2026-12-17
 
 - **PWA Install Experience & Richer Install UI (`public/index.html`, `public/app.js`, `public/i18n.js`, `public/manifest.webmanifest`, `public/screenshot-wide.png`, `public/screenshot-narrow.png`, `src/http.mjs`):**

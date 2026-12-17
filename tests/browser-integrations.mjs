@@ -490,6 +490,25 @@ try {
     await page.locator('.task', { hasText: 'Existing Task' }).waitFor();
     nc.state.down = false;
 
+    // Upstream authentication failures must not end the independent SmartTech session.
+    await page.route('**/api/v1/integrations/nextcloud/test', route => route.fulfill({
+      status: 401, contentType: 'application/json',
+      body: JSON.stringify({ error: 'Synthetic Nextcloud authentication failure', code: 'INTEGRATION_REAUTH_REQUIRED' }),
+    }));
+    const upstreamError = await page.evaluate(async () => {
+      try { await api('POST', '/api/integrations/nextcloud/test'); return null; }
+      catch (error) { return { status: error.status, code: error.code }; }
+    });
+    assert.deepEqual(upstreamError, { status: 401, code: 'INTEGRATION_REAUTH_REQUIRED' });
+    assert.equal(await page.locator('#app').isVisible(), true, 'Nextcloud authentication failure must preserve the SmartTech session');
+    await page.unroute('**/api/v1/integrations/nextcloud/test');
+    // Real SmartTech session failures still require sign-in.
+    await page.route('**/api/v1/me', route => route.fulfill({
+      status: 401, contentType: 'application/json', body: JSON.stringify({ error: 'Session expired' }),
+    }));
+    await page.evaluate(() => api('GET', '/api/me').catch(() => {}));
+    assert.equal(await page.locator('#loginForm').isVisible(), true);
+
     await context.close();
     console.log('PASS Desktop + PWA integrations, Talk chat, Nextcloud Files, Google Drive read-only preview & outage resilience');
   }
