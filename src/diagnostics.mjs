@@ -22,6 +22,7 @@ import {
   verifyEmployeeIntegrationConnection,
 } from './monitoring-and-incidents.mjs';
 import { ensureSystemSettingsRow, getExpectedMysqlSchemaChecksums, MYSQL_SCHEMA_VERSION } from './mysql-schema.mjs';
+import { buildPresenceSummary, getPresenceRuntimeStats } from './presence.mjs';
 import { ROLES } from './rbac.mjs';
 
 const VALID_ROLES = new Set(ROLES);
@@ -494,6 +495,8 @@ export function collectSystemHealth(db, cfg, { settings = null } = {}) {
   const ncDash = dbHasTable(db, 'nextcloud_request_metrics')
     ? buildNextcloudDashboardReport(db, { range: '1h', defaultBaseUrl: cfg?.integrations?.nextcloud?.defaultBaseUrl || '' })
     : null;
+  const presenceSummary = dbConnected ? buildPresenceSummary(db, { includeEmployees: false }) : null;
+  const presenceStats = getPresenceRuntimeStats();
 
   const isPassenger = Boolean(globalThis.PhusionPassenger || process.env.PASSENGER_APP_ENV || process.env.IN_PASSENGER);
   const pressures = [];
@@ -600,6 +603,16 @@ export function collectSystemHealth(db, cfg, { settings = null } = {}) {
       retryCount1h: ncDash?.totals?.retries ?? 0,
       rateLimited1h: ncDash?.totals?.rateLimited ?? 0,
     },
+    employeePresence: presenceSummary ? {
+      enabled: presenceSummary.enabled,
+      total: presenceSummary.total,
+      online: presenceSummary.online,
+      away: presenceSummary.away,
+      offline: presenceSummary.offline,
+      neverLoggedIn: presenceSummary.neverLoggedIn,
+      activeSessionsTotal: presenceSummary.activeSessionsTotal,
+      runtimeStats: presenceStats,
+    } : null,
     resourcePressure: {
       overloaded: pressures.length > 0,
       critical: pressures.some(p => p.severity === 'critical'),

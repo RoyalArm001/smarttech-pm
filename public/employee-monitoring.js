@@ -159,6 +159,7 @@
     positionId: '',
     department: '',
     accountStatus: '',
+    presenceStatus: '',
     integrationStatus: '',
     unreadSupport: false,
     unresolvedSupport: false,
@@ -170,8 +171,29 @@
   };
 
   let searchTimer = null;
+  let dirRefreshTimer = null;
+
+  function formatDurationShort(secRaw) {
+    const s = Math.max(0, Math.floor(Number(secRaw || 0)));
+    if (!s) return '—';
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    if (hrs > 0) return `${hrs} ${tr('ч.')} ${mins} ${tr('мин.')}`;
+    if (mins > 0) return `${mins} ${tr('мин.')}`;
+    return `${secs} ${tr('сек.')}`;
+  }
+
+  function presenceMeta(statusRaw) {
+    const st = String(statusRaw || 'never_logged_in');
+    if (st === 'online') return { cls: 'is-online', label: tr('В сети'), badgeCls: 'b-ok' };
+    if (st === 'away') return { cls: 'is-away', label: tr('Отошёл'), badgeCls: 'b-warn' };
+    if (st === 'offline') return { cls: 'is-offline', label: tr('Не в сети'), badgeCls: 'b-mute' };
+    return { cls: 'is-never', label: tr('Ещё не входил'), badgeCls: 'b-mute' };
+  }
 
   async function renderDirectory({ targetEl, managing, isCurrentFn }) {
+    if (dirRefreshTimer) { clearTimeout(dirRefreshTimer); dirRefreshTimer = null; }
     const { api, S, avatarHtml, flagHtml, editUser, openEmpActionMenu, openPositionsDirectoryModal, refresh } = ctx();
     const isAdminOrSuper = ['super_admin', 'admin'].includes(S.me?.access);
     const isCurrent = isCurrentFn || (() => true);
@@ -184,9 +206,17 @@
     ];
 
     targetEl.innerHTML = `<div class="emp-dir-shell">
+      <div id="empPresenceSummary" class="emp-presence-bar" hidden></div>
       <div class="emp-dir-filters" id="empDirFilters">
         <div class="emp-filter-controls">
           <input type="search" id="empDirQ" placeholder="${esc(tr('Поиск по имени, должности, отделу…'))}" value="${esc(dirState.q)}" aria-label="${esc(tr('Поиск'))}">
+          <select id="empDirPresence" aria-label="${esc(tr('Статус присутствия'))}">
+            <option value="">${esc(tr('Все статусы присутствия'))}</option>
+            <option value="online" ${dirState.presenceStatus === 'online' ? 'selected' : ''}>${esc(tr('В сети'))}</option>
+            <option value="away" ${dirState.presenceStatus === 'away' ? 'selected' : ''}>${esc(tr('Отошёл'))}</option>
+            <option value="offline" ${dirState.presenceStatus === 'offline' ? 'selected' : ''}>${esc(tr('Не в сети'))}</option>
+            <option value="never_logged_in" ${dirState.presenceStatus === 'never_logged_in' ? 'selected' : ''}>${esc(tr('Ещё не входил'))}</option>
+          </select>
           <select id="empDirRole" aria-label="${esc(tr('Роль'))}">
             <option value="">${esc(tr('Все роли'))}</option>
             ${roleOptions.map(([val, lbl]) => `<option value="${val}" ${dirState.role === val ? 'selected' : ''}>${esc(tr(lbl))}</option>`).join('')}
@@ -247,6 +277,7 @@
       if (dirState.positionId) params.set('positionId', dirState.positionId);
       if (dirState.department) params.set('department', dirState.department);
       if (dirState.accountStatus) params.set('accountStatus', dirState.accountStatus);
+      if (dirState.presenceStatus) params.set('presenceStatus', dirState.presenceStatus);
       if (dirState.integrationStatus) params.set('integrationStatus', dirState.integrationStatus);
       if (dirState.unreadSupport) params.set('unreadSupport', '1');
       if (dirState.unresolvedSupport) params.set('unresolvedSupport', '1');
@@ -283,6 +314,36 @@
           }
         }
 
+        const ps = dirRes?.presenceSummary || null;
+        const presBarEl = document.getElementById('empPresenceSummary');
+        if (presBarEl) {
+          if (ps && ps.enabled !== false) {
+            presBarEl.hidden = false;
+            const kpis = [
+              ['', tr('Всего'), ps.total, 'tone-all'],
+              ['online', tr('В сети'), ps.online, 'tone-online'],
+              ['away', tr('Отошёл'), ps.away, 'tone-away'],
+              ['offline', tr('Не в сети'), ps.offline, 'tone-offline'],
+              ['never_logged_in', tr('Ещё не входил'), ps.neverLoggedIn, 'tone-never'],
+            ];
+            presBarEl.innerHTML = `<div class="emp-pres-kpis">
+              ${kpis.map(([val, lbl, cnt, tone]) => `<button type="button" class="emp-pres-kpi ${tone} ${dirState.presenceStatus === val ? 'is-active' : ''}" data-pres-filter="${esc(val)}"><strong>${Number(cnt || 0)}</strong><span>${esc(lbl)}</span></button>`).join('')}
+            </div>
+            <div class="pres-note sub">${esc(tr('Присутствие в системе не равно фактическому рабочему времени'))}</div>`;
+            presBarEl.querySelectorAll('[data-pres-filter]').forEach(btn => {
+              btn.onclick = () => {
+                dirState.presenceStatus = btn.dataset.presFilter || '';
+                const pSel = document.getElementById('empDirPresence');
+                if (pSel) pSel.value = dirState.presenceStatus;
+                dirState.page = 1;
+                loadCards();
+              };
+            });
+          } else {
+            presBarEl.hidden = true;
+          }
+        }
+
         const items = dirRes?.items || [];
         if (!items.length) {
           wrap.innerHTML = `<div class="panel empty">${esc(tr('Сотрудники не найдены'))}</div>`;
@@ -295,10 +356,12 @@
           const acctTitle = u.accountStatus === 'pending_activation'
             ? tr('Ожидает активации')
             : (u.active ? tr('Активный аккаунт') : tr('Аккаунт отключён'));
-          const isOnline = u.onlineStatus === 'online';
-          const presenceLabel = u.active
-            ? (isOnline ? tr('В сети') : tr('Не в сети'))
-            : tr('Не в сети');
+          const pStatus = u.presenceStatus || (u.onlineStatus === 'online' ? 'online' : 'offline');
+          const pMeta = presenceMeta(pStatus);
+          const pTitleParts = [pMeta.label];
+          if (u.lastActivityAt) pTitleParts.push(`${tr('Последняя активность')}: ${ctx().fmtDateTime(u.lastActivityAt)}`);
+          else if (u.lastSeenAt) pTitleParts.push(ctx().fmtDateTime(u.lastSeenAt));
+          if (u.activeSessionsCount > 0) pTitleParts.push(`${tr('Сессий')}: ${u.activeSessionsCount}`);
           const ncSt = u.nextcloud?.status || 'disconnected';
           const gdSt = u.googleDrive?.status || 'disconnected';
           const hasUnresolved = Number(u.unresolvedSupportCount || 0) > 0;
@@ -312,10 +375,10 @@
                 <span class="emp-acct-dot" aria-hidden="true"></span>
                 <span>${esc(acctTitle)}</span>
               </span>
-              <span class="emp-presence ${isOnline ? 'is-online' : 'is-offline'}" title="${esc(presenceLabel)}${u.lastSeenAt ? ` (${esc(ctx().fmtDateTime(u.lastSeenAt))})` : ''}">
+              ${u.presenceStatus !== null ? `<span class="emp-presence ${pMeta.cls}" title="${esc(pTitleParts.join(' · '))}">
                 <span class="emp-presence-dot" aria-hidden="true"></span>
-                <span>${esc(presenceLabel)}</span>
-              </span>
+                <span>${esc(pMeta.label)}</span>
+              </span>` : ''}
             </div>
             <div class="emp-card-avatar-wrap">
               ${avatarHtml(u, 'xl')}
@@ -410,6 +473,17 @@
         const nextBtn = document.getElementById('empPageNext');
         if (prevBtn) prevBtn.onclick = () => { dirState.page = Math.max(1, dirState.page - 1); loadCards(); };
         if (nextBtn) nextBtn.onclick = () => { dirState.page += 1; loadCards(); };
+
+        // Quiet real-time presence refresh without full page reload or disrupting open modals/inputs
+        if (dirRefreshTimer) clearTimeout(dirRefreshTimer);
+        const refSec = Math.max(10, Number(ps?.policy?.dashboardRefreshSeconds || S.presencePolicy?.dashboardRefreshSeconds || 30));
+        dirRefreshTimer = setTimeout(() => {
+          if (!isCurrent() || !wrap.isConnected) return;
+          if (document.visibilityState === 'hidden' || document.querySelector('dialog[open]')) return;
+          const ae = document.activeElement;
+          if (ae && ['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName)) return;
+          loadCards();
+        }, refSec * 1000);
       } catch (err) {
         if (seq === loadSeq) wrap.removeAttribute('aria-busy');
         if (isCurrent() && seq === loadSeq) wrap.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
@@ -426,6 +500,8 @@
     }
     const roleSel = document.getElementById('empDirRole');
     if (roleSel) roleSel.onchange = () => { dirState.role = roleSel.value; rebind(); };
+    const presSel = document.getElementById('empDirPresence');
+    if (presSel) presSel.onchange = () => { dirState.presenceStatus = presSel.value; rebind(); };
     const posSel = document.getElementById('empDirPos');
     if (posSel) posSel.onchange = () => { dirState.positionId = posSel.value; rebind(); };
     const deptSel = document.getElementById('empDirDept');
@@ -499,15 +575,29 @@
       if (ov && state.tab === 'overview') {
         const mgr = u.managerId ? (S.users || []).find(x => Number(x.id) === Number(u.managerId)) : null;
         const dir = u.directorId ? (S.users || []).find(x => Number(x.id) === Number(u.directorId)) : null;
+        const pMeta = presenceMeta(pres.presenceStatus || pres.onlineStatus);
         bodyHtml = `
           <div class="ro-grid mt-12">
             <div><span>${esc(tr('Должность'))}</span>${esc(u.title || u.positionName || '—')}</div>
             <div><span>${esc(tr('Отдел'))}</span>${esc(u.department || '—')}</div>
             <div><span>${esc(tr('Непосредственный руководитель'))}</span>${esc(mgr?.name || '—')}</div>
             <div><span>${esc(tr('Директор / руководитель отдела'))}</span>${esc(dir?.name || '—')}</div>
-            <div><span>${esc(tr('Статус присутствия'))}</span>${pres.onlineStatus === 'online' ? esc(tr('В сети')) : esc(tr('Не в сети'))}${pres.lastSeenAt ? ` (${esc(fmtDateTime(pres.lastSeenAt))})` : ''}</div>
+            <div><span>${esc(tr('Статус присутствия'))}</span><span class="emp-presence ${pMeta.cls}"><span class="emp-presence-dot" aria-hidden="true"></span><span>${esc(pMeta.label)}</span></span></div>
+            <div><span>${esc(tr('Последний вход'))}</span>${pres.lastLoginAt ? esc(fmtDateTime(pres.lastLoginAt)) : '—'}</div>
+            <div><span>${esc(tr('Последняя активность'))}</span>${pres.lastActivityAt ? esc(fmtDateTime(pres.lastActivityAt)) : '—'}</div>
+            <div><span>${esc(tr('Последний раз в сети'))}</span>${pres.lastOnlineAt ? esc(fmtDateTime(pres.lastOnlineAt)) : '—'}</div>
+            <div><span>${esc(tr('Длительность текущей сессии'))}</span>${esc(formatDurationShort(pres.currentSessionDurationSec))}</div>
+            <div><span>${esc(tr('Активных сессий'))}</span>${Number(pres.activeSessionsCount || 0)}</div>
+            ${pres.disconnectedAt ? `<div><span>${esc(tr('Время разрыва связи'))}</span>${esc(fmtDateTime(pres.disconnectedAt))}</div>` : ''}
             <div><span>${esc(tr('Email'))}</span>${esc(u.email || '—')}</div>
           </div>
+          <p class="sub mt-8">${esc(tr('Присутствие в системе не равно фактическому рабочему времени'))}</p>
+          ${Array.isArray(pres.sessions) && pres.sessions.length ? `<div class="sec-block">
+            <h4>${esc(tr('Активные устройства и сессии'))}</h4>
+            <div class="emp-mini-list mt-4">
+              ${pres.sessions.map(s => `<div class="emp-mini-row"><span><strong>${esc(s.deviceLabel)}</strong> · <span class="sub">${esc(s.clientType)}</span></span><span class="badge ${s.status === 'online' ? 'b-ok' : 'b-warn'}">${esc(presenceMeta(s.status).label)} · ${esc(formatDurationShort(s.durationSec))}</span></div>`).join('')}
+            </div>
+          </div>` : ''}
           <div class="sec-block">
             <h3>${esc(tr('Назначенные проекты и задачи'))}</h3>
             <p class="sub">${esc(tr('Проекты'))}: <b>${(ov.projects || []).length}</b> · ${esc(tr('Задачи'))}: <b>${(ov.tasks || []).length}</b></p>

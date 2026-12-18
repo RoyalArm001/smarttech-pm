@@ -11,6 +11,14 @@ import {
   getNextcloudRuntimeState,
 } from './nextcloud-control.mjs';
 import { isAdminOrAbove, isMissingSchemaError, hasPermission } from './rbac.mjs';
+import {
+  buildPresenceSummary,
+  canViewPresenceSessionDetails,
+  canViewPresenceStatus,
+  computePresenceMapForUsers,
+  getPresenceSettings,
+  PRESENCE_STATUS,
+} from './presence.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
 export const INCIDENT_COMPONENTS = Object.freeze([
@@ -1602,6 +1610,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     const departmentFilter = String(url.searchParams.get('department') || '').trim().toLowerCase();
     const departmentId = Number(url.searchParams.get('departmentId') || 0) || null;
     const accountStatusFilter = String(url.searchParams.get('accountStatus') || '').trim().toLowerCase();
+    const presenceStatusFilter = String(url.searchParams.get('presenceStatus') || '').trim().toLowerCase();
     const integrationStatusFilter = String(url.searchParams.get('integrationStatus') || '').trim().toLowerCase();
     const filterUnread = url.searchParams.get('unreadSupport') === '1';
     const filterUnresolved = url.searchParams.get('unresolvedSupport') === '1';
@@ -1674,19 +1683,15 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     }
 
     const nowMs = Date.now();
-    const presenceByUid = new Map();
-    try {
-      for (const s of db.all(
-        'SELECT user_id AS userId, MAX(last_used_at) AS lastUsedAt FROM sessions WHERE revoked_at IS NULL AND expires_at > ? GROUP BY user_id',
-        nowMs
-      )) {
-        const lastUsedAt = Number(s.lastUsedAt || 0);
-        presenceByUid.set(Number(s.userId), {
-          onlineStatus: (nowMs - lastUsedAt) <= ONLINE_WINDOW_MS ? 'online' : 'offline',
-          lastSeenAt: lastUsedAt > 0 ? new Date(lastUsedAt).toISOString() : null,
-        });
-      }
-    } catch { /* sessions missing in partial env */ }
+    const presenceSettings = getPresenceSettings(db);
+    const canSeePresence = canViewPresenceStatus(user, presenceSettings);
+    const canSeeSessionDetails = canViewPresenceSessionDetails(user);
+    const presenceByUid = canSeePresence
+      ? computePresenceMapForUsers(db, users.map(u => u.id), { nowMs, includeSessions: false, settings: presenceSettings })
+      : new Map();
+    const presenceSummary = canSeePresence
+      ? buildPresenceSummary(db, { nowMs, settings: presenceSettings, includeEmployees: false })
+      : null;
 
     const supportCountsByUid = new Map();
     const incidentCountsByUid = new Map();
@@ -1764,7 +1769,17 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       const acctState = String(u.accountStatus || 'active') === 'pending_activation'
         ? 'pending_activation'
         : (Number(u.active) === 1 ? 'active' : 'inactive');
-      const pres = presenceByUid.get(uid) || { onlineStatus: 'offline', lastSeenAt: null };
+      const pres = presenceByUid.get(uid) || {
+        presenceStatus: PRESENCE_STATUS.NEVER_LOGGED_IN,
+        onlineStatus: 'offline',
+        lastLoginAt: null,
+        lastActivityAt: null,
+        lastOnlineAt: null,
+        lastSeenAt: null,
+        currentSessionDurationSec: 0,
+        activeSessionsCount: 0,
+        disconnectedAt: null,
+      };
       const sup = supportCountsByUid.get(uid) || { unread: 0, unresolved: 0 };
       const inc = incidentCountsByUid.get(uid) || { unresolved: 0, critical: 0 };
       const ints = intByUid.get(uid) || {};
@@ -1793,8 +1808,15 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
         gender: u.gender || 'unspecified',
         nationality: u.nationality || '',
         preferredLanguage: canManage || uid === user.id ? (u.preferredLanguage || '') : '',
-        onlineStatus: acctState === 'active' ? pres.onlineStatus : 'offline',
-        lastSeenAt: pres.lastSeenAt,
+        onlineStatus: canSeePresence ? (acctState === 'active' ? pres.onlineStatus : 'offline') : 'offline',
+        presenceStatus: canSeePresence ? (acctState === 'active' ? pres.presenceStatus : (pres.lastLoginAt ? 'offline' : 'never_logged_in')) : null,
+        lastSeenAt: canSeePresence ? pres.lastSeenAt : null,
+        lastLoginAt: canSeePresence && canSeeSessionDetails ? pres.lastLoginAt : null,
+        lastActivityAt: canSeePresence ? pres.lastActivityAt : null,
+        lastOnlineAt: canSeePresence ? pres.lastOnlineAt : null,
+        currentSessionDurationSec: canSeePresence && canSeeSessionDetails ? pres.currentSessionDurationSec : 0,
+        activeSessionsCount: canSeePresence && canSeeSessionDetails ? pres.activeSessionsCount : 0,
+        disconnectedAt: canSeePresence && canSeeSessionDetails ? pres.disconnectedAt : null,
         unreadSupportCount: canSeeSupportAndIncidents ? sup.unread : 0,
         unresolvedSupportCount: canSeeSupportAndIncidents ? sup.unresolved : 0,
         unresolvedIncidentCount: canSeeSupportAndIncidents ? inc.unresolved : 0,
@@ -1809,6 +1831,9 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       if (filterIncidents && card.unresolvedIncidentCount <= 0) return false;
       if (filterUnresolvedIncidents && card.unresolvedIncidentCount <= 0) return false;
       if (filterResolvedIncidents && card.resolvedIncidentCount <= 0) return false;
+      if (presenceStatusFilter && canSeePresence && Object.values(PRESENCE_STATUS).includes(presenceStatusFilter)) {
+        if (card.presenceStatus !== presenceStatusFilter) return false;
+      }
       if (integrationStatusFilter && canSeeSupportAndIncidents) {
         const statuses = [card.nextcloud?.status, card.googleDrive?.status];
         if (!statuses.includes(integrationStatusFilter)) return false;
@@ -1827,6 +1852,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       page: safePage,
       pageSize,
       totalPages,
+      presenceSummary,
     };
   });
 
@@ -1856,20 +1882,23 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
 
     const nowMs = Date.now();
-    let presence = { onlineStatus: 'offline', lastSeenAt: null };
-    try {
-      const s = db.get(
-        'SELECT MAX(last_used_at) AS lastUsedAt FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?',
-        uid, nowMs
-      );
-      const last = Number(s?.lastUsedAt || 0);
-      if (last > 0) {
-        presence = {
-          onlineStatus: (nowMs - last) <= ONLINE_WINDOW_MS ? 'online' : 'offline',
-          lastSeenAt: new Date(last).toISOString(),
-        };
-      }
-    } catch { /* ignore */ }
+    const presenceSettings = getPresenceSettings(db);
+    const canSeePresence = canViewPresenceStatus(user, presenceSettings);
+    const canSeeSessions = canViewPresenceSessionDetails(user, uid);
+    const pMap = canSeePresence
+      ? computePresenceMapForUsers(db, [uid], { nowMs, includeSessions: canSeeSessions, settings: presenceSettings })
+      : new Map();
+    const presence = pMap.get(uid) || {
+      presenceStatus: PRESENCE_STATUS.NEVER_LOGGED_IN,
+      onlineStatus: 'offline',
+      lastLoginAt: null,
+      lastActivityAt: null,
+      lastOnlineAt: null,
+      lastSeenAt: null,
+      currentSessionDurationSec: 0,
+      activeSessionsCount: 0,
+      disconnectedAt: null,
+    };
 
     const canSeeSupportAndTech = isAdminOrAbove(user) || user.id === uid;
     const integrations = canSeeSupportAndTech ? buildIntegrationSnapshotForUser(db, uid) : null;

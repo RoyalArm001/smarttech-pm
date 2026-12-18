@@ -310,6 +310,7 @@ try {
     await page.locator('.diag-subtabs [data-diag-sub="health"]').waitFor();
     for (const [sub, sel] of [
       ['health', '#btnDiagRunLocal'],
+      ['presence', '#diagPresSearch'],
       ['employees', '#diagEmpSearch'],
       ['integrations', '[data-diag-comp]'],
       ['updates', '#diagSubBody .sys-card-head'],
@@ -337,7 +338,7 @@ try {
       const metrics = await page.evaluate(() => {
         const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
         const boxes = [...document.querySelectorAll('#empDirFilters input[type="checkbox"]')].map(el => el.getBoundingClientRect().width);
-        const ids = ['empDirQ', 'empDirRole', 'empDirPos', 'empDirDept', 'empDirAcct', 'empDirInteg', 'empDirInc', 'empDirUnresolvedInc', 'empDirResolvedInc'];
+        const ids = ['empDirQ', 'empDirPresence', 'empDirRole', 'empDirPos', 'empDirDept', 'empDirAcct', 'empDirInteg', 'empDirInc', 'empDirUnresolvedInc', 'empDirResolvedInc'];
         const missing = ids.filter(id => !document.getElementById(id));
         return { overflow, boxes, missing };
       });

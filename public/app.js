@@ -1180,6 +1180,7 @@ function showLogin() {
   closeEmpActionMenu();
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
   window.SmartTechSystemAdmin?.stopPolling?.();
+  window.SmartTechPresence?.stop?.();
   renderRevision++;
   renderedBase = '';
   sessionEpoch++;
@@ -1593,6 +1594,7 @@ async function refresh({ background = false } = {}) {
   const inSetup = Boolean(S.setupMode);
   updateQuickActionIcons();
   if (!inSetup) {
+    window.SmartTechPresence?.start?.();
     syncNotifications({ notify: lastSeenNotifId > 0 }).then(() => {
       if (S.me && !S.setupMode && notifState.preferences?.enabled && webPushState.supported && Notification.permission === 'granted') {
         syncWebPushSubscription({ prompt: false }).catch(() => {});
@@ -8782,6 +8784,90 @@ window.SmartTechSystemAdmin?.init({
   bindSmtpAndIntegrationsHandlers,
   downloadEncryptedBackup,
 });
+/* ---------- Real-Time Lightweight Presence Heartbeat (Cross-Tab Deduplicated, Zero Keystrokes Logged) ---------- */
+const presenceClient = (() => {
+  const LS_KEY = 'smarttech-presence-last-hb';
+  let timer = null;
+  let lastInputMs = Date.now();
+  let bc = null;
+  let lastPeerHbMs = 0;
+
+  const markInput = () => { lastInputMs = Date.now(); };
+  for (const ev of ['pointerdown', 'keydown', 'scroll', 'touchstart', 'focus']) {
+    window.addEventListener(ev, markInput, { passive: true, capture: true });
+  }
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      bc = new BroadcastChannel('smarttech-presence-hb');
+      bc.onmessage = e => {
+        if (e?.data?.type === 'hb' && Number(e.data.ts) > lastPeerHbMs) {
+          lastPeerHbMs = Number(e.data.ts);
+        }
+      };
+    }
+  } catch { /* BroadcastChannel optional */ }
+
+  const getPolicy = () => S.presencePolicy || { enabled: true, heartbeatIntervalSeconds: 60, awayTimeoutSeconds: 300, offlineTimeoutSeconds: 180, dashboardRefreshSeconds: 30 };
+
+  async function sendBeat({ force = false } = {}) {
+    if (!S.me || !S.me.id || S.setupMode) return;
+    if (navigator.onLine === false) return;
+    const pol = getPolicy();
+    if (pol.enabled === false) return;
+    const intervalMs = Math.max(15, Number(pol.heartbeatIntervalSeconds) || 60) * 1000;
+    const now = Date.now();
+    const hidden = document.visibilityState === 'hidden';
+    const minGap = hidden ? Math.round(intervalMs * 1.8) : Math.round(intervalMs * 0.8);
+    let storedTs = lastPeerHbMs;
+    try { storedTs = Math.max(storedTs, Number(localStorage.getItem(LS_KEY) || 0)); } catch { /* ignore */ }
+    if (!force && (now - storedTs) < minGap) return;
+
+    const idleSeconds = Math.max(0, Math.floor((now - lastInputMs) / 1000));
+    const awaySec = Math.max(60, Number(pol.awayTimeoutSeconds) || 300);
+    const active = !hidden && idleSeconds < awaySec;
+    const clientType = (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone) ? 'pwa' : 'web';
+    try {
+      try { localStorage.setItem(LS_KEY, String(now)); } catch { /* ignore */ }
+      try { bc?.postMessage({ type: 'hb', ts: now }); } catch { /* ignore */ }
+      const res = await api('POST', '/api/presence/heartbeat', { active, hidden, idleSeconds, clientType });
+      if (res?.policy) S.presencePolicy = res.policy;
+    } catch { /* non-fatal when offline or rate-limited */ }
+  }
+
+  function scheduleNext() {
+    if (timer) clearTimeout(timer);
+    if (!S.me || !S.me.id || S.setupMode) return;
+    const pol = getPolicy();
+    if (pol.enabled === false) return;
+    const baseMs = Math.max(15, Number(pol.heartbeatIntervalSeconds) || 60) * 1000;
+    const delay = document.visibilityState === 'hidden' ? baseMs * 2 : baseMs;
+    timer = setTimeout(async () => {
+      await sendBeat();
+      scheduleNext();
+    }, delay);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && S.me?.id) {
+      lastInputMs = Date.now();
+      sendBeat({ force: true }).finally(scheduleNext);
+    }
+  });
+
+  return {
+    start() {
+      if (!S.me?.id || S.setupMode) return;
+      if (!timer) {
+        sendBeat({ force: false }).finally(scheduleNext);
+      }
+    },
+    stop() {
+      if (timer) { clearTimeout(timer); timer = null; }
+    },
+  };
+})();
+window.SmartTechPresence = presenceClient;
+
 window.SmartTechDirectory?.init({
   api,
   S,

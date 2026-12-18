@@ -9,6 +9,7 @@ import { hydrateCentralGoogleConfig } from './integrations-google.mjs';
 import { cleanupExpiredIntegrationStates } from './integrations-store.mjs';
 import { bindNextcloudControlDb, cleanupNextcloudTelemetry } from './nextcloud-control.mjs';
 import { cleanupDiagnosticHistory, getDiagnosticSettings, runDiagnosticSuite, updateBackgroundJobTelemetry } from './diagnostics.mjs';
+import { bindPresenceDb, cleanupExpiredPresence } from './presence.mjs';
 import { ensureVapidKeys } from './web-push.mjs';
 import { createLiveMysqlDb, MYSQL_UNAVAILABLE_CODES } from './mysql-db.mjs';
 import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION, syncSystemSettingsFromLiveConfig } from './mysql-schema.mjs';
@@ -235,6 +236,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     cfg.setupMode = false;
     cfg.setupLocked = true;
     bindNextcloudControlDb(currentDb);
+    bindPresenceDb(currentDb);
     hydrateCentralGoogleConfig(currentDb, cfg);
     ensureVapidKeys(currentDb, cfg);
     try { prev.close(); } catch { /* ignore */ }
@@ -252,6 +254,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
   let lastDiagRunMs = 0;
   const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
   bindNextcloudControlDb(dbProxy);
+  bindPresenceDb(dbProxy);
   if (!cfg.isTest) {
     // On cPanel/Passenger where workers recycle when idle, check the 7-day weekly backup schedule shortly after boot.
     startupBackupTimer = setTimeout(() => {
@@ -307,6 +310,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
         cleanupExpiredIntegrationStates(dbProxy);
         cleanupNextcloudTelemetry(dbProxy);
         cleanupDiagnosticHistory(dbProxy);
+        cleanupExpiredPresence(dbProxy);
         runStorageCleanup(dbProxy, cfg, { reason: 'hourly_maintenance' });
         routes.cleanupExpiredIncidents();
         ensureWeeklyBackup(dbProxy, cfg);

@@ -468,13 +468,17 @@
         let activeSub = window.__diagSubTab || 'health';
         const subTabs = [
           { key: 'health', label: 'Здоровье системы' },
+          { key: 'presence', label: 'Присутствие сотрудников' },
           { key: 'employees', label: 'Учётные записи сотрудников' },
           { key: 'integrations', label: 'Диагностика интеграций' },
           { key: 'updates', label: 'Диагностика обновлений' },
           { key: 'history', label: 'История диагностики' },
         ];
         const empFilter = { search: '', severity: '', problemOnly: false };
+        const presFilter = { status: '', q: '' };
         const histFilter = { from: '', to: '', employeeId: '', component: '', severity: '', version: '' };
+        let diagPresTimer = null;
+        const clearDiagPresTimer = () => { if (diagPresTimer) { clearTimeout(diagPresTimer); diagPresTimer = null; } };
 
         const renderDiagShell = () => {
           if (!bodyEl) return;
@@ -484,6 +488,7 @@
           <div id="diagSubBody"><div class="panel empty">${esc(tr('Загрузка диагностики…'))}</div></div>`;
           bodyEl.querySelectorAll('[data-diag-sub]').forEach(btn => {
             btn.onclick = () => {
+              clearDiagPresTimer();
               activeSub = btn.dataset.diagSub || 'health';
               window.__diagSubTab = activeSub;
               renderDiagShell();
@@ -564,6 +569,11 @@
                   <div class="sys-card-val">NC: ${Number(empSum.nextcloudDecryptable || 0)}/${Number(empSum.nextcloudConfigured || 0)}</div>
                   <div class="sub">RPM: ${Number(out.requestsLastMinute || 0)} · Circuit: ${esc(out.circuitState || 'closed')}</div>
                 </section>
+                ${sh.employeePresence ? `<section class="panel sys-status-card">
+                  <div class="sys-card-head"><h4>${esc(tr('Присутствие сотрудников'))}</h4>${badge(sh.employeePresence.enabled ? `${Number(sh.employeePresence.online || 0)} ${tr('В сети')}` : tr('Отключено'), sh.employeePresence.enabled ? 'b-ok' : 'b-mute')}</div>
+                  <div class="sys-card-val">${Number(sh.employeePresence.online || 0)} / ${Number(sh.employeePresence.total || 0)}</div>
+                  <div class="sub">${esc(tr('Отошёл'))}: ${Number(sh.employeePresence.away || 0)} · ${esc(tr('Не в сети'))}: ${Number(sh.employeePresence.offline || 0)} · ${esc(tr('Активных сессий'))}: ${Number(sh.employeePresence.activeSessionsTotal || 0)}</div>
+                </section>` : ''}
               </div>
 
               ${(sh.recentCriticalErrors || []).length ? `<section class="panel mt-12">
@@ -682,6 +692,118 @@
                   await loadDiagSub();
                 } catch (err) { toast(err.message, true); }
               };
+            } else if (activeSub === 'presence') {
+              clearDiagPresTimer();
+              const qs = new URLSearchParams();
+              if (presFilter.status) qs.set('status', presFilter.status);
+              if (presFilter.q) qs.set('q', presFilter.q);
+              const [sumData, cfgData] = await Promise.all([
+                api('GET', `/api/presence/summary${qs.toString() ? `?${qs}` : ''}`),
+                api('GET', '/api/admin/presence/settings'),
+              ]);
+              if (!isCurrent()) return;
+              const ps = cfgData?.settings || {};
+              const emps = sumData?.employees || [];
+              const pStatusBadge = st => {
+                if (st === 'online') return badge(tr('В сети'), 'b-ok');
+                if (st === 'away') return badge(tr('Отошёл'), 'b-warn');
+                if (st === 'offline') return badge(tr('Не в сети'), 'b-mute');
+                return badge(tr('Ещё не входил'), 'b-mute');
+              };
+              subEl.innerHTML = `<section class="panel">
+                <div class="sys-card-head">
+                  <div>
+                    <h3>${esc(tr('Мониторинг присутствия сотрудников в реальном времени'))}</h3>
+                    <div class="sub">${esc(tr('Присутствие в системе не равно фактическому рабочему времени'))} · ${esc(tr('0 запросов к Nextcloud'))}</div>
+                  </div>
+                  ${badge(sumData.enabled ? tr('Включено') : tr('Отключено'), sumData.enabled ? 'b-ok' : 'b-mute')}
+                </div>
+                <div class="emp-pres-kpis mt-12">
+                  ${[
+                    ['', tr('Всего'), sumData.total, 'tone-all'],
+                    ['online', tr('В сети'), sumData.online, 'tone-online'],
+                    ['away', tr('Отошёл'), sumData.away, 'tone-away'],
+                    ['offline', tr('Не в сети'), sumData.offline, 'tone-offline'],
+                    ['never_logged_in', tr('Ещё не входил'), sumData.neverLoggedIn, 'tone-never'],
+                  ].map(([val, lbl, cnt, tone]) => `<button type="button" class="emp-pres-kpi ${tone} ${presFilter.status === val ? 'is-active' : ''}" data-diag-pres-st="${esc(val)}"><strong>${Number(cnt || 0)}</strong><span>${esc(lbl)}</span></button>`).join('')}
+                </div>
+                <div class="diag-filters mt-12">
+                  <input type="search" id="diagPresSearch" value="${esc(presFilter.q)}" placeholder="${esc(tr('Поиск'))}…">
+                  <span class="sub">${esc(tr('Активных сессий'))}: <strong>${Number(sumData.activeSessionsTotal || 0)}</strong> · ${esc(tr('Обновлено'))}: ${esc(formatStamp(sumData.updatedAt))}</span>
+                </div>
+                <div class="sys-table-wrap mt-12"><table>
+                  <tr>
+                    <th>${esc(tr('Сотрудник'))}</th>
+                    <th>${esc(tr('Статус'))}</th>
+                    <th>${esc(tr('Последний вход'))}</th>
+                    <th>${esc(tr('Последняя активность'))}</th>
+                    <th>${esc(tr('Сессия / Сессии'))}</th>
+                    <th>${esc(tr('Время разрыва связи'))}</th>
+                  </tr>
+                  ${emps.length ? emps.map(e => `<tr>
+                    <td><strong>${esc(e.name)}</strong><div class="sub">${esc(e.title || e.department || e.role)}</div></td>
+                    <td>${pStatusBadge(e.presenceStatus)}</td>
+                    <td class="sub">${esc(formatStamp(e.lastLoginAt))}</td>
+                    <td class="sub">${esc(formatStamp(e.lastActivityAt))}</td>
+                    <td class="sub">${e.activeSessionsCount ? `${esc(formatDuration(e.currentSessionDurationSec))} (${Number(e.activeSessionsCount)})` : '0'}${Array.isArray(e.sessions) && e.sessions.length ? `<div class="sub">${esc(e.sessions.map(s => s.deviceLabel).join(', '))}</div>` : ''}</td>
+                    <td class="sub">${e.disconnectedAt ? esc(formatStamp(e.disconnectedAt)) : '—'}</td>
+                  </tr>`).join('') : `<tr><td colspan="6" class="empty">${esc(tr('Нет записей'))}</td></tr>`}
+                </table></div>
+              </section>
+
+              <details class="panel mt-12" id="diagPresenceSettingsPanel">
+                <summary><strong>${esc(tr('Настройки мониторинга присутствия'))}</strong></summary>
+                <form id="diagPresenceSettingsForm" class="mt-12">
+                  <div class="nc-toggles-grid">
+                    <label class="nc-toggle-item"><input type="checkbox" name="enabled" ${ps.enabled ? 'checked' : ''}><span>${esc(tr('Включить мониторинг присутствия'))}</span></label>
+                  </div>
+                  <div class="nc-limits-grid mt-12">
+                    <label class="nc-limit-item"><span>${esc(tr('Интервал heartbeat (сек)'))}</span><input type="number" name="heartbeatIntervalSeconds" min="15" max="300" value="${Number(ps.heartbeatIntervalSeconds || 60)}"></label>
+                    <label class="nc-limit-item"><span>${esc(tr('Таймаут «Отошёл» (сек)'))}</span><input type="number" name="awayTimeoutSeconds" min="60" max="3600" value="${Number(ps.awayTimeoutSeconds || 300)}"></label>
+                    <label class="nc-limit-item"><span>${esc(tr('Таймаут «Не в сети» (сек)'))}</span><input type="number" name="offlineTimeoutSeconds" min="45" max="1800" value="${Number(ps.offlineTimeoutSeconds || 180)}"></label>
+                    <label class="nc-limit-item"><span>${esc(tr('Обновление панели (сек)'))}</span><input type="number" name="dashboardRefreshSeconds" min="10" max="300" value="${Number(ps.dashboardRefreshSeconds || 30)}"></label>
+                    <label class="nc-limit-item"><span>${esc(tr('Хранение истории сессий (дней)'))}</span><input type="number" name="historyRetentionDays" min="1" max="365" value="${Number(ps.historyRetentionDays || 30)}"></label>
+                    <label class="nc-limit-item"><span>${esc(tr('Видимость статусов присутствия'))}</span><select name="visibilityMode">
+                      <option value="all_authenticated" ${ps.visibilityMode === 'all_authenticated' ? 'selected' : ''}>${esc(tr('Все авторизованные сотрудники'))}</option>
+                      <option value="admins_and_managers" ${ps.visibilityMode === 'admins_and_managers' ? 'selected' : ''}>${esc(tr('Администраторы, HR и менеджеры'))}</option>
+                      <option value="admins_only" ${ps.visibilityMode === 'admins_only' ? 'selected' : ''}>${esc(tr('Только администраторы'))}</option>
+                    </select></label>
+                  </div>
+                  <div class="hdr-actions mt-12">
+                    <button type="submit" class="btn primary">${esc(tr('Сохранить настройки присутствия'))}</button>
+                  </div>
+                </form>
+              </details>`;
+
+              subEl.querySelectorAll('[data-diag-pres-st]').forEach(btn => {
+                btn.onclick = () => { presFilter.status = btn.dataset.diagPresSt || ''; loadDiagSub(); };
+              });
+              subEl.querySelector('#diagPresSearch').onchange = ev => { presFilter.q = ev.target.value.trim(); loadDiagSub(); };
+              subEl.querySelector('#diagPresenceSettingsForm').onsubmit = async ev => {
+                ev.preventDefault();
+                const fd = new FormData(ev.currentTarget);
+                try {
+                  await api('PUT', '/api/admin/presence/settings', {
+                    enabled: ev.currentTarget.querySelector('[name="enabled"]')?.checked || false,
+                    heartbeatIntervalSeconds: Number(fd.get('heartbeatIntervalSeconds')),
+                    awayTimeoutSeconds: Number(fd.get('awayTimeoutSeconds')),
+                    offlineTimeoutSeconds: Number(fd.get('offlineTimeoutSeconds')),
+                    dashboardRefreshSeconds: Number(fd.get('dashboardRefreshSeconds')),
+                    historyRetentionDays: Number(fd.get('historyRetentionDays')),
+                    visibilityMode: String(fd.get('visibilityMode') || 'all_authenticated'),
+                  });
+                  toast(tr('Настройки присутствия сохранены'));
+                  await loadDiagSub();
+                } catch (err) { toast(err.message, true); }
+              };
+              const refMs = Math.max(10, Number(ps.dashboardRefreshSeconds || 30)) * 1000;
+              diagPresTimer = setTimeout(() => {
+                if (!isCurrent() || activeSub !== 'presence' || !subEl.isConnected) return;
+                if (document.visibilityState === 'hidden') return;
+                const ae = document.activeElement;
+                if (ae && ['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName)) return;
+                loadDiagSub();
+              }, refMs);
             } else if (activeSub === 'employees') {
               const qs = new URLSearchParams();
               if (empFilter.search) qs.set('search', empFilter.search);

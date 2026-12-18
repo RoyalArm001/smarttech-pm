@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.10.9 — 2026-12-18
+
+- **Real-Time Employee Presence Monitoring (`src/presence.mjs`, `src/auth.mjs`, `src/monitoring-and-incidents.mjs`, `src/diagnostics.mjs`, `src/routes.mjs`, `src/app.mjs`, `migrations/022_employee_presence_monitoring.sql`, Schema `022`):**
+  - Extended existing session tracking and Employee Directory with 4 authoritative server-side presence states (`online`, `away`, `offline`, `never_logged_in`), completely independent of Nextcloud, Google Drive, or Claude MCP (**zero outbound integration requests**).
+  - Added 3 indexed additive tables (`presence_settings`, `employee_presence`, `employee_presence_sessions`) preserving all `001..021` migration checksums and 71-table encrypted SQLite backup/restore compatibility.
+  - Tracked full activity metadata per employee: current presence status, last login, last activity, last online time, current session duration, active sessions count, sanitized device/client breakdown (restricted to `super_admin`/`admin` or self), and connection interruption time (logout or heartbeat expiration).
+  - Implemented lightweight, overload-safe heartbeats (`POST /api/presence/heartbeat`): cross-tab deduplication via `BroadcastChannel` + `localStorage` leader throttling, hidden-tab slowdown, zero-keystroke passive input timestamping, `20s` per-session DB write throttling on reused authenticated requests, per-session rate limiting (`429 PRESENCE_RATE_LIMITED`), server-side timestamp clamping, Passenger-shared state, restart survival, and automatic expired-session cleanup.
+  - Added Super Admin Presence Controls (`GET/PUT /api/admin/presence/settings`): global enable/disable, heartbeat interval (`60s`), away timeout (`300s`), offline timeout (`180s`), dashboard refresh interval (`30s`), session history retention (`30d`), and presence visibility permissions (`all_authenticated` / `admins_and_managers` / `admins_only`).
+- **Employee Management & Super Admin Diagnostics UI (`public/app.js`, `public/employee-monitoring.js`, `public/system-admin.js`, `public/app.css`, `public/i18n.js`, `docs/operations/PRESENCE-MONITORING.md`):**
+  - Added clickable real-time Presence Summary Bar (`Total`, `Online`, `Away`, `Offline`, `Never logged in`), `#empDirPresence` filter, 4-state card badges, full Employee Center activity breakdown with explicit presence-vs-working-time distinction, and quiet auto-refresh without full page reload.
+  - Added **Employee Presence** real-time sub-tab and live System Health presence KPI card inside **System Administration → Diagnostics** (`#system/diagnostics`) with HY/RU/EN localization.
+- **Regression & Browser Verification (`tests/presence-monitoring.test.mjs`, `tests/browser-system-admin.mjs`):**
+  - Verified online/away/offline/never-logged-in transitions, multi-device sessions, logout invalidation, simulated Passenger restart persistence, zero outbound Nextcloud requests under circuit-open/suspended state, visibility RBAC, heartbeat rate limiting, auth write throttling, expired session cleanup, Diagnostics integration, and real Chromium UI across HY/RU/EN.
+
 ## 1.10.8 — 2026-12-18
 
 - **Confirmed Credential Lifecycle & Security Root-Cause Fixes (`src/mcp-oauth.mjs`, `src/sqlite-backup.mjs`, `src/integrations-google.mjs`, `src/integrations-routes.mjs`, `src/integrations-store.mjs`, `src/routes.mjs`, `app.js`, `lib/deployment.mjs`, `public/app.js`):**

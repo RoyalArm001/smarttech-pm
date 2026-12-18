@@ -14,6 +14,7 @@ import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from './nextcloud-control.mjs';
 import { registerDiagnosticsRoutes } from './diagnostics-routes.mjs';
+import { getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
 import { registerMcpManagementRoutes } from './mcp-server.mjs';
 import { revokeAllUserMcpConnections } from './mcp-oauth.mjs';
 import { registerInternalSupportRoutes, registerSupportRoutes } from './support-routes.mjs';
@@ -1350,7 +1351,9 @@ export function createRoutes(db, cfg, opts = {}) {
 
   route('POST', '/api/logout', { public: true, allowWhenMustChangePassword: true, allowDuringSetup: true }, ({ res, auth, ip, userAgent }) => {
     if (auth?.sessionId) {
-      db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout' WHERE id = ?", Date.now(), auth.sessionId);
+      const now = Date.now();
+      db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout' WHERE id = ?", now, auth.sessionId);
+      markPresenceSessionEnded(db, { sessionId: auth.sessionId, userId: auth.user?.id, reason: 'logout', nowMs: now });
       db.appendAuditLog({
         actorUserId: auth.user.id,
         actorRole: auth.user.access,
@@ -1367,7 +1370,9 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   route('POST', '/api/auth/logout-all', { allowWhenMustChangePassword: true, allowRestricted: true }, ({ res, user, ip, userAgent }) => {
-    db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout_all' WHERE user_id = ? AND revoked_at IS NULL", Date.now(), user.id);
+    const now = Date.now();
+    db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout_all' WHERE user_id = ? AND revoked_at IS NULL", now, user.id);
+    markPresenceSessionEnded(db, { userId: user.id, reason: 'logout_all', nowMs: now });
     clearWebAuthCookies(res, cfg);
     db.appendAuditLog({
       actorUserId: user.id,
@@ -1772,6 +1777,7 @@ export function createRoutes(db, cfg, opts = {}) {
         tasks,
         workLogs,
         nextcloudPolicy: getClientNextcloudPolicy(db),
+        presencePolicy: getClientPresencePolicy(db),
         dbEngine: 'mysql',
         setupLocked: Boolean(cfg.setupLocked),
       };
@@ -6835,23 +6841,21 @@ export function createRoutes(db, cfg, opts = {}) {
     return stats;
   });
 
-  registerDiagnosticsRoutes(route, {
-    db,
-    cfg,
-    audit: (actor, action, targetType, targetId, status, ipAddress, userAgent, details) => {
-      db.appendAuditLog({
-        actorUserId: actor?.id || null,
-        actorRole: actor?.access || null,
-        action,
-        targetType,
-        targetId,
-        status,
-        ipAddress,
-        userAgent,
-        details,
-      });
-    },
-  });
+  const auditFn = (actor, action, targetType, targetId, status, ipAddress, userAgent, details) => {
+    db.appendAuditLog({
+      actorUserId: actor?.id || null,
+      actorRole: actor?.access || null,
+      action,
+      targetType,
+      targetId,
+      status,
+      ipAddress,
+      userAgent,
+      details,
+    });
+  };
+  registerDiagnosticsRoutes(route, { db, cfg, audit: auditFn });
+  registerPresenceRoutes(route, { db, audit: auditFn });
 
   routes.sendTaskNotifications = sendTaskNotifications;
   routes.runIntegrationMonitoringSweep = () => runIntegrationMonitoringSweep(workDb, cfg, { notify: sendTaskNotifications });

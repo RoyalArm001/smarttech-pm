@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '021';
+export const MYSQL_SCHEMA_VERSION = '022';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1294,6 +1294,44 @@ export const UNIFIED_TABLES_DDL = [
     KEY idx_diag_recovery_created (created_at),
     KEY idx_diag_recovery_idem (idempotency_key)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS presence_settings (
+    id BIGINT PRIMARY KEY,
+    enabled TINYINT NOT NULL DEFAULT 1,
+    heartbeat_interval_seconds INT NOT NULL DEFAULT 60,
+    away_timeout_seconds INT NOT NULL DEFAULT 300,
+    offline_timeout_seconds INT NOT NULL DEFAULT 180,
+    dashboard_refresh_seconds INT NOT NULL DEFAULT 30,
+    history_retention_days INT NOT NULL DEFAULT 30,
+    visibility_mode VARCHAR(32) NOT NULL DEFAULT 'all_authenticated',
+    updated_by BIGINT NULL DEFAULT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS employee_presence (
+    user_id BIGINT PRIMARY KEY,
+    last_login_at BIGINT NULL DEFAULT NULL,
+    last_heartbeat_at BIGINT NULL DEFAULT NULL,
+    last_activity_at BIGINT NULL DEFAULT NULL,
+    last_online_at BIGINT NULL DEFAULT NULL,
+    disconnected_at BIGINT NULL DEFAULT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_emp_presence_hb (last_heartbeat_at),
+    KEY idx_emp_presence_act (last_activity_at),
+    KEY idx_emp_presence_login (last_login_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS employee_presence_sessions (
+    session_id VARCHAR(128) PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    client_type VARCHAR(24) NOT NULL DEFAULT 'web',
+    device_label VARCHAR(120) NOT NULL DEFAULT '',
+    started_at BIGINT NOT NULL,
+    last_heartbeat_at BIGINT NOT NULL,
+    last_activity_at BIGINT NOT NULL,
+    is_away TINYINT NOT NULL DEFAULT 0,
+    ended_at BIGINT NULL DEFAULT NULL,
+    end_reason VARCHAR(40) NOT NULL DEFAULT '',
+    KEY idx_emp_pres_sess_user (user_id, ended_at, last_heartbeat_at),
+    KEY idx_emp_pres_sess_active (ended_at, last_heartbeat_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -1320,6 +1358,7 @@ const SCHEMA_LEDGER = [
   ['019', '019_mcp_claude_integration.sql'],
   ['020', '020_nextcloud_control_and_telemetry.sql'],
   ['021', '021_system_diagnostics_and_recovery.sql'],
+  ['022', '022_employee_presence_monitoring.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1730,6 +1769,9 @@ export function upgradeMysqlSchema(db) {
   try {
     db.run('INSERT IGNORE INTO diagnostic_settings (id) VALUES (1)');
   } catch { /* non-fatal if table newly initialized */ }
+  try {
+    db.run('INSERT IGNORE INTO presence_settings (id) VALUES (1)');
+  } catch { /* non-fatal if table newly initialized */ }
 
   // Guard InnoDB row-size limits on upgrades from pre-v1.5.5 schemas where approval_note might be VARCHAR(1000)
   if (mysqlColumnExists(db, 'tasks', 'approval_note')) {
@@ -1773,6 +1815,7 @@ export function initializeMysqlSchema(db, dbName = '') {
     db.raw.query('INSERT IGNORE INTO integration_monitoring_settings (id) VALUES (1)');
     db.raw.query('INSERT IGNORE INTO nextcloud_control_settings (id) VALUES (1)');
     db.raw.query('INSERT IGNORE INTO diagnostic_settings (id) VALUES (1)');
+    db.raw.query('INSERT IGNORE INTO presence_settings (id) VALUES (1)');
 
     upgradeMysqlSchema(db);
     verifyAndRecordMysqlLedgerChecksums(db);

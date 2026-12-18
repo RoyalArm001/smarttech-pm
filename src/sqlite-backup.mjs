@@ -1084,6 +1084,57 @@ export const TABLE_SPECS = [
       details_json: '{}',
     },
   },
+  {
+    table: 'presence_settings',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'id', 'enabled', 'heartbeat_interval_seconds', 'away_timeout_seconds',
+      'offline_timeout_seconds', 'dashboard_refresh_seconds', 'history_retention_days',
+      'visibility_mode', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      enabled: 1,
+      heartbeat_interval_seconds: 60,
+      away_timeout_seconds: 300,
+      offline_timeout_seconds: 180,
+      dashboard_refresh_seconds: 30,
+      history_retention_days: 30,
+      visibility_mode: 'all_authenticated',
+    },
+  },
+  {
+    table: 'employee_presence',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'user_id', 'last_login_at', 'last_heartbeat_at', 'last_activity_at',
+      'last_online_at', 'disconnected_at', 'updated_at',
+    ],
+    defaults: {},
+  },
+  {
+    table: 'employee_presence_sessions',
+    pk: ['session_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set([]),
+    cols: [
+      'session_id', 'user_id', 'client_type', 'device_label',
+      'started_at', 'last_heartbeat_at', 'last_activity_at',
+      'is_away', 'ended_at', 'end_reason',
+    ],
+    defaults: {
+      client_type: 'web',
+      device_label: '',
+      is_away: 0,
+      end_reason: '',
+    },
+  },
 ];
 
 export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {
@@ -1350,7 +1401,7 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     // Export inside a MySQL transaction so child/parent row sets are point-in-time consistent
     mysqlDb.tx(() => {
       // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
-      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings;');
+      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings; DELETE FROM presence_settings;');
 
       const snapshotAll = (sql, params = [], timeoutMs = 120000) => {
         if (mysqlDb?.raw?.query) {

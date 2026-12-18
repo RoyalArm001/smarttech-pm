@@ -18,6 +18,7 @@ import {
   verifyPassword,
 } from './crypto.mjs';
 import { isMailConfigured, sendMail } from './mail.mjs';
+import { markPresenceSessionEnded, recordPresenceLogin, touchPresenceFromAuth } from './presence.mjs';
 import { normalizeServerLang, renderPasswordResetEmail } from './i18n-server.mjs';
 import { recordEmployeeIncident } from './monitoring-and-incidents.mjs';
 import { consumeSetupToken } from './setup.mjs';
@@ -219,6 +220,7 @@ function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restrict
     refreshExpiresAt,
     restricted ? 1 : 0
   );
+  recordPresenceLogin(db, { userId: user.id, sessionId, clientType, userAgent, nowMs: now });
 
   return {
     sessionId,
@@ -283,6 +285,18 @@ export function authenticateRequest(db, cfg, req) {
     );
     if (!row || row.revokedAt || row.exp < now || !row.active || row.deletedAt || (row.accountStatus ?? 'active') !== 'active') return null;
     db.run('UPDATE sessions SET last_used_at = ? WHERE id = ?', now, row.sid);
+    const reqUrl = String(req.url || '');
+    const isPassivePresenceSkip = /^\/api(?:\/v1)?\/(state|presence\/|admin\/diagnostics|admin\/nextcloud\/dashboard|notifications|health|client-version)/i.test(reqUrl);
+    if (!isPassivePresenceSkip) {
+      touchPresenceFromAuth(db, {
+        userId: row.id,
+        sessionId: row.sid,
+        clientType: row.clientType || 'mobile',
+        userAgent: req.headers['user-agent'] || '',
+        isInteractive: true,
+        nowMs: now,
+      });
+    }
     const user = toAuthUser(row);
     return {
       authType: 'bearer',
@@ -313,6 +327,7 @@ export function authenticateRequest(db, cfg, req) {
   // Enforce idle session expiration
   if (now - row.lastUsedAt > cfg.sessionIdleHours * 3600_000) {
     db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'idle_timeout' WHERE id = ?", now, row.sid);
+    markPresenceSessionEnded(db, { sessionId: row.sid, userId: row.id, reason: 'expired', nowMs: now });
     return null;
   }
 
@@ -321,6 +336,18 @@ export function authenticateRequest(db, cfg, req) {
     db.run('UPDATE sessions SET last_used_at = ? WHERE id = ?', now, row.sid);
   } else {
     db.run('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?', now, now + cfg.sessionIdleHours * 3600_000, row.sid);
+  }
+  const reqUrl = String(req.url || '');
+  const isPassivePresenceSkip = /^\/api(?:\/v1)?\/(state|presence\/|admin\/diagnostics|admin\/nextcloud\/dashboard|notifications|health|client-version)/i.test(reqUrl);
+  if (!isPassivePresenceSkip) {
+    touchPresenceFromAuth(db, {
+      userId: row.id,
+      sessionId: row.sid,
+      clientType: 'web',
+      userAgent: req.headers['user-agent'] || '',
+      isInteractive: true,
+      nowMs: now,
+    });
   }
   const user = toAuthUser(row);
   return {
