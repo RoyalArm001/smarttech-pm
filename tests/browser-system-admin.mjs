@@ -290,7 +290,7 @@ try {
     await page.waitForTimeout(60);
     for (const vp of vps) {
       await page.setViewportSize(vp);
-      for (const hash of ['system/overview', 'system/nextcloud', 'system', 'setup', 'system/backups', 'system/recovery', 'system/logs']) {
+      for (const hash of ['system/overview', 'system/diagnostics', 'system/nextcloud', 'system', 'setup', 'system/backups', 'system/recovery', 'system/logs']) {
         await page.evaluate(v => { location.hash = v; }, hash);
         await page.waitForFunction(v => location.hash === `#${v}`, hash);
         const tabKey = hash === 'setup' ? 'config' : (hash.split('/')[1] || 'updates');
@@ -301,6 +301,30 @@ try {
       }
     }
   }
+
+  // Verify all 5 Diagnostics sub-tabs & operational Local Run action across RU/EN/AM
+  await page.setViewportSize({ width: 1366, height: 800 });
+  for (const lang of ['ru', 'en', 'am']) {
+    await setUiLang(page, lang);
+    await page.evaluate(() => { location.hash = 'system/diagnostics'; });
+    await page.locator('.diag-subtabs [data-diag-sub="health"]').waitFor();
+    for (const [sub, sel] of [
+      ['health', '#btnDiagRunLocal'],
+      ['employees', '#diagEmpSearch'],
+      ['integrations', '[data-diag-comp]'],
+      ['updates', '#diagSubBody .sys-card-head'],
+      ['history', '#btnDiagHistApply'],
+    ]) {
+      await page.locator(`.diag-subtabs [data-diag-sub="${sub}"]`).click();
+      await page.waitForFunction(k => document.querySelector(`.diag-subtabs [data-diag-sub="${k}"][aria-selected="true"]`), sub);
+      await page.locator(sel).first().waitFor();
+      const ov = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      assert.equal(ov, false, `Overflow in #system/diagnostics sub=${sub} lang=${lang}`);
+    }
+  }
+  await page.locator('.diag-subtabs [data-diag-sub="health"]').click();
+  await page.locator('#btnDiagRunLocal').click();
+  await page.locator('#diagActionFeedback .alert-banner').waitFor();
 
   // Employee Management filter bar layout verification across HY / RU / EN and Desktop / Tablet / Mobile
   for (const lang of ['ru', 'en', 'am']) {

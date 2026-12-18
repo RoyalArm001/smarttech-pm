@@ -672,7 +672,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
             nextcloud.error = `HTTP ${stRes.status}`;
           }
           const ncConn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
-          if (ncConn?.accessSecret) {
+          if (ncConn?.decryptError) {
+            nextcloud.accountOk = false;
+            nextcloud.decryptError = true;
+            nextcloud.errorCode = 'INTEGRATION_DECRYPT_ERROR';
+            nextcloud.error = ncConn.lastError || 'Локальная ошибка расшифровки учётных данных Nextcloud';
+          } else if (ncConn?.accessSecret) {
             try {
               const prof = await fetchNextcloudProfileAndCapabilities({
                 baseUrl: ncConn.baseUrl,
@@ -731,7 +736,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
           google.error = `HTTP ${gRes.status}`;
         }
         const gConn = getIntegrationWithSecrets(db, cfg, user.id, 'google_drive');
-        if (gConn?.accessSecret) {
+        if (gConn?.decryptError) {
+          google.accountOk = false;
+          google.decryptError = true;
+          google.errorCode = 'INTEGRATION_DECRYPT_ERROR';
+          google.error = gConn.lastError || 'Локальная ошибка расшифровки учётных данных Google Drive';
+        } else if (gConn?.accessSecret) {
           try {
             const profile = await withGoogleCall(user.id, c => fetchGoogleUserInfo(c.accessSecret, cfg));
             updateIntegrationStatus(db, user.id, 'google_drive', 'connected', '');
@@ -1003,7 +1013,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     }
     const targetEmail = String(target.email || '').trim().toLowerCase();
     const customLogin = str(body?.loginName || '', 'Nextcloud login', { max: 190 }).trim();
-    const effectiveLogin = customLogin || targetEmail;
+    const existingLogin = String(existingNc?.loginName || '').trim();
+    const effectiveLogin = customLogin || existingLogin || targetEmail;
     if (!effectiveLogin) {
       throw new HttpError(409, 'У сотрудника отсутствует логин или email для входа в Nextcloud');
     }
@@ -1060,6 +1071,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       throw new HttpError(404, 'Сотрудник не найден');
     }
     const conn = getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
+    if (conn?.decryptError) {
+      throw new HttpError(409, conn.lastError || 'Локальная ошибка расшифровки учётных данных Nextcloud (проверьте ключ шифрования)', 'INTEGRATION_DECRYPT_ERROR');
+    }
     if (!conn || !conn.accessSecret) {
       throw new HttpError(409, 'Пароль Nextcloud для сотрудника не сохранён', 'INTEGRATION_NOT_CONFIGURED');
     }
@@ -1182,6 +1196,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   route('POST', '/api/integrations/nextcloud/test', {}, async ({ user }) => {
     authLimiter.check(`nc-test:${user.id}`);
     const conn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+    if (conn?.decryptError) {
+      throw new HttpError(409, conn.lastError || 'Локальная ошибка расшифровки учётных данных Nextcloud (проверьте ключ шифрования)', 'INTEGRATION_DECRYPT_ERROR');
+    }
     if (!conn || !conn.accessSecret) {
       throw new HttpError(409, 'Nextcloud не подключён', 'INTEGRATION_NOT_CONNECTED');
     }
@@ -2054,7 +2071,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       capabilities: ncConn?.capabilities || {},
       code: !ncConn
         ? 'INTEGRATION_NOT_CONNECTED'
-        : (ncConn.status === 'needs_reauth' ? 'INTEGRATION_REAUTH_REQUIRED' : (ncConn.status === 'error' ? 'UPSTREAM_ERROR' : '')),
+        : (ncConn.decryptError
+          ? 'INTEGRATION_DECRYPT_ERROR'
+          : (ncConn.status === 'needs_reauth' ? 'INTEGRATION_REAUTH_REQUIRED' : (ncConn.status === 'error' ? 'UPSTREAM_ERROR' : ''))),
       error: !ncConn
         ? ''
         : (ncConn.status === 'needs_reauth'

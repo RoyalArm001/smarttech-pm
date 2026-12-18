@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '020';
+export const MYSQL_SCHEMA_VERSION = '021';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1195,6 +1195,105 @@ export const UNIFIED_TABLES_DDL = [
     KEY idx_nc_metric_comp (bucket_granularity, component, bucket_start),
     KEY idx_nc_metric_emp (bucket_granularity, employee_id, bucket_start)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS diagnostic_settings (
+    id BIGINT PRIMARY KEY,
+    pre_update_enabled TINYINT NOT NULL DEFAULT 1,
+    post_update_enabled TINYINT NOT NULL DEFAULT 1,
+    scheduled_local_enabled TINYINT NOT NULL DEFAULT 1,
+    employee_integrity_enabled TINYINT NOT NULL DEFAULT 1,
+    external_verification_enabled TINYINT NOT NULL DEFAULT 0,
+    auto_recovery_enabled TINYINT NOT NULL DEFAULT 1,
+    background_monitoring_enabled TINYINT NOT NULL DEFAULT 1,
+    critical_notifications_enabled TINYINT NOT NULL DEFAULT 1,
+    pause_background_diagnostics TINYINT NOT NULL DEFAULT 0,
+    emergency_integration_suspension TINYINT NOT NULL DEFAULT 0,
+    diagnostic_interval_seconds INT NOT NULL DEFAULT 3600,
+    max_concurrent_jobs INT NOT NULL DEFAULT 2,
+    max_retry_attempts INT NOT NULL DEFAULT 2,
+    external_request_budget INT NOT NULL DEFAULT 10,
+    history_retention_days INT NOT NULL DEFAULT 90,
+    cpu_pressure_threshold_pct INT NOT NULL DEFAULT 85,
+    memory_pressure_threshold_pct INT NOT NULL DEFAULT 85,
+    db_latency_threshold_ms INT NOT NULL DEFAULT 500,
+    app_latency_threshold_ms INT NOT NULL DEFAULT 1500,
+    min_free_disk_mb INT NOT NULL DEFAULT 256,
+    max_queue_size INT NOT NULL DEFAULT 20,
+    updated_by BIGINT NULL DEFAULT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS diagnostic_runs (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    run_uuid VARCHAR(64) NOT NULL,
+    run_kind VARCHAR(32) NOT NULL DEFAULT 'local',
+    trigger_source VARCHAR(32) NOT NULL DEFAULT 'manual',
+    app_version VARCHAR(32) NOT NULL DEFAULT '',
+    schema_version VARCHAR(16) NOT NULL DEFAULT '',
+    overall_status VARCHAR(40) NOT NULL DEFAULT 'not_verified',
+    target_employee_id BIGINT NULL DEFAULT NULL,
+    target_component VARCHAR(64) NOT NULL DEFAULT '',
+    checked_components_json TEXT NOT NULL,
+    passed_count INT NOT NULL DEFAULT 0,
+    warning_count INT NOT NULL DEFAULT 0,
+    failed_count INT NOT NULL DEFAULT 0,
+    recovery_count INT NOT NULL DEFAULT 0,
+    outbound_requests_count INT NOT NULL DEFAULT 0,
+    duration_ms INT NOT NULL DEFAULT 0,
+    summary_json LONGTEXT NOT NULL,
+    started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME NULL DEFAULT NULL,
+    created_by BIGINT NULL DEFAULT NULL,
+    UNIQUE KEY uq_diag_run_uuid (run_uuid),
+    KEY idx_diag_runs_started (started_at),
+    KEY idx_diag_runs_kind_started (run_kind, started_at),
+    KEY idx_diag_runs_status (overall_status, started_at),
+    KEY idx_diag_runs_version (app_version),
+    KEY idx_diag_runs_employee (target_employee_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS update_diagnostic_baselines (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    baseline_uuid VARCHAR(64) NOT NULL,
+    job_id BIGINT NULL DEFAULT NULL,
+    from_version VARCHAR(32) NOT NULL DEFAULT '',
+    to_version VARCHAR(32) NOT NULL DEFAULT '',
+    schema_before VARCHAR(16) NOT NULL DEFAULT '',
+    schema_after VARCHAR(16) NOT NULL DEFAULT '',
+    status VARCHAR(32) NOT NULL DEFAULT 'pre_only',
+    key_fingerprint_before VARCHAR(191) NOT NULL DEFAULT '',
+    key_fingerprint_after VARCHAR(191) NOT NULL DEFAULT '',
+    backup_id VARCHAR(160) NOT NULL DEFAULT '',
+    backup_verified TINYINT NOT NULL DEFAULT 0,
+    pre_run_uuid VARCHAR(64) NOT NULL DEFAULT '',
+    post_run_uuid VARCHAR(64) NOT NULL DEFAULT '',
+    pre_snapshot_json LONGTEXT NOT NULL,
+    post_snapshot_json LONGTEXT NOT NULL,
+    comparison_json LONGTEXT NOT NULL,
+    rollback_available TINYINT NOT NULL DEFAULT 0,
+    started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME NULL DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_update_diag_uuid (baseline_uuid),
+    KEY idx_update_diag_created (created_at),
+    KEY idx_update_diag_status (status, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS diagnostic_recovery_actions (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    action_uuid VARCHAR(64) NOT NULL,
+    run_uuid VARCHAR(64) NOT NULL DEFAULT '',
+    action_type VARCHAR(64) NOT NULL DEFAULT '',
+    target_component VARCHAR(64) NOT NULL DEFAULT '',
+    target_id VARCHAR(128) NOT NULL DEFAULT '',
+    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    attempt_count INT NOT NULL DEFAULT 0,
+    max_attempts INT NOT NULL DEFAULT 2,
+    idempotency_key VARCHAR(128) NOT NULL DEFAULT '',
+    details_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at DATETIME NULL DEFAULT NULL,
+    UNIQUE KEY uq_diag_recovery_uuid (action_uuid),
+    KEY idx_diag_recovery_run (run_uuid),
+    KEY idx_diag_recovery_created (created_at),
+    KEY idx_diag_recovery_idem (idempotency_key)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -1220,6 +1319,7 @@ const SCHEMA_LEDGER = [
   ['018', '018_employee_support_and_monitoring.sql'],
   ['019', '019_mcp_claude_integration.sql'],
   ['020', '020_nextcloud_control_and_telemetry.sql'],
+  ['021', '021_system_diagnostics_and_recovery.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1627,6 +1727,9 @@ export function upgradeMysqlSchema(db) {
   try {
     db.run('INSERT IGNORE INTO nextcloud_control_settings (id) VALUES (1)');
   } catch { /* non-fatal if table newly initialized */ }
+  try {
+    db.run('INSERT IGNORE INTO diagnostic_settings (id) VALUES (1)');
+  } catch { /* non-fatal if table newly initialized */ }
 
   // Guard InnoDB row-size limits on upgrades from pre-v1.5.5 schemas where approval_note might be VARCHAR(1000)
   if (mysqlColumnExists(db, 'tasks', 'approval_note')) {
@@ -1669,6 +1772,7 @@ export function initializeMysqlSchema(db, dbName = '') {
     db.raw.query("INSERT IGNORE INTO reminder_settings (id, escalation_user_ids_json) VALUES (1, '[]')");
     db.raw.query('INSERT IGNORE INTO integration_monitoring_settings (id) VALUES (1)');
     db.raw.query('INSERT IGNORE INTO nextcloud_control_settings (id) VALUES (1)');
+    db.raw.query('INSERT IGNORE INTO diagnostic_settings (id) VALUES (1)');
 
     upgradeMysqlSchema(db);
     verifyAndRecordMysqlLedgerChecksums(db);

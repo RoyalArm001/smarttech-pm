@@ -155,12 +155,17 @@ export function hydrateCentralGoogleConfig(db, cfg) {
   const dbAppId = String(row.google_app_id || '').trim();
   const dbRedirect = String(row.google_redirect_uri || '').trim();
   let dbClientSecret = '';
+  let secretDecryptError = false;
   if (row.google_client_secret_enc) {
     try {
       dbClientSecret = decryptField(String(row.google_client_secret_enc), googleSystemSubkey(cfg), GOOGLE_SYSTEM_AAD);
     } catch {
       dbClientSecret = '';
+      secretDecryptError = true;
     }
+  }
+  if (cfg?.integrations?.google) {
+    cfg.integrations.google.secretDecryptError = secretDecryptError;
   }
 
   const hasAnyDbValue = Boolean(dbClientId || dbClientSecret || dbApiKey || dbAppId || dbRedirect);
@@ -440,6 +445,9 @@ export async function ensureFreshGoogleConnection(db, cfg, userId, singleFlight,
   if (!conn) {
     throw new HttpError(409, 'Подключите личный Google Drive в Настройках → Интеграции', 'INTEGRATION_NOT_CONNECTED');
   }
+  if (conn.decryptError) {
+    throw new HttpError(409, 'Локальная ошибка расшифровки учётных данных Google Drive (проверьте ключ шифрования)', 'INTEGRATION_DECRYPT_ERROR');
+  }
   const expMs = conn.tokenExpiresAt ? Date.parse(conn.tokenExpiresAt.replace(' ', 'T') + 'Z') : 0;
   const fresh = !forceRefresh && conn.status === 'connected' && conn.accessSecret && (!expMs || expMs - Date.now() > 60_000);
   if (fresh) return conn;
@@ -450,6 +458,9 @@ export async function ensureFreshGoogleConnection(db, cfg, userId, singleFlight,
   return singleFlight.run(`google-refresh:${userId}`, async () => {
     const latest = getIntegrationWithSecrets(db, cfg, userId, 'google_drive');
     if (!latest) throw new HttpError(409, 'Google Drive отключён', 'INTEGRATION_NOT_CONNECTED');
+    if (latest.decryptError) {
+      throw new HttpError(409, 'Локальная ошибка расшифровки учётных данных Google Drive (проверьте ключ шифрования)', 'INTEGRATION_DECRYPT_ERROR');
+    }
     const latestExp = latest.tokenExpiresAt ? Date.parse(latest.tokenExpiresAt.replace(' ', 'T') + 'Z') : 0;
     if (!forceRefresh && latest.status === 'connected' && latest.accessSecret && latestExp - Date.now() > 60_000) {
       return latest;

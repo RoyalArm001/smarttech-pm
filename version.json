@@ -1,12 +1,12 @@
 {
-  "version": "1.10.7",
+  "version": "1.10.8",
   "api": 1,
   "schema": {
-    "target": 20,
+    "target": 21,
     "min": 11,
-    "max": 20,
-    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
-    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    "max": 21,
+    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
   },
   "mobile": {
     "android": {

@@ -220,7 +220,8 @@ export function analyzeSqliteToMysqlMigration(source, mysqlDb, { upgradeStubAuth
           || spec.table === 'reminder_settings'
           || spec.table === 'integration_monitoring_settings'
           || spec.table === 'mcp_settings'
-          || spec.table === 'nextcloud_control_settings';
+          || spec.table === 'nextcloud_control_settings'
+          || spec.table === 'diagnostic_settings';
         const isSeedSingleton = isSingletonTable
           && Number(row.id) === 1 && tgt.rows.length === 1 && targetUsers.rows.length === 0;
         const compareCols = isSingletonTable

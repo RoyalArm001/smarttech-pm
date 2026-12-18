@@ -708,7 +708,7 @@ export async function verifyEmployeeIntegrationConnection({
   if (provider === 'nextcloud') {
     const ncSettings = getNextcloudControlSettings(db);
     const ncPolicy = getEffectiveNextcloudPolicy(ncSettings);
-    const isScheduledTrigger = triggerSource === 'scheduled';
+    const isScheduledTrigger = triggerSource === 'scheduled' || triggerSource === 'diagnostics_stage_b';
     if (!ncPolicy.allowInteractive) {
       return {
         ok: false,

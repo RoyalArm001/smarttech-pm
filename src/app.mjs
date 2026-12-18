@@ -8,6 +8,7 @@ import { createRequestHandler } from './http.mjs';
 import { hydrateCentralGoogleConfig } from './integrations-google.mjs';
 import { cleanupExpiredIntegrationStates } from './integrations-store.mjs';
 import { bindNextcloudControlDb, cleanupNextcloudTelemetry } from './nextcloud-control.mjs';
+import { cleanupDiagnosticHistory, getDiagnosticSettings, runDiagnosticSuite, updateBackgroundJobTelemetry } from './diagnostics.mjs';
 import { ensureVapidKeys } from './web-push.mjs';
 import { createLiveMysqlDb, MYSQL_UNAVAILABLE_CODES } from './mysql-db.mjs';
 import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION, syncSystemSettingsFromLiveConfig } from './mysql-schema.mjs';
@@ -245,8 +246,10 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
   let reminderTimer = null;
   let startupReminderTimer = null;
   let monitoringTimer = null;
+  let diagnosticsTimer = null;
   let startupAutoUpdateTimer = null;
   let autoUpdateTimer = null;
+  let lastDiagRunMs = 0;
   const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
   bindNextcloudControlDb(dbProxy);
   if (!cfg.isTest) {
@@ -277,12 +280,33 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     }, 60_000);
     monitoringTimer.unref();
 
+    diagnosticsTimer = setInterval(() => {
+      if (cfg.setupMode || !currentDb.isConnected()) return;
+      try {
+        const dSettings = getDiagnosticSettings(dbProxy);
+        if (!dSettings.scheduledLocalEnabled || dSettings.pauseBackgroundDiagnostics) return;
+        const intervalMs = Math.max(300, dSettings.diagnosticIntervalSeconds) * 1000;
+        const nowMs = Date.now();
+        if (lastDiagRunMs && (nowMs - lastDiagRunMs) < intervalMs) return;
+        lastDiagRunMs = nowMs;
+        updateBackgroundJobTelemetry('scheduledDiagnostics', { nextRunAt: new Date(nowMs + intervalMs).toISOString() });
+        runDiagnosticSuite(dbProxy, cfg, {
+          mode: dSettings.externalVerificationEnabled ? 'full' : 'local',
+          triggerSource: 'scheduled',
+          allowExternal: dSettings.externalVerificationEnabled,
+          autoRecover: dSettings.autoRecoveryEnabled,
+        }).catch(() => { /* non-fatal scheduled diagnostics */ });
+      } catch { /* non-fatal */ }
+    }, 60_000);
+    diagnosticsTimer.unref();
+
     cleanupTimer = setInterval(() => {
       try {
         if (cfg.setupMode || !currentDb.isConnected()) return;
         cleanupExpiredAuthState(dbProxy);
         cleanupExpiredIntegrationStates(dbProxy);
         cleanupNextcloudTelemetry(dbProxy);
+        cleanupDiagnosticHistory(dbProxy);
         runStorageCleanup(dbProxy, cfg, { reason: 'hourly_maintenance' });
         routes.cleanupExpiredIncidents();
         ensureWeeklyBackup(dbProxy, cfg);
@@ -332,6 +356,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
       if (startupReminderTimer) clearTimeout(startupReminderTimer);
       if (reminderTimer) clearInterval(reminderTimer);
       if (monitoringTimer) clearInterval(monitoringTimer);
+      if (diagnosticsTimer) clearInterval(diagnosticsTimer);
       if (cleanupTimer) clearInterval(cleanupTimer);
       if (startupAutoUpdateTimer) clearTimeout(startupAutoUpdateTimer);
       if (autoUpdateTimer) clearInterval(autoUpdateTimer);

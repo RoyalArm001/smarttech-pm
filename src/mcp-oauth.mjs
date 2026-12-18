@@ -577,9 +577,10 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
      FROM users WHERE lower(email) = ?`,
     email
   );
-  const passOk = userRow
+  const passCheck = userRow
     ? await verifyPassword(password, userRow.password_hash)
-    : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => false);
+    : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => ({ valid: false }));
+  const passOk = Boolean(passCheck?.valid);
 
   if (!userRow || !passOk || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active') {
     db.appendAuditLog({
@@ -620,7 +621,17 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
     });
   }
 
-  const totpSecret = decryptField(userRow.mfa_secret_enc, mfaSubkey(cfg), `user:${userRow.id}`);
+  let totpSecret = '';
+  try {
+    totpSecret = decryptField(userRow.mfa_secret_enc, mfaSubkey(cfg), `user:${userRow.id}`);
+  } catch {
+    return renderOAuthAuthorizePage({
+      cfg,
+      res,
+      authParams,
+      errorMessage: 'Локальная ошибка расшифровки настроек 2FA. Обратитесь к администратору (проверьте ключ шифрования).',
+    });
+  }
   const matchedStep = matchTotpStep(totpSecret, totpCode);
   if (matchedStep === null || (userRow.mfa_last_used_step !== null && matchedStep <= Number(userRow.mfa_last_used_step))) {
     db.appendAuditLog({
@@ -1183,7 +1194,12 @@ export function createPersonalMcpToken(db, cfg, req, user, input = {}, ip = '', 
     throw new HttpError(403, 'Для создания персонального токена MCP обязательна 2FA (TOTP)', 'MFA_REQUIRED');
   }
   const totpCode = String(input.totpCode || '').replace(/\s+/g, '');
-  const secret = decryptField(uRow.mfa_secret_enc, mfaSubkey(cfg), `user:${user.id}`);
+  let secret = '';
+  try {
+    secret = decryptField(uRow.mfa_secret_enc, mfaSubkey(cfg), `user:${user.id}`);
+  } catch {
+    throw new HttpError(500, 'Локальная ошибка расшифровки настроек 2FA (проверьте ключ шифрования)', 'MFA_DECRYPT_ERROR');
+  }
   const step = matchTotpStep(secret, totpCode);
   if (step === null || (uRow.mfa_last_used_step !== null && step <= Number(uRow.mfa_last_used_step))) {
     throw new HttpError(401, 'Неверный или уже использованный код 2FA (TOTP)', 'INVALID_TOTP');

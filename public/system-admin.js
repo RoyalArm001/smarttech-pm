@@ -20,6 +20,7 @@
 
   const TABS = [
     { key: 'overview', icon: '📊', label: 'Обзор системы', roles: ['super_admin'] },
+    { key: 'diagnostics', icon: '🩺', label: 'Диагностика', roles: ['super_admin'] },
     { key: 'nextcloud', icon: '☁', label: 'Контроль Nextcloud', roles: ['super_admin'] },
     { key: 'updates', icon: '↻', label: 'Центр обновлений', roles: ['super_admin'] },
     { key: 'config', icon: '⚙', label: 'БД и конфигурация', roles: ['super_admin'] },
@@ -442,6 +443,441 @@
             </div>
           </section>`;
         wireTabClicks(viewEl, { isCurrent });
+        return;
+      }
+
+      if (resolvedTab === 'diagnostics') {
+        viewEl.innerHTML = `${tabsBar}<div id="diagControlHost"><div class="panel empty" aria-busy="true">${esc(tr('Загрузка диагностики…'))}</div></div>`;
+        wireTabClicks(viewEl, { isCurrent });
+        const bodyEl = document.getElementById('diagControlHost');
+        const DIAG_STATUS_META = {
+          healthy: { label: 'В норме', cls: 'b-ok' },
+          warning: { label: 'Предупреждение', cls: 'b-warn' },
+          critical: { label: 'Критическая ошибка', cls: 'b-bad' },
+          recovery_in_progress: { label: 'Идёт восстановление', cls: 'b-warn' },
+          recovered: { label: 'Восстановлено', cls: 'b-ok' },
+          verification_pending: { label: 'Ожидает проверки', cls: 'b-mute' },
+          external_unavailable: { label: 'Внешний сервис недоступен', cls: 'b-warn' },
+          manual_intervention_required: { label: 'Требуется вмешательство', cls: 'b-bad' },
+          not_verified: { label: 'Не проверено', cls: 'b-mute' },
+        };
+        const diagBadge = st => {
+          const m = DIAG_STATUS_META[st] || DIAG_STATUS_META.not_verified;
+          return badge(tr(m.label), m.cls);
+        };
+        let activeSub = window.__diagSubTab || 'health';
+        const subTabs = [
+          { key: 'health', label: 'Здоровье системы' },
+          { key: 'employees', label: 'Учётные записи сотрудников' },
+          { key: 'integrations', label: 'Диагностика интеграций' },
+          { key: 'updates', label: 'Диагностика обновлений' },
+          { key: 'history', label: 'История диагностики' },
+        ];
+        const empFilter = { search: '', severity: '', problemOnly: false };
+        const histFilter = { from: '', to: '', employeeId: '', component: '', severity: '', version: '' };
+
+        const renderDiagShell = () => {
+          if (!bodyEl) return;
+          bodyEl.innerHTML = `<div class="diag-subtabs" role="tablist" aria-label="${esc(tr('Разделы диагностики'))}">
+            ${subTabs.map(st => `<button type="button" class="btn sm ${st.key === activeSub ? 'primary' : ''}" data-diag-sub="${esc(st.key)}" role="tab" aria-selected="${st.key === activeSub ? 'true' : 'false'}">${esc(tr(st.label))}</button>`).join('')}
+          </div>
+          <div id="diagSubBody"><div class="panel empty">${esc(tr('Загрузка диагностики…'))}</div></div>`;
+          bodyEl.querySelectorAll('[data-diag-sub]').forEach(btn => {
+            btn.onclick = () => {
+              activeSub = btn.dataset.diagSub || 'health';
+              window.__diagSubTab = activeSub;
+              renderDiagShell();
+              loadDiagSub();
+            };
+          });
+        };
+
+        const loadDiagSub = async () => {
+          const subEl = bodyEl?.querySelector('#diagSubBody');
+          if (!subEl || !isCurrent()) return;
+          try {
+            if (activeSub === 'health') {
+              const ov = await api('GET', '/api/admin/diagnostics/overview');
+              if (!isCurrent()) return;
+              const sh = ov.systemHealth || {};
+              const app = sh.app || {};
+              const dbInfo = sh.database || {};
+              const res = sh.resources || {};
+              const mem = res.memory || {};
+              const disk = res.disk || {};
+              const cpu = res.cpu || {};
+              const lat = res.responseLatency || {};
+              const jobs = sh.backgroundJobs || {};
+              const out = sh.outboundIntegrations || {};
+              const cfgSet = ov.settings || {};
+              const ncEm = ov.nextcloudEmergency || {};
+              const empSum = ov.employeeSummary || {};
+
+              subEl.innerHTML = `<section class="panel">
+                <div class="sys-card-head">
+                  <div>
+                    <h3>${esc(tr('Сводка состояния системы'))}</h3>
+                    <div class="sub">${esc(tr('Данные собраны локально без внешних запросов к Nextcloud'))} · ${esc(formatStamp(sh.collectedAt))}</div>
+                  </div>
+                  ${diagBadge(ov.overallStatus)}
+                </div>
+                <div class="diag-actions-bar mt-12">
+                  <button type="button" class="btn primary sm" id="btnDiagRunLocal">${esc(tr('Только локальная диагностика'))}</button>
+                  <button type="button" class="btn sm" id="btnDiagRunFull">${esc(tr('Полная диагностика'))}</button>
+                  <button type="button" class="btn sm" id="btnDiagSafeRecover">${esc(tr('Запустить безопасное восстановление'))}</button>
+                  <button type="button" class="btn sm" id="btnDiagViewLastUpd">${esc(tr('Отчёт последнего обновления'))}</button>
+                  <button type="button" class="btn sm ${cfgSet.pauseBackgroundDiagnostics ? 'primary' : ''}" id="btnDiagPauseBg">${esc(tr(cfgSet.pauseBackgroundDiagnostics ? 'Возобновить фоновую диагностику' : 'Пауза фоновой диагностики'))}</button>
+                  <button type="button" class="btn sm ${ncEm.pauseBackground ? 'primary' : 'warn'}" id="btnDiagPauseNcBg">${esc(tr(ncEm.pauseBackground ? 'Возобновить фон Nextcloud' : 'Пауза всех фоновых запросов Nextcloud'))}</button>
+                  <button type="button" class="btn sm danger" id="btnDiagEmergSuspend">${esc(tr(ncEm.suspendAll ? 'Снять аварийную блокировку интеграций' : 'Аварийная приостановка интеграций'))}</button>
+                </div>
+                <div id="diagActionFeedback" class="mt-8"></div>
+              </section>
+
+              <div class="sys-grid mt-12">
+                <section class="panel sys-status-card">
+                  <div class="sys-card-head"><h4>${esc(tr('Приложение и версия'))}</h4>${badge(app.status === 'operational' ? tr('Работает') : tr('Деградация'), app.status === 'operational' ? 'b-ok' : 'b-bad')}</div>
+                  <div class="sys-card-val">v${esc(app.version || '—')}</div>
+                  <div class="sub">Node.js ${esc(app.nodeVersion || '')} · PID ${Number(app.pid || 0)} · ${esc(formatDuration(app.uptimeSeconds))}</div>
+                </section>
+                <section class="panel sys-status-card">
+                  <div class="sys-card-head"><h4>${esc(tr('База данных и схема'))}</h4>${badge(dbInfo.connected ? tr('Подключена') : tr('Недоступна'), dbInfo.connected ? 'b-ok' : 'b-bad')}</div>
+                  <div class="sys-card-val">v${esc(dbInfo.schemaVersion || '—')} / v${esc(dbInfo.expectedSchemaVersion || '—')}</div>
+                  <div class="sub">${esc(tr('Отклик БД'))}: ${dbInfo.latencyMs !== null && dbInfo.latencyMs !== undefined ? `${Number(dbInfo.latencyMs)} ms` : '—'}</div>
+                </section>
+                <section class="panel sys-status-card">
+                  <div class="sys-card-head"><h4>${esc(tr('Процесс Passenger и CPU'))}</h4>${badge(sh.passenger?.detected ? 'Passenger' : tr('Обычный режим'), sh.passenger?.detected ? 'b-ok' : 'b-mute')}</div>
+                  <div class="sys-card-val">${cpu.processPct !== null && cpu.processPct !== undefined ? `${cpu.processPct}%` : esc(tr('Недоступно на хостинге'))}</div>
+                  <div class="sub">${cpu.loadAvg ? `Load: ${cpu.loadAvg.join(' / ')}` : esc(tr('Метрики loadavg недоступны в этой среде'))}</div>
+                </section>
+                <section class="panel sys-status-card">
+                  <div class="sys-card-head"><h4>${esc(tr('Память и диск'))}</h4>${badge(sh.resourcePressure?.overloaded ? tr('Высокая нагрузка') : tr('В норме'), sh.resourcePressure?.overloaded ? 'b-warn' : 'b-ok')}</div>
+                  <div class="sys-card-val">${Number(mem.rssMb || 0)} MB RSS</div>
+                  <div class="sub">${esc(tr('Диск свободно'))}: ${disk.available && disk.freeMb !== null ? `${disk.freeMb} MB` : esc(tr('Недоступно на хостинге'))}</div>
+                </section>
+                <section class="panel sys-status-card">
+                  <div class="sys-card-head"><h4>${esc(tr('Время ответа и очередь'))}</h4>${badge(jobs.queueHealth === 'healthy' ? tr('В норме') : tr('Загружена'), jobs.queueHealth === 'healthy' ? 'b-ok' : 'b-warn')}</div>
+                  <div class="sys-card-val">${lat.avgMs !== null && lat.avgMs !== undefined ? `${lat.avgMs} ms` : '—'}</div>
+                  <div class="sub">${esc(tr('Задачи'))}: ${Number(jobs.activeCount || 0)}/${Number(jobs.maxConcurrent || 2)} · ${esc(tr('Очередь'))}: ${Number(jobs.queuedCount || 0)}/${Number(jobs.maxQueueSize || 20)}</div>
+                </section>
+                <section class="panel sys-status-card">
+                  <div class="sys-card-head"><h4>${esc(tr('Учётные записи и интеграции'))}</h4>${badge(`${Number(empSum.healthy || 0)}/${Number(empSum.total || 0)}`, Number(empSum.critical || 0) > 0 ? 'b-bad' : 'b-ok')}</div>
+                  <div class="sys-card-val">NC: ${Number(empSum.nextcloudDecryptable || 0)}/${Number(empSum.nextcloudConfigured || 0)}</div>
+                  <div class="sub">RPM: ${Number(out.requestsLastMinute || 0)} · Circuit: ${esc(out.circuitState || 'closed')}</div>
+                </section>
+              </div>
+
+              ${(sh.recentCriticalErrors || []).length ? `<section class="panel mt-12">
+                <h4>${esc(tr('Недавние критические ошибки'))}</h4>
+                <div class="sys-table-wrap"><table>
+                  <tr><th>${esc(tr('Код'))}</th><th>${esc(tr('Компонент'))}</th><th>${esc(tr('Сообщение'))}</th><th>${esc(tr('Повторов'))}</th><th>${esc(tr('Последний раз'))}</th></tr>
+                  ${sh.recentCriticalErrors.map(er => `<tr>
+                    <td><code>${esc(er.incidentCode || er.errorCode || '')}</code></td>
+                    <td>${esc(er.component || '')}</td>
+                    <td>${esc(er.message || '')}</td>
+                    <td>${Number(er.occurrences || 1)}</td>
+                    <td class="sub">${esc(formatStamp(er.lastSeenAt))}</td>
+                  </tr>`).join('')}
+                </table></div>
+              </section>` : ''}
+
+              <details class="panel mt-12" id="diagSettingsPanel">
+                <summary><strong>${esc(tr('Настройки автоматизации диагностики и защиты от перегрузки'))}</strong></summary>
+                <form id="diagSettingsForm" class="mt-12">
+                  <div class="nc-toggles-grid">
+                    ${[
+                      ['preUpdateEnabled', 'Автоматическая пред-обновительная диагностика'],
+                      ['postUpdateEnabled', 'Автоматическая пост-обновительная диагностика'],
+                      ['scheduledLocalEnabled', 'Плановая локальная диагностика системы'],
+                      ['employeeIntegrityEnabled', 'Проверка целостности учётных записей сотрудников'],
+                      ['externalVerificationEnabled', 'Контролируемая внешняя проверка интеграций'],
+                      ['autoRecoveryEnabled', 'Автоматическое безопасное восстановление'],
+                      ['backgroundMonitoringEnabled', 'Фоновый мониторинг'],
+                      ['criticalNotificationsEnabled', 'Уведомления о критических инцидентах'],
+                    ].map(([k, lbl]) => `<label class="nc-toggle-item"><input type="checkbox" name="${k}" ${cfgSet[k] ? 'checked' : ''}><span>${esc(tr(lbl))}</span></label>`).join('')}
+                  </div>
+                  <div class="nc-limits-grid mt-12">
+                    ${[
+                      ['diagnosticIntervalSeconds', 'Интервал диагностики (сек)', 300, 86400],
+                      ['maxConcurrentJobs', 'Макс. одновременных задач диагностики', 1, 8],
+                      ['maxRetryAttempts', 'Макс. попыток восстановления', 0, 5],
+                      ['externalRequestBudget', 'Бюджет внешних запросов диагностики', 1, 100],
+                      ['historyRetentionDays', 'Хранение истории диагностики (дней)', 7, 365],
+                      ['cpuPressureThresholdPct', 'Порог нагрузки CPU (%)', 50, 99],
+                      ['memoryPressureThresholdPct', 'Порог памяти (%)', 50, 99],
+                      ['dbLatencyThresholdMs', 'Порог отклика БД (мс)', 50, 5000],
+                      ['appLatencyThresholdMs', 'Порог отклика приложения (мс)', 100, 15000],
+                      ['minFreeDiskMb', 'Мин. свободного диска (МБ)', 64, 10240],
+                      ['maxQueueSize', 'Макс. размер очереди задач', 5, 100],
+                    ].map(([k, lbl, mn, mx]) => `<label class="nc-limit-item"><span>${esc(tr(lbl))}</span><input type="number" name="${k}" min="${mn}" max="${mx}" value="${Number(cfgSet[k] ?? 0)}"></label>`).join('')}
+                  </div>
+                  <div class="hdr-actions mt-12">
+                    <button type="submit" class="btn primary">${esc(tr('Сохранить настройки диагностики'))}</button>
+                  </div>
+                </form>
+              </details>`;
+
+              const runDiagAction = async (payload, msgDone) => {
+                const fb = subEl.querySelector('#diagActionFeedback');
+                if (fb) fb.innerHTML = `<div class="sub">${esc(tr('Выполнение диагностики…'))}</div>`;
+                try {
+                  const r = await api('POST', '/api/admin/diagnostics/run', payload);
+                  toast(msgDone);
+                  if (fb && r?.run) {
+                    fb.innerHTML = `<div class="alert-banner ${r.run.overallStatus === 'critical' ? 'alert-bad' : 'alert-ok'}">${diagBadge(r.run.overallStatus)} · ${esc(tr('Проверено'))}: ${Number(r.run.passedCount || 0)} OK / ${Number(r.run.warningCount || 0)} warn / ${Number(r.run.failedCount || 0)} fail · ${Number(r.run.outboundRequestsCount || 0)} ext req (${Number(r.run.durationMs || 0)} ms)</div>`;
+                  }
+                } catch (err) {
+                  toast(err.message, true);
+                  if (fb) fb.innerHTML = `<div class="alert-banner alert-bad">${esc(err.message)}</div>`;
+                }
+              };
+              subEl.querySelector('#btnDiagRunLocal').onclick = () => runDiagAction({ mode: 'local', allowExternal: false, autoRecover: false }, tr('Локальная диагностика завершена'));
+              subEl.querySelector('#btnDiagRunFull').onclick = () => runDiagAction({ mode: 'full', allowExternal: true, autoRecover: Boolean(cfgSet.autoRecoveryEnabled) }, tr('Полная диагностика завершена'));
+              subEl.querySelector('#btnDiagSafeRecover').onclick = async () => {
+                try {
+                  const r = await api('POST', '/api/admin/diagnostics/recover', {});
+                  toast(`${tr('Выполнено действий восстановления')}: ${Number(r?.actions?.length || 0)}`);
+                  await loadDiagSub();
+                } catch (err) { toast(err.message, true); }
+              };
+              subEl.querySelector('#btnDiagViewLastUpd').onclick = () => {
+                activeSub = 'updates';
+                window.__diagSubTab = 'updates';
+                renderDiagShell();
+                loadDiagSub();
+              };
+              subEl.querySelector('#btnDiagPauseBg').onclick = async () => {
+                try {
+                  await api('POST', '/api/admin/diagnostics/pause', { pauseBackgroundDiagnostics: !cfgSet.pauseBackgroundDiagnostics });
+                  toast(tr('Настройки паузы обновлены'));
+                  await loadDiagSub();
+                } catch (err) { toast(err.message, true); }
+              };
+              subEl.querySelector('#btnDiagPauseNcBg').onclick = async () => {
+                try {
+                  await api('POST', '/api/admin/diagnostics/pause', { pauseNextcloudBackground: !ncEm.pauseBackground });
+                  toast(tr('Настройки паузы обновлены'));
+                  await loadDiagSub();
+                } catch (err) { toast(err.message, true); }
+              };
+              subEl.querySelector('#btnDiagEmergSuspend').onclick = async () => {
+                try {
+                  await api('POST', '/api/admin/diagnostics/pause', { emergencyIntegrationSuspension: !ncEm.suspendAll });
+                  toast(tr('Аварийный режим интеграций обновлён'));
+                  await loadDiagSub();
+                } catch (err) { toast(err.message, true); }
+              };
+              subEl.querySelector('#diagSettingsForm').onsubmit = async ev => {
+                ev.preventDefault();
+                const fd = new FormData(ev.currentTarget);
+                const payload = {};
+                for (const k of ['preUpdateEnabled', 'postUpdateEnabled', 'scheduledLocalEnabled', 'employeeIntegrityEnabled', 'externalVerificationEnabled', 'autoRecoveryEnabled', 'backgroundMonitoringEnabled', 'criticalNotificationsEnabled']) {
+                  payload[k] = ev.currentTarget.querySelector(`[name="${k}"]`)?.checked || false;
+                }
+                for (const k of ['diagnosticIntervalSeconds', 'maxConcurrentJobs', 'maxRetryAttempts', 'externalRequestBudget', 'historyRetentionDays', 'cpuPressureThresholdPct', 'memoryPressureThresholdPct', 'dbLatencyThresholdMs', 'appLatencyThresholdMs', 'minFreeDiskMb', 'maxQueueSize']) {
+                  payload[k] = Number(fd.get(k));
+                }
+                try {
+                  await api('PUT', '/api/admin/diagnostics/settings', payload);
+                  toast(tr('Настройки диагностики сохранены'));
+                  await loadDiagSub();
+                } catch (err) { toast(err.message, true); }
+              };
+            } else if (activeSub === 'employees') {
+              const qs = new URLSearchParams();
+              if (empFilter.search) qs.set('search', empFilter.search);
+              if (empFilter.severity) qs.set('severity', empFilter.severity);
+              if (empFilter.problemOnly) qs.set('problemOnly', '1');
+              const data = await api('GET', `/api/admin/diagnostics/employees${qs.toString() ? `?${qs}` : ''}`);
+              if (!isCurrent()) return;
+              const list = data.employees || [];
+              const sum = data.summary || {};
+              subEl.innerHTML = `<section class="panel">
+                <div class="sys-card-head">
+                  <div>
+                    <h3>${esc(tr('Диагностика учётных записей сотрудников'))}</h3>
+                    <div class="sub">${esc(tr('Локальная проверка целостности и расшифровки без внешних запросов'))}</div>
+                  </div>
+                  ${diagBadge(data.status)}
+                </div>
+                <div class="diag-filters mt-12">
+                  <input type="search" id="diagEmpSearch" value="${esc(empFilter.search)}" placeholder="${esc(tr('Поиск'))}…">
+                  <select id="diagEmpSeverity">
+                    <option value="">${esc(tr('Все статусы'))}</option>
+                    <option value="healthy" ${empFilter.severity === 'healthy' ? 'selected' : ''}>${esc(tr('В норме'))}</option>
+                    <option value="warning" ${empFilter.severity === 'warning' ? 'selected' : ''}>${esc(tr('Предупреждение'))}</option>
+                    <option value="critical" ${empFilter.severity === 'critical' ? 'selected' : ''}>${esc(tr('Критическая ошибка'))}</option>
+                  </select>
+                  <label class="emp-check-pill"><input type="checkbox" id="diagEmpProbOnly" ${empFilter.problemOnly ? 'checked' : ''}><span>${esc(tr('Только с проблемами'))}</span></label>
+                  <span class="sub">${esc(tr('Всего'))}: ${Number(sum.total || 0)} · ${esc(tr('В норме'))}: ${Number(sum.healthy || 0)} · ${esc(tr('Ошибки'))}: ${Number(sum.critical || 0)}</span>
+                </div>
+                <div class="sys-table-wrap mt-12"><table>
+                  <tr>
+                    <th>${esc(tr('Сотрудник'))}</th>
+                    <th>${esc(tr('Статус'))}</th>
+                    <th>${esc(tr('Пароль / 2FA'))}</th>
+                    <th>Nextcloud</th>
+                    <th>Google Drive</th>
+                    <th>${esc(tr('Проблемы'))}</th>
+                    <th></th>
+                  </tr>
+                  ${list.length ? list.map(e => `<tr>
+                    <td><strong>${esc(e.name)}</strong><div class="sub">${esc(e.email)} · ${esc(e.role)}</div></td>
+                    <td>${diagBadge(e.status)}<div class="sub">${esc(e.accountStatus)}</div></td>
+                    <td>${badge(e.password?.format || '—', e.password?.valid ? 'b-ok' : 'b-bad')} ${e.mfa?.enabled ? badge(e.mfa.decryptable === false ? '2FA ERR' : '2FA OK', e.mfa.decryptable === false ? 'b-bad' : 'b-ok') : badge('2FA off', 'b-mute')}</td>
+                    <td>${e.integrations?.nextcloud?.configured ? badge(e.integrations.nextcloud.decryptable === false ? tr('Ошибка ключа') : e.integrations.nextcloud.status, e.integrations.nextcloud.decryptable === false ? 'b-bad' : (e.integrations.nextcloud.status === 'connected' ? 'b-ok' : 'b-warn')) : badge('—', 'b-mute')}</td>
+                    <td>${e.integrations?.googleDrive?.configured ? badge(e.integrations.googleDrive.decryptable === false ? tr('Ошибка ключа') : e.integrations.googleDrive.status, e.integrations.googleDrive.decryptable === false ? 'b-bad' : 'b-ok') : badge('—', 'b-mute')}</td>
+                    <td>${e.problems?.length ? e.problems.map(p => `<div class="sub"><code>${esc(p.code)}</code></div>`).join('') : '<span class="muted">—</span>'}</td>
+                    <td><button type="button" class="btn sm" data-diag-emp="${Number(e.employeeId)}">${esc(tr('Диагностика'))}</button></td>
+                  </tr>`).join('') : `<tr><td colspan="7" class="empty">${esc(tr('Нет записей'))}</td></tr>`}
+                </table></div>
+              </section>`;
+              subEl.querySelector('#diagEmpSearch').onchange = ev => { empFilter.search = ev.target.value.trim(); loadDiagSub(); };
+              subEl.querySelector('#diagEmpSeverity').onchange = ev => { empFilter.severity = ev.target.value; loadDiagSub(); };
+              subEl.querySelector('#diagEmpProbOnly').onchange = ev => { empFilter.problemOnly = ev.target.checked; loadDiagSub(); };
+              subEl.querySelectorAll('[data-diag-emp]').forEach(btn => {
+                btn.onclick = async () => {
+                  const eid = Number(btn.dataset.diagEmp);
+                  btn.disabled = true;
+                  try {
+                    const r = await api('POST', '/api/admin/diagnostics/run', { mode: 'employee', employeeId: eid, allowExternal: false });
+                    toast(`${tr('Диагностика сотрудника завершена')}: ${tr(DIAG_STATUS_META[r?.run?.overallStatus]?.label || r?.run?.overallStatus || '')}`);
+                    await loadDiagSub();
+                  } catch (err) { toast(err.message, true); }
+                  finally { btn.disabled = false; }
+                };
+              });
+            } else if (activeSub === 'integrations') {
+              const data = await api('GET', '/api/admin/diagnostics/integrations');
+              if (!isCurrent()) return;
+              const comps = data.components || {};
+              const compLabels = {
+                nextcloudAuth: 'Авторизация Nextcloud',
+                nextcloudFiles: 'Nextcloud Files',
+                nextcloudTalk: 'Nextcloud Talk',
+                googleDrive: 'Google Drive',
+                claudeMcp: 'Claude MCP',
+                oauthConfig: 'Конфигурация OAuth',
+                externalAvailability: 'Доступность внешних сервисов',
+                rateLimits: 'Лимиты запросов и защита',
+                backgroundSync: 'Фоновая синхронизация',
+                encryptionIntegrity: 'Целостность шифрования ключей',
+              };
+              subEl.innerHTML = `<section class="panel">
+                <div class="sys-card-head">
+                  <div>
+                    <h3>${esc(tr('Диагностика интеграций'))}</h3>
+                    <div class="sub">${esc(tr('Разделение локальных ошибок конфигурации и сбоев внешних сервисов'))}</div>
+                  </div>
+                  ${diagBadge(data.status)}
+                </div>
+                <div class="sys-grid mt-12">
+                  ${Object.entries(comps).map(([k, v]) => `<section class="panel sys-status-card">
+                    <div class="sys-card-head">
+                      <h4>${esc(tr(compLabels[k] || k))}</h4>
+                      ${diagBadge(v.status)}
+                    </div>
+                    <div class="sub mt-4">${v.failureScope === 'local_configuration' ? badge(tr('Локальная конфигурация'), 'b-bad') : (v.failureScope === 'external_service' ? badge(tr('Внешний сервис'), 'b-warn') : badge(tr('Локальная проверка'), 'b-mute'))}</div>
+                    <div class="sub mt-8">${Object.entries(v).filter(([fk]) => !['status', 'failureScope'].includes(fk)).slice(0, 5).map(([fk, fv]) => `<div>${esc(fk)}: <strong>${esc(String(fv ?? '—'))}</strong></div>`).join('')}</div>
+                    <div class="mt-8"><button type="button" class="btn sm" data-diag-comp="${esc(k)}">${esc(tr('Проверить компонент'))}</button></div>
+                  </section>`).join('')}
+                </div>
+              </section>`;
+              subEl.querySelectorAll('[data-diag-comp]').forEach(btn => {
+                btn.onclick = async () => {
+                  const comp = btn.dataset.diagComp;
+                  btn.disabled = true;
+                  try {
+                    const r = await api('POST', '/api/admin/diagnostics/run', { mode: 'integration', component: comp, allowExternal: false });
+                    toast(`${tr(compLabels[comp] || comp)}: ${tr(DIAG_STATUS_META[r?.run?.overallStatus]?.label || r?.run?.overallStatus || '')}`);
+                    await loadDiagSub();
+                  } catch (err) { toast(err.message, true); }
+                  finally { btn.disabled = false; }
+                };
+              });
+            } else if (activeSub === 'updates') {
+              const data = await api('GET', '/api/admin/diagnostics/updates?limit=15');
+              if (!isCurrent()) return;
+              const items = data.items || [];
+              const latest = data.latest;
+              subEl.innerHTML = `<section class="panel">
+                <div class="sys-card-head">
+                  <h3>${esc(tr('Диагностика обновлений'))}</h3>
+                  ${latest ? diagBadge(latest.status === 'passed' ? 'healthy' : (latest.status === 'failed' || latest.status === 'rolled_back' ? 'critical' : 'warning')) : badge(tr('Нет записей'), 'b-mute')}
+                </div>
+                ${latest ? `<div class="diag-diff-grid mt-12">
+                  <div class="panel"><strong>${esc(tr('Версии и схема'))}</strong><div class="sub mt-4">v${esc(latest.fromVersion || '—')} → v${esc(latest.toVersion || '—')} (schema ${esc(latest.schemaBefore || '—')} → ${esc(latest.schemaAfter || '—')})</div><div class="sub">${esc(tr('Начало'))}: ${esc(formatStamp(latest.startedAt))} · ${esc(tr('Конец'))}: ${esc(formatStamp(latest.finishedAt))}</div></div>
+                  <div class="panel"><strong>${esc(tr('Целостность ключей и копии'))}</strong><div class="sub mt-4">${esc(tr('Ключи шифрования'))}: ${latest.comparison?.keyContinuityOk !== false ? badge(tr('Сохранены'), 'b-ok') : badge(tr('Изменены!'), 'b-bad')}</div><div class="sub mt-4">${esc(tr('Резервная копия'))}: ${latest.backupVerified ? badge(tr('Проверена'), 'b-ok') : badge(latest.backupId || '—', 'b-mute')} · ${esc(tr('Откат доступен'))}: ${latest.rollbackAvailable ? tr('Да') : tr('Нет')}</div></div>
+                  <div class="panel"><strong>${esc(tr('Сравнение сотрудников и интеграций'))}</strong><div class="sub mt-4">${esc(tr('Сотрудники'))}: ${Number(latest.comparison?.employeeComparison?.before?.total ?? latest.preSnapshot?.employeeCounts?.total ?? 0)} → ${Number(latest.comparison?.employeeComparison?.after?.total ?? latest.postSnapshot?.employeeCounts?.total ?? 0)}</div><div class="sub">Nextcloud: ${Number(latest.comparison?.credentialComparison?.before?.nextcloudDecryptable ?? 0)} → ${Number(latest.comparison?.credentialComparison?.after?.nextcloudDecryptable ?? 0)} · ${esc(tr('Регрессий'))}: ${Number(latest.comparison?.criticalRegressions?.length || 0)}</div></div>
+                </div>` : `<div class="empty mt-12">${esc(tr('Записи пред- и пост-обновительной диагностики появятся после следующего обновления'))}</div>`}
+                ${items.length ? `<div class="sys-table-wrap mt-12"><table>
+                  <tr><th>${esc(tr('Дата'))}</th><th>${esc(tr('Переход'))}</th><th>${esc(tr('Статус'))}</th><th>${esc(tr('Регрессий'))}</th><th>${esc(tr('Отчёт'))}</th></tr>
+                  ${items.map(u => `<tr>
+                    <td class="sub">${esc(formatStamp(u.startedAt))}</td>
+                    <td>v${esc(u.fromVersion || '—')} → v${esc(u.toVersion || '—')}</td>
+                    <td>${badge(u.status, u.status === 'passed' ? 'b-ok' : (u.status === 'failed' || u.status === 'rolled_back' ? 'b-bad' : 'b-warn'))}</td>
+                    <td>${Number(u.comparison?.criticalRegressions?.length || 0)}</td>
+                    <td>${u.postRunUuid ? `<a class="btn sm" href="/api/v1/admin/diagnostics/runs/${encodeURIComponent(u.postRunUuid)}/export" target="_blank" rel="noopener">${esc(tr('Скачать JSON'))}</a>` : '—'}</td>
+                  </tr>`).join('')}
+                </table></div>` : ''}
+              </section>`;
+            } else if (activeSub === 'history') {
+              const qs = new URLSearchParams();
+              for (const [k, v] of Object.entries(histFilter)) {
+                if (v) qs.set(k, v);
+              }
+              const data = await api('GET', `/api/admin/diagnostics/history${qs.toString() ? `?${qs}` : ''}`);
+              if (!isCurrent()) return;
+              const items = data.items || [];
+              subEl.innerHTML = `<section class="panel">
+                <h3>${esc(tr('История диагностики'))}</h3>
+                <div class="diag-filters mt-12">
+                  <input type="date" id="diagHistFrom" value="${esc(histFilter.from)}" aria-label="${esc(tr('Дата с'))}">
+                  <input type="date" id="diagHistTo" value="${esc(histFilter.to)}" aria-label="${esc(tr('Дата по'))}">
+                  <input type="text" id="diagHistComp" value="${esc(histFilter.component)}" placeholder="${esc(tr('Компонент'))}">
+                  <input type="text" id="diagHistVer" value="${esc(histFilter.version)}" placeholder="${esc(tr('Версия'))}">
+                  <select id="diagHistSev">
+                    <option value="">${esc(tr('Все статусы'))}</option>
+                    ${Object.entries(DIAG_STATUS_META).map(([k, m]) => `<option value="${esc(k)}" ${histFilter.severity === k ? 'selected' : ''}>${esc(tr(m.label))}</option>`).join('')}
+                  </select>
+                  <button type="button" class="btn sm" id="btnDiagHistApply">${esc(tr('Применить'))}</button>
+                </div>
+                <div class="sys-table-wrap mt-12"><table>
+                  <tr>
+                    <th>${esc(tr('Дата'))}</th>
+                    <th>${esc(tr('Источник'))}</th>
+                    <th>${esc(tr('Версия'))}</th>
+                    <th>${esc(tr('Статус'))}</th>
+                    <th>OK / Warn / Fail</th>
+                    <th>${esc(tr('Длительность'))}</th>
+                    <th>${esc(tr('Отчёт'))}</th>
+                  </tr>
+                  ${items.length ? items.map(r => `<tr>
+                    <td class="sub">${esc(formatStamp(r.startedAt))}</td>
+                    <td>${esc(r.triggerSource)} (${esc(r.runKind)})</td>
+                    <td>v${esc(r.appVersion || '—')}</td>
+                    <td>${diagBadge(r.overallStatus)}</td>
+                    <td>${Number(r.passedCount || 0)} / ${Number(r.warningCount || 0)} / ${Number(r.failedCount || 0)}</td>
+                    <td class="sub">${Number(r.durationMs || 0)} ms</td>
+                    <td><a class="btn sm" href="/api/v1/admin/diagnostics/runs/${encodeURIComponent(r.runUuid)}/export" target="_blank" rel="noopener">${esc(tr('Скачать JSON'))}</a></td>
+                  </tr>`).join('') : `<tr><td colspan="7" class="empty">${esc(tr('Нет записей'))}</td></tr>`}
+                </table></div>
+              </section>`;
+              subEl.querySelector('#btnDiagHistApply').onclick = () => {
+                histFilter.from = subEl.querySelector('#diagHistFrom').value || '';
+                histFilter.to = subEl.querySelector('#diagHistTo').value ? `${subEl.querySelector('#diagHistTo').value} 23:59:59` : '';
+                histFilter.component = subEl.querySelector('#diagHistComp').value.trim();
+                histFilter.version = subEl.querySelector('#diagHistVer').value.trim();
+                histFilter.severity = subEl.querySelector('#diagHistSev').value;
+                loadDiagSub();
+              };
+            }
+          } catch (err) {
+            if (isCurrent()) subEl.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+          }
+        };
+
+        renderDiagShell();
+        await loadDiagSub();
         return;
       }
 

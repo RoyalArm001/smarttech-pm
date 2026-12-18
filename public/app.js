@@ -2616,6 +2616,7 @@ function renderAdmin() {
     ['security', '🛡', 'Безопасность', '2FA, инциденты безопасности и аудит'],
     ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
     ['system/overview', '📊', 'Обзор системы', 'Состояние сервера, БД, обновлений, копий и ошибок'],
+    ['system/diagnostics', '🩺', 'Диагностика', 'Здоровье системы, целостность данных, обновления, восстановление и история'],
     ['system/nextcloud', '☁', 'Контроль Nextcloud', 'Режимы, лимиты запросов, аварийная пауза и мониторинг нагрузки'],
     ['setup', '⚙', 'БД и конфигурация', 'Подключение MySQL/MariaDB, ключи, SSL, SMTP и интеграции'],
     ['system', '↻', 'Центр обновлений', 'Релизы, прогресс установки и автообновление'],
@@ -2647,7 +2648,7 @@ function renderReleaseVersions(info) {
 }
 async function renderSystem(sub = 'updates') {
   if (view.split('/')[0] !== 'system') return;
-  const activeTab = ['overview', 'nextcloud', 'updates', 'config', 'backups', 'recovery', 'logs'].includes(sub) ? sub : 'updates';
+  const activeTab = ['overview', 'diagnostics', 'nextcloud', 'updates', 'config', 'backups', 'recovery', 'logs'].includes(sub) ? sub : 'updates';
   if (!canOpenView(`system/${activeTab}`)) { go('dashboard'); return; }
   if (window.SmartTechSystemAdmin) {
     return window.SmartTechSystemAdmin.renderCenter({
@@ -7182,6 +7183,9 @@ function editUser(id) {
   };
   let loadedNcConfigured = false;
   let loadedNcLogin = '';
+  let loadedNcReady = !u;
+  let ncPasswordDirty = false;
+  let ncLoginDirty = false;
   openForm({
     title: u ? 'Редактировать сотрудника' : 'Новый сотрудник',
     headerHtml: previewBannerHtml,
@@ -7289,7 +7293,8 @@ function editUser(id) {
     ],
     onSave: async d => {
       const nextcloudLogin = isSuperAdmin() ? String(d.nextcloudLogin || '').trim() : '';
-      const nextcloudPassword = isSuperAdmin() ? String(d.nextcloudPassword || '') : '';
+      const rawNcPass = isSuperAdmin() ? String(d.nextcloudPassword || '') : '';
+      const nextcloudPassword = (!u || ncPasswordDirty) ? rawNcPass : '';
       delete d.nextcloudLogin;
       delete d.nextcloudPassword;
       const rawQuotaMb = canEditQuota ? String(d.maxStorageMb ?? '').trim() : '';
@@ -7327,7 +7332,7 @@ function editUser(id) {
       }
       const savedUser = await (u ? api('PUT', `/api/users/${u.id}`, d) : api('POST', '/api/users', d));
       const targetUid = savedUser?.id || u?.id;
-      const ncLoginChanged = Boolean(u && loadedNcConfigured && nextcloudLogin && nextcloudLogin !== loadedNcLogin);
+      const ncLoginChanged = Boolean(u && loadedNcReady && loadedNcConfigured && ncLoginDirty && nextcloudLogin && nextcloudLogin !== loadedNcLogin);
       if (isSuperAdmin() && (nextcloudPassword || ncLoginChanged) && targetUid) {
         const ncRes = await api('PUT', `/api/admin/integrations/nextcloud/users/${targetUid}`, {
           ...(nextcloudLogin ? { loginName: nextcloudLogin } : {}),
@@ -7583,13 +7588,24 @@ function editUser(id) {
       };
       if (!u) return;
       if (isSuperAdmin()) {
+        const ncPassInp = $('#dlgForm [name=nextcloudPassword]');
+        const ncLoginInp = $('#dlgForm [name=nextcloudLogin]');
+        if (ncPassInp) {
+          ncPassInp.value = '';
+          ncPassInp.addEventListener('input', () => { ncPasswordDirty = true; });
+          ncPassInp.addEventListener('paste', () => { ncPasswordDirty = true; });
+        }
+        if (ncLoginInp) {
+          ncLoginInp.addEventListener('input', () => { ncLoginDirty = true; });
+        }
         const paintNcModalStatus = status => {
           const out = $('#nextcloudPasswordStatus');
           const verifyBtn = $('#btnVerifyUserNextcloud');
           const loginInp = $('#dlgForm [name=nextcloudLogin]');
           loadedNcConfigured = Boolean(status?.configured);
           loadedNcLogin = String(status?.loginName || '').trim();
-          if (loginInp && status?.loginName && !loginInp.value) loginInp.value = status.loginName;
+          loadedNcReady = true;
+          if (loginInp && status?.loginName && !ncLoginDirty) loginInp.value = status.loginName;
           if (verifyBtn) verifyBtn.hidden = !status?.configured;
           if (!out) return;
           if (!status?.configured) {

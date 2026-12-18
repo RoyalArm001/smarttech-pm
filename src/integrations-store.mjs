@@ -143,6 +143,8 @@ export function upsertIntegration(db, cfg, {
   accountName = '',
   accessSecret,
   refreshSecret,
+  preserveAccessIfEmpty = true,
+  allowClearAccessSecret = false,
   preserveRefreshIfEmpty = false,
   preserveMetadataIfEmpty = false,
   tokenExpiresAt = null,
@@ -156,7 +158,7 @@ export function upsertIntegration(db, cfg, {
   const key = integrationSubkey(cfg);
   const nowSql = utcNowSql();
   const checkedAtSql = lastCheckedAt === undefined ? nowSql : lastCheckedAt;
-  const accessEnc = accessSecret ? encryptField(accessSecret, key, aadFor(userId, provider, 'access')) : null;
+  let accessEnc = accessSecret ? encryptField(accessSecret, key, aadFor(userId, provider, 'access')) : null;
   let refreshEnc = refreshSecret ? encryptField(refreshSecret, key, aadFor(userId, provider, 'refresh')) : null;
   const scopesJson = JSON.stringify(Array.isArray(scopes) ? scopes : []);
   let capsJson = JSON.stringify(capabilities && typeof capabilities === 'object' ? capabilities : {});
@@ -164,10 +166,13 @@ export function upsertIntegration(db, cfg, {
 
   db.tx(() => {
     const existing = db.get(
-      'SELECT id, refresh_secret_enc, account_name, capabilities_json FROM user_integrations WHERE user_id = ? AND provider = ?',
+      'SELECT id, access_secret_enc, refresh_secret_enc, account_name, capabilities_json FROM user_integrations WHERE user_id = ? AND provider = ?',
       userId,
       provider
     );
+    if (!accessEnc && !allowClearAccessSecret && preserveAccessIfEmpty && existing?.access_secret_enc) {
+      accessEnc = existing.access_secret_enc;
+    }
     if (!refreshEnc && preserveRefreshIfEmpty && existing?.refresh_secret_enc) {
       refreshEnc = existing.refresh_secret_enc;
     }

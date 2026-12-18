@@ -7,6 +7,7 @@ import { authenticateRequest, verifyCookieCsrf } from './auth.mjs';
 import { isLoopbackHost, normalizeIp } from './config.mjs';
 import { handleMcpProtocolHttp } from './mcp-server.mjs';
 import { recordEmployeeIncident } from './monitoring-and-incidents.mjs';
+import { recordAppResponseMetric } from './diagnostics.mjs';
 import { HttpError } from './validation.mjs';
 
 const MIME = {
@@ -432,6 +433,7 @@ export function createRequestHandler({ db, cfg, routes }) {
   const sensitiveLimiter = new BoundedRateLimiter(15 * 60_000, 40);
 
   return async (req, res) => {
+    const reqStartMs = Date.now();
     let releaseRequest;
     let activeAuthCtx = null;
     let parsedPath = '';
@@ -736,6 +738,11 @@ export function createRequestHandler({ db, cfg, routes }) {
         ...(httpErr instanceof HttpError && httpErr.code ? { code: httpErr.code } : {}),
       });
     } finally {
+      if (parsedPath.startsWith('/api/')) {
+        const recordMetric = () => recordAppResponseMetric(Date.now() - reqStartMs, res.statusCode || 200);
+        if (res.writableFinished || res.destroyed) recordMetric();
+        else res.once('finish', recordMetric);
+      }
       if (releaseRequest) {
         const release = () => {
           try { releaseRequest?.(); }

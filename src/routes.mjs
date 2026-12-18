@@ -13,7 +13,9 @@ import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from './nextcloud-control.mjs';
+import { registerDiagnosticsRoutes } from './diagnostics-routes.mjs';
 import { registerMcpManagementRoutes } from './mcp-server.mjs';
+import { revokeAllUserMcpConnections } from './mcp-oauth.mjs';
 import { registerInternalSupportRoutes, registerSupportRoutes } from './support-routes.mjs';
 import {
   cleanupExpiredIncidents,
@@ -1507,6 +1509,7 @@ export function createRoutes(db, cfg, opts = {}) {
         "UPDATE sessions SET revoked_at = ?, revoked_reason = 'password_changed' WHERE user_id = ? AND id <> ? AND revoked_at IS NULL",
         Date.now(), user.id, auth.sessionId
       );
+      try { revokeAllUserMcpConnections(db, user.id, 'password_changed'); } catch { /* optional if MCP schema absent */ }
     });
     db.appendAuditLog({
       actorUserId: user.id,
@@ -6830,6 +6833,24 @@ export function createRoutes(db, cfg, opts = {}) {
       details: stats,
     });
     return stats;
+  });
+
+  registerDiagnosticsRoutes(route, {
+    db,
+    cfg,
+    audit: (actor, action, targetType, targetId, status, ipAddress, userAgent, details) => {
+      db.appendAuditLog({
+        actorUserId: actor?.id || null,
+        actorRole: actor?.access || null,
+        action,
+        targetType,
+        targetId,
+        status,
+        ipAddress,
+        userAgent,
+        details,
+      });
+    },
   });
 
   routes.sendTaskNotifications = sendTaskNotifications;
