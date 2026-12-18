@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '019';
+export const MYSQL_SCHEMA_VERSION = '020';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1101,6 +1101,100 @@ export const UNIFIED_TABLES_DDL = [
     request_count INT NOT NULL DEFAULT 1,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS nextcloud_control_settings (
+    id TINYINT PRIMARY KEY,
+    operating_mode VARCHAR(16) NOT NULL DEFAULT 'balanced',
+    pause_background TINYINT NOT NULL DEFAULT 0,
+    suspend_all TINYINT NOT NULL DEFAULT 0,
+    emergency_reason VARCHAR(280) NOT NULL DEFAULT '',
+    emergency_updated_by BIGINT NULL DEFAULT NULL,
+    emergency_updated_at DATETIME NULL DEFAULT NULL,
+    auto_connect_enabled TINYINT NOT NULL DEFAULT 1,
+    auto_auth_verify_enabled TINYINT NOT NULL DEFAULT 0,
+    background_monitoring_enabled TINYINT NOT NULL DEFAULT 1,
+    auto_reconnect_enabled TINYINT NOT NULL DEFAULT 0,
+    files_background_sync_enabled TINYINT NOT NULL DEFAULT 0,
+    talk_background_polling_enabled TINYINT NOT NULL DEFAULT 0,
+    unread_polling_enabled TINYINT NOT NULL DEFAULT 0,
+    auto_incident_recovery_enabled TINYINT NOT NULL DEFAULT 1,
+    scheduled_verification_enabled TINYINT NOT NULL DEFAULT 1,
+    global_rpm_limit INT NOT NULL DEFAULT 120,
+    per_user_rpm_limit INT NOT NULL DEFAULT 30,
+    max_concurrent_requests INT NOT NULL DEFAULT 3,
+    monitoring_interval_seconds INT NOT NULL DEFAULT 3600,
+    talk_poll_interval_seconds INT NOT NULL DEFAULT 20,
+    files_refresh_interval_seconds INT NOT NULL DEFAULT 60,
+    request_timeout_ms INT NOT NULL DEFAULT 10000,
+    retry_interval_seconds INT NOT NULL DEFAULT 120,
+    max_retry_attempts INT NOT NULL DEFAULT 1,
+    rate_limit_cooldown_seconds INT NOT NULL DEFAULT 60,
+    circuit_breaker_recovery_seconds INT NOT NULL DEFAULT 60,
+    high_latency_threshold_ms INT NOT NULL DEFAULT 4000,
+    updated_by BIGINT NULL DEFAULT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_nc_ctrl_emg_by FOREIGN KEY (emergency_updated_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_nc_ctrl_upd_by FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS nextcloud_runtime_state (
+    installation_key VARCHAR(191) PRIMARY KEY,
+    cooldown_until_ms BIGINT NOT NULL DEFAULT 0,
+    cooldown_reason VARCHAR(64) NOT NULL DEFAULT '',
+    rate_limit_hits INT NOT NULL DEFAULT 0,
+    circuit_state VARCHAR(24) NOT NULL DEFAULT 'closed',
+    circuit_open_until_ms BIGINT NOT NULL DEFAULT 0,
+    circuit_failures INT NOT NULL DEFAULT 0,
+    half_open_probe_in_flight TINYINT NOT NULL DEFAULT 0,
+    half_open_probe_started_ms BIGINT NOT NULL DEFAULT 0,
+    adaptive_bg_suspended_until_ms BIGINT NOT NULL DEFAULT 0,
+    adaptive_reason VARCHAR(64) NOT NULL DEFAULT '',
+    high_latency_streak INT NOT NULL DEFAULT 0,
+    last_success_at DATETIME NULL DEFAULT NULL,
+    last_failure_at DATETIME NULL DEFAULT NULL,
+    last_failure_code VARCHAR(64) NOT NULL DEFAULT '',
+    last_latency_ms INT NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS nextcloud_rate_buckets (
+    bucket_key VARCHAR(160) PRIMARY KEY,
+    window_start BIGINT NOT NULL,
+    request_count INT NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_nc_rate_window (window_start)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+  `CREATE TABLE IF NOT EXISTS nextcloud_request_metrics (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    bucket_granularity VARCHAR(16) NOT NULL DEFAULT 'minute',
+    bucket_start DATETIME NOT NULL,
+    installation_key VARCHAR(191) NOT NULL DEFAULT '',
+    component VARCHAR(48) NOT NULL DEFAULT 'nextcloud',
+    trigger_mode VARCHAR(16) NOT NULL DEFAULT 'interactive',
+    employee_id BIGINT NOT NULL DEFAULT 0,
+    total_requests INT NOT NULL DEFAULT 0,
+    success_count INT NOT NULL DEFAULT 0,
+    failure_count INT NOT NULL DEFAULT 0,
+    status_2xx INT NOT NULL DEFAULT 0,
+    status_3xx INT NOT NULL DEFAULT 0,
+    status_401 INT NOT NULL DEFAULT 0,
+    status_403 INT NOT NULL DEFAULT 0,
+    status_404 INT NOT NULL DEFAULT 0,
+    status_429 INT NOT NULL DEFAULT 0,
+    status_5xx INT NOT NULL DEFAULT 0,
+    timeout_count INT NOT NULL DEFAULT 0,
+    deduped_count INT NOT NULL DEFAULT 0,
+    rate_limited_count INT NOT NULL DEFAULT 0,
+    retry_count INT NOT NULL DEFAULT 0,
+    blocked_count INT NOT NULL DEFAULT 0,
+    total_latency_ms BIGINT NOT NULL DEFAULT 0,
+    latency_samples INT NOT NULL DEFAULT 0,
+    UNIQUE KEY uq_nc_metric_bucket (bucket_granularity, bucket_start, installation_key, component, trigger_mode, employee_id),
+    KEY idx_nc_metric_time (bucket_granularity, bucket_start),
+    KEY idx_nc_metric_comp (bucket_granularity, component, bucket_start),
+    KEY idx_nc_metric_emp (bucket_granularity, employee_id, bucket_start)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
@@ -1125,6 +1219,7 @@ const SCHEMA_LEDGER = [
   ['017', '017_task_reminders_and_positions.sql'],
   ['018', '018_employee_support_and_monitoring.sql'],
   ['019', '019_mcp_claude_integration.sql'],
+  ['020', '020_nextcloud_control_and_telemetry.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1529,6 +1624,9 @@ export function upgradeMysqlSchema(db) {
        VALUES (1, 1, '["super_admin","admin","manager","employee"]', '["pm.read","pm.write","chat.read"]', 0, 120)`
     );
   } catch { /* non-fatal if table newly initialized */ }
+  try {
+    db.run('INSERT IGNORE INTO nextcloud_control_settings (id) VALUES (1)');
+  } catch { /* non-fatal if table newly initialized */ }
 
   // Guard InnoDB row-size limits on upgrades from pre-v1.5.5 schemas where approval_note might be VARCHAR(1000)
   if (mysqlColumnExists(db, 'tasks', 'approval_note')) {
@@ -1570,6 +1668,7 @@ export function initializeMysqlSchema(db, dbName = '') {
     db.raw.query('INSERT IGNORE INTO storage_settings (id) VALUES (1)');
     db.raw.query("INSERT IGNORE INTO reminder_settings (id, escalation_user_ids_json) VALUES (1, '[]')");
     db.raw.query('INSERT IGNORE INTO integration_monitoring_settings (id) VALUES (1)');
+    db.raw.query('INSERT IGNORE INTO nextcloud_control_settings (id) VALUES (1)');
 
     upgradeMysqlSchema(db);
     verifyAndRecordMysqlLedgerChecksums(db);

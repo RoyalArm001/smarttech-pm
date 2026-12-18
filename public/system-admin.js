@@ -20,6 +20,7 @@
 
   const TABS = [
     { key: 'overview', icon: '📊', label: 'Обзор системы', roles: ['super_admin'] },
+    { key: 'nextcloud', icon: '☁', label: 'Контроль Nextcloud', roles: ['super_admin'] },
     { key: 'updates', icon: '↻', label: 'Центр обновлений', roles: ['super_admin'] },
     { key: 'config', icon: '⚙', label: 'БД и конфигурация', roles: ['super_admin'] },
     { key: 'backups', icon: '💾', label: 'Резервные копии', roles: ['super_admin', 'admin'] },
@@ -108,6 +109,68 @@
   };
 
   let backupFilter = 'all';
+  let ncDashboardRange = '24h';
+
+  const NC_COMPONENT_LABELS = {
+    auth: 'Авторизация',
+    capabilities: 'Capabilities',
+    files: 'Nextcloud Files',
+    talk_rooms: 'Talk комнаты',
+    talk_messages: 'Talk сообщения',
+    talk_send: 'Talk отправка',
+    talk_read: 'Talk статус прочтения',
+    unread_poll: 'Опрос непрочитанных',
+    monitoring: 'Фоновый мониторинг',
+    admin_probe: 'Проверка админа',
+    mcp: 'Claude MCP',
+    login_flow: 'Вход Login Flow v2',
+    nextcloud: 'Nextcloud',
+  };
+
+  function renderNcHistoryChartSvg(series) {
+    const list = Array.isArray(series) ? series : [];
+    if (!list.length) {
+      return `<div class="empty">${esc(tr('За выбранный период исходящих запросов к Nextcloud не зафиксировано'))}</div>`;
+    }
+    const maxVal = Math.max(1, ...list.map(p => Number(p.totalRequests || 0)));
+    const width = Math.max(360, Math.min(960, list.length * 22));
+    const height = 140;
+    const padB = 22;
+    const chartH = height - padB - 10;
+    const barSlot = width / list.length;
+    const barW = Math.max(4, Math.min(18, barSlot - 3));
+    const bars = list.map((p, idx) => {
+      const total = Number(p.totalRequests || 0);
+      const bg = Number(p.backgroundRequests || 0);
+      const inter = Math.max(0, total - bg);
+      const interH = Math.round((inter / maxVal) * chartH);
+      const bgH = Math.round((bg / maxVal) * chartH);
+      const x = Math.round(idx * barSlot + (barSlot - barW) / 2);
+      const yInter = chartH + 6 - interH;
+      const yBg = yInter - bgH;
+      const rl = Number(p.rateLimitedCount || 0);
+      const tip = `${p.bucketStart}: ${total} (${tr('Интерактивные')}: ${inter}, ${tr('Фоновые')}: ${bg}, 429: ${rl})`;
+      return `<g>
+        <title>${esc(tip)}</title>
+        ${interH > 0 ? `<rect x="${x}" y="${yInter}" width="${barW}" height="${interH}" rx="2" fill="#2563eb" />` : ''}
+        ${bgH > 0 ? `<rect x="${x}" y="${yBg}" width="${barW}" height="${bgH}" rx="2" fill="#f59e0b" />` : ''}
+        ${rl > 0 ? `<circle cx="${x + Math.round(barW / 2)}" cy="${Math.max(6, yBg - 4)}" r="3" fill="#dc2626" />` : ''}
+      </g>`;
+    }).join('');
+    const firstLbl = String(list[0]?.bucketStart || '').slice(5, 16);
+    const lastLbl = String(list[list.length - 1]?.bucketStart || '').slice(5, 16);
+    return `<svg class="nc-chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(tr('График запросов к Nextcloud'))}">
+      <line x1="0" y1="${chartH + 6}" x2="${width}" y2="${chartH + 6}" stroke="currentColor" stroke-opacity="0.2" />
+      ${bars}
+      <text x="2" y="${height - 4}" font-size="10" fill="currentColor" opacity="0.65">${esc(firstLbl)}</text>
+      <text x="${width - 2}" y="${height - 4}" text-anchor="end" font-size="10" fill="currentColor" opacity="0.65">${esc(lastLbl)} · max ${maxVal}</text>
+    </svg>
+    <div class="nc-chart-legend">
+      <span><span class="nc-legend-dot is-int"></span>${esc(tr('Интерактивные'))}</span>
+      <span><span class="nc-legend-dot is-bg"></span>${esc(tr('Фоновые'))}</span>
+      <span><span class="nc-legend-dot is-rl"></span>${esc(tr('Ограничено (429)'))}</span>
+    </div>`;
+  }
 
   function stopPolling() {
     if (window.__sysPollTimer) {
@@ -242,6 +305,8 @@
           api('GET', '/api/system'),
           api('GET', '/api/admin/system/overview').catch(() => null),
         ]);
+      } else if (resolvedTab === 'nextcloud') {
+        // Rendered inside dedicated Nextcloud Control Center loader (reads local metrics only, zero Nextcloud calls)
       } else if (resolvedTab === 'config') {
         [setupInfo, intDiag] = await Promise.all([
           api('GET', '/api/setup/config'),
@@ -369,6 +434,7 @@
             <h2>${esc(tr('Быстрые переходы'))}</h2>
             <div class="hdr-actions mt-8">
               <button type="button" class="btn sm primary" data-sys-tab="updates">${esc(tr('Центр обновлений'))}</button>
+              <button type="button" class="btn sm" data-sys-tab="nextcloud">${esc(tr('Контроль Nextcloud'))}</button>
               <button type="button" class="btn sm" data-sys-tab="config">${esc(tr('БД и конфигурация'))}</button>
               <button type="button" class="btn sm" data-sys-tab="backups">${esc(tr('Резервные копии'))}</button>
               <button type="button" class="btn sm" data-sys-tab="logs">${esc(tr('Системные журналы'))}</button>
@@ -376,6 +442,303 @@
             </div>
           </section>`;
         wireTabClicks(viewEl, { isCurrent });
+        return;
+      }
+
+      if (resolvedTab === 'nextcloud') {
+        viewEl.innerHTML = `${tabsBar}<div id="ncControlHost"><div class="panel empty" aria-busy="true">${esc(tr('Загрузка…'))}</div></div>`;
+        wireTabClicks(viewEl, { isCurrent });
+
+        const loadNcCenter = async () => {
+          const host = document.getElementById('ncControlHost');
+          if (!host) return;
+          try {
+            const data = await api('GET', `/api/admin/nextcloud/dashboard?range=${encodeURIComponent(ncDashboardRange)}`);
+            if (!isCurrent() || !host.isConnected) return;
+            const s = data.settings || {};
+            const eff = data.effective || {};
+            const live = data.live || {};
+            const sum = data.summary || {};
+            const rt = data.runtime || {};
+            const dist = sum.statusDistribution || {};
+            const topComp = sum.topComponent || null;
+            const emgClass = s.suspendAll ? 'is-suspended' : (s.pauseBackground ? 'is-paused' : '');
+            const emgBadge = s.suspendAll
+              ? badge(tr('Весь трафик приостановлен'), 'b-bad')
+              : (s.pauseBackground
+                ? badge(tr('Фоновые запросы на паузе'), 'b-warn')
+                : badge(tr('Защита активна'), 'b-ok'));
+            const cbCls = rt.circuitState === 'open' ? 'b-bad' : (rt.circuitState === 'half_open' ? 'b-warn' : 'b-ok');
+            const cbLbl = rt.circuitState === 'open'
+              ? `${tr('Открыт')} (${rt.circuitRemainingSec}s)`
+              : (rt.circuitState === 'half_open' ? tr('Пробное восстановление') : tr('Закрыт'));
+
+            host.innerHTML = `<div class="nc-ctrl-stack">
+              <section class="panel nc-emg-panel ${emgClass}">
+                <div class="sys-card-head">
+                  <div>
+                    <h2>${esc(tr('Аварийная защита сервера Nextcloud'))}</h2>
+                    <div class="sub">${esc(tr('Мгновенно действует во всех воркерах Passenger и сохраняется после перезапуска без потери учётных данных.'))}</div>
+                  </div>
+                  ${emgBadge}
+                </div>
+                <div class="nc-emg-actions">
+                  <input type="text" class="nc-emg-reason" id="ncEmgReason" maxlength="280" placeholder="${esc(tr('Причина паузы (необязательно)…'))}" value="${esc(s.emergencyReason || '')}">
+                  <button type="button" class="btn sm ${s.pauseBackground ? 'primary' : 'warn'}" id="ncBtnPauseBg">
+                    ${esc(s.pauseBackground ? tr('Возобновить фоновые запросы') : tr('Приостановить все фоновые запросы Nextcloud'))}
+                  </button>
+                  <button type="button" class="btn sm ${s.suspendAll ? 'primary' : 'danger'}" id="ncBtnSuspendAll">
+                    ${esc(s.suspendAll ? tr('Возобновить весь трафик Nextcloud') : tr('Приостановить ВЕСЬ трафик Nextcloud'))}
+                  </button>
+                  ${(rt.cooldownRemainingSec > 0 || rt.circuitState !== 'closed' || rt.adaptiveBgRemainingSec > 0)
+                    ? `<button type="button" class="btn sm" id="ncBtnResetRuntime">${esc(tr('Сбросить паузу / circuit breaker'))}</button>`
+                    : ''}
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="sys-card-head">
+                  <div>
+                    <h2>${esc(tr('Мониторинг исходящих запросов Nextcloud'))}</h2>
+                    <div class="sub">${esc(tr('Используются только локальные метрики — эта панель не создаёт дополнительных запросов к Nextcloud.'))}</div>
+                  </div>
+                  <div class="nc-range-bar">
+                    ${['1h', '24h', '7d', '30d'].map(r => `<button type="button" class="btn sm ${ncDashboardRange === r ? 'primary' : ''}" data-nc-range="${r}">${esc(r)}</button>`).join('')}
+                    <button type="button" class="btn sm" id="ncRefreshDash">↻ ${esc(tr('Обновить'))}</button>
+                  </div>
+                </div>
+                <div class="nc-kpi-grid mt-12">
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Запросов в минуту / час'))}</span>
+                    <span class="nc-kpi-val">${Number(live.requestsPerMinute || 0)} / ${Number(live.requestsPerHour || 0)}</span>
+                    <span class="nc-kpi-sub">${esc(tr('Лимит'))}: ${Number(s.globalRpmLimit || 60)}/min</span>
+                  </div>
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Активные / в очереди'))}</span>
+                    <span class="nc-kpi-val">${Number(live.activeRequests || 0)} / ${Number(live.queuedRequests || 0)}</span>
+                    <span class="nc-kpi-sub">${esc(tr('Макс. одновременных'))}: ${Number(s.maxConcurrentRequests || 3)}</span>
+                  </div>
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Интерактивные / Фоновые'))}</span>
+                    <span class="nc-kpi-val">${Number(sum.interactiveRequests || 0)} / ${Number(sum.backgroundRequests || 0)}</span>
+                    <span class="nc-kpi-sub">${esc(tr('Успешно / Ошибки'))}: ${Number(sum.successCount || 0)} / ${Number(sum.failureCount || 0)}</span>
+                  </div>
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Среднее время ответа'))}</span>
+                    <span class="nc-kpi-val">${Number(sum.avgResponseMs || 0)} ms</span>
+                    <span class="nc-kpi-sub">${esc(tr('Последнее'))}: ${Number(live.lastLatencyMs || 0)} ms</span>
+                  </div>
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Подавлено дубликатов / 429 / Повторов'))}</span>
+                    <span class="nc-kpi-val">${Number(sum.suppressedDuplicates || 0)} / ${Number(sum.rateLimitedRequests || 0)} / ${Number(sum.retryAttempts || 0)}</span>
+                    <span class="nc-kpi-sub">${esc(tr('Заблокировано локально'))}: ${Number(sum.blockedRequests || 0)}</span>
+                  </div>
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Circuit Breaker / Cooldown'))}</span>
+                    <span class="nc-kpi-val">${badge(cbLbl, cbCls)}</span>
+                    <span class="nc-kpi-sub">${rt.cooldownRemainingSec > 0 ? `${esc(tr('Пауза'))}: ${rt.cooldownRemainingSec}s` : esc(tr('Ограничений нет'))}</span>
+                  </div>
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Наибольшая нагрузка'))}</span>
+                    <span class="nc-kpi-val">${topComp ? esc(tr(NC_COMPONENT_LABELS[topComp.component] || topComp.component)) : '—'}</span>
+                    <span class="nc-kpi-sub">${topComp ? `${topComp.totalRequests} ${esc(tr('запросов'))}` : esc(tr('Нет данных'))}</span>
+                  </div>
+                  <div class="nc-kpi-card">
+                    <span class="nc-kpi-label">${esc(tr('Последний успех / сбой'))}</span>
+                    <span class="nc-kpi-sub">✓ ${esc(formatStamp(live.lastSuccessAt))}</span>
+                    <span class="nc-kpi-sub">✕ ${esc(formatStamp(live.lastFailureAt))} ${live.lastFailureCode ? `(${esc(live.lastFailureCode)})` : ''}</span>
+                  </div>
+                </div>
+
+                <div class="nc-status-pills">
+                  ${badge(`2xx: ${Number(dist['2xx'] || 0)}`, 'b-ok')}
+                  ${badge(`3xx: ${Number(dist['3xx'] || 0)}`, 'b-mute')}
+                  ${badge(`401: ${Number(dist['401'] || 0)}`, Number(dist['401']) ? 'b-bad' : 'b-mute')}
+                  ${badge(`403: ${Number(dist['403'] || 0)}`, Number(dist['403']) ? 'b-warn' : 'b-mute')}
+                  ${badge(`404: ${Number(dist['404'] || 0)}`, 'b-mute')}
+                  ${badge(`429: ${Number(dist['429'] || 0)}`, Number(dist['429']) ? 'b-bad' : 'b-mute')}
+                  ${badge(`5xx: ${Number(dist['5xx'] || 0)}`, Number(dist['5xx']) ? 'b-bad' : 'b-mute')}
+                  ${badge(`${tr('Таймаут')}: ${Number(dist.timeout || 0)}`, Number(dist.timeout) ? 'b-warn' : 'b-mute')}
+                  ${badge(`${tr('Заблокировано')}: ${Number(dist.blocked || 0)}`, 'b-mute')}
+                </div>
+
+                <div class="nc-chart-wrap">${renderNcHistoryChartSvg(data.series)}</div>
+
+                <div class="nc-tables-grid">
+                  <div>
+                    <h3>${esc(tr('Запросы по компонентам'))}</h3>
+                    ${(data.byComponent || []).length ? `<table class="mt-8">
+                      <tr><th>${esc(tr('Компонент'))}</th><th>${esc(tr('Всего'))}</th><th>${esc(tr('Интеракт. / Фон'))}</th><th>429 / 403</th><th>${esc(tr('Дубл.'))}</th><th>ms</th></tr>
+                      ${data.byComponent.map(c => `<tr>
+                        <td>${esc(tr(NC_COMPONENT_LABELS[c.component] || c.component))}</td>
+                        <td><b>${c.totalRequests}</b></td>
+                        <td>${c.interactiveRequests} / ${c.backgroundRequests}</td>
+                        <td>${c.status429} / ${c.status403}</td>
+                        <td>${c.dedupedCount}</td>
+                        <td>${c.avgLatencyMs}</td>
+                      </tr>`).join('')}
+                    </table>` : `<div class="empty mt-8">${esc(tr('Нет данных'))}</div>`}
+                  </div>
+                  <div>
+                    <h3>${esc(tr('Запросы по сотрудникам'))}</h3>
+                    ${(data.byEmployee || []).length ? `<table class="mt-8">
+                      <tr><th>${esc(tr('Сотрудник'))}</th><th>${esc(tr('Всего'))}</th><th>${esc(tr('Интеракт. / Фон'))}</th><th>${esc(tr('Ошибки'))}</th><th>429</th></tr>
+                      ${data.byEmployee.map(e => `<tr>
+                        <td>${esc(e.employeeName)}</td>
+                        <td><b>${e.totalRequests}</b></td>
+                        <td>${e.interactiveRequests} / ${e.backgroundRequests}</td>
+                        <td>${e.failureCount}</td>
+                        <td>${e.rateLimitedCount}</td>
+                      </tr>`).join('')}
+                    </table>` : `<div class="empty mt-8">${esc(tr('Нет данных'))}</div>`}
+                  </div>
+                </div>
+              </section>
+
+              <form id="ncControlForm" class="panel">
+                <h2>${esc(tr('Режим работы и управление функциями Nextcloud'))}</h2>
+                <div class="nc-mode-grid">
+                  <label class="nc-mode-card ${s.operatingMode === 'manual' ? 'is-selected' : ''}">
+                    <span class="nc-mode-head"><input type="radio" name="operatingMode" value="manual" ${s.operatingMode === 'manual' ? 'checked' : ''}><span>${esc(tr('Ручной режим (Manual)'))}</span></span>
+                    <span class="sub">${esc(tr('Все фоновые запросы, автопереподключение и фоновая проверка отключены. Подключение только при явном открытии сотрудником.'))}</span>
+                  </label>
+                  <label class="nc-mode-card ${s.operatingMode === 'balanced' ? 'is-selected' : ''}">
+                    <span class="nc-mode-head"><input type="radio" name="operatingMode" value="balanced" ${s.operatingMode === 'balanced' ? 'checked' : ''}><span>${esc(tr('Сбалансированный (Balanced)'))}</span></span>
+                    <span class="sub">${esc(tr('Рекомендуется. Строгие лимиты, кэширование, приоритет интерактивных действий и контролируемый мониторинг.'))}</span>
+                  </label>
+                  <label class="nc-mode-card ${s.operatingMode === 'automatic' ? 'is-selected' : ''}">
+                    <span class="nc-mode-head"><input type="radio" name="operatingMode" value="automatic" ${s.operatingMode === 'automatic' ? 'checked' : ''}><span>${esc(tr('Автоматический (Automatic)'))}</span></span>
+                    <span class="sub">${esc(tr('Включает выбранные фоновые функции с соблюдением глобальных и пользовательских лимитов и адаптивной защитой.'))}</span>
+                  </label>
+                </div>
+
+                <h3 class="mt-12">${esc(tr('Независимое управление функциями'))}</h3>
+                <div class="nc-toggle-grid">
+                  ${[
+                    ['autoConnectEnabled', 'Автоматическое подключение Nextcloud'],
+                    ['autoAuthVerifyEnabled', 'Автоматическая проверка авторизации'],
+                    ['backgroundMonitoringEnabled', 'Фоновый мониторинг'],
+                    ['autoReconnectEnabled', 'Автоматическое переподключение'],
+                    ['filesBackgroundSyncEnabled', 'Фоновая синхронизация Nextcloud Files'],
+                    ['talkBackgroundPollingEnabled', 'Фоновый опрос Nextcloud Talk'],
+                    ['unreadPollingEnabled', 'Опрос непрочитанных сообщений'],
+                    ['autoIncidentRecoveryEnabled', 'Автоматическое закрытие инцидентов при восстановлении'],
+                    ['scheduledVerificationEnabled', 'Плановая проверка подключений сотрудников'],
+                  ].map(([key, label]) => `<label class="nc-toggle-item">
+                    <input type="checkbox" name="${key}" ${s[key] ? 'checked' : ''}>
+                    <span>${esc(tr(label))} ${eff[key] !== Boolean(s[key]) ? `<span class="sub">(${esc(tr('переопределено режимом'))})</span>` : ''}</span>
+                  </label>`).join('')}
+                </div>
+
+                <h3 class="mt-12">${esc(tr('Лимиты и защита сервера Nextcloud'))}</h3>
+                <div class="nc-limit-grid">
+                  ${[
+                    ['globalRpmLimit', 'Глобальный лимит (запросов/мин)', 5, 600],
+                    ['perUserRpmLimit', 'Лимит на сотрудника (запросов/мин)', 2, 120],
+                    ['maxConcurrentRequests', 'Макс. одновременных запросов', 1, 20],
+                    ['monitoringIntervalSeconds', 'Интервал мониторинга (сек)', 300, 86400],
+                    ['talkPollIntervalSeconds', 'Интервал опроса Talk (сек)', 5, 300],
+                    ['filesRefreshIntervalSeconds', 'Интервал обновления Files (сек)', 15, 3600],
+                    ['requestTimeoutMs', 'Таймаут подключения (мс)', 2000, 60000],
+                    ['retryIntervalSeconds', 'Интервал повторной попытки (сек)', 15, 86400],
+                    ['maxRetryAttempts', 'Макс. количество повторов', 0, 5],
+                    ['rateLimitCooldownSeconds', 'Пауза при rate-limit 429 (сек)', 10, 3600],
+                    ['circuitBreakerRecoverySeconds', 'Восстановление circuit breaker (сек)', 15, 3600],
+                    ['highLatencyThresholdMs', 'Порог высокой задержки (мс)', 1000, 30000],
+                  ].map(([key, label, min, max]) => `<label class="nc-limit-field">
+                    <span>${esc(tr(label))}</span>
+                    <input type="number" name="${key}" min="${min}" max="${max}" value="${Number(s[key] ?? 0)}" required>
+                  </label>`).join('')}
+                </div>
+
+                <div class="hdr-actions mt-12">
+                  <button type="submit" class="btn primary" id="ncSaveControlBtn">${esc(tr('Сохранить настройки Nextcloud'))}</button>
+                </div>
+              </form>
+            </div>`;
+
+            host.querySelectorAll('[data-nc-range]').forEach(btn => {
+              btn.onclick = () => { ncDashboardRange = btn.dataset.ncRange; loadNcCenter(); };
+            });
+            document.getElementById('ncRefreshDash')?.addEventListener('click', () => loadNcCenter());
+
+            document.getElementById('ncBtnPauseBg')?.addEventListener('click', async () => {
+              const nextVal = !s.pauseBackground;
+              const reason = document.getElementById('ncEmgReason')?.value?.trim() || '';
+              try {
+                await api('POST', '/api/admin/nextcloud/emergency', { pauseBackground: nextVal, reason });
+                toast(nextVal ? tr('Фоновые запросы Nextcloud приостановлены') : tr('Фоновые запросы Nextcloud возобновлены'));
+                await loadNcCenter();
+              } catch (err) { toast(err.message, true); }
+            });
+
+            document.getElementById('ncBtnSuspendAll')?.addEventListener('click', async () => {
+              const nextVal = !s.suspendAll;
+              if (nextVal && !confirm(tr('Приостановить ВЕСЬ трафик Nextcloud (включая интерактивные операции Files и Talk)?'))) return;
+              const reason = document.getElementById('ncEmgReason')?.value?.trim() || '';
+              try {
+                await api('POST', '/api/admin/nextcloud/emergency', { suspendAll: nextVal, reason });
+                toast(nextVal ? tr('Весь трафик Nextcloud приостановлен') : tr('Трафик Nextcloud возобновлён'));
+                await loadNcCenter();
+              } catch (err) { toast(err.message, true); }
+            });
+
+            document.getElementById('ncBtnResetRuntime')?.addEventListener('click', async () => {
+              try {
+                await api('POST', '/api/admin/nextcloud/runtime/reset', {});
+                toast(tr('Состояние паузы и circuit breaker сброшено'));
+                await loadNcCenter();
+              } catch (err) { toast(err.message, true); }
+            });
+
+            const ctrlForm = document.getElementById('ncControlForm');
+            if (ctrlForm) {
+              ctrlForm.querySelectorAll('input[name="operatingMode"]').forEach(r => {
+                r.onchange = () => {
+                  ctrlForm.querySelectorAll('.nc-mode-card').forEach(c => c.classList.remove('is-selected'));
+                  r.closest('.nc-mode-card')?.classList.add('is-selected');
+                };
+              });
+              ctrlForm.onsubmit = async ev => {
+                ev.preventDefault();
+                const fd = new FormData(ctrlForm);
+                const payload = {
+                  operatingMode: String(fd.get('operatingMode') || 'balanced'),
+                  autoConnectEnabled: ctrlForm.querySelector('input[name="autoConnectEnabled"]').checked,
+                  autoAuthVerifyEnabled: ctrlForm.querySelector('input[name="autoAuthVerifyEnabled"]').checked,
+                  backgroundMonitoringEnabled: ctrlForm.querySelector('input[name="backgroundMonitoringEnabled"]').checked,
+                  autoReconnectEnabled: ctrlForm.querySelector('input[name="autoReconnectEnabled"]').checked,
+                  filesBackgroundSyncEnabled: ctrlForm.querySelector('input[name="filesBackgroundSyncEnabled"]').checked,
+                  talkBackgroundPollingEnabled: ctrlForm.querySelector('input[name="talkBackgroundPollingEnabled"]').checked,
+                  unreadPollingEnabled: ctrlForm.querySelector('input[name="unreadPollingEnabled"]').checked,
+                  autoIncidentRecoveryEnabled: ctrlForm.querySelector('input[name="autoIncidentRecoveryEnabled"]').checked,
+                  scheduledVerificationEnabled: ctrlForm.querySelector('input[name="scheduledVerificationEnabled"]').checked,
+                  globalRpmLimit: Number(fd.get('globalRpmLimit')),
+                  perUserRpmLimit: Number(fd.get('perUserRpmLimit')),
+                  maxConcurrentRequests: Number(fd.get('maxConcurrentRequests')),
+                  monitoringIntervalSeconds: Number(fd.get('monitoringIntervalSeconds')),
+                  talkPollIntervalSeconds: Number(fd.get('talkPollIntervalSeconds')),
+                  filesRefreshIntervalSeconds: Number(fd.get('filesRefreshIntervalSeconds')),
+                  requestTimeoutMs: Number(fd.get('requestTimeoutMs')),
+                  retryIntervalSeconds: Number(fd.get('retryIntervalSeconds')),
+                  maxRetryAttempts: Number(fd.get('maxRetryAttempts')),
+                  rateLimitCooldownSeconds: Number(fd.get('rateLimitCooldownSeconds')),
+                  circuitBreakerRecoverySeconds: Number(fd.get('circuitBreakerRecoverySeconds')),
+                  highLatencyThresholdMs: Number(fd.get('highLatencyThresholdMs')),
+                };
+                try {
+                  await api('PUT', '/api/admin/nextcloud/control', payload);
+                  toast(tr('Настройки контроля Nextcloud сохранены'));
+                  await loadNcCenter();
+                } catch (err) { toast(err.message, true); }
+              };
+            }
+          } catch (err) {
+            if (isCurrent()) host.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+          }
+        };
+
+        await loadNcCenter();
         return;
       }
 

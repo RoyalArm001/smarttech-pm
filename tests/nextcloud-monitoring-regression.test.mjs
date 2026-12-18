@@ -9,6 +9,7 @@ import { loadConfig } from '../src/config.mjs';
 import { openDatabase } from '../src/db.mjs';
 import { initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
 import { upstreamBreakers, upstreamHostScheduler } from '../src/integrations-net.mjs';
+import { resetNextcloudRuntimeState } from '../src/nextcloud-control.mjs';
 import {
   clearNextcloudCapabilitiesCache,
   fetchNextcloudProfileAndCapabilities,
@@ -412,6 +413,8 @@ test('Nextcloud 16-employee monitoring regression: scheduler, 429 cooldown, cent
     //    - Centralized system incident auto-resolves after verified recovery!
     upstreamBreakers.clear();
     upstreamHostScheduler.clear();
+    resetNextcloudRuntimeState(env.db);
+    env.db.run('DELETE FROM nextcloud_rate_buckets');
     clearNextcloudCapabilitiesCache();
     mock.state.mode = 'ok';
 

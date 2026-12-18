@@ -2616,6 +2616,7 @@ function renderAdmin() {
     ['security', '🛡', 'Безопасность', '2FA, инциденты безопасности и аудит'],
     ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
     ['system/overview', '📊', 'Обзор системы', 'Состояние сервера, БД, обновлений, копий и ошибок'],
+    ['system/nextcloud', '☁', 'Контроль Nextcloud', 'Режимы, лимиты запросов, аварийная пауза и мониторинг нагрузки'],
     ['setup', '⚙', 'БД и конфигурация', 'Подключение MySQL/MariaDB, ключи, SSL, SMTP и интеграции'],
     ['system', '↻', 'Центр обновлений', 'Релизы, прогресс установки и автообновление'],
     ['system/backups', '🗄', 'Резервные копии', 'Зашифрованные копии SQLite (AES-256-GCM), проверка и скачивание'],
@@ -2646,7 +2647,7 @@ function renderReleaseVersions(info) {
 }
 async function renderSystem(sub = 'updates') {
   if (view.split('/')[0] !== 'system') return;
-  const activeTab = ['overview', 'updates', 'config', 'backups', 'recovery', 'logs'].includes(sub) ? sub : 'updates';
+  const activeTab = ['overview', 'nextcloud', 'updates', 'config', 'backups', 'recovery', 'logs'].includes(sub) ? sub : 'updates';
   if (!canOpenView(`system/${activeTab}`)) { go('dashboard'); return; }
   if (window.SmartTechSystemAdmin) {
     return window.SmartTechSystemAdmin.renderCenter({
@@ -8800,6 +8801,7 @@ window.SmartTechIntegrations?.init({
   go,
   getMe: () => S.me,
   getUsers: () => S.users,
+  getNextcloudPolicy: () => S.nextcloudPolicy || null,
   getView: () => view,
   isOnline: () => navigator.onLine !== false,
   openForm,

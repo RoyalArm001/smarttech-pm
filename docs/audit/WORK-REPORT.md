@@ -700,3 +700,29 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Added applicable PWABuilder manifest fields (`lang`, `dir`, `display_override`, `categories`, `prefer_related_applications`, `related_applications`, `launch_handler`, `edge_side_panel`, `screenshots`, 4 `shortcuts`) and safe Service Worker `sync` / `periodicsync` handlers (without caching `/api/` JSON).
   - Intentionally omitted non-applicable PWABuilder items (`iarc_rating_id`, `scope_extensions`, `file_handlers`, `protocol_handlers`, `share_target`, `widgets`, `window-controls-overlay`, `tabbed`, `note_taking`).
 - **Verification:** Verified locally with `npm run build`, `npm run release`, `tests/i18n-ui.test.mjs`, `tests/external-security.test.mjs`, `tests/system-admin-center.test.mjs`, and Playwright `tests/browser-pwa.mjs` on isolated MariaDB 11.4.14. Real-device HTTPS install prompt and live PWABuilder rescan await production deployment after CI publication of `v1.10.5`.
+
+---
+
+## 34. 2026-12-17 — Codex: `v1.10.6` Nextcloud Capabilities Isolation, Component-Labeled Guards & Session Preservation
+
+- **Worker identity:** Codex · **Worker log:** [Codex Nextcloud follow-up log](worklogs/codex-2026-12-17-nextcloud.md)
+- **Publication:** Committed on `main` as `ca35588` (`v1.10.6`).
+- **Implemented Fixes (`src/integrations-nextcloud.mjs`, `src/integrations-routes.mjs`, `src/monitoring-and-incidents.mjs`, `public/app.js`, `tests/nextcloud-monitoring-regression.test.mjs`, `tests/browser-integrations.mjs`):**
+  - Keyed capabilities cache by normalized installation URL + login; validated OCS profile/capabilities metadata and rejected HTTP 200 HTML/malformed OCS responses; labeled live Files/Talk guards with explicit component so resource errors preserve connected account and encrypted credentials; preserved independent SmartTech session on upstream integration 401s.
+
+---
+
+## 35. 2026-12-18 — Antigravity: `v1.10.7` Nextcloud Server Overload Prevention, Control Center, Distributed Governor, Incident Classification & Employee Filter UI
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.7 Nextcloud Control Center log](worklogs/antigravity-2026-12-18-v1107-nextcloud-control-center.md) · **Docs:** [NEXTCLOUD-CONTROL.md](../integrations/NEXTCLOUD-CONTROL.md)
+- **Root Causes Identified & Eliminated:**
+  1. **Uncontrolled background unread Talk polling across every tab & employee (`public/app.js`, `public/integrations.js`, `src/integrations-routes.mjs`):** Every logged-in user polled `GET /api/chat/talk/rooms` every 60s per browser tab with zero cross-tab coordination, 5s per-worker cache, and zero Super Admin disable switch.
+  2. **Aggressive active Chat polling (`5s`–`20s`) & multi-endpoint scheduled sweeps (3–4 requests/employee including heavy WebDAV `PROPFIND` + Talk rooms):** Amplified by per-process in-memory-only rate limiters, cooldowns, circuit breakers, and small 32-entry capabilities cache across Passenger workers.
+  3. **`INC-BACD4F75` & `INC-0C534479` (`REMOTE_ACCESS_REQUIRED` on connected accounts):** Disguised HTTP `403` rate-limit/brute-force/WAF throttling responses were unconditionally classified as `REMOTE_ACCESS_REQUIRED`; re-saving preconfigured credentials clobbered verified Nextcloud UID `account_id` with email (causing WebDAV `403`); scheduled sweeps repeatedly probed Files/Talk generating 15+ recurring incidents.
+  4. **Employee Management Filter UI:** `.filters input { min-width: min(170px, 100%) }` stretched every filter checkbox inside `.emp-dir-filters` to 170px wide; Role and Resolved/Unresolved Incident filters were missing.
+- **Implemented Architecture (Schema `020`):**
+  - Added additive migration `migrations/020_nextcloud_control_and_telemetry.sql` (`nextcloud_control_settings`, `nextcloud_runtime_state`, `nextcloud_rate_buckets`, `nextcloud_request_metrics`) in MySQL and SQLite encrypted backup/restore (preserving all `001..019` checksums).
+  - Created centralized governor & telemetry engine `src/nextcloud-control.mjs` routing 100% of outbound Nextcloud traffic (Files, Talk, auth, capabilities, monitoring, admin self-test, MCP, Login Flow v2) with distributed global/per-user RPM limits, bounded priority concurrency queues, in-flight deduplication, shared cooldowns, single-probe `half_open` recovery, high-latency adaptive background suspension, and zero-secret telemetry.
+  - Built Super Admin **Nextcloud Control Center** (`#system/nextcloud`) with `manual`/`balanced`/`automatic` operating modes, 9 feature toggles, 12 limits, persistent emergency controls (**Pause All Nextcloud Background Requests** & **Suspend All Nextcloud Traffic**), and local `1h`/`24h`/`7d`/`30d` request monitoring charts (zero outbound requests).
+  - Fixed `.emp-dir-filters` layout and added Role, Unresolved Incidents, and Resolved Incidents filters across HY/RU/EN and desktop/tablet/mobile.
+- **Verification:** Verified locally with `tests/nextcloud-control-load.test.mjs`, `tests/nextcloud-monitoring-regression.test.mjs`, `tests/i18n-ui.test.mjs`, `tests/browser-system-admin.mjs` (Playwright Chromium HY/RU/EN desktop/tablet/mobile), `npm run build`, `npm run release`, and full isolated MariaDB 11.4.14 suite; publication requires 9/9 GitHub Actions CI.

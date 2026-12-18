@@ -71,6 +71,13 @@ import {
 import { handleStreamingUpload } from './storage.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 import { classifyNextcloudError, recordEmployeeIncident, resolveIntegrationIncidents } from './monitoring-and-incidents.mjs';
+import {
+  bindNextcloudControlDb,
+  getClientNextcloudPolicy,
+  getEffectiveNextcloudPolicy,
+  getNextcloudControlSettings,
+  governedNextcloudRequest,
+} from './nextcloud-control.mjs';
 
 function wrapSchemaGuard(fn) {
   return async ctx => {
@@ -150,6 +157,7 @@ function makeReferenceId(userId, scopeKey, clientRef) {
  * and exclusive Nextcloud Talk chat endpoints (SmartTech PM stores zero chat messages or cursors in SQL).
  */
 export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
+  bindNextcloudControlDb(db);
   const route = (method, pattern, opts, handler) => rawRoute(method, pattern, opts, wrapSchemaGuard(handler));
 
   // Minimal bounded in-memory caches (no database tables for chat state or remote files)
@@ -184,6 +192,12 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     'UPSTREAM_TIMEOUT',
     'UPSTREAM_UNREACHABLE',
     'UPSTREAM_DNS_ERROR',
+    'UPSTREAM_QUEUE_FULL',
+    'UPSTREAM_ABORTED',
+    'NEXTCLOUD_SUSPENDED',
+    'NEXTCLOUD_BACKGROUND_PAUSED',
+    'NEXTCLOUD_MANUAL_MODE',
+    'NEXTCLOUD_ADAPTIVE_BACKOFF',
   ]);
 
   function isTemporaryUpstreamErr(err) {
@@ -192,13 +206,22 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     return st === 429 || st === 502 || st === 503 || st === 504 || TEMPORARY_UPSTREAM_CODES.has(code);
   }
 
-  async function ensureAutoConnectedNextcloud(userOrId, { force = false } = {}) {
+  async function ensureAutoConnectedNextcloud(userOrId, { force = false, background = false } = {}) {
     const userObj = typeof userOrId === 'object' && userOrId ? userOrId : null;
     const userId = userObj ? Number(userObj.id) : Number(userOrId);
     if (!Number.isInteger(userId) || userId <= 0) return null;
 
     let conn = getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
     if (!conn || conn.decryptError || conn.authType !== 'admin_preconfigured' || !conn.accessSecret) {
+      return conn;
+    }
+
+    const ncSettings = getNextcloudControlSettings(db);
+    const ncPolicy = getEffectiveNextcloudPolicy(ncSettings);
+    if (!ncPolicy.allowInteractive) return conn;
+    if (background && !ncPolicy.allowBackground) return conn;
+    if (!force && !ncPolicy.autoConnectEnabled) return conn;
+    if (background && !force && (conn.status === 'error' || conn.status === 'needs_reauth') && !ncPolicy.autoReconnectEnabled) {
       return conn;
     }
 
@@ -217,7 +240,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
     let hostCooling = false;
     try {
-      hostCooling = upstreamHostScheduler.isHostCoolingDown(new URL(targetBaseUrl).origin, { priority: 'interactive' });
+      hostCooling = upstreamHostScheduler.isHostCoolingDown(new URL(targetBaseUrl).origin, { priority: background ? 'background' : 'interactive' });
     } catch { /* ignore */ }
     if (hostCooling) return conn;
 
@@ -231,7 +254,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     if (force || !conn.lastCheckedAt || conn.status === 'connected') {
       cooldownOk = true;
     } else if (conn.status === 'error') {
-      cooldownOk = elapsedMs > 15_000;
+      cooldownOk = elapsedMs > Math.max(15_000, ncSettings.retryIntervalSeconds * 1000);
     } else if (conn.status === 'needs_reauth') {
       // Prevent repeated authentication attempts every minute that trigger Nextcloud brute-force 429;
       // only retry automatically after a 60-minute cooldown (or on explicit force / credential update).
@@ -266,7 +289,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
           baseUrl: targetBaseUrl,
           loginName: effLogin,
           appPassword: fresh.accessSecret,
-        }, cfg, { priority: 'interactive', useCapabilitiesCache: !force });
+        }, cfg, { priority: background ? 'background' : 'interactive', useCapabilitiesCache: !force, db, employeeId: userId, component: 'auth' });
         upsertIntegration(db, cfg, {
           userId,
           provider: 'nextcloud',
@@ -282,12 +305,14 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
           lastError: '',
         });
         clearUserCaches(userId);
-        resolveIntegrationIncidents(workDb || db, {
-          employeeId: userId,
-          provider: 'nextcloud',
-          scope: 'auth',
-          reason: 'Автоматическое подключение Nextcloud выполнено успешно',
-        });
+        if (ncPolicy.autoIncidentRecoveryEnabled) {
+          resolveIntegrationIncidents(workDb || db, {
+            employeeId: userId,
+            provider: 'nextcloud',
+            scope: 'auth',
+            reason: 'Автоматическое подключение Nextcloud выполнено успешно',
+          });
+        }
         return getIntegrationWithSecrets(db, cfg, userId, 'nextcloud');
       } catch (autoErr) {
         const temporary = isTemporaryUpstreamErr(autoErr);
@@ -326,23 +351,29 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   }
 
   async function withNextcloudGuard(userId, fn, component = 'nextcloud') {
+    const ncPolicy = getEffectiveNextcloudPolicy(getNextcloudControlSettings(db));
     try {
       const result = await fn();
       // Only real upstream calls reach this guard; route response caches return before it.
       // Resolve each time: monitoring or another Passenger worker can open incidents meanwhile.
-      resolveIntegrationIncidents(workDb || db, {
-        employeeId: userId, provider: 'nextcloud', scope: 'auth', reason: 'Подключение Nextcloud активно',
-      });
-      if (component === 'nextcloud_files' || component === 'nextcloud_talk') {
+      if (ncPolicy.autoIncidentRecoveryEnabled) {
         resolveIntegrationIncidents(workDb || db, {
-          employeeId: userId, provider: 'nextcloud',
-          scope: component === 'nextcloud_files' ? 'files' : 'talk', reason: 'Подключение Nextcloud активно',
+          employeeId: userId, provider: 'nextcloud', scope: 'auth', reason: 'Подключение Nextcloud активно',
         });
+        if (component === 'nextcloud_files' || component === 'nextcloud_talk') {
+          resolveIntegrationIncidents(workDb || db, {
+            employeeId: userId, provider: 'nextcloud',
+            scope: component === 'nextcloud_files' ? 'files' : 'talk', reason: 'Подключение Nextcloud активно',
+          });
+        }
       }
       return result;
     } catch (err) {
-      // Do not spam duplicate incidents when requireNextcloudConn already rejected locally without calling upstream.
+      // Do not spam duplicate incidents when requireNextcloudConn or local emergency controls rejected locally.
       if (err?._localNeedsReauth) throw err;
+      if (['NEXTCLOUD_SUSPENDED', 'NEXTCLOUD_BACKGROUND_PAUSED', 'NEXTCLOUD_MANUAL_MODE', 'NEXTCLOUD_ADAPTIVE_BACKOFF', 'UPSTREAM_QUEUE_FULL'].includes(String(err?.code || ''))) {
+        throw err;
+      }
       const cls = classifyNextcloudError(err);
       const subAuthAsAccess = cls.isAuth && (component === 'nextcloud_files' || component === 'nextcloud_talk');
       if (subAuthAsAccess) {
@@ -442,17 +473,25 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     });
   }
 
-  async function fetchCachedTalkRooms(userId, conn, { force = false } = {}) {
+  async function fetchCachedTalkRooms(userId, conn, { force = false, priority = 'interactive', component = 'talk_rooms' } = {}) {
+    const ncSettings = getNextcloudControlSettings(db);
+    const cacheTtlMs = Math.max(10_000, ncSettings.talkPollIntervalSeconds * 1000);
     const cacheKey = `u:${userId}:rooms:${conn.baseUrl}`;
     const cached = roomsCache.get(cacheKey);
     if (!force && cached) return cached.rooms;
     return singleFlight.run(cacheKey, async () => {
-      const res = await withNextcloudGuard(userId, () => listTalkRooms(conn, cfg, { etag: cached?.etag || '' }), 'nextcloud_talk');
+      const res = await withNextcloudGuard(userId, () => listTalkRooms(conn, cfg, {
+        etag: cached?.etag || '',
+        priority,
+        db,
+        employeeId: userId,
+        component,
+      }), 'nextcloud_talk');
       if (res.notModified && cached) {
-        roomsCache.set(cacheKey, cached);
+        roomsCache.set(cacheKey, cached, cacheTtlMs);
         return cached.rooms;
       }
-      roomsCache.set(cacheKey, { rooms: res.rooms, etag: res.etag || '' });
+      roomsCache.set(cacheKey, { rooms: res.rooms, etag: res.etag || '' }, cacheTtlMs);
       return res.rooms;
     });
   }
@@ -500,6 +539,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         googleAppId: g.pickerEnabled ? g.appId : '',
         googleScopes: g.scopes,
         googleReadOnly: true,
+        nextcloudPolicy: getClientNextcloudPolicy(db),
       },
     };
   });
@@ -612,12 +652,16 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       if (ncUrl) {
         nextcloud.baseUrl = ncUrl;
         if (probeRemote) {
-          const stRes = await safeOutboundRequest(`${ncUrl}/status.php`, cfg, {
+          const stRes = await governedNextcloudRequest(`${ncUrl}/status.php`, cfg, {
             method: 'GET',
             headers: { Accept: 'application/json' },
             allowedHosts: ncAllowedHosts,
             timeoutMs: 6000,
             maxBytes: 128 * 1024,
+            priority: 'interactive',
+            component: 'admin_probe',
+            employeeId: user.id,
+            db,
           });
           nextcloud.reachable = stRes.status >= 200 && stRes.status < 400;
           if (stRes.status === 200) {
@@ -634,7 +678,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
                 baseUrl: ncConn.baseUrl,
                 loginName: ncConn.loginName,
                 appPassword: ncConn.accessSecret,
-              }, cfg);
+              }, cfg, { db, employeeId: user.id, component: 'admin_probe' });
               updateIntegrationStatus(db, user.id, 'nextcloud', 'connected', '', prof.capabilities);
               resolveIntegrationIncidents(workDb || db, {
                 employeeId: user.id,
@@ -742,12 +786,15 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const cleanEmail = String(targetEmail || '').trim().toLowerCase();
     const cleanLogin = String(loginName || cleanEmail).trim();
     const prevRow = db.get(
-      "SELECT status, last_sync_at, last_checked_at, capabilities_json FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'",
+      "SELECT status, account_id, last_sync_at, last_checked_at, capabilities_json FROM user_integrations WHERE user_id = ? AND provider = 'nextcloud'",
       userId
     );
     const wasPreviouslyConnected = Boolean(
       prevRow?.status === 'connected' && (prevRow?.last_sync_at || prevRow?.last_checked_at)
     );
+    // Preserve previously verified Nextcloud UID (account_id) instead of overwriting it with email loginName
+    // (prevents WebDAV 403 REMOTE_ACCESS_REQUIRED on /remote.php/dav/files/<uid>/ during transient errors).
+    const preservedAccountId = String(prevRow?.account_id || '').trim() || cleanLogin;
     // 1. Always persist encrypted credentials BEFORE attempting live verification,
     // so temporary upstream errors can never lose saved credentials or metadata.
     const persisted = upsertIntegration(db, cfg, {
@@ -755,7 +802,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       provider: 'nextcloud',
       baseUrl,
       authType: 'admin_preconfigured',
-      accountId: cleanLogin,
+      accountId: preservedAccountId,
       loginName: cleanLogin,
       accountEmail: cleanEmail,
       accountName: '',
@@ -771,7 +818,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         baseUrl,
         loginName: cleanLogin,
         appPassword: password,
-      }, cfg, { priority: 'interactive' });
+      }, cfg, { priority: 'interactive', db, employeeId: userId, component: 'auth' });
       if (enforceEmailMatch && cfg.integrations.nextcloud.lockLoginName) {
         const matched = [profile.loginName, profile.accountId, profile.accountEmail]
           .map(v => String(v || '').trim().toLowerCase())
@@ -968,7 +1015,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         provider: 'nextcloud',
         baseUrl,
         authType: 'admin_preconfigured',
-        accountId: effectiveLogin,
+        accountId: String(existingNc?.accountId || '').trim() || effectiveLogin,
         loginName: effectiveLogin,
         accountEmail: targetEmail,
         accountName: '',
@@ -1042,7 +1089,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     authLimiter.check(`nc-auth:${user.id}`);
     rejectUnknownFields(body, ['baseUrl']);
     const rawUrl = resolveNextcloudBaseUrl(body.baseUrl);
-    const started = await startNextcloudLoginFlow(rawUrl, cfg);
+    const started = await startNextcloudLoginFlow(rawUrl, cfg, { db, employeeId: user.id });
     const state = createFlowState(db, cfg, {
       userId: user.id,
       provider: 'nextcloud',
@@ -1071,14 +1118,14 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       baseUrl: state.baseUrl,
       pollEndpoint: state.payload.pollEndpoint,
       pollToken: state.payload.pollToken,
-    }, cfg);
+    }, cfg, { db, employeeId: user.id });
     if (polled.pending) return { status: 'pending' };
     readFlowState(db, cfg, { token: flowId, userId: user.id, provider: 'nextcloud', consume: true });
     const profile = await fetchNextcloudProfileAndCapabilities({
       baseUrl: polled.baseUrl,
       loginName: polled.loginName,
       appPassword: polled.appPassword,
-    }, cfg);
+    }, cfg, { db, employeeId: user.id, component: 'auth' });
     if (cfg.integrations.nextcloud.lockLoginName) {
       const pmLogin = String(user.email || '').trim().toLowerCase();
       const matched = [profile.loginName, profile.accountId, profile.accountEmail]
@@ -1143,7 +1190,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
         baseUrl: conn.baseUrl,
         loginName: conn.loginName,
         appPassword: conn.accessSecret,
-      }, cfg, { priority: 'interactive', useCapabilitiesCache: false });
+      }, cfg, { priority: 'interactive', useCapabilitiesCache: false, db, employeeId: user.id, component: 'auth' });
       updateIntegrationStatus(db, user.id, 'nextcloud', 'connected', '', profile.capabilities);
       clearUserCaches(user.id);
       resolveIntegrationIncidents(workDb || db, {
@@ -1181,7 +1228,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
   route('DELETE', '/api/integrations/nextcloud', {}, async ({ user, ip, userAgent }) => {
     const conn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
     if (conn && conn.authType !== 'admin_preconfigured') {
-      await revokeNextcloudAppPassword(conn, cfg);
+      await revokeNextcloudAppPassword(conn, cfg, { db, employeeId: user.id });
     }
     deleteIntegration(db, user.id, 'nextcloud');
     clearUserCaches(user.id);
@@ -1370,7 +1417,9 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   route('GET', '/api/integrations/nextcloud/files', {}, async ({ user, url }) => {
     filesLimiter.check(`nc-files:${user.id}`);
-    const conn = await requireNextcloudConn(user);
+    const ncSettings = getNextcloudControlSettings(db);
+    const filesCacheTtlMs = Math.max(15_000, ncSettings.filesRefreshIntervalSeconds * 1000);
+    let conn = await requireNextcloudConn(user);
     const normPath = normalizeNextcloudPath(url.searchParams.get('path') || '/');
     const query = str(url.searchParams.get('q') || '', 'Поиск', { max: 120 });
     const force = url.searchParams.get('force') === '1';
@@ -1379,14 +1428,35 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       const hit = metaCache.get(cacheKey);
       if (hit) return hit;
     }
+    const fetchFilesWithUidHeal = async () => {
+      const invoke = c => (query
+        ? searchNextcloudFiles(c, cfg, { query, folderPath: normPath, db, employeeId: user.id })
+        : listNextcloudFiles(c, cfg, normPath, { db, employeeId: user.id }).then(r => ({ ...r, searchMode: 'browse' })));
+      try {
+        return await invoke(conn);
+      } catch (err) {
+        // Self-heal stale email-as-UID WebDAV 403 once by fetching the authoritative Nextcloud UID from /cloud/user.
+        if (err?.code === 'REMOTE_ACCESS_REQUIRED' && conn.accountId && conn.loginName && conn.accountId === conn.loginName && conn.loginName.includes('@')) {
+          try {
+            const prof = await fetchNextcloudProfileAndCapabilities({
+              baseUrl: conn.baseUrl,
+              loginName: conn.loginName,
+              appPassword: conn.accessSecret,
+            }, cfg, { priority: 'interactive', useCapabilitiesCache: true, db, employeeId: user.id, component: 'auth' });
+            if (prof.accountId && prof.accountId !== conn.accountId) {
+              db.run("UPDATE user_integrations SET account_id = ? WHERE user_id = ? AND provider = 'nextcloud'", prof.accountId, user.id);
+              conn = { ...conn, accountId: prof.accountId };
+              return await invoke(conn);
+            }
+          } catch { /* fall through to original error */ }
+        }
+        throw err;
+      }
+    };
     const result = await singleFlight.run(cacheKey, () =>
-      withNextcloudGuard(user.id, () => (
-        query
-          ? searchNextcloudFiles(conn, cfg, { query, folderPath: normPath })
-          : listNextcloudFiles(conn, cfg, normPath).then(r => ({ ...r, searchMode: 'browse' }))
-      ), 'nextcloud_files')
+      withNextcloudGuard(user.id, fetchFilesWithUidHeal, 'nextcloud_files')
     );
-    return metaCache.set(cacheKey, { ...result, baseUrl: conn.baseUrl });
+    return metaCache.set(cacheKey, { ...result, baseUrl: conn.baseUrl }, filesCacheTtlMs);
   });
 
   route('GET', '/api/integrations/nextcloud/files/content', {}, async ({ res, user, url, ip, userAgent }) => {
@@ -1395,7 +1465,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const filePath = normalizeNextcloudPath(url.searchParams.get('path') || '');
     const mode = url.searchParams.get('mode') === 'preview' ? 'preview' : 'download';
     const fileId = str(url.searchParams.get('fileId') || '', 'fileId', { max: 80 });
-    const up = await withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath, mode, fileId }), 'nextcloud_files');
+    const up = await withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath, mode, fileId, db, employeeId: user.id }), 'nextcloud_files');
     audit(user, `integration.nextcloud_file_${mode}`, 'nextcloud_file', filePath, 'success', ip, userAgent);
     return pipeUpstreamStream(res, up, { inline: up.inline, cacheControl: up.inline ? 'private, max-age=60' : 'no-store' });
   });
@@ -1878,7 +1948,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     // Authoritative read-only WebDAV stat against the employee's connected Nextcloud account,
     // followed by automatic encrypted storage in SmartTech PM (`files` + `uploads/blobs/`).
     const conn = await requireNextcloudConn(user);
-    const meta = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath), 'nextcloud_files');
+    const meta = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath, { db, employeeId: user.id }), 'nextcloud_files');
     if (meta.isDir) {
       throw new HttpError(400, 'Нельзя прикрепить папку — выберите конкретный файл');
     }
@@ -1889,7 +1959,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const result = await storeCloudAttachment({
       provider: 'nextcloud', user, targetType, projectId, taskId, commentId, ownerUserId, docScope, ip, userAgent,
       remoteId: remoteFileId, name: meta.name, webUrl: safeWebUrl, previewUrl: storedPath,
-      openDownload: () => withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath: storedPath, mode: 'download', fileId: remoteFileId }), 'nextcloud_files'),
+      openDownload: () => withNextcloudGuard(user.id, () => openNextcloudFileStream(conn, cfg, { filePath: storedPath, mode: 'download', fileId: remoteFileId, db, employeeId: user.id }), 'nextcloud_files'),
     });
     if (result.imported) audit(user, 'integration.nextcloud_attach', targetType, String(commentId || taskId || projectId || ownerUserId || result.attachment.id), 'success', ip, userAgent, {
       fileId: remoteFileId,
@@ -1938,7 +2008,43 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   route('GET', '/api/chat/talk/rooms', {}, async ({ user, url }) => {
     const force = url.searchParams.get('force') === '1';
-    let ncConn = await ensureAutoConnectedNextcloud(user, { force });
+    const source = String(url.searchParams.get('source') || '').trim().toLowerCase();
+    const isUnreadPoll = source === 'unread_poll';
+    const ncPolicy = getEffectiveNextcloudPolicy(getNextcloudControlSettings(db));
+    if (isUnreadPoll && (!ncPolicy.allowBackground || !ncPolicy.unreadPollingEnabled)) {
+      return {
+        connected: false,
+        available: false,
+        pollingDisabled: true,
+        status: 'paused',
+        baseUrl: '',
+        talkInstalled: false,
+        capabilities: {},
+        code: '',
+        error: '',
+        retryAfterSec: 0,
+        rooms: [],
+        newlyUnreadTalk: [],
+        colleagues: [],
+      };
+    }
+    if (!ncPolicy.allowInteractive) {
+      return {
+        connected: false,
+        available: false,
+        status: 'suspended',
+        baseUrl: '',
+        talkInstalled: false,
+        capabilities: {},
+        code: 'NEXTCLOUD_SUSPENDED',
+        error: 'Весь трафик Nextcloud временно приостановлен администратором',
+        retryAfterSec: 0,
+        rooms: [],
+        newlyUnreadTalk: [],
+        colleagues: [],
+      };
+    }
+    let ncConn = await ensureAutoConnectedNextcloud(user, { force, background: isUnreadPoll });
     const baseState = {
       connected: Boolean(ncConn && ncConn.status === 'connected'),
       available: false,
@@ -1967,7 +2073,11 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     }
     try {
       talkRoomsLimiter.check(`talk-rooms:${user.id}`);
-      const rooms = await fetchCachedTalkRooms(user.id, ncConn, { force });
+      const rooms = await fetchCachedTalkRooms(user.id, ncConn, {
+        force,
+        priority: isUnreadPoll ? 'background' : 'interactive',
+        component: isUnreadPoll ? 'unread_poll' : 'talk_rooms',
+      });
       const newlyUnreadTalk = [];
       for (const room of rooms) {
         const lmId = Number(room.lastMessage?.id || 0);
@@ -2027,7 +2137,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     if (roomType === 1 && !invite) {
       throw new HttpError(400, 'Укажите логин Nextcloud или сотрудника с подключённым Nextcloud');
     }
-    const created = await withNextcloudGuard(user.id, () => createTalkRoom(conn, cfg, { roomType, invite, roomName }), 'nextcloud_talk');
+    const created = await withNextcloudGuard(user.id, () => createTalkRoom(conn, cfg, { roomType, invite, roomName, db, employeeId: user.id }), 'nextcloud_talk');
     roomsCache.deletePrefix(`u:${user.id}:`);
     audit(user, 'chat.talk_room_create', 'nextcloud_talk', created.token, 'success', ip, userAgent, { roomType });
     return { room: created };
@@ -2047,7 +2157,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     const res = (!force && !lookIntoFuture && talkPageCache.get(cacheKey))
       || await singleFlight.run(cacheKey, () =>
         withNextcloudGuard(user.id, () =>
-          fetchTalkMessages(conn, cfg, { token, lookIntoFuture, limit, lastKnownMessageId: cursor, setReadMarker: false }),
+          fetchTalkMessages(conn, cfg, { token, lookIntoFuture, limit, lastKnownMessageId: cursor, setReadMarker: false, db, employeeId: user.id }),
         'nextcloud_talk')
       );
     if (!lookIntoFuture) talkPageCache.set(cacheKey, res);
@@ -2097,7 +2207,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       rejectUnknownFields(attachment, ['provider', 'path', 'fileId']);
       if (attachment.provider === 'nextcloud') {
         const normPath = normalizeNextcloudPath(attachment.path || '');
-        const stat = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath), 'nextcloud_files');
+        const stat = await withNextcloudGuard(user.id, () => statNextcloudFile(conn, cfg, normPath, { db, employeeId: user.id }), 'nextcloud_files');
         if (stat.isDir) throw new HttpError(400, 'Выберите файл, а не папку');
         const talkMetaData = { messageType: 'comment' };
         if (text) talkMetaData.caption = text.slice(0, 1000);
@@ -2109,6 +2219,8 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
             shareType: 10, // official Nextcloud Talk conversation share; preserves original ACLs & forbids public links
             shareWith: roomToken,
             talkMetaData,
+            db,
+            employeeId: user.id,
           }),
         'nextcloud_files');
         audit(user, 'chat.talk_file_shared', 'nextcloud_talk', roomToken, 'success', ip, userAgent, { provider: 'nextcloud' });
@@ -2132,7 +2244,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     let message = null;
     if (messageToSend) {
       message = await withNextcloudGuard(user.id, () =>
-        sendTalkMessage(conn, cfg, { token: roomToken, message: messageToSend, replyTo: replyTo || null, referenceId }),
+        sendTalkMessage(conn, cfg, { token: roomToken, message: messageToSend, replyTo: replyTo || null, referenceId, db, employeeId: user.id }),
       'nextcloud_talk');
       if (message) {
         [message] = decorateTalkMessagesWithLocalUsers(conn.baseUrl, [message]);
@@ -2155,7 +2267,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     if (!Number.isSafeInteger(lastReadMessage) || lastReadMessage <= 0) {
       throw new HttpError(400, 'Укажите корректный ID сообщения');
     }
-    const result = await withNextcloudGuard(user.id, () => markTalkRead(conn, cfg, { token, lastReadMessage }), 'nextcloud_talk');
+    const result = await withNextcloudGuard(user.id, () => markTalkRead(conn, cfg, { token, lastReadMessage, db, employeeId: user.id }), 'nextcloud_talk');
     const nk = `u:${user.id}:notif:${conn.baseUrl}:${token}`;
     notifiedIdCache.set(nk, Math.max(Number(notifiedIdCache.get(nk) || 0), lastReadMessage));
     roomsCache.deletePrefix(`u:${user.id}:rooms:`);

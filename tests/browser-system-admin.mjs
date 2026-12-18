@@ -111,7 +111,7 @@ try {
   await page.locator('#areaSwitcher [data-area=admin]').click();
   await page.locator('.admin-grid').waitFor();
 
-  const tabs = ['system/overview', 'system', 'setup', 'system/backups', 'system/recovery', 'system/logs', 'security'];
+  const tabs = ['system/overview', 'system/nextcloud', 'system', 'setup', 'system/backups', 'system/recovery', 'system/logs', 'security'];
   for (const hash of tabs) {
     await page.evaluate(v => { location.hash = v; }, hash);
     await page.waitForFunction(v => location.hash === `#${v}`, hash);
@@ -148,6 +148,12 @@ try {
       assert.equal(await page.locator('.sys-danger-zone').count(), 1);
       assert.equal(await page.locator('#btnProtectedRollback').count(), 1);
       assert.equal(await page.locator('#btnOpenRestoreWizard').count(), 1);
+    }
+    if (hash === 'system/nextcloud') {
+      assert.equal(await page.locator('#ncBtnPauseBg').count(), 1, 'nextcloud tab must show Pause Background emergency control');
+      assert.equal(await page.locator('#ncBtnSuspendAll').count(), 1, 'nextcloud tab must show Suspend All emergency control');
+      assert.equal(await page.locator('#ncControlForm').count(), 1, 'nextcloud tab must show control form');
+      assert.equal(await page.locator('[data-nc-range]').count(), 4, 'nextcloud dashboard must offer 1h/24h/7d/30d ranges');
     }
     if (hash === 'system/logs') {
       assert.equal(await page.locator('#sysLogGroup').count(), 1);
@@ -284,7 +290,7 @@ try {
     await page.waitForTimeout(60);
     for (const vp of vps) {
       await page.setViewportSize(vp);
-      for (const hash of ['system/overview', 'system', 'setup', 'system/backups', 'system/recovery', 'system/logs']) {
+      for (const hash of ['system/overview', 'system/nextcloud', 'system', 'setup', 'system/backups', 'system/recovery', 'system/logs']) {
         await page.evaluate(v => { location.hash = v; }, hash);
         await page.waitForFunction(v => location.hash === `#${v}`, hash);
         const tabKey = hash === 'setup' ? 'config' : (hash.split('/')[1] || 'updates');
@@ -293,6 +299,28 @@ try {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
         assert.equal(overflow, false, `Overflow in theme=${theme} ${vp.width}x${vp.height} #${hash}`);
       }
+    }
+  }
+
+  // Employee Management filter bar layout verification across HY / RU / EN and Desktop / Tablet / Mobile
+  for (const lang of ['ru', 'en', 'am']) {
+    await setUiLang(page, lang);
+    for (const vp of [{ width: 1440, height: 900 }, { width: 820, height: 1024 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(vp);
+      await page.evaluate(() => { location.hash = 'users'; });
+      await page.locator('#empDirFilters').waitFor();
+      await page.waitForFunction(() => !document.querySelector('#view [aria-busy="true"]'));
+      const metrics = await page.evaluate(() => {
+        const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+        const boxes = [...document.querySelectorAll('#empDirFilters input[type="checkbox"]')].map(el => el.getBoundingClientRect().width);
+        const ids = ['empDirQ', 'empDirRole', 'empDirPos', 'empDirDept', 'empDirAcct', 'empDirInteg', 'empDirInc', 'empDirUnresolvedInc', 'empDirResolvedInc'];
+        const missing = ids.filter(id => !document.getElementById(id));
+        return { overflow, boxes, missing };
+      });
+      assert.deepEqual(metrics.missing, [], `Missing employee filter controls in lang=${lang}`);
+      assert.equal(metrics.overflow, false, `Employee filters overflow in lang=${lang} ${vp.width}x${vp.height}`);
+      assert.ok(metrics.boxes.length >= 5, 'All employee filter checkboxes must render');
+      assert.ok(metrics.boxes.every(w => w > 0 && w <= 24), `Employee filter checkboxes must not stretch (got ${JSON.stringify(metrics.boxes)})`);
     }
   }
   await saCtx.close();

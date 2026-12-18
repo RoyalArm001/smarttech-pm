@@ -43,8 +43,40 @@
     syncing: false,
     loadSeq: 0,
   };
+  const NC_SYNC_CHANNEL = 'smarttech-nc-sync';
+  const NC_UNREAD_TS_KEY = 'smarttech:nc-unread-poll-ts';
+  const NC_CHAT_TS_PREFIX = 'smarttech:nc-chat-poll:';
+  let ncSyncBus = null;
   let lastUnreadPollMs = 0;
   let unreadPollInFlight = false;
+
+  function getNcPolicy() {
+    const p = ctx?.getNextcloudPolicy?.() || cachedStatus?.config?.nextcloudPolicy || null;
+    if (p && typeof p === 'object') return p;
+    return {
+      operatingMode: 'balanced',
+      pauseBackground: false,
+      suspendAll: false,
+      allowInteractive: true,
+      allowBackground: true,
+      autoConnectEnabled: true,
+      unreadPollingEnabled: false,
+      talkBackgroundPollingEnabled: false,
+      talkPollIntervalSeconds: 20,
+      unreadPollIntervalSeconds: 120,
+      filesRefreshIntervalSeconds: 60,
+    };
+  }
+
+  function readSharedTs(key) {
+    try { return Number(localStorage.getItem(key) || 0) || 0; } catch { return 0; }
+  }
+  function writeSharedTs(key, ts) {
+    try { localStorage.setItem(key, String(ts)); } catch { /* ignore */ }
+  }
+  function broadcastNcSync(payload) {
+    try { ncSyncBus?.postMessage(payload); } catch { /* ignore */ }
+  }
 
   function safeExternalUrl(raw) {
     if (typeof raw !== 'string' || !raw.trim()) return '';
@@ -2081,17 +2113,27 @@
 
   async function syncUnreadSummary({ force = false } = {}) {
     if (!ctx?.getMe?.() || !ctx.isOnline() || isChatActiveView() || unreadPollInFlight) return;
-    if (!force && Date.now() - lastUnreadPollMs < 60_000) return;
+    const pol = getNcPolicy();
+    if (!force && (!pol.unreadPollingEnabled || !pol.allowBackground || pol.pauseBackground || pol.suspendAll)) return;
+    if (pol.suspendAll) return;
+    const intervalMs = Math.max(60_000, Number(pol.unreadPollIntervalSeconds || 120) * 1000);
+    const now = Date.now();
+    const sharedTs = Math.max(lastUnreadPollMs, readSharedTs(NC_UNREAD_TS_KEY));
+    if (!force && now - sharedTs < intervalMs) return;
     if (!force && chat.state && (!chat.state.connected || !chat.state.talkInstalled)) return;
     unreadPollInFlight = true;
-    lastUnreadPollMs = Date.now();
+    lastUnreadPollMs = now;
+    writeSharedTs(NC_UNREAD_TS_KEY, now);
     try {
-      const res = await ctx.api('GET', `/api/chat/talk/rooms${force ? '?force=1' : ''}`);
+      const qs = force ? '?force=1' : '?source=unread_poll';
+      const res = await ctx.api('GET', `/api/chat/talk/rooms${qs}`);
+      if (res?.pollingDisabled) return;
       if (res.connected && !res.available && chat.state?.rooms?.length) {
         chat.state = { ...chat.state, available: false, error: res.error, code: res.code };
       } else {
         chat.state = res;
       }
+      broadcastNcSync({ type: 'rooms', ts: Date.now(), state: chat.state });
       notifyUnreadChanged();
     } catch { /* non-fatal: never interrupt workspace */ }
     finally { unreadPollInFlight = false; }
@@ -2120,9 +2162,18 @@
   function scheduleActiveSync(customMs = null) {
     stopChatSync();
     if (!isChatActiveView() || !chat.activeToken || document.visibilityState !== 'visible' || !ctx.isOnline()) return;
+    const pol = getNcPolicy();
+    if (pol.suspendAll || pol.pauseBackground || pol.operatingMode === 'manual') return;
+    const baseMs = Math.max(5_000, Number(pol.talkPollIntervalSeconds || 20) * 1000);
+    const delayMs = Math.max(baseMs, Number(customMs || chat.syncDelayMs || baseMs));
     chat.syncTimer = setTimeout(() => {
+      const sharedChatTs = readSharedTs(NC_CHAT_TS_PREFIX + chat.activeToken);
+      if (Date.now() - sharedChatTs < Math.max(4_000, baseMs - 1500)) {
+        scheduleActiveSync(baseMs);
+        return;
+      }
       syncActiveMessages({ incremental: true }).catch(() => {});
-    }, customMs || chat.syncDelayMs);
+    }, delayMs);
   }
 
   async function markActiveAsRead() {
@@ -2173,19 +2224,23 @@
         if (loadOlder) box.scrollTop = Math.max(0, box.scrollHeight - prevHeight);
         else if (!incremental || wasNearBottom || addedCount > 0) box.scrollTop = box.scrollHeight;
       }
+      const basePollMs = Math.max(5_000, Number(getNcPolicy().talkPollIntervalSeconds || 20) * 1000);
+      writeSharedTs(NC_CHAT_TS_PREFIX + token, Date.now());
       if (addedCount > 0) {
-        chat.syncDelayMs = 5000;
+        chat.syncDelayMs = basePollMs;
         markActiveAsRead();
+        broadcastNcSync({ type: 'messages', token, ts: Date.now(), messages: res.messages || [], lastGivenId: chat.lastGivenId });
       } else if (incremental) {
-        chat.syncDelayMs = Math.min(20_000, Math.round(chat.syncDelayMs * 1.5));
+        chat.syncDelayMs = Math.min(Math.max(60_000, basePollMs * 3), Math.round(Math.max(chat.syncDelayMs, basePollMs) * 1.5));
       } else {
+        chat.syncDelayMs = basePollMs;
         markActiveAsRead();
       }
     } catch (err) {
       if (seq !== chat.loadSeq || !isChatActiveView()) return;
       chat.syncError = { code: err.code || 'UPSTREAM_ERROR', message: err.message };
       paintSyncBanner();
-      chat.syncDelayMs = Math.min(60_000, Math.max(15_000, chat.syncDelayMs * 2));
+      chat.syncDelayMs = Math.min(120_000, Math.max(30_000, chat.syncDelayMs * 2));
     } finally {
       chat.syncing = false;
       scheduleActiveSync();
@@ -2734,7 +2789,10 @@
 
     document.getElementById('view').innerHTML = `<div class="panel empty" aria-busy="true">${ctx.tr('Загрузка…')}</div>`;
     try {
-      await Promise.all([fetchStatus().catch(() => null), reloadRooms({ force: false })]);
+      await Promise.all([
+        cachedStatus ? Promise.resolve(cachedStatus) : fetchStatus().catch(() => null),
+        reloadRooms({ force: false }),
+      ]);
       if (!isCurrent()) return;
       if (requestedToken && (chat.state?.rooms || []).some(r => r.token === requestedToken)) {
         openRoom(requestedToken, { updateRoute: false });
@@ -2758,8 +2816,11 @@
     } else {
       resumeNcFlowIfPending();
       if (isChatActiveView() && chat.activeToken && ctx.isOnline()) {
-        chat.syncDelayMs = 5000;
-        syncActiveMessages({ incremental: true });
+        const pol = getNcPolicy();
+        if (!pol.suspendAll && !pol.pauseBackground && pol.operatingMode !== 'manual') {
+          chat.syncDelayMs = Math.max(5_000, Number(pol.talkPollIntervalSeconds || 20) * 1000);
+          syncActiveMessages({ incremental: true });
+        }
       }
     }
   }
@@ -2794,6 +2855,23 @@
           try {
             const ch = new BroadcastChannel('smarttech-integrations-oauth');
             ch.onmessage = ev => handleOAuthSignal(ev.data);
+          } catch { /* ignore */ }
+          try {
+            ncSyncBus = new BroadcastChannel(NC_SYNC_CHANNEL);
+            ncSyncBus.onmessage = ev => {
+              const d = ev.data;
+              if (!d || typeof d !== 'object') return;
+              if (d.type === 'rooms' && d.state) {
+                lastUnreadPollMs = Math.max(lastUnreadPollMs, Number(d.ts || Date.now()));
+                chat.state = d.state;
+                notifyUnreadChanged();
+                if (isChatActiveView() && chat.state?.connected) paintRoomList();
+              } else if (d.type === 'messages' && d.token && d.token === chat.activeToken && Array.isArray(d.messages) && d.messages.length) {
+                chat.messages = mergeTalkMessages(chat.messages, d.messages);
+                if (d.lastGivenId) chat.lastGivenId = Math.max(chat.lastGivenId, Number(d.lastGivenId));
+                if (isChatActiveView()) paintMessages();
+              }
+            };
           } catch { /* ignore */ }
         }
         document.addEventListener('visibilitychange', handleVisibilityChange);

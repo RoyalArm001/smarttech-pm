@@ -155,6 +155,7 @@
   /* ==================== Employee Directory Card Grid ==================== */
   const dirState = {
     q: '',
+    role: '',
     positionId: '',
     department: '',
     accountStatus: '',
@@ -162,6 +163,8 @@
     unreadSupport: false,
     unresolvedSupport: false,
     hasIncidents: false,
+    unresolvedIncidents: false,
+    resolvedIncidents: false,
     page: 1,
     pageSize: 24,
   };
@@ -172,38 +175,57 @@
     const { api, S, avatarHtml, flagHtml, editUser, openEmpActionMenu, openPositionsDirectoryModal, refresh } = ctx();
     const isAdminOrSuper = ['super_admin', 'admin'].includes(S.me?.access);
     const isCurrent = isCurrentFn || (() => true);
+    const roleOptions = [
+      ['super_admin', ctx().ACCESS?.super_admin || 'Супер-админ'],
+      ['admin', ctx().ACCESS?.admin || 'Администратор'],
+      ['hr', ctx().ACCESS?.hr || 'HR'],
+      ['manager', ctx().ACCESS?.manager || 'Менеджер'],
+      ['employee', ctx().ACCESS?.employee || 'Сотрудник'],
+    ];
 
     targetEl.innerHTML = `<div class="emp-dir-shell">
-      <div class="filters emp-dir-filters" id="empDirFilters">
-        <input type="search" id="empDirQ" placeholder="${esc(tr('Поиск по имени, должности, отделу…'))}" value="${esc(dirState.q)}">
-        <select id="empDirPos" aria-label="${esc(tr('Должность'))}">
-          <option value="">${esc(tr('Все должности'))}</option>
-          ${(S.positions || []).map(p => `<option value="${p.id}" ${String(dirState.positionId) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-        </select>
-        <select id="empDirDept" aria-label="${esc(tr('Отдел'))}">
-          <option value="">${esc(tr('Все отделы'))}</option>
-          ${[...new Set([
-            ...(S.departments || []).map(d => d.name),
-            ...(S.users || []).map(u => u.department).filter(Boolean),
-          ])].sort().map(d => `<option value="${esc(d.toLowerCase())}" ${dirState.department === d.toLowerCase() ? 'selected' : ''}>${esc(d)}</option>`).join('')}
-        </select>
-        <select id="empDirAcct" aria-label="${esc(tr('Статус аккаунта'))}">
-          <option value="">${esc(tr('Все статусы аккаунта'))}</option>
-          <option value="active" ${dirState.accountStatus === 'active' ? 'selected' : ''}>${esc(tr('Активный аккаунт'))}</option>
-          <option value="pending_activation" ${dirState.accountStatus === 'pending_activation' ? 'selected' : ''}>${esc(tr('Ожидает активации'))}</option>
-          <option value="inactive" ${dirState.accountStatus === 'inactive' ? 'selected' : ''}>${esc(tr('Отключён'))}</option>
-        </select>
-        ${isAdminOrSuper ? `
-          <select id="empDirInteg" aria-label="${esc(tr('Статус интеграций'))}">
-            <option value="">${esc(tr('Все интеграции'))}</option>
-            <option value="connected" ${dirState.integrationStatus === 'connected' ? 'selected' : ''}>${esc(tr('Подключено и работает'))}</option>
-            <option value="needs_reauth" ${dirState.integrationStatus === 'needs_reauth' ? 'selected' : ''}>${esc(tr('Требуется повторный вход'))}</option>
-            <option value="error" ${dirState.integrationStatus === 'error' ? 'selected' : ''}>${esc(tr('Ошибка подключения'))}</option>
-            <option value="disconnected" ${dirState.integrationStatus === 'disconnected' ? 'selected' : ''}>${esc(tr('Не подключено'))}</option>
+      <div class="emp-dir-filters" id="empDirFilters">
+        <div class="emp-filter-controls">
+          <input type="search" id="empDirQ" placeholder="${esc(tr('Поиск по имени, должности, отделу…'))}" value="${esc(dirState.q)}" aria-label="${esc(tr('Поиск'))}">
+          <select id="empDirRole" aria-label="${esc(tr('Роль'))}">
+            <option value="">${esc(tr('Все роли'))}</option>
+            ${roleOptions.map(([val, lbl]) => `<option value="${val}" ${dirState.role === val ? 'selected' : ''}>${esc(tr(lbl))}</option>`).join('')}
           </select>
-          <label class="chk emp-chk"><input type="checkbox" id="empDirUnread" ${dirState.unreadSupport ? 'checked' : ''}><span>${esc(tr('Непрочитанные заявки'))}</span></label>
-          <label class="chk emp-chk"><input type="checkbox" id="empDirUnresolved" ${dirState.unresolvedSupport ? 'checked' : ''}><span>${esc(tr('Нерешённые заявки'))}</span></label>
-          <label class="chk emp-chk"><input type="checkbox" id="empDirInc" ${dirState.hasIncidents ? 'checked' : ''}><span>${esc(tr('Технические ошибки'))}</span></label>
+          <select id="empDirPos" aria-label="${esc(tr('Должность'))}">
+            <option value="">${esc(tr('Все должности'))}</option>
+            ${(S.positions || []).map(p => `<option value="${p.id}" ${String(dirState.positionId) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+          <select id="empDirDept" aria-label="${esc(tr('Отдел'))}">
+            <option value="">${esc(tr('Все отделы'))}</option>
+            ${[...new Set([
+              ...(S.departments || []).map(d => d.name),
+              ...(S.users || []).map(u => u.department).filter(Boolean),
+            ])].sort().map(d => `<option value="${esc(d.toLowerCase())}" ${dirState.department === d.toLowerCase() ? 'selected' : ''}>${esc(d)}</option>`).join('')}
+          </select>
+          <select id="empDirAcct" aria-label="${esc(tr('Статус аккаунта'))}">
+            <option value="">${esc(tr('Все статусы аккаунта'))}</option>
+            <option value="active" ${dirState.accountStatus === 'active' ? 'selected' : ''}>${esc(tr('Активный аккаунт'))}</option>
+            <option value="pending_activation" ${dirState.accountStatus === 'pending_activation' ? 'selected' : ''}>${esc(tr('Ожидает активации'))}</option>
+            <option value="inactive" ${dirState.accountStatus === 'inactive' ? 'selected' : ''}>${esc(tr('Отключён'))}</option>
+          </select>
+          ${isAdminOrSuper ? `
+            <select id="empDirInteg" aria-label="${esc(tr('Статус интеграций'))}">
+              <option value="">${esc(tr('Все интеграции'))}</option>
+              <option value="connected" ${dirState.integrationStatus === 'connected' ? 'selected' : ''}>${esc(tr('Подключено и работает'))}</option>
+              <option value="needs_reauth" ${dirState.integrationStatus === 'needs_reauth' ? 'selected' : ''}>${esc(tr('Требуется повторный вход'))}</option>
+              <option value="error" ${dirState.integrationStatus === 'error' ? 'selected' : ''}>${esc(tr('Ошибка подключения'))}</option>
+              <option value="disconnected" ${dirState.integrationStatus === 'disconnected' ? 'selected' : ''}>${esc(tr('Не подключено'))}</option>
+            </select>
+          ` : ''}
+        </div>
+        ${isAdminOrSuper ? `
+          <div class="emp-filter-checks" role="group" aria-label="${esc(tr('Фильтры проблем и обращений'))}">
+            <label class="emp-chk"><input type="checkbox" id="empDirInc" ${dirState.hasIncidents ? 'checked' : ''}><span>${esc(tr('Технические ошибки'))}</span></label>
+            <label class="emp-chk"><input type="checkbox" id="empDirUnresolvedInc" ${dirState.unresolvedIncidents ? 'checked' : ''}><span>${esc(tr('Нерешённые инциденты'))}</span></label>
+            <label class="emp-chk"><input type="checkbox" id="empDirResolvedInc" ${dirState.resolvedIncidents ? 'checked' : ''}><span>${esc(tr('Решённые инциденты'))}</span></label>
+            <label class="emp-chk"><input type="checkbox" id="empDirUnread" ${dirState.unreadSupport ? 'checked' : ''}><span>${esc(tr('Непрочитанные заявки'))}</span></label>
+            <label class="emp-chk"><input type="checkbox" id="empDirUnresolved" ${dirState.unresolvedSupport ? 'checked' : ''}><span>${esc(tr('Нерешённые заявки'))}</span></label>
+          </div>
         ` : ''}
       </div>
       <div id="empCardsGridWrap"><div class="panel empty" aria-busy="true">${esc(tr('Загрузка…'))}</div></div>
@@ -221,6 +243,7 @@
         pageSize: String(dirState.pageSize),
       });
       if (dirState.q) params.set('q', dirState.q);
+      if (dirState.role) params.set('role', dirState.role);
       if (dirState.positionId) params.set('positionId', dirState.positionId);
       if (dirState.department) params.set('department', dirState.department);
       if (dirState.accountStatus) params.set('accountStatus', dirState.accountStatus);
@@ -228,6 +251,8 @@
       if (dirState.unreadSupport) params.set('unreadSupport', '1');
       if (dirState.unresolvedSupport) params.set('unresolvedSupport', '1');
       if (dirState.hasIncidents) params.set('hasIncidents', '1');
+      if (dirState.unresolvedIncidents) params.set('unresolvedIncidents', '1');
+      if (dirState.resolvedIncidents) params.set('resolvedIncidents', '1');
 
       try {
         const [dirRes, deptRes, posRes] = await Promise.all([
@@ -399,6 +424,8 @@
         searchTimer = setTimeout(() => { dirState.q = qInp.value.trim(); rebind(); }, 220);
       };
     }
+    const roleSel = document.getElementById('empDirRole');
+    if (roleSel) roleSel.onchange = () => { dirState.role = roleSel.value; rebind(); };
     const posSel = document.getElementById('empDirPos');
     if (posSel) posSel.onchange = () => { dirState.positionId = posSel.value; rebind(); };
     const deptSel = document.getElementById('empDirDept');
@@ -413,6 +440,10 @@
     if (urChk) urChk.onchange = () => { dirState.unresolvedSupport = urChk.checked; rebind(); };
     const incChk = document.getElementById('empDirInc');
     if (incChk) incChk.onchange = () => { dirState.hasIncidents = incChk.checked; rebind(); };
+    const unIncChk = document.getElementById('empDirUnresolvedInc');
+    if (unIncChk) unIncChk.onchange = () => { dirState.unresolvedIncidents = unIncChk.checked; rebind(); };
+    const resIncChk = document.getElementById('empDirResolvedInc');
+    if (resIncChk) resIncChk.onchange = () => { dirState.resolvedIncidents = resIncChk.checked; rebind(); };
 
     if (document.getElementById('btnManagePositions')) {
       document.getElementById('btnManagePositions').onclick = () => openPositionsDirectoryModal({ onUpdated: () => refresh() });

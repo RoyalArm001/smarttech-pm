@@ -4,6 +4,12 @@ import { ensureFreshGoogleConnection, listGoogleFiles } from './integrations-goo
 import { fetchNextcloudProfileAndCapabilities, listNextcloudFiles, listTalkRooms } from './integrations-nextcloud.mjs';
 import { getIntegrationWithSecrets, listPublicIntegrations, updateIntegrationStatus } from './integrations-store.mjs';
 import { SingleFlight, upstreamHostScheduler } from './integrations-net.mjs';
+import {
+  bindNextcloudControlDb,
+  getEffectiveNextcloudPolicy,
+  getNextcloudControlSettings,
+  getNextcloudRuntimeState,
+} from './nextcloud-control.mjs';
 import { isAdminOrAbove, isMissingSchemaError, hasPermission } from './rbac.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
@@ -377,6 +383,12 @@ const TEMPORARY_UPSTREAM_CODES = new Set([
   'UPSTREAM_TIMEOUT',
   'UPSTREAM_UNREACHABLE',
   'UPSTREAM_DNS_ERROR',
+  'UPSTREAM_QUEUE_FULL',
+  'UPSTREAM_ABORTED',
+  'NEXTCLOUD_SUSPENDED',
+  'NEXTCLOUD_BACKGROUND_PAUSED',
+  'NEXTCLOUD_MANUAL_MODE',
+  'NEXTCLOUD_ADAPTIVE_BACKOFF',
 ]);
 
 export function isTemporaryUpstreamError(err) {
@@ -694,14 +706,39 @@ export async function verifyEmployeeIntegrationConnection({
   let updatedCaps = { ...existingCaps };
 
   if (provider === 'nextcloud') {
+    const ncSettings = getNextcloudControlSettings(db);
+    const ncPolicy = getEffectiveNextcloudPolicy(ncSettings);
+    const isScheduledTrigger = triggerSource === 'scheduled';
+    if (!ncPolicy.allowInteractive) {
+      return {
+        ok: false,
+        provider,
+        userId,
+        status: prevStatus,
+        dbStatus: prevStatus,
+        authStatus,
+        serviceStatus: 'temporarily_unavailable',
+        profileStatus: prevStatus,
+        filesStatus,
+        talkStatus,
+        temporary: true,
+        retryAfterSec: 0,
+        lastError: 'Трафик Nextcloud приостановлен администратором',
+        errorCode: 'NEXTCLOUD_SUSPENDED',
+        checkedAt: nowSql,
+        durationMs: 0,
+      };
+    }
     const targetBaseUrl = conn.baseUrl || cfg.integrations?.nextcloud?.defaultBaseUrl || '';
     const hostOrigin = extractOriginSafe(targetBaseUrl);
+    const shouldProbeFiles = !isScheduledTrigger || ncPolicy.filesBackgroundSyncEnabled;
+    const shouldProbeTalk = !isScheduledTrigger || ncPolicy.talkBackgroundPollingEnabled;
     try {
       const profile = await ncProfileFn({
         baseUrl: targetBaseUrl,
         loginName: conn.loginName || conn.accountId || targetUser.email,
         appPassword: conn.accessSecret,
-      }, probeCfg, { priority: requestPriority });
+      }, probeCfg, { priority: requestPriority, db, employeeId: userId, component: isScheduledTrigger ? 'monitoring' : 'auth' });
 
       profileStatus = 'connected';
       authStatus = 'valid';
@@ -716,50 +753,52 @@ export async function verifyEmployeeIntegrationConnection({
       };
       updatedCaps = { ...existingCaps, ...(profile.capabilities || {}) };
 
-      // Verify Nextcloud Files WebDAV endpoint independently.
+      // Verify Nextcloud Files WebDAV endpoint independently when interactive or explicitly enabled for background.
       // Because /ocs/v2.php/cloud/user JUST verified valid credentials, a Files-only failure
       // MUST NEVER invalidate authStatus or downgrade the entire Nextcloud connection to needs_reauth.
-      try {
-        await ncFilesFn(liveConn, probeCfg, '/', { priority: requestPriority });
-        filesOk = 1;
-        filesStatus = 'connected';
-      } catch (filesErr) {
-        filesOk = 0;
-        const fCls = classifyNextcloudError(filesErr);
-        const fMsg = sanitizeErrorMessage(filesErr?.message || fCls.defaultMessage || 'Nextcloud Files error', 300);
-        if (fCls.temporary) {
-          temporaryOutage = true;
-          isRateLimited = isRateLimited || fCls.isRateLimit;
-          retryAfterSec = Math.max(retryAfterSec, fCls.retryAfterSec);
-          serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
-          filesStatus = serviceStatus;
-          if (!temporaryFailure || fCls.isRateLimit) {
-            temporaryFailure = { ...fCls, message: fMsg };
+      if (shouldProbeFiles) {
+        try {
+          await ncFilesFn(liveConn, probeCfg, '/', { priority: requestPriority, db, employeeId: userId, component: isScheduledTrigger ? 'monitoring' : 'files' });
+          filesOk = 1;
+          filesStatus = 'connected';
+        } catch (filesErr) {
+          filesOk = 0;
+          const fCls = classifyNextcloudError(filesErr);
+          const fMsg = sanitizeErrorMessage(filesErr?.message || fCls.defaultMessage || 'Nextcloud Files error', 300);
+          if (fCls.temporary) {
+            temporaryOutage = true;
+            isRateLimited = isRateLimited || fCls.isRateLimit;
+            retryAfterSec = Math.max(retryAfterSec, fCls.retryAfterSec);
+            serviceStatus = isRateLimited ? 'rate_limited' : 'temporarily_unavailable';
+            filesStatus = serviceStatus;
+            if (!temporaryFailure || fCls.isRateLimit) {
+              temporaryFailure = { ...fCls, message: fMsg };
+            }
+          } else {
+            filesStatus = 'error';
+            filesFailure = {
+              ...fCls,
+              category: fCls.kind === 'access_denied' ? 'access_denied' : (fCls.isAuth ? 'access_denied' : fCls.category),
+              errorCode: fCls.isAuth ? 'REMOTE_ACCESS_REQUIRED' : fCls.errorCode,
+              severity: 'medium',
+              message: fCls.isAuth ? 'Ошибка доступа к Nextcloud Files (учётная запись подключена)' : fMsg,
+            };
           }
-        } else {
-          filesStatus = 'error';
-          filesFailure = {
-            ...fCls,
-            category: fCls.kind === 'access_denied' ? 'access_denied' : (fCls.isAuth ? 'access_denied' : fCls.category),
-            errorCode: fCls.isAuth ? 'REMOTE_ACCESS_REQUIRED' : fCls.errorCode,
-            severity: 'medium',
-            message: fCls.isAuth ? 'Ошибка доступа к Nextcloud Files (учётная запись подключена)' : fMsg,
-          };
+          sanitizedErr = fMsg;
+          errorCode = fCls.errorCode;
         }
-        sanitizedErr = fMsg;
-        errorCode = fCls.errorCode;
       }
 
-      // Verify Nextcloud Talk endpoint independently if Talk is installed
-      if (liveConn.capabilities?.talkInstalled) {
-        const hostCoolingNow = hostOrigin && upstreamHostScheduler.isHostCoolingDown(hostOrigin);
+      // Verify Nextcloud Talk endpoint independently if Talk is installed and enabled for this trigger
+      if (liveConn.capabilities?.talkInstalled && shouldProbeTalk) {
+        const hostCoolingNow = hostOrigin && (upstreamHostScheduler.isHostCoolingDown(hostOrigin) || getNextcloudRuntimeState(db, hostOrigin).cooldownRemainingSec > 0);
         if (temporaryOutage && hostCoolingNow) {
           talkStatus = existingMeta?.talkStatus && existingMeta.talkStatus !== 'needs_reauth'
             ? existingMeta.talkStatus
             : serviceStatus;
         } else {
           try {
-            await ncTalkFn(liveConn, probeCfg, { priority: requestPriority });
+            await ncTalkFn(liveConn, probeCfg, { priority: requestPriority, db, employeeId: userId, component: isScheduledTrigger ? 'monitoring' : 'talk_rooms' });
             talkOk = 1;
             talkStatus = 'connected';
           } catch (talkErr) {
@@ -791,7 +830,7 @@ export async function verifyEmployeeIntegrationConnection({
             }
           }
         }
-      } else {
+      } else if (!liveConn.capabilities?.talkInstalled) {
         talkOk = null;
         talkStatus = 'disconnected';
       }
@@ -1288,20 +1327,39 @@ export async function runIntegrationMonitoringSweep(db, cfg, {
       return summary;
     }
 
+    const ncSettings = getNextcloudControlSettings(db);
+    const ncPolicy = getEffectiveNextcloudPolicy(ncSettings);
     const nowMs = Date.now();
     const minIntervalMs = settings.checkIntervalSeconds * 1000;
+    const ncMinIntervalMs = Math.max(minIntervalMs, ncSettings.monitoringIntervalSeconds * 1000);
     const baseSpacingMs = cfg?.integrations?.backgroundSpacingMs !== undefined
       ? Math.max(0, Number(cfg.integrations.backgroundSpacingMs))
       : (cfg?.isTest ? 0 : 250);
     const checkedByHost = new Map();
 
     for (const r of rows) {
+      if (r.provider === 'nextcloud') {
+        if (!ncPolicy.allowInteractive) {
+          summary.skipped++;
+          continue;
+        }
+        if (!force && (!ncPolicy.allowBackground || !ncPolicy.backgroundMonitoringEnabled || !ncPolicy.scheduledVerificationEnabled)) {
+          summary.skipped++;
+          continue;
+        }
+      }
       const hostOrigin = r.provider === 'nextcloud'
         ? extractOriginSafe(r.baseUrl || cfg?.integrations?.nextcloud?.defaultBaseUrl)
         : '';
 
-      // Immediately defer remaining background checks for any host in 429 or circuit-breaker cooldown.
-      if (hostOrigin && (suspendedSet.has(hostOrigin) || upstreamHostScheduler.isHostCoolingDown(hostOrigin))) {
+      // Immediately defer remaining background checks for any host in 429, circuit-breaker, or adaptive cooldown.
+      const rtState = hostOrigin ? getNextcloudRuntimeState(db, hostOrigin) : null;
+      const distCooling = Boolean(rtState && (
+        rtState.cooldownRemainingSec > 0
+        || rtState.circuitState === 'open'
+        || (!force && rtState.adaptiveBgRemainingSec > 0)
+      ));
+      if (hostOrigin && (suspendedSet.has(hostOrigin) || upstreamHostScheduler.isHostCoolingDown(hostOrigin) || distCooling)) {
         suspendedSet.add(hostOrigin);
         summary.deferred++;
         continue;
@@ -1323,7 +1381,8 @@ export async function runIntegrationMonitoringSweep(db, cfg, {
         }
         if (r.lastCheckedAt) {
           const lastMs = Date.parse(String(r.lastCheckedAt).replace(' ', 'T') + 'Z');
-          if (!Number.isNaN(lastMs) && (nowMs - lastMs) < minIntervalMs) {
+          const effectiveInterval = r.provider === 'nextcloud' ? ncMinIntervalMs : minIntervalMs;
+          if (!Number.isNaN(lastMs) && (nowMs - lastMs) < effectiveInterval) {
             summary.skipped++;
             continue;
           }
@@ -1523,6 +1582,7 @@ function buildIntegrationSnapshotForUser(db, userId) {
 }
 
 export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, notify }) {
+  bindNextcloudControlDb(db);
   function canReadEmployeeAdminDetails(actor, targetId) {
     if (actor.id === targetId) return true;
     return isAdminOrAbove(actor) || actor.access === 'hr';
@@ -1537,6 +1597,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     }
     const canSeeSupportAndIncidents = isAdminOrAbove(user);
     const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const roleFilter = String(url.searchParams.get('role') || '').trim().toLowerCase();
     const positionId = Number(url.searchParams.get('positionId') || 0) || null;
     const departmentFilter = String(url.searchParams.get('department') || '').trim().toLowerCase();
     const departmentId = Number(url.searchParams.get('departmentId') || 0) || null;
@@ -1545,11 +1606,17 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     const filterUnread = url.searchParams.get('unreadSupport') === '1';
     const filterUnresolved = url.searchParams.get('unresolvedSupport') === '1';
     const filterIncidents = url.searchParams.get('hasIncidents') === '1';
+    const filterUnresolvedIncidents = url.searchParams.get('unresolvedIncidents') === '1';
+    const filterResolvedIncidents = url.searchParams.get('resolvedIncidents') === '1';
     const page = Math.max(1, Math.trunc(Number(url.searchParams.get('page')) || 1));
     const pageSize = Math.min(100, Math.max(6, Math.trunc(Number(url.searchParams.get('pageSize')) || 24)));
 
     const where = ["u.deleted_at IS NULL", "COALESCE(u.account_status, 'active') <> 'deleted'"];
     const args = [];
+    if (['super_admin', 'admin', 'hr', 'manager', 'employee'].includes(roleFilter)) {
+      where.push('u.access = ?');
+      args.push(roleFilter);
+    }
     if (positionId) { where.push('u.position_id = ?'); args.push(positionId); }
     if (departmentId) { where.push('u.department_id = ?'); args.push(departmentId); }
     if (departmentFilter) { where.push("lower(COALESCE(NULLIF(d.name, ''), u.department, '')) = ?"); args.push(departmentFilter); }
@@ -1647,6 +1714,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
           for (const ir of workDb.all(
             `SELECT employee_id AS employeeId,
                     COALESCE(SUM(CASE WHEN status NOT IN ('resolved', 'archived') THEN 1 ELSE 0 END), 0) AS unresolvedCount,
+                    COALESCE(SUM(CASE WHEN status IN ('resolved', 'archived') THEN 1 ELSE 0 END), 0) AS resolvedCount,
                     COALESCE(SUM(CASE WHEN severity = 'critical' AND status NOT IN ('resolved', 'archived') THEN 1 ELSE 0 END), 0) AS criticalCount
              FROM employee_incidents
              WHERE employee_id IS NOT NULL
@@ -1654,6 +1722,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
           )) {
             incidentCountsByUid.set(Number(ir.employeeId), {
               unresolved: Number(ir.unresolvedCount || 0),
+              resolved: Number(ir.resolvedCount || 0),
               critical: Number(ir.criticalCount || 0),
             });
           }
@@ -1729,6 +1798,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
         unreadSupportCount: canSeeSupportAndIncidents ? sup.unread : 0,
         unresolvedSupportCount: canSeeSupportAndIncidents ? sup.unresolved : 0,
         unresolvedIncidentCount: canSeeSupportAndIncidents ? inc.unresolved : 0,
+        resolvedIncidentCount: canSeeSupportAndIncidents ? (inc.resolved || 0) : 0,
         criticalIncidentCount: canSeeSupportAndIncidents ? inc.critical : 0,
         nextcloud: canSeeSupportAndIncidents ? nc : null,
         googleDrive: canSeeSupportAndIncidents ? gd : null,
@@ -1737,6 +1807,8 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       if (filterUnread && card.unreadSupportCount <= 0) return false;
       if (filterUnresolved && card.unresolvedSupportCount <= 0) return false;
       if (filterIncidents && card.unresolvedIncidentCount <= 0) return false;
+      if (filterUnresolvedIncidents && card.unresolvedIncidentCount <= 0) return false;
+      if (filterResolvedIncidents && card.resolvedIncidentCount <= 0) return false;
       if (integrationStatusFilter && canSeeSupportAndIncidents) {
         const statuses = [card.nextcloud?.status, card.googleDrive?.status];
         if (!statuses.includes(integrationStatusFilter)) return false;

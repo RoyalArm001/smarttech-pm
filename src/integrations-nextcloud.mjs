@@ -1,8 +1,9 @@
 import { version } from '../lib/operations.mjs';
-import { safeOutboundRequest, TtlLruCache, validateIntegrationUrl } from './integrations-net.mjs';
+import { TtlLruCache, validateIntegrationUrl } from './integrations-net.mjs';
+import { governedNextcloudRequest } from './nextcloud-control.mjs';
 import { HttpError } from './validation.mjs';
 
-const capabilitiesCache = new TtlLruCache(32, 10 * 60_000);
+const capabilitiesCache = new TtlLruCache(256, 15 * 60_000);
 export function clearNextcloudCapabilitiesCache() {
   capabilitiesCache.clear();
 }
@@ -245,15 +246,19 @@ export function parseDavMultistatus(xmlText, { baseUrl, davRootPath }) {
 }
 
 /* ================= Authentication (Official Login Flow v2 & App Password) ================= */
-export async function startNextcloudLoginFlow(rawBaseUrl, cfg) {
+export async function startNextcloudLoginFlow(rawBaseUrl, cfg, { db, employeeId = 0 } = {}) {
   const base = validateIntegrationUrl(rawBaseUrl, cfg, { allowedHosts: ncAllowedHosts(cfg), asBaseUrl: true });
   const endpoint = `${base.normalized}/index.php/login/v2`;
-  const res = await safeOutboundRequest(endpoint, cfg, {
+  const res = await governedNextcloudRequest(endpoint, cfg, {
     method: 'POST',
     headers: { 'User-Agent': USER_AGENT, 'OCS-APIRequest': 'true', Accept: 'application/json' },
     allowedHosts: ncAllowedHosts(cfg),
     timeoutMs: 12_000,
     maxBytes: 64 * 1024,
+    priority: 'interactive',
+    component: 'login_flow',
+    employeeId,
+    db,
   });
   if (res.status < 200 || res.status >= 300) {
     throw mapNextcloudError(res.status, res.retryAfterSec, 'Nextcloud не поддержал Login Flow v2');
@@ -278,14 +283,14 @@ export async function startNextcloudLoginFlow(rawBaseUrl, cfg) {
   };
 }
 
-export async function pollNextcloudLoginFlow({ baseUrl, pollEndpoint, pollToken }, cfg) {
+export async function pollNextcloudLoginFlow({ baseUrl, pollEndpoint, pollToken }, cfg, { db, employeeId = 0 } = {}) {
   const base = validateIntegrationUrl(baseUrl, cfg, { allowedHosts: ncAllowedHosts(cfg), asBaseUrl: true });
   const pollChecked = validateIntegrationUrl(pollEndpoint, cfg, { allowedHosts: ncAllowedHosts(cfg) });
   if (pollChecked.origin !== base.origin) {
     throw new HttpError(400, 'Несовпадение домена Nextcloud Login Flow v2', 'SSRF_BLOCKED');
   }
   const body = new URLSearchParams({ token: pollToken }).toString();
-  const res = await safeOutboundRequest(pollChecked.normalized, cfg, {
+  const res = await governedNextcloudRequest(pollChecked.normalized, cfg, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -298,6 +303,10 @@ export async function pollNextcloudLoginFlow({ baseUrl, pollEndpoint, pollToken 
     timeoutMs: 10_000,
     maxBytes: 64 * 1024,
     skipCircuit: true,
+    priority: 'interactive',
+    component: 'login_flow',
+    employeeId,
+    db,
   });
   if (res.status === 404) return { pending: true };
   if (res.status < 200 || res.status >= 300) {
@@ -319,11 +328,13 @@ export async function pollNextcloudLoginFlow({ baseUrl, pollEndpoint, pollToken 
 export async function fetchNextcloudProfileAndCapabilities(
   { baseUrl, loginName, appPassword },
   cfg,
-  { priority = 'interactive', useCapabilitiesCache = true } = {}
+  { priority = 'interactive', useCapabilitiesCache = true, db, employeeId = 0, component = '' } = {}
 ) {
   const base = validateIntegrationUrl(baseUrl, cfg, { allowedHosts: ncAllowedHosts(cfg), asBaseUrl: true });
   const conn = { baseUrl: base.normalized, loginName, accessSecret: appPassword };
   const timeoutMs = Number(cfg?.integrations?.requestTimeoutMs) || undefined;
+  const authComp = component || (priority === 'background' ? 'monitoring' : 'auth');
+  const capComp = component || 'capabilities';
   // Capabilities can differ by user/group and by installations hosted under different paths.
   const capabilitiesKey = JSON.stringify([base.normalized, String(loginName)]);
   let capJson = useCapabilitiesCache ? capabilitiesCache.get(capabilitiesKey) : null;
@@ -333,25 +344,33 @@ export async function fetchNextcloudProfileAndCapabilities(
   if (priority === 'background') {
     // Sequential in background mode so a single employee never bursts 2 parallel requests
     // and never calls /capabilities if /user fails or triggers rate limiting.
-    userRes = await safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/user?format=json`, cfg, {
+    userRes = await governedNextcloudRequest(`${base.normalized}/ocs/v2.php/cloud/user?format=json`, cfg, {
       method: 'GET',
       headers: ocsHeaders(conn),
       allowedHosts: ncAllowedHosts(cfg),
       timeoutMs,
       maxBytes: 256 * 1024,
       priority: 'background',
+      component: authComp,
+      employeeId,
+      dedupeKey: `user:${capabilitiesKey}`,
+      db,
     });
     if (userRes.status < 200 || userRes.status >= 300) {
       throw mapNextcloudError(userRes.status, userRes.retryAfterSec, 'Не удалось проверить аккаунт Nextcloud');
     }
     if (!capJson) {
-      capRes = await safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/capabilities?format=json`, cfg, {
+      capRes = await governedNextcloudRequest(`${base.normalized}/ocs/v2.php/cloud/capabilities?format=json`, cfg, {
         method: 'GET',
         headers: ocsHeaders(conn),
         allowedHosts: ncAllowedHosts(cfg),
         timeoutMs,
         maxBytes: 1024 * 1024,
         priority: 'background',
+        component: capComp,
+        employeeId,
+        dedupeKey: `caps:${capabilitiesKey}`,
+        db,
       });
       if (capRes.status < 200 || capRes.status >= 300) {
         throw mapNextcloudError(capRes.status, capRes.retryAfterSec, 'Не удалось получить возможности Nextcloud');
@@ -361,24 +380,32 @@ export async function fetchNextcloudProfileAndCapabilities(
     }
   } else {
     const reqs = [
-      safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/user?format=json`, cfg, {
+      governedNextcloudRequest(`${base.normalized}/ocs/v2.php/cloud/user?format=json`, cfg, {
         method: 'GET',
         headers: ocsHeaders(conn),
         allowedHosts: ncAllowedHosts(cfg),
         timeoutMs,
         maxBytes: 256 * 1024,
         priority: 'interactive',
+        component: authComp,
+        employeeId,
+        dedupeKey: `user:${capabilitiesKey}`,
+        db,
       }),
     ];
     if (!capJson) {
       reqs.push(
-        safeOutboundRequest(`${base.normalized}/ocs/v2.php/cloud/capabilities?format=json`, cfg, {
+        governedNextcloudRequest(`${base.normalized}/ocs/v2.php/cloud/capabilities?format=json`, cfg, {
           method: 'GET',
           headers: ocsHeaders(conn),
           allowedHosts: ncAllowedHosts(cfg),
           timeoutMs,
           maxBytes: 1024 * 1024,
           priority: 'interactive',
+          component: capComp,
+          employeeId,
+          dedupeKey: `caps:${capabilitiesKey}`,
+          db,
         })
       );
     }
@@ -424,16 +451,20 @@ export async function fetchNextcloudProfileAndCapabilities(
   };
 }
 
-export async function revokeNextcloudAppPassword(conn, cfg) {
+export async function revokeNextcloudAppPassword(conn, cfg, { db, employeeId = 0 } = {}) {
   if (!conn?.baseUrl || !conn?.loginName || !conn?.accessSecret) return;
   try {
-    await safeOutboundRequest(`${conn.baseUrl}/ocs/v2.php/core/apppassword?format=json`, cfg, {
+    await governedNextcloudRequest(`${conn.baseUrl}/ocs/v2.php/core/apppassword?format=json`, cfg, {
       method: 'DELETE',
       headers: ocsHeaders(conn),
       allowedHosts: ncAllowedHosts(cfg),
       timeoutMs: 5_000,
       maxBytes: 32 * 1024,
       skipCircuit: true,
+      priority: 'interactive',
+      component: 'auth',
+      employeeId: employeeId || conn.userId || 0,
+      db,
     });
   } catch { /* best-effort upstream revocation; local deletion always proceeds */ }
 }
@@ -522,19 +553,39 @@ function talkRoomApiVersion(conn) {
   return conn?.capabilities?.talkRoomApiVersion === 'v1' ? 'v1' : 'v4';
 }
 
-export async function listTalkRooms(conn, cfg, { etag = '', priority = 'interactive' } = {}) {
-  const apiVer = talkRoomApiVersion(conn);
+export async function listTalkRooms(conn, cfg, { etag = '', priority = 'interactive', db, employeeId = 0, component = 'talk_rooms' } = {}) {
+  let apiVer = talkRoomApiVersion(conn);
   const headers = ocsHeaders(conn);
   if (etag) headers['If-None-Match'] = etag;
   const timeoutMs = Number(cfg?.integrations?.requestTimeoutMs) || undefined;
-  const res = await safeOutboundRequest(`${conn.baseUrl}/ocs/v2.php/apps/spreed/api/${apiVer}/room?format=json`, cfg, {
+  const empId = employeeId || conn.userId || 0;
+  let res = await governedNextcloudRequest(`${conn.baseUrl}/ocs/v2.php/apps/spreed/api/${apiVer}/room?format=json`, cfg, {
     method: 'GET',
     headers,
     allowedHosts: ncAllowedHosts(cfg),
     timeoutMs,
     maxBytes: 2 * 1024 * 1024,
     priority,
+    component,
+    employeeId: empId,
+    dedupeKey: `talk-rooms:${conn.baseUrl}:${conn.loginName}:${apiVer}:${etag}`,
+    db,
   });
+  if (apiVer === 'v4' && (res.status === 404 || res.status === 405)) {
+    apiVer = 'v1';
+    res = await governedNextcloudRequest(`${conn.baseUrl}/ocs/v2.php/apps/spreed/api/v1/room?format=json`, cfg, {
+      method: 'GET',
+      headers,
+      allowedHosts: ncAllowedHosts(cfg),
+      timeoutMs,
+      maxBytes: 2 * 1024 * 1024,
+      priority,
+      component,
+      employeeId: empId,
+      dedupeKey: `talk-rooms:${conn.baseUrl}:${conn.loginName}:v1:${etag}`,
+      db,
+    });
+  }
   if (res.status === 304) return { notModified: true, etag, rooms: [] };
   if (res.status < 200 || res.status >= 300) {
     throw mapNextcloudError(res.status, res.retryAfterSec, 'Не удалось загрузить чаты Nextcloud Talk');
@@ -578,19 +629,23 @@ export async function listTalkRooms(conn, cfg, { etag = '', priority = 'interact
   };
 }
 
-export async function createTalkRoom(conn, cfg, { roomType = 2, invite = '', roomName = '' }) {
+export async function createTalkRoom(conn, cfg, { roomType = 2, invite = '', roomName = '', db, employeeId = 0 }) {
   const apiVer = talkRoomApiVersion(conn);
   const typeNum = roomType === 1 ? 1 : 2;
   const payload = { roomType: typeNum };
   if (invite) payload.invite = String(invite).trim();
   if (roomName) payload.roomName = String(roomName).trim().slice(0, 150);
   const body = JSON.stringify(payload);
-  const res = await safeOutboundRequest(`${conn.baseUrl}/ocs/v2.php/apps/spreed/api/${apiVer}/room?format=json`, cfg, {
+  const res = await governedNextcloudRequest(`${conn.baseUrl}/ocs/v2.php/apps/spreed/api/${apiVer}/room?format=json`, cfg, {
     method: 'POST',
     headers: ocsHeaders(conn, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }),
     body,
     allowedHosts: ncAllowedHosts(cfg),
     maxBytes: 256 * 1024,
+    priority: 'interactive',
+    component: 'talk_send',
+    employeeId: employeeId || conn.userId || 0,
+    db,
   });
   if (res.status < 200 || res.status >= 300) {
     throw mapNextcloudError(res.status, res.retryAfterSec, 'Не удалось создать комнату Nextcloud Talk');
@@ -612,6 +667,10 @@ export async function fetchTalkMessages(conn, cfg, {
   limit = 40,
   lastKnownMessageId = 0,
   setReadMarker = false,
+  priority = 'interactive',
+  db,
+  employeeId = 0,
+  component = 'talk_messages',
 }) {
   const cleanToken = assertValidRoomToken(token);
   const boundedLimit = Math.max(1, Math.min(100, Number(limit) || 40));
@@ -626,7 +685,7 @@ export async function fetchTalkMessages(conn, cfg, {
   if (Number.isSafeInteger(Number(lastKnownMessageId)) && Number(lastKnownMessageId) > 0) {
     q.set('lastKnownMessageId', String(Number(lastKnownMessageId)));
   }
-  const res = await safeOutboundRequest(
+  const res = await governedNextcloudRequest(
     `${conn.baseUrl}/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(cleanToken)}?${q.toString()}`,
     cfg,
     {
@@ -634,6 +693,11 @@ export async function fetchTalkMessages(conn, cfg, {
       headers: ocsHeaders(conn),
       allowedHosts: ncAllowedHosts(cfg),
       maxBytes: 2 * 1024 * 1024,
+      priority,
+      component,
+      employeeId: employeeId || conn.userId || 0,
+      dedupeKey: `talk-msg:${conn.baseUrl}:${conn.loginName}:${cleanToken}:${q.toString()}`,
+      db,
     }
   );
   const headerLastGiven = Number(res.headers['x-chat-last-given'] || 0) || 0;
@@ -671,7 +735,7 @@ export async function fetchTalkMessages(conn, cfg, {
   };
 }
 
-export async function sendTalkMessage(conn, cfg, { token, message, replyTo = null, referenceId = '' }) {
+export async function sendTalkMessage(conn, cfg, { token, message, replyTo = null, referenceId = '', db, employeeId = 0 }) {
   const cleanToken = assertValidRoomToken(token);
   const payload = { message: String(message || '') };
   if (Number.isSafeInteger(Number(replyTo)) && Number(replyTo) > 0) {
@@ -681,7 +745,7 @@ export async function sendTalkMessage(conn, cfg, { token, message, replyTo = nul
     payload.referenceId = String(referenceId).slice(0, 64);
   }
   const body = JSON.stringify(payload);
-  const res = await safeOutboundRequest(
+  const res = await governedNextcloudRequest(
     `${conn.baseUrl}/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(cleanToken)}?format=json`,
     cfg,
     {
@@ -690,6 +754,10 @@ export async function sendTalkMessage(conn, cfg, { token, message, replyTo = nul
       body,
       allowedHosts: ncAllowedHosts(cfg),
       maxBytes: 256 * 1024,
+      priority: 'interactive',
+      component: 'talk_send',
+      employeeId: employeeId || conn.userId || 0,
+      db,
     }
   );
   if (res.status < 200 || res.status >= 300) {
@@ -699,10 +767,10 @@ export async function sendTalkMessage(conn, cfg, { token, message, replyTo = nul
   return normalizeTalkMessage(raw, conn.baseUrl, conn.accountId);
 }
 
-export async function markTalkRead(conn, cfg, { token, lastReadMessage }) {
+export async function markTalkRead(conn, cfg, { token, lastReadMessage, db, employeeId = 0 }) {
   const cleanToken = assertValidRoomToken(token);
   const body = JSON.stringify({ lastReadMessage: Number(lastReadMessage) || 0 });
-  const res = await safeOutboundRequest(
+  const res = await governedNextcloudRequest(
     `${conn.baseUrl}/ocs/v2.php/apps/spreed/api/v1/chat/${encodeURIComponent(cleanToken)}/read?format=json`,
     cfg,
     {
@@ -711,6 +779,10 @@ export async function markTalkRead(conn, cfg, { token, lastReadMessage }) {
       body,
       allowedHosts: ncAllowedHosts(cfg),
       maxBytes: 64 * 1024,
+      priority: 'interactive',
+      component: 'talk_read',
+      employeeId: employeeId || conn.userId || 0,
+      db,
     }
   );
   if (res.status === 404 || res.status === 405 || res.status === 501) {
@@ -745,12 +817,12 @@ function buildDavRootPath(conn) {
   return `${basePath}/remote.php/dav/files/${davUserSegment(conn)}`;
 }
 
-export async function listNextcloudFiles(conn, cfg, rawPath = '/', { priority = 'interactive' } = {}) {
+export async function listNextcloudFiles(conn, cfg, rawPath = '/', { priority = 'interactive', db, employeeId = 0, component = 'files' } = {}) {
   const normPath = normalizeNextcloudPath(rawPath);
   const davRootPath = buildDavRootPath(conn);
   const targetUrl = `${new URL(conn.baseUrl).origin}${davRootPath}${encodeDavPath(normPath)}`;
   const timeoutMs = Number(cfg?.integrations?.requestTimeoutMs) || undefined;
-  const res = await safeOutboundRequest(targetUrl, cfg, {
+  const res = await governedNextcloudRequest(targetUrl, cfg, {
     method: 'PROPFIND',
     headers: {
       Authorization: basicAuthHeader(conn.loginName, conn.accessSecret),
@@ -764,6 +836,10 @@ export async function listNextcloudFiles(conn, cfg, rawPath = '/', { priority = 
     timeoutMs,
     maxBytes: 2 * 1024 * 1024,
     priority,
+    component,
+    employeeId: employeeId || conn.userId || 0,
+    dedupeKey: `dav-list:${targetUrl}:${conn.loginName}`,
+    db,
   });
   if (res.status !== 207 && (res.status < 200 || res.status >= 300)) {
     throw mapNextcloudError(res.status, res.retryAfterSec, 'Не удалось открыть папку Nextcloud Files');
@@ -775,12 +851,12 @@ export async function listNextcloudFiles(conn, cfg, rawPath = '/', { priority = 
   return { path: normPath, items };
 }
 
-export async function statNextcloudFile(conn, cfg, rawPath) {
+export async function statNextcloudFile(conn, cfg, rawPath, { db, employeeId = 0, component = 'files' } = {}) {
   const normPath = normalizeNextcloudPath(rawPath);
   if (normPath === '/') throw new HttpError(400, 'Укажите путь к файлу Nextcloud');
   const davRootPath = buildDavRootPath(conn);
   const targetUrl = `${new URL(conn.baseUrl).origin}${davRootPath}${encodeDavPath(normPath)}`;
-  const res = await safeOutboundRequest(targetUrl, cfg, {
+  const res = await governedNextcloudRequest(targetUrl, cfg, {
     method: 'PROPFIND',
     headers: {
       Authorization: basicAuthHeader(conn.loginName, conn.accessSecret),
@@ -792,6 +868,11 @@ export async function statNextcloudFile(conn, cfg, rawPath) {
     body: PROPFIND_BODY,
     allowedHosts: ncAllowedHosts(cfg),
     maxBytes: 128 * 1024,
+    priority: 'interactive',
+    component,
+    employeeId: employeeId || conn.userId || 0,
+    dedupeKey: `dav-stat:${targetUrl}:${conn.loginName}`,
+    db,
   });
   if (res.status !== 207 && (res.status < 200 || res.status >= 300)) {
     throw mapNextcloudError(res.status, res.retryAfterSec, 'Файл недоступен в Nextcloud');
@@ -801,11 +882,11 @@ export async function statNextcloudFile(conn, cfg, rawPath) {
   return all[0];
 }
 
-export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/', limit = 40 }) {
+export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/', limit = 40, db, employeeId = 0, component = 'files' }) {
   const needle = String(query || '').trim();
   const normFolder = normalizeNextcloudPath(folderPath);
   if (!needle) {
-    const listed = await listNextcloudFiles(conn, cfg, normFolder);
+    const listed = await listNextcloudFiles(conn, cfg, normFolder, { db, employeeId, component });
     return { ...listed, searchMode: 'browse' };
   }
   const davRootPath = buildDavRootPath(conn);
@@ -847,7 +928,7 @@ export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/',
 </d:searchrequest>`;
   const basePath = new URL(conn.baseUrl).pathname.replace(/\/+$/, '');
   const searchUrl = `${new URL(conn.baseUrl).origin}${basePath}/remote.php/dav/`;
-  const res = await safeOutboundRequest(searchUrl, cfg, {
+  const res = await governedNextcloudRequest(searchUrl, cfg, {
     method: 'SEARCH',
     headers: {
       Authorization: basicAuthHeader(conn.loginName, conn.accessSecret),
@@ -858,6 +939,11 @@ export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/',
     body: searchXml,
     allowedHosts: ncAllowedHosts(cfg),
     maxBytes: 2 * 1024 * 1024,
+    priority: 'interactive',
+    component,
+    employeeId: employeeId || conn.userId || 0,
+    dedupeKey: `dav-search:${searchUrl}:${conn.loginName}:${scopeHref}:${needle}:${boundedLimit}`,
+    db,
   });
   if (res.status === 207) {
     const items = parseDavMultistatus(res.body.toString('utf8'), { baseUrl: conn.baseUrl, davRootPath })
@@ -866,7 +952,7 @@ export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/',
     return { path: normFolder, items, searchMode: 'webdav_search' };
   }
   if ([400, 404, 405, 501].includes(res.status)) {
-    const listed = await listNextcloudFiles(conn, cfg, normFolder);
+    const listed = await listNextcloudFiles(conn, cfg, normFolder, { db, employeeId, component });
     const low = needle.toLowerCase();
     return {
       path: normFolder,
@@ -884,18 +970,23 @@ const PREVIEW_FALLBACK_MAX_BYTES = 15 * 1024 * 1024;
  * Uses Nextcloud's /core/preview thumbnail generator first for previews and caps WebDAV preview fallbacks at 15 MB
  * so SmartTech PM server bandwidth/RAM stays minimal.
  */
-export async function openNextcloudFileStream(conn, cfg, { filePath, mode = 'download', fileId = '' }) {
+export async function openNextcloudFileStream(conn, cfg, { filePath, mode = 'download', fileId = '', db, employeeId = 0, component = 'files' }) {
   const normPath = normalizeNextcloudPath(filePath);
   if (normPath === '/') throw new HttpError(400, 'Укажите путь к файлу');
   const fileName = normPath.split('/').pop() || 'file';
+  const empId = employeeId || conn.userId || 0;
   if (mode === 'preview' && /^\d+$/.test(String(fileId || ''))) {
     const previewUrl = `${conn.baseUrl}/core/preview?fileId=${encodeURIComponent(String(fileId))}&x=1024&y=1024&a=true`;
-    const previewRes = await safeOutboundRequest(previewUrl, cfg, {
+    const previewRes = await governedNextcloudRequest(previewUrl, cfg, {
       method: 'GET',
       headers: { Authorization: basicAuthHeader(conn.loginName, conn.accessSecret), 'User-Agent': USER_AGENT },
       allowedHosts: ncAllowedHosts(cfg),
       stream: true,
       timeoutMs: 20_000,
+      priority: 'interactive',
+      component,
+      employeeId: empId,
+      db,
     });
     const ct = String(previewRes.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
     if (previewRes.status === 200 && RASTER_PREVIEW_MIMES.has(ct)) {
@@ -912,12 +1003,16 @@ export async function openNextcloudFileStream(conn, cfg, { filePath, mode = 'dow
   }
   const davRootPath = buildDavRootPath(conn);
   const targetUrl = `${new URL(conn.baseUrl).origin}${davRootPath}${encodeDavPath(normPath)}`;
-  const res = await safeOutboundRequest(targetUrl, cfg, {
+  const res = await governedNextcloudRequest(targetUrl, cfg, {
     method: 'GET',
     headers: { Authorization: basicAuthHeader(conn.loginName, conn.accessSecret), 'User-Agent': USER_AGENT },
     allowedHosts: ncAllowedHosts(cfg),
     stream: true,
     timeoutMs: 60_000,
+    priority: 'interactive',
+    component,
+    employeeId: empId,
+    db,
   });
   if (res.status < 200 || res.status >= 300) {
     res.destroy();
@@ -946,7 +1041,7 @@ export async function openNextcloudFileStream(conn, cfg, { filePath, mode = 'dow
  * without copying file bytes or changing public/user file-sharing ACLs.
  * Only shareType=10 (Talk conversation share) is permitted; shareType=3 (public link) and others are blocked.
  */
-export async function createNextcloudScopedShare(conn, cfg, { filePath, shareType, shareWith, talkMetaData = null }) {
+export async function createNextcloudScopedShare(conn, cfg, { filePath, shareType, shareWith, talkMetaData = null, db, employeeId = 0 }) {
   if (shareType !== 10) {
     throw new HttpError(400, 'Разрешена только отправка файла в комнату Nextcloud Talk (shareType=10); публичные ссылки и изменение общих прав запрещены', 'PUBLIC_SHARE_FORBIDDEN');
   }
@@ -963,7 +1058,7 @@ export async function createNextcloudScopedShare(conn, cfg, { filePath, shareTyp
     form.set('talkMetaData', JSON.stringify(talkMetaData));
   }
   const body = form.toString();
-  const res = await safeOutboundRequest(`${conn.baseUrl}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json`, cfg, {
+  const res = await governedNextcloudRequest(`${conn.baseUrl}/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json`, cfg, {
     method: 'POST',
     headers: ocsHeaders(conn, {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -972,6 +1067,10 @@ export async function createNextcloudScopedShare(conn, cfg, { filePath, shareTyp
     body,
     allowedHosts: ncAllowedHosts(cfg),
     maxBytes: 256 * 1024,
+    priority: 'interactive',
+    component: 'files',
+    employeeId: employeeId || conn.userId || 0,
+    db,
   });
   if (res.status < 200 || res.status >= 300) {
     throw mapNextcloudError(res.status, res.retryAfterSec, 'Не удалось поделиться файлом в Nextcloud');

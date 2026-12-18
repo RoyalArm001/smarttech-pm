@@ -155,7 +155,7 @@ test('Real MySQL/MariaDB Single-Database Setup, SQLite Migration, CRUD & Encrypt
   });
   assert.equal(saveRes.status, 200, saveRes.text);
   assert.equal(saveRes.json.setupLocked, true);
-  assert.equal(saveRes.json.schemaVersion, '019');
+  assert.equal(saveRes.json.schemaVersion, MYSQL_SCHEMA_VERSION);
   cookie = mergeCookies(cookie, saveRes.headers['set-cookie']);
   csrf = saveRes.json.csrfToken || csrf;
 

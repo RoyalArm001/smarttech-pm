@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.10.7 — 2026-12-18
+
+- **Centralized Nextcloud Overload Prevention & Distributed Request Governor (`src/nextcloud-control.mjs`, `src/integrations-nextcloud.mjs`, `src/integrations-routes.mjs`, `src/monitoring-and-incidents.mjs`, `src/mcp-server.mjs`, `migrations/020_nextcloud_control_and_telemetry.sql`, Schema `020`):**
+  - Routed 100% of outbound Nextcloud HTTP/OCS/WebDAV requests (Files, Talk, auth, capabilities, monitoring, admin self-test, MCP, Login Flow v2) through a single centralized governor (`governedNextcloudRequest`) backed by MySQL/MariaDB schema `020` (`nextcloud_control_settings`, `nextcloud_runtime_state`, `nextcloud_rate_buckets`, `nextcloud_request_metrics`).
+  - Enforced distributed per-installation global RPM limits (`default: 120/min`), per-employee RPM limits (`default: 30/min`), controlled concurrency (`default: 3` interactive, `1` background), bounded queues (`max 20`), in-flight request deduplication, `Retry-After` compliance, exponential backoff with jitter, shared cooldowns, single-probe `half_open` circuit breaker recovery, and high-latency adaptive background suspension (`>= 4000ms`) across all Passenger workers.
+  - Eliminated runaway automatic traffic amplification: disabled background unread Talk polling across dashboard/board tabs by default (`unreadPollingEnabled: false`), added cross-tab `BroadcastChannel` + `localStorage` leader coordination for unread and active Chat room polling in `public/integrations.js`, raised default active Talk sync interval from `5s` to server-configured `20s`, stopped scheduled background sweeps from firing WebDAV `PROPFIND` and Talk probes unless explicitly enabled (`filesBackgroundSyncEnabled: false`, `talkBackgroundPollingEnabled: false`), and raised per-user capabilities LRU capacity from `32` to `256` (15m TTL).
+- **Super Admin Nextcloud Control Center, Operating Modes, Emergency Controls & Local Telemetry Dashboard (`public/system-admin.js`, `public/app.js`, `public/app.css`, `public/i18n.js`, `docs/integrations/NEXTCLOUD-CONTROL.md`):**
+  - Added dedicated **System Administration → Nextcloud Control** (`#system/nextcloud`) tab restricted to `super_admin`.
+  - Implemented three safe operating modes (`manual`, `balanced` conservative default, `automatic`), 9 independent feature toggles, 12 configurable rate/interval/protection limits persisted in DB and applied across all Passenger workers without redeployment.
+  - Added persistent emergency switches **Pause All Nextcloud Background Requests** (`pauseBackground`) and **Suspend All Nextcloud Traffic** (`suspendAll`) with immediate queue cancellation, credential preservation, and restart persistence.
+  - Added real-time and historical (`1h`, `24h`, `7d`, `30d`) outbound request monitoring dashboard using locally collected zero-secret telemetry (zero additional Nextcloud requests): RPM/RPH, active/queued, interactive vs background, success/failure, HTTP status distribution, average latency, suppressed duplicates, 429s, retries, circuit breaker/cooldown state, highest-volume component, and per-component/per-employee tables.
+- **Files & Talk `REMOTE_ACCESS_REQUIRED` Root Cause Fixes (`INC-BACD4F75`, `INC-0C534479`):**
+  - Reclassified HTTP `403` responses carrying rate-limit, brute-force, or WAF throttling headers/signals as temporary `UPSTREAM_RATE_LIMIT` (`429`) instead of `REMOTE_ACCESS_REQUIRED`.
+  - Preserved verified Nextcloud `account_id` UIDs when re-saving preconfigured credentials and added one-shot WebDAV UID self-healing when stale email-as-UID paths return `403`, plus Talk `v4` → `v1` fallback on `404`/`405`.
+- **Employee Management Filter UI Corrections (`public/employee-monitoring.js`, `public/app.css`, `src/monitoring-and-incidents.mjs`, `public/i18n.js`):**
+  - Fixed `.filters input` CSS rule stretching checkboxes to `min-width: 170px`; rebuilt `.emp-dir-filters` as a clean responsive two-row layout with Search, Role (`#empDirRole`), Position, Department, Account Status, Integration Status, Technical Errors, Unresolved Incidents, Resolved Incidents, and Support Request checkboxes verified in HY, RU, and EN across desktop, tablet, and mobile viewports.
+- **Regression, Load, Migration, Backup & Browser Verification (`tests/nextcloud-control-load.test.mjs`, `tests/browser-system-admin.mjs`):**
+  - Added multi-worker distributed rate-limit, deduplication, half-open recovery probe, disguised-403, high-latency backoff, emergency pause/suspend, restart persistence, UID self-heal, zero-request dashboard, and employee directory filter tests; preserved all historical migration checksums (`001..019`) and SQLite encrypted backup/restore compatibility across all 64 tables.
+
 ## 1.10.6 — 2026-12-17
 
 - Isolate Nextcloud capabilities caches by normalized installation URL and login so one employee's disabled Talk app cannot disable it for another. Preserve same-user caching, request deduplication and rate-limit protection.
