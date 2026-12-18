@@ -4487,10 +4487,16 @@ async function renderArchive() {
   }
 }
 
+let activeEmpActionMenuCleanup = null;
 function closeEmpActionMenu() {
+  if (activeEmpActionMenuCleanup) {
+    const fn = activeEmpActionMenuCleanup;
+    activeEmpActionMenuCleanup = null;
+    try { fn(); } catch { /* ignore */ }
+  }
   const menu = $('#empActionMenu');
   if (menu) menu.remove();
-  document.querySelectorAll('[data-act="emp-menu"][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+  document.querySelectorAll('[data-act="emp-menu"][aria-expanded="true"], [data-card-menu][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
 }
 
 function canDeleteEmployee(targetUser) {
@@ -4612,6 +4618,12 @@ function openEmpActionMenu(triggerBtn, targetUser) {
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
 
+  const openScrollX = window.scrollX;
+  const openScrollY = window.scrollY;
+  const openInnerW = window.innerWidth;
+  const openInnerH = window.innerHeight;
+  let scrollRafId = 0;
+
   const onOutside = ev => {
     if (!menu.isConnected) return cleanup();
     if (!menu.contains(ev.target) && !triggerBtn.contains(ev.target)) closeEmpActionMenu();
@@ -4622,17 +4634,36 @@ function openEmpActionMenu(triggerBtn, targetUser) {
       triggerBtn.focus();
     }
   };
-  const onScrollOrResize = event => { if (!(event.target instanceof Node) || !menu.contains(event.target)) closeEmpActionMenu(); };
+  const onScrollOrResize = event => {
+    if (!menu.isConnected) return cleanup();
+    if (event.type === 'resize') {
+      if (Math.abs(window.innerWidth - openInnerW) < 2 && Math.abs(window.innerHeight - openInnerH) < 2) return;
+      closeEmpActionMenu();
+      return;
+    }
+    if (event.target instanceof Node && menu.contains(event.target)) return;
+    const isDocScroll = event.target === document || event.target === document.documentElement || event.target === document.body || event.target === window;
+    if (isDocScroll && Math.abs(window.scrollY - openScrollY) < 4 && Math.abs(window.scrollX - openScrollX) < 4) return;
+    closeEmpActionMenu();
+  };
   const cleanup = () => {
+    if (scrollRafId) { cancelAnimationFrame(scrollRafId); scrollRafId = 0; }
     document.removeEventListener('click', onOutside, true);
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onScrollOrResize);
     window.removeEventListener('scroll', onScrollOrResize, true);
+    if (activeEmpActionMenuCleanup === cleanup) activeEmpActionMenuCleanup = null;
   };
+  activeEmpActionMenuCleanup = cleanup;
   document.addEventListener('click', onOutside, true);
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onScrollOrResize);
-  window.addEventListener('scroll', onScrollOrResize, true);
+  // Defer scroll listener by one frame so an in-flight scrollIntoView triggered just before the click cannot immediately dismiss the newly opened menu.
+  scrollRafId = requestAnimationFrame(() => {
+    scrollRafId = 0;
+    if (!menu.isConnected) return;
+    window.addEventListener('scroll', onScrollOrResize, true);
+  });
 
   menu.querySelectorAll('[data-em-act]').forEach(item => {
     item.onclick = () => {

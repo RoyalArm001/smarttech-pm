@@ -474,16 +474,25 @@
         if (prevBtn) prevBtn.onclick = () => { dirState.page = Math.max(1, dirState.page - 1); loadCards(); };
         if (nextBtn) nextBtn.onclick = () => { dirState.page += 1; loadCards(); };
 
-        // Quiet real-time presence refresh without full page reload or disrupting open modals/inputs
-        if (dirRefreshTimer) clearTimeout(dirRefreshTimer);
+        // Quiet real-time presence refresh without full page reload or disrupting open modals/menus/inputs
         const refSec = Math.max(10, Number(ps?.policy?.dashboardRefreshSeconds || S.presencePolicy?.dashboardRefreshSeconds || 30));
-        dirRefreshTimer = setTimeout(() => {
-          if (!isCurrent() || !wrap.isConnected) return;
-          if (document.visibilityState === 'hidden' || document.querySelector('dialog[open]')) return;
-          const ae = document.activeElement;
-          if (ae && ['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName)) return;
-          loadCards();
-        }, refSec * 1000);
+        const scheduleDirRefresh = () => {
+          if (dirRefreshTimer) clearTimeout(dirRefreshTimer);
+          dirRefreshTimer = setTimeout(() => {
+            if (!isCurrent() || !wrap.isConnected) return;
+            const ae = document.activeElement;
+            const busy = document.visibilityState === 'hidden'
+              || Boolean(document.querySelector('dialog[open]'))
+              || Boolean(document.getElementById('empActionMenu'))
+              || Boolean(ae && ['INPUT', 'SELECT', 'TEXTAREA'].includes(ae.tagName));
+            if (busy) {
+              scheduleDirRefresh();
+              return;
+            }
+            loadCards();
+          }, refSec * 1000);
+        };
+        scheduleDirRefresh();
       } catch (err) {
         if (seq === loadSeq) wrap.removeAttribute('aria-busy');
         if (isCurrent() && seq === loadSeq) wrap.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
