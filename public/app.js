@@ -4487,15 +4487,12 @@ async function renderArchive() {
   }
 }
 
-let activeEmpActionMenuCleanup = null;
 function closeEmpActionMenu() {
-  if (activeEmpActionMenuCleanup) {
-    const fn = activeEmpActionMenuCleanup;
-    activeEmpActionMenuCleanup = null;
-    try { fn(); } catch { /* ignore */ }
-  }
   const menu = $('#empActionMenu');
-  if (menu) menu.remove();
+  if (menu) {
+    try { menu._empMenuCleanup?.(); } catch { /* ignore */ }
+    menu.remove();
+  }
   document.querySelectorAll('[data-act="emp-menu"][aria-expanded="true"], [data-card-menu][aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
 }
 
@@ -4620,8 +4617,6 @@ function openEmpActionMenu(triggerBtn, targetUser) {
 
   const openScrollX = window.scrollX;
   const openScrollY = window.scrollY;
-  const openInnerW = window.innerWidth;
-  const openInnerH = window.innerHeight;
   let scrollRafId = 0;
 
   const onOutside = ev => {
@@ -4637,7 +4632,6 @@ function openEmpActionMenu(triggerBtn, targetUser) {
   const onScrollOrResize = event => {
     if (!menu.isConnected) return cleanup();
     if (event.type === 'resize') {
-      if (Math.abs(window.innerWidth - openInnerW) < 2 && Math.abs(window.innerHeight - openInnerH) < 2) return;
       closeEmpActionMenu();
       return;
     }
@@ -4652,9 +4646,8 @@ function openEmpActionMenu(triggerBtn, targetUser) {
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onScrollOrResize);
     window.removeEventListener('scroll', onScrollOrResize, true);
-    if (activeEmpActionMenuCleanup === cleanup) activeEmpActionMenuCleanup = null;
   };
-  activeEmpActionMenuCleanup = cleanup;
+  menu._empMenuCleanup = cleanup;
   document.addEventListener('click', onOutside, true);
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('resize', onScrollOrResize);
