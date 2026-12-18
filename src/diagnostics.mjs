@@ -142,7 +142,8 @@ function sampleProcessCpuPct() {
     runtimeMetrics.lastCpuSampleMs = now;
     if (elapsedMs <= 0) return runtimeMetrics.lastCpuPct;
     const cpuMs = (diff.user + diff.system) / 1000;
-    const pct = Math.min(100, Math.max(0, Math.round((cpuMs / elapsedMs) * 1000) / 10));
+    const cores = Math.max(1, os.cpus()?.length || 1);
+    const pct = Math.min(100, Math.max(0, Math.round((cpuMs / (elapsedMs * cores)) * 1000) / 10));
     runtimeMetrics.lastCpuPct = pct;
     return pct;
   } catch {
