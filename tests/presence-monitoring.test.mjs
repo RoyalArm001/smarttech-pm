@@ -357,7 +357,7 @@ test('5. Diagnostics integration & pre/post-update baseline compatibility on sch
     // Pre/post-update baseline passes cleanly on schema 022
     const pre = capturePreUpdateBaseline(fx.db, fx.cfg, { fromVersion: '1.10.9', toVersion: CURRENT_VERSION });
     assert.equal(pre.blocked, false);
-    const post = verifyPostUpdateBaseline(fx.db, fx.cfg, { baselineUuid: pre.baselineUuid, toVersion: CURRENT_VERSION, expectedSchema: 22 });
+    const post = verifyPostUpdateBaseline(fx.db, fx.cfg, { baselineUuid: pre.baselineUuid, toVersion: CURRENT_VERSION, expectedSchema: 23 });
     assert.equal(post.ok, true);
     assert.equal(getPresenceSettings(fx.db).enabled, true);
   } finally {

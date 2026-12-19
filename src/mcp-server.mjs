@@ -8,10 +8,13 @@ import {
 } from './integrations-nextcloud.mjs';
 import { getIntegrationWithSecrets } from './integrations-store.mjs';
 import {
+  MCP_ALLOWED_ROLES,
+  MCP_SCOPES,
   authenticateMcpBearer,
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
   createPersonalMcpToken,
+  evaluateEmployeeMcpAccess,
   getMcpSettings,
   employeeMcpAllowed,
   saveEmployeeMcpPermission,
@@ -1705,6 +1708,260 @@ export async function handleMcpProtocolHttp({ db, workDb, cfg, req, res, url, ip
   return false;
 }
 
+function sanitizeMcpAuditDetails(obj) {
+  if (!obj || typeof obj !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (/(token|secret|password|pass|hash|key|auth|cookie|cipher|private|credential)/i.test(k) && !/personalTokensEnabled|revokedCount|count|status/i.test(k)) {
+      continue;
+    }
+    if (v === null || v === undefined) continue;
+    if (typeof v === 'string') out[k] = sanitizeErrorMessage(v, 240);
+    else if (typeof v === 'number' || typeof v === 'boolean') out[k] = v;
+    else if (Array.isArray(v)) out[k] = v.slice(0, 20).map(item => (typeof item === 'string' ? sanitizeErrorMessage(item, 80) : item));
+  }
+  return out;
+}
+
+function mcpTableExists(db, tableName) {
+  try {
+    if (db.engine === 'mysql') {
+      return Boolean(db.get('SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?', tableName));
+    }
+    return Boolean(db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?", tableName));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shared local MCP diagnostics engine covering all 8 failure categories.
+ * Strictly reads local DB & configuration — generates ZERO outbound Nextcloud or network requests.
+ */
+export function buildMcpDiagnostics(db, cfg, req = null) {
+  const requiredTables = [
+    'mcp_settings',
+    'mcp_employee_permissions',
+    'mcp_oauth_clients',
+    'mcp_oauth_codes',
+    'mcp_connections',
+    'mcp_tokens',
+    'mcp_rate_limits',
+  ];
+  const missingTables = [];
+  let dbReadable = true;
+  try {
+    for (const t of requiredTables) {
+      if (!mcpTableExists(db, t)) missingTables.push(t);
+    }
+  } catch {
+    dbReadable = false;
+  }
+
+  const settings = getMcpSettings(db);
+  const allConnections = dbReadable && !missingTables.includes('mcp_connections')
+    ? listMcpConnections(db, { includeRevoked: true })
+    : [];
+  const activeConnections = allConnections.filter(c => c.status === 'connected');
+  const expiredConnections = allConnections.filter(c => c.status === 'expired');
+  const revokedConnections = allConnections.filter(c => c.status === 'revoked');
+
+  const rawUsers = dbReadable
+    ? (() => {
+        try {
+          return db.all(
+            `SELECT u.id, u.name, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
+                    COALESCE(u.account_status, 'active') AS accountStatus, u.deleted_at AS deletedAt
+             FROM users u WHERE u.deleted_at IS NULL`
+          );
+        } catch {
+          return [];
+        }
+      })()
+    : [];
+
+  let roleBlockedActiveUsers = 0;
+  let individualDeniedUsers = 0;
+  let individualAllowedUsers = 0;
+  let authorizedMissingMfa = 0;
+  let authorizedReadyUsers = 0;
+
+  for (const u of rawUsers) {
+    if (!u.active || u.accountStatus !== 'active') continue;
+    const ev = evaluateEmployeeMcpAccess(db, u, settings, { requireMfa: false });
+    if (ev.policyMode === 'deny') individualDeniedUsers++;
+    if (ev.policyMode === 'allow') individualAllowedUsers++;
+    if (ev.reason === 'role_not_permitted') roleBlockedActiveUsers++;
+    if (ev.allowed) {
+      if (u.mfaEnabled) authorizedReadyUsers++;
+      else authorizedMissingMfa++;
+    }
+  }
+
+  let oauthClientsCount = 0;
+  let verifiedClaudeClients = 0;
+  if (dbReadable && !missingTables.includes('mcp_oauth_clients')) {
+    try {
+      const cRow = db.get('SELECT COUNT(*) AS total, SUM(CASE WHEN is_verified_claude = 1 THEN 1 ELSE 0 END) AS claude FROM mcp_oauth_clients');
+      oauthClientsCount = Number(cRow?.total || 0);
+      verifiedClaudeClients = Number(cRow?.claude || 0);
+    } catch { /* ignore */ }
+  }
+
+  let rateLimitedBuckets = 0;
+  if (dbReadable && !missingTables.includes('mcp_rate_limits')) {
+    try {
+      const curWin = Math.floor(Date.now() / 60_000) * 60_000;
+      const rlRow = db.get('SELECT COUNT(*) AS n FROM mcp_rate_limits WHERE window_start >= ? AND request_count >= ?', curWin - 60_000, settings.rateLimitPerMin);
+      rateLimitedBuckets = Number(rlRow?.n || 0);
+    } catch { /* ignore */ }
+  }
+
+  let authFailures24h = 0;
+  let authFailuresTotal = 0;
+  let roleDeniedFailures24h = 0;
+  let rateLimitEvents24h = 0;
+  if (dbReadable && mcpTableExists(db, 'audit_logs')) {
+    try {
+      const since24h = utcShiftSql(-86_400_000);
+      authFailuresTotal = Number(db.get("SELECT COUNT(*) AS n FROM audit_logs WHERE action LIKE 'mcp.%' AND status IN ('denied','failure','error')")?.n || 0);
+      authFailures24h = Number(db.get("SELECT COUNT(*) AS n FROM audit_logs WHERE action LIKE 'mcp.%' AND status IN ('denied','failure','error') AND ts >= ?", since24h)?.n || 0);
+      roleDeniedFailures24h = Number(db.get("SELECT COUNT(*) AS n FROM audit_logs WHERE action = 'mcp.oauth_authorize_denied' AND details_json LIKE '%role_not_permitted%' AND ts >= ?", since24h)?.n || 0);
+      rateLimitEvents24h = Number(db.get("SELECT COUNT(*) AS n FROM audit_logs WHERE action LIKE 'mcp.%' AND details_json LIKE '%MCP_RATE_LIMIT%' AND ts >= ?", since24h)?.n || 0);
+    } catch { /* ignore */ }
+  }
+
+  const origin = resolveMcpOrigin(cfg, req || { headers: {} });
+  const isHttpsOrigin = origin.startsWith('https://');
+  const isLocalOrigin = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+  const oauthConfigured = Boolean(origin && (isHttpsOrigin || isLocalOrigin) && cfg?.dataKey);
+  const excludedRoles = MCP_ALLOWED_ROLES.filter(r => !settings.allowedRoles.includes(r));
+
+  const checks = [
+    {
+      code: 'mcp_globally_disabled',
+      status: settings.enabled ? 'healthy' : 'warning',
+      title: 'Глобальный статус Claude AI / MCP',
+      detail: settings.enabled
+        ? 'Интеграция MCP включена на уровне системы.'
+        : 'Интеграция MCP глобально отключена администратором. Все попытки подключения будут отклонены.',
+      remediation: settings.enabled ? '' : 'Включите «Глобальный доступ MCP» на вкладке «Доступ и права».',
+      metrics: { enabled: settings.enabled },
+    },
+    {
+      code: 'role_not_permitted',
+      status: !settings.allowedRoles.length
+        ? 'warning'
+        : (roleDeniedFailures24h > 0 ? 'warning' : 'healthy'),
+      title: 'Права ролей (ошибка «Для вашей роли подключение MCP отключено»)',
+      detail: !settings.allowedRoles.length
+        ? 'Ни одна роль не выбрана в глобальной политике; подключаться могут только сотрудники с индивидуальным разрешением.'
+        : (excludedRoles.length
+          ? `Разрешённые роли: ${settings.allowedRoles.join(', ')}. Ограничены по роли: ${excludedRoles.join(', ')} (${roleBlockedActiveUsers} активн. сотрудн.; индивидуально разрешено: ${individualAllowedUsers}).`
+          : 'Все роли приложения допущены к подключению MCP.'),
+      remediation: excludedRoles.length
+        ? 'Чтобы подключить конкретного сотрудника без изменения его роли и без открытия доступа всей роли, выдайте ему индивидуальное разрешение на вкладке «Подключения сотрудников».'
+        : '',
+      metrics: { allowedRoles: settings.allowedRoles, excludedRoles, roleBlockedActiveUsers, individualAllowedUsers, roleDeniedFailures24h },
+    },
+    {
+      code: 'individual_access_denied',
+      status: individualDeniedUsers > 0 ? 'info' : 'healthy',
+      title: 'Индивидуальные ограничения сотрудников',
+      detail: individualDeniedUsers > 0
+        ? `Индивидуальный доступ MCP явно запрещён для ${individualDeniedUsers} сотрудн. (ранее выданные токены отозваны).`
+        : 'Нет сотрудников с индивидуальным запретом MCP.',
+      remediation: individualDeniedUsers > 0
+        ? 'При необходимости измените индивидуальный статус сотрудника на вкладке «Подключения сотрудников».'
+        : '',
+      metrics: { individualDeniedUsers, individualAllowedUsers },
+    },
+    {
+      code: 'missing_2fa',
+      status: authorizedMissingMfa > 0 ? 'warning' : 'healthy',
+      title: 'Обязательная 2FA (TOTP) для MCP',
+      detail: authorizedMissingMfa > 0
+        ? `${authorizedMissingMfa} из ${authorizedReadyUsers + authorizedMissingMfa} допущенных сотрудников ещё не включили 2FA и не смогут завершить OAuth-авторизацию.`
+        : `Все допущенные к MCP сотрудники (${authorizedReadyUsers}) имеют активную 2FA.`,
+      remediation: authorizedMissingMfa > 0
+        ? 'Сотруднику необходимо включить 2FA в разделе «Настройки → Безопасность» (отключение 2FA для MCP запрещено политикой безопасности).'
+        : '',
+      metrics: { authorizedReadyUsers, authorizedMissingMfa },
+    },
+    {
+      code: 'oauth_configuration',
+      status: oauthConfigured ? (isHttpsOrigin || !cfg?.isProduction ? 'healthy' : 'warning') : 'critical',
+      title: 'Конфигурация OAuth 2.1 и Discovery',
+      detail: oauthConfigured
+        ? `OAuth 2.1 Discovery и PKCE S256 готовы (${origin}/mcp). Зарегистрировано клиентов: ${oauthClientsCount} (Claude: ${verifiedClaudeClients}).`
+        : 'Не настроен корректный HTTPS APP_URL или ключ шифрования DATA_ENCRYPTION_KEY.',
+      remediation: oauthConfigured ? '' : 'Проверьте APP_URL (HTTPS) и DATA_ENCRYPTION_KEY в разделе «Настройка системы».',
+      metrics: { origin, isHttpsOrigin, oauthConfigured, oauthClientsCount, verifiedClaudeClients },
+    },
+    {
+      code: 'expired_or_revoked_connections',
+      status: expiredConnections.length > 0 ? 'info' : 'healthy',
+      title: 'Истёкшие и отозванные подключения',
+      detail: `Активных: ${activeConnections.length} · Истёкших: ${expiredConnections.length} · Отозванных: ${revokedConnections.length}.`,
+      remediation: (expiredConnections.length + revokedConnections.length) > 0
+        ? 'Отозванные и истёкшие токены не восстанавливаются автоматически; для повторного входа сотрудник должен заново авторизоваться в Claude.'
+        : '',
+      metrics: { active: activeConnections.length, expired: expiredConnections.length, revoked: revokedConnections.length },
+    },
+    {
+      code: 'rate_limit_restrictions',
+      status: (rateLimitedBuckets > 0 || rateLimitEvents24h > 0) ? 'warning' : 'healthy',
+      title: 'Лимиты частоты запросов MCP',
+      detail: (rateLimitedBuckets > 0 || rateLimitEvents24h > 0)
+        ? `Зафиксированы срабатывания лимита (${settings.rateLimitPerMin} запр./мин): активных окон ${rateLimitedBuckets}, событий за 24 ч: ${rateLimitEvents24h}.`
+        : `Текущий лимит: ${settings.rateLimitPerMin} запр./мин на сотрудника. Превышений не зафиксировано.`,
+      remediation: (rateLimitedBuckets > 0 || rateLimitEvents24h > 0)
+        ? 'При необходимости скорректируйте лимит (10–1200 запр./мин) на вкладке «Доступ и права».'
+        : '',
+      metrics: { rateLimitPerMin: settings.rateLimitPerMin, rateLimitedBuckets, rateLimitEvents24h },
+    },
+    {
+      code: 'database_configuration',
+      status: (!dbReadable || missingTables.length > 0) ? 'critical' : 'healthy',
+      title: 'Схема и доступность таблиц MCP в БД',
+      detail: (!dbReadable || missingTables.length > 0)
+        ? `Обнаружены отсутствующие или недоступные таблицы MCP: ${missingTables.join(', ') || 'ошибка БД'}.`
+        : `Все ${requiredTables.length} таблиц MCP присутствуют и доступны (включая схему 023).`,
+      remediation: (!dbReadable || missingTables.length > 0)
+        ? 'Выполните миграцию базы данных (scripts/migrate.mjs) или проверьте подключение MySQL/MariaDB.'
+        : '',
+      metrics: { dbReadable, missingTables, totalTables: requiredTables.length },
+    },
+  ];
+
+  const overallStatus = checks.some(c => c.status === 'critical')
+    ? 'critical'
+    : (checks.some(c => c.status === 'warning') ? 'warning' : 'healthy');
+
+  return {
+    overallStatus,
+    checkedAt: new Date().toISOString(),
+    checks,
+    summary: {
+      totalEmployees: rawUsers.filter(u => u.active && u.accountStatus === 'active').length,
+      authorizedReadyUsers,
+      authorizedMissingMfa,
+      roleBlockedActiveUsers,
+      individualDeniedUsers,
+      individualAllowedUsers,
+      activeConnections: activeConnections.length,
+      expiredConnections: expiredConnections.length,
+      revokedConnections: revokedConnections.length,
+      oauthClientsCount,
+      verifiedClaudeClients,
+      authFailures24h,
+      authFailuresTotal,
+      rateLimitedBuckets,
+      missingTablesCount: missingTables.length,
+    },
+  };
+}
+
 /**
  * Registers authenticated Settings & Super Admin MCP management API endpoints under /api/mcp/*.
  */
@@ -1712,12 +1969,23 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
   route('GET', '/api/mcp/status', {}, ({ req, user }) => {
     const settings = getMcpSettings(db);
     const connections = listMcpConnections(db, { userId: user.id, includeRevoked: false });
+    const access = evaluateEmployeeMcpAccess(db, {
+      id: user.id,
+      access: user.access,
+      active: 1,
+      mfa_enabled: user.mfaEnabled ? 1 : 0,
+      account_status: 'active',
+    }, settings, { requireMfa: false });
     return {
       endpointUrl: `${resolveMcpOrigin(cfg, req)}/mcp`,
       enabled: settings.enabled,
-      roleAllowed: settings.allowedRoles.includes(user.access),
-      employeeAllowed: employeeMcpAllowed(db, user.id),
-      allowedScopes: settings.allowedScopes,
+      roleAllowed: access.roleAllowed,
+      employeeAllowed: access.employeeEnabled,
+      policyMode: access.policyMode,
+      effectiveAllowed: access.allowed,
+      effectiveReason: access.reason,
+      allowedScopes: access.effectiveScopes,
+      globalAllowedScopes: settings.allowedScopes,
       personalTokensEnabled: settings.personalTokensEnabled,
       mfaEnabled: Boolean(user.mfaEnabled),
       rateLimitPerMin: settings.rateLimitPerMin,
@@ -1745,19 +2013,107 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
   route('GET', '/api/admin/mcp/overview', { roles: ['super_admin', 'admin'] }, ({ req, url }) => {
     const includeRevoked = url.searchParams.get('includeRevoked') === '1';
     const settings = getMcpSettings(db);
-    const connections = listMcpConnections(db, { includeRevoked });
+    const allConnections = listMcpConnections(db, { includeRevoked: true });
+    const connections = includeRevoked ? allConnections : allConnections.filter(c => c.status !== 'revoked');
+
+    const connByUser = new Map();
+    for (const c of allConnections) {
+      const list = connByUser.get(c.userId) || [];
+      list.push(c);
+      connByUser.set(c.userId, list);
+    }
+
+    const hasAvatarsTable = mcpTableExists(db, 'user_avatars');
+    const userRows = db.all(
+      hasAvatarsTable
+        ? `SELECT u.id AS userId, u.name, u.email, u.access AS role, u.active, u.gender,
+                  COALESCE(ua.version, 0) AS avatarVersion,
+                  u.mfa_enabled AS mfaEnabled, COALESCE(u.account_status, 'active') AS accountStatus,
+                  p.enabled AS permEnabled, p.policy_mode AS policyMode, p.allowed_scopes_json AS allowedScopesJson,
+                  p.updated_at AS permUpdatedAt
+           FROM users u
+           LEFT JOIN user_avatars ua ON ua.user_id = u.id
+           LEFT JOIN mcp_employee_permissions p ON p.user_id = u.id
+           WHERE u.deleted_at IS NULL
+           ORDER BY u.active DESC, u.name ASC`
+        : `SELECT u.id AS userId, u.name, u.email, u.access AS role, u.active, u.gender,
+                  0 AS avatarVersion,
+                  u.mfa_enabled AS mfaEnabled, COALESCE(u.account_status, 'active') AS accountStatus,
+                  p.enabled AS permEnabled, p.policy_mode AS policyMode, p.allowed_scopes_json AS allowedScopesJson,
+                  p.updated_at AS permUpdatedAt
+           FROM users u
+           LEFT JOIN mcp_employee_permissions p ON p.user_id = u.id
+           WHERE u.deleted_at IS NULL
+           ORDER BY u.active DESC, u.name ASC`
+    );
+
+    const employees = userRows.map(r => {
+      const uid = Number(r.userId);
+      const ev = evaluateEmployeeMcpAccess(db, {
+        id: uid,
+        access: r.role,
+        active: Number(r.active) === 1,
+        mfa_enabled: Number(r.mfaEnabled) === 1,
+        account_status: r.accountStatus,
+        deleted_at: null,
+      }, settings, { requireMfa: false });
+      const uConns = connByUser.get(uid) || [];
+      const activeConns = uConns.filter(c => c.status === 'connected');
+      const expiredConns = uConns.filter(c => c.status === 'expired');
+      const revokedConns = uConns.filter(c => c.status === 'revoked');
+      const connectionStatus = activeConns.length > 0
+        ? 'connected'
+        : (expiredConns.length > 0 ? 'expired' : (revokedConns.length > 0 ? 'revoked' : 'not_connected'));
+      const grantedScopes = [...new Set(activeConns.flatMap(c => c.scopes || []))];
+      const totalRequests = uConns.reduce((sum, c) => sum + Number(c.totalRequests || 0), 0);
+      const lastConnectedAt = uConns.map(c => c.createdAt).filter(Boolean).sort().pop() || null;
+      const lastActivityAt = uConns.map(c => c.lastRequestAt).filter(Boolean).sort().pop() || null;
+      const avatarVersion = Number(r.avatarVersion || 0);
+      const hasAvatar = avatarVersion > 0;
+      const avatarUrl = hasAvatar ? `/api/v1/users/${uid}/avatar?v=${avatarVersion}` : null;
+      return {
+        userId: uid,
+        name: r.name || '',
+        email: r.email || '',
+        role: r.role || 'employee',
+        active: Number(r.active) === 1,
+        accountStatus: r.accountStatus || 'active',
+        gender: r.gender || '',
+        avatarVersion,
+        hasAvatar,
+        avatarUrl,
+        mfaEnabled: Number(r.mfaEnabled) === 1,
+        enabled: ev.employeeEnabled,
+        policyMode: ev.policyMode,
+        roleAllowed: ev.roleAllowed,
+        effectiveAllowed: ev.allowed,
+        effectiveReady: ev.allowed && Number(r.mfaEnabled) === 1,
+        effectiveReason: !ev.allowed ? ev.reason : (Number(r.mfaEnabled) === 1 ? 'ok' : 'mfa_required'),
+        allowedScopes: ev.allowedScopes,
+        effectiveScopes: ev.effectiveScopes,
+        connectionStatus,
+        activeConnectionsCount: activeConns.length,
+        revokedConnectionsCount: revokedConns.length,
+        grantedScopes,
+        totalRequests,
+        lastConnectedAt: toIsoTimestamp(lastConnectedAt),
+        lastActivityAt: toIsoTimestamp(lastActivityAt),
+        permUpdatedAt: toIsoTimestamp(r.permUpdatedAt),
+      };
+    });
+
     let auditLogs = [];
     try {
       auditLogs = db.all(
         `SELECT a.id, a.actor_user_id AS userId, u.name AS userName, a.action, a.target_type AS targetType,
-                a.target_id AS targetId, a.status, a.details_json AS detailsJson, a.created_at AS createdAt
+                a.target_id AS targetId, a.status, a.details_json AS detailsJson, a.ts AS createdAt
          FROM audit_logs a
          LEFT JOIN users u ON u.id = a.actor_user_id
          WHERE a.action LIKE 'mcp.%'
-         ORDER BY a.id DESC LIMIT 60`
+         ORDER BY a.id DESC LIMIT 80`
       ).map(r => {
         let details = {};
-        try { details = JSON.parse(r.detailsJson || '{}'); } catch { /* ignore */ }
+        try { details = sanitizeMcpAuditDetails(JSON.parse(r.detailsJson || '{}')); } catch { /* ignore */ }
         return {
           id: Number(r.id),
           userId: r.userId ? Number(r.userId) : null,
@@ -1771,13 +2127,140 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
         };
       });
     } catch { /* ignore */ }
+
+    const diagnostics = buildMcpDiagnostics(db, cfg, req);
+    const origin = resolveMcpOrigin(cfg, req);
+    const connectedUserIds = new Set(allConnections.filter(c => c.status === 'connected').map(c => c.userId));
+    const totalRequests = allConnections.reduce((sum, c) => sum + Number(c.totalRequests || 0), 0);
+
     return {
-      endpointUrl: `${resolveMcpOrigin(cfg, req)}/mcp`,
+      endpointUrl: `${origin}/mcp`,
       settings,
-      employees: db.all('SELECT u.id AS userId, u.name, u.access AS role, p.enabled FROM users u LEFT JOIN mcp_employee_permissions p ON p.user_id = u.id WHERE u.deleted_at IS NULL').map(r => ({ ...r, enabled: r.enabled == null || Number(r.enabled) === 1 })),
+      availableRoles: [...MCP_ALLOWED_ROLES],
+      availableScopes: [...MCP_SCOPES],
+      oauthStatus: {
+        configured: Boolean(origin && cfg?.dataKey),
+        httpsOrigin: origin.startsWith('https://'),
+        issuer: origin,
+        authorizationEndpoint: `${origin}/oauth/authorize`,
+        tokenEndpoint: `${origin}/oauth/token`,
+        registrationEndpoint: `${origin}/oauth/register`,
+        discoveryUrl: `${origin}/.well-known/oauth-protected-resource/mcp`,
+        oauthClientsCount: diagnostics.summary.oauthClientsCount,
+        verifiedClaudeClients: diagnostics.summary.verifiedClaudeClients,
+      },
+      stats: {
+        totalEmployees: employees.filter(e => e.active && e.accountStatus === 'active').length,
+        authorizedEmployees: employees.filter(e => e.effectiveAllowed).length,
+        readyEmployees: employees.filter(e => e.effectiveReady).length,
+        connectedEmployees: connectedUserIds.size,
+        activeConnections: diagnostics.summary.activeConnections,
+        expiredConnections: diagnostics.summary.expiredConnections,
+        revokedConnections: diagnostics.summary.revokedConnections,
+        authFailures24h: diagnostics.summary.authFailures24h,
+        authFailuresTotal: diagnostics.summary.authFailuresTotal,
+        totalRequests,
+      },
+      diagnostics,
+      employees,
       connections,
       auditLogs,
     };
+  });
+
+  route('GET', '/api/admin/mcp/audit', { roles: ['super_admin', 'admin'] }, ({ url }) => {
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const userIdParam = url.searchParams.get('userId');
+    const eventType = String(url.searchParams.get('eventType') || '').trim();
+    const statusFilter = String(url.searchParams.get('status') || '').trim().toLowerCase();
+    const dateFrom = String(url.searchParams.get('dateFrom') || '').trim();
+    const dateTo = String(url.searchParams.get('dateTo') || '').trim();
+    const limit = Math.min(200, Math.max(10, Math.trunc(Number(url.searchParams.get('limit')) || 100)));
+
+    const where = ["a.action LIKE 'mcp.%'"];
+    const args = [];
+    if (userIdParam && /^\d+$/.test(userIdParam)) {
+      where.push('(a.actor_user_id = ? OR (a.target_type = \'user\' AND a.target_id = ?))');
+      args.push(Number(userIdParam), String(Number(userIdParam)));
+    }
+    if (statusFilter) {
+      where.push('lower(a.status) = ?');
+      args.push(statusFilter);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+      where.push('a.ts >= ?');
+      args.push(`${dateFrom} 00:00:00`);
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+      where.push('a.ts <= ?');
+      args.push(`${dateTo} 23:59:59`);
+    }
+
+    const eventTypeMap = {
+      connections: ['mcp.oauth_authorized', 'mcp.oauth_token_issued', 'mcp.personal_token_created'],
+      auth_failures: ['mcp.oauth_authorize_denied', 'mcp.auth_code_replay_detected', 'mcp.refresh_reuse_detected'],
+      permissions: ['mcp.employee_permission_updated', 'mcp.settings_updated'],
+      revocations: ['mcp.connection_revoked', 'mcp.user_connections_revoked_all'],
+      tool_calls: ['mcp.tool_call'],
+    };
+    if (eventType && eventTypeMap[eventType]) {
+      const acts = eventTypeMap[eventType];
+      where.push(`a.action IN (${acts.map(() => '?').join(', ')})`);
+      args.push(...acts);
+    } else if (eventType && eventType.startsWith('mcp.')) {
+      where.push('a.action = ?');
+      args.push(eventType);
+    }
+
+    let rows = [];
+    try {
+      rows = db.all(
+        `SELECT a.id, a.actor_user_id AS userId, u.name AS userName, u.email AS userEmail,
+                a.actor_role AS actorRole, a.action, a.target_type AS targetType,
+                a.target_id AS targetId, a.status, a.ip_address AS ipAddress,
+                a.details_json AS detailsJson, a.ts AS createdAt
+         FROM audit_logs a
+         LEFT JOIN users u ON u.id = a.actor_user_id
+         WHERE ${where.join(' AND ')}
+         ORDER BY a.id DESC LIMIT ?`,
+        ...args,
+        limit
+      );
+    } catch { rows = []; }
+
+    const items = rows.map(r => {
+      let details = {};
+      try { details = sanitizeMcpAuditDetails(JSON.parse(r.detailsJson || '{}')); } catch { /* ignore */ }
+      return {
+        id: Number(r.id),
+        userId: r.userId ? Number(r.userId) : null,
+        userName: r.userName || '',
+        userEmail: r.userEmail || '',
+        actorRole: r.actorRole || '',
+        action: r.action,
+        targetType: r.targetType || '',
+        targetId: r.targetId || '',
+        status: r.status || '',
+        ipAddress: r.ipAddress || '',
+        details,
+        createdAt: toIsoTimestamp(r.createdAt),
+      };
+    }).filter(item => {
+      if (!q) return true;
+      const hay = `${item.userName} ${item.userEmail} ${item.action} ${item.targetId} ${item.status} ${JSON.stringify(item.details)}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    const counters = {
+      totalEvents: items.length,
+      successfulConnections: items.filter(i => eventTypeMap.connections.includes(i.action) && i.status === 'success').length,
+      failedAuthorizations: items.filter(i => ['denied', 'failure', 'error'].includes(i.status)).length,
+      permissionChanges: items.filter(i => eventTypeMap.permissions.includes(i.action)).length,
+      revocations: items.filter(i => eventTypeMap.revocations.includes(i.action)).length,
+      adminActions: items.filter(i => ['mcp.settings_updated', 'mcp.employee_permission_updated', 'mcp.user_connections_revoked_all', 'mcp.connection_revoked'].includes(i.action)).length,
+    };
+
+    return { ok: true, items, counters };
   });
 
   route('PUT', '/api/admin/mcp/settings', { roles: ['super_admin'], maxBodyBytes: 8 * 1024 }, ({ user, body, ip, userAgent }) => {

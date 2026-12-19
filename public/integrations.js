@@ -1167,7 +1167,7 @@
             ${c.lastError ? `<div class="alert-banner alert-warn mt-8">${esc(c.lastError)}</div>` : ''}
           </div>`).join('') : `<div class="sub mt-8">${tr('Нет активных подключений Claude AI / MCP. Добавьте URL сервера выше в Claude (Custom Connector) и подтвердите вход паролем и 2FA.')}</div>`;
 
-        const personalTokenHtml = mcpStatus.enabled && mcpStatus.personalTokensEnabled && mcpStatus.roleAllowed ? `
+        const personalTokenHtml = mcpStatus.enabled && mcpStatus.personalTokensEnabled && (mcpStatus.effectiveAllowed ?? mcpStatus.roleAllowed) ? `
           <details class="gd-admin-box mt-12">
             <summary><strong>${tr('Персональный API-токен MCP (Claude Code)')}</strong></summary>
             <form id="mcpPersonalTokenForm" class="mt-8">
@@ -1199,7 +1199,7 @@
                   <div class="mt-8"><label><input type="checkbox" name="personalTokensEnabled" ${st.personalTokensEnabled ? 'checked' : ''}> ${tr('Разрешить персональные API-токены MCP (Claude Code)')}</label></div>
                   <div class="integ-caps mt-8">
                     <span class="sub">${tr('Разрешённые роли MCP')}:</span>
-                    ${['super_admin', 'admin', 'manager', 'employee'].map(r => `<label class="badge b-mute"><input type="checkbox" name="allowedRoles" value="${r}" ${(st.allowedRoles || []).includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join(' ')}
+                    ${['super_admin', 'admin', 'hr', 'manager', 'employee'].map(r => `<label class="badge b-mute"><input type="checkbox" name="allowedRoles" value="${r}" ${(st.allowedRoles || []).includes(r) ? 'checked' : ''}> ${esc(r)}</label>`).join(' ')}
                   </div>
                   <div class="integ-caps mt-8">
                     <span class="sub">${tr('Разрешённые права (Scopes)')}:</span>

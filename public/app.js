@@ -124,7 +124,7 @@ let S = {me:null, users:[], projects:[], tasks:[]};
 let view = location.hash.slice(1) || 'dashboard';
 let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
-const adminViews = new Set(['admin', 'users', 'problems', 'storage', 'security', 'setup', 'system']);
+const adminViews = new Set(['admin', 'users', 'problems', 'storage', 'security', 'mcp', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
 const boardFilter = {project:'', assignee:'', approval:'', q:''};
 const projFilter = {status:'', priority:'', q:''};
@@ -1569,7 +1569,7 @@ $('#activateAccountForm')?.addEventListener('submit', async e => {
 });
 
 const BACKGROUND_PRESERVE_DOM_VIEWS = new Set([
-  'chat', 'users', 'team', 'system', 'setup', 'problems', 'support', 'security', 'storage', 'settings',
+  'chat', 'users', 'team', 'system', 'setup', 'problems', 'support', 'security', 'mcp', 'storage', 'settings',
 ]);
 function hasBlockingUiInteraction() {
   if (document.querySelector('dialog[open]')) return true;
@@ -2031,6 +2031,7 @@ const DOCK_ICONS = {
   users: '<path d="M15.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H6.7A3.7 3.7 0 0 0 3 18.7v1.8"/><circle cx="9.2" cy="7.5" r="3.5"/><path d="M19 8v6"/><path d="M16 11h6"/>',
   storage: '<ellipse cx="12" cy="5.5" rx="8.5" ry="3"/><path d="M3.5 5.5v13c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3v-13"/><path d="M3.5 12c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3"/>',
   security: '<rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.8" r="1.2"/>',
+  mcp: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
   setup: '<path d="M4 20v-6"/><path d="M4 10V4"/><path d="M12 20v-8"/><path d="M12 8V4"/><path d="M20 20v-4"/><path d="M20 12V4"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/>',
   system: '<path d="M20.5 4.5v5h-5"/><path d="M3.5 19.5v-5h5"/><path d="M19.8 14a8 8 0 0 1-14 2.5L3.5 14.5"/><path d="M4.2 10a8 8 0 0 1 14-2.5l2.3 2"/>',
   support: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
@@ -2268,6 +2269,7 @@ function openMobileSheet({ preserveScroll = false } = {}) {
         canOpenView('problems') && { key: 'problems', label: 'Проблемы сотрудников', icon: 'problems', active: curBase === 'problems' },
         canOpenView('storage') && { key: 'storage', label: 'Хранилище', icon: 'storage', active: curBase === 'storage' },
         canOpenView('security') && { key: 'security', label: 'Безопасность', icon: 'security', active: curBase === 'security' },
+        canOpenView('mcp') && { key: 'mcp', label: 'Claude AI / MCP', icon: 'mcp', active: curBase === 'mcp' },
         canOpenView('setup') && { key: 'setup', label: 'Настройка системы', icon: 'setup', active: curBase === 'setup' },
         canOpenView('system') && {
           key: 'system',
@@ -2400,7 +2402,8 @@ function canOpenView(name) {
   }
   if (base === 'setup') return isSuperAdmin();
   if (base === 'problems') return isAdmin();
-  if (base === 'admin') return ['users', 'problems', 'storage', 'security', 'setup', 'system'].some(canOpenView);
+  if (base === 'mcp') return isAdmin();
+  if (base === 'admin') return ['users', 'problems', 'storage', 'security', 'mcp', 'setup', 'system'].some(canOpenView);
   if (base === 'users') return canManageUsers() && hasPerm('team');
   if (base === 'storage') return isAdmin() || hasPerm('storage_view');
   if (base === 'security') return isAdmin() || hasPerm('security_view');
@@ -2590,6 +2593,11 @@ function render() {
     return window.SmartTechIntegrations.renderChat(roomToken);
   }
   if (base === 'security') return renderSecurity(arg);
+  if (base === 'mcp' && window.SmartTechMcpAdmin) {
+    return window.SmartTechMcpAdmin.render(arg || 'overview', {
+      isCurrentFn: beginPageLoad(view),
+    });
+  }
   if (base === 'support' && window.SmartTechDirectory) {
     return window.SmartTechDirectory.renderSupportWorkspace({
       requestIdParam: arg ? Number(arg) : null,
@@ -2617,6 +2625,7 @@ function renderAdmin() {
     ['support', '💬', 'Поддержка сотрудников', 'Обращения и архив заявок'],
     ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
     ['security', '🛡', 'Безопасность', '2FA, инциденты безопасности и аудит'],
+    ['mcp', '🤖', 'Claude AI / MCP', 'Глобальный доступ, роли, права сотрудников, диагностика и аудит MCP'],
     ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
     ['system/overview', '📊', 'Обзор системы', 'Состояние сервера, БД, обновлений, копий и ошибок'],
     ['system/diagnostics', '🩺', 'Диагностика', 'Здоровье системы, целостность данных, обновления, восстановление и история'],
@@ -8911,6 +8920,19 @@ window.SmartTechDirectory?.init({
   editUser,
   openEmpActionMenu,
   openPositionsDirectoryModal,
+  dlg: $('#dlg'),
+  dlgForm: $('#dlgForm'),
+});
+window.SmartTechMcpAdmin?.init({
+  api,
+  esc,
+  toast,
+  fmtDateTime,
+  avatarHtml,
+  badge,
+  setHeader,
+  go,
+  getMe: () => S.me,
   dlg: $('#dlg'),
   dlgForm: $('#dlgForm'),
 });

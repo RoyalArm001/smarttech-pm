@@ -464,7 +464,7 @@ test('3. Pre-update & post-update baselines: authorized concurrent password chan
     const postOk = verifyPostUpdateBaseline(fx.db, fx.cfg, {
       baselineUuid: pre.baselineUuid,
       toVersion: CURRENT_VERSION,
-      expectedSchema: 22,
+      expectedSchema: 23,
       rollbackAvailable: true,
     });
     assert.equal(postOk.ok, true, 'Authorized concurrent password change + external outage must pass local post-update checks');
@@ -481,7 +481,7 @@ test('3. Pre-update & post-update baselines: authorized concurrent password chan
     const postFail = verifyPostUpdateBaseline(fx.db, fx.cfg, {
       baselineUuid: pre2.baselineUuid,
       toVersion: CURRENT_VERSION,
-      expectedSchema: 22,
+      expectedSchema: 23,
       rollbackAvailable: true,
     });
     assert.equal(postFail.ok, false, 'Lost credential & unexpected password change MUST fail post-update diagnostics');
@@ -497,7 +497,7 @@ test('3. Pre-update & post-update baselines: authorized concurrent password chan
     const postKeyMismatch = verifyPostUpdateBaseline(fx.db, wrongKeyCfg, {
       baselineUuid: pre2.baselineUuid,
       toVersion: CURRENT_VERSION,
-      expectedSchema: 22,
+      expectedSchema: 23,
       rollbackAvailable: true,
     });
     assert.equal(postKeyMismatch.ok, false);

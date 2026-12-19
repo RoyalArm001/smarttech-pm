@@ -1,5 +1,6 @@
-import { registerMcpManagementRoutes } from '../src/mcp-server.mjs';
-import { getMcpSettings, saveMcpSettings, employeeMcpAllowed, saveEmployeeMcpPermission } from '../src/mcp-oauth.mjs';
+import { registerMcpManagementRoutes, buildMcpDiagnostics } from '../src/mcp-server.mjs';
+import { getMcpSettings, saveMcpSettings, employeeMcpAllowed, saveEmployeeMcpPermission, evaluateEmployeeMcpAccess, MCP_ALLOWED_ROLES } from '../src/mcp-oauth.mjs';
+import { diagnoseIntegrationsLocal } from '../src/diagnostics.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -798,6 +799,296 @@ test('Claude MCP 2025-11-25 connector compatibility: CIMD, client_secret_basic, 
     await new Promise(r => appServer.close(r));
     await new Promise(r => cimdSrv.close(r));
     try { db.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('MCP Admin policy_mode (allow/deny/inherit), HR role, per-employee scopes, diagnostics, audit filtering & zero Nextcloud calls', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-admin-'));
+  // Track if any Nextcloud HTTP call occurs during MCP admin reads
+  let nextcloudHits = 0;
+  const fakeNc = http.createServer((req, res) => {
+    nextcloudHits++;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  await new Promise(r => fakeNc.listen(0, '127.0.0.1', r));
+  const fakeNcOrigin = `http://127.0.0.1:${fakeNc.address().port}`;
+  let db = null;
+  let appServer = null;
+  try {
+  const cfg = loadConfig({
+    NODE_ENV: 'test',
+    SMARTTECH_DATA_DIR: dir,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3307',
+    DB_NAME: 'cfg_only_mcp_admin',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-config-password',
+    SESSION_SECRET: 's'.repeat(48),
+    DATA_ENCRYPTION_KEY: 'k'.repeat(64),
+    NEXTCLOUD_DEFAULT_URL: fakeNcOrigin,
+    NEXTCLOUD_ALLOWED_HOSTS: new URL(fakeNcOrigin).host,
+  });
+  cfg.integrations.allowLocalInTest = true;
+  db = openDatabase(path.join(dir, 'mcp-admin.sqlite'));
+  initSqliteBackupSchema(db.raw);
+
+  const saHash = await hashPassword('SuperAdmin!2026');
+  const admHash = await hashPassword('AdminPass!2026');
+  const hrHash = await hashPassword('HrPass!2026');
+  const emp1Hash = await hashPassword('EmpOnePass!2026');
+  const emp2Hash = await hashPassword('EmpTwoPass!2026');
+  const empNoMfaHash = await hashPassword('EmpNoMfa!2026');
+
+  const saSecret = generateTotpSecret();
+  const hrSecret = generateTotpSecret();
+  const emp1Secret = generateTotpSecret();
+  const emp2Secret = generateTotpSecret();
+
+  const insertUser = (name, email, role, hash, mfaSecret) => {
+    const r = db.run(
+      `INSERT INTO users (name, email, access, password_hash, active, account_status, mfa_enabled)
+       VALUES (?, ?, ?, ?, 1, 'active', ?)`,
+      name, email, role, hash, mfaSecret ? 1 : 0
+    );
+    const uid = Number(r.lastInsertRowid);
+    if (mfaSecret) {
+      db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(mfaSecret, mfaSubkey(cfg), `user:${uid}`), uid);
+    }
+    return uid;
+  };
+
+  const saId = insertUser('Super Admin', 'sa@bebest.am', 'super_admin', saHash, saSecret);
+  const admId = insertUser('Regular Admin', 'adm@bebest.am', 'admin', admHash, null);
+  const hrId = insertUser('HR Specialist', 'hr@bebest.am', 'hr', hrHash, hrSecret);
+  const emp1Id = insertUser('Employee One', 'emp1@bebest.am', 'employee', emp1Hash, emp1Secret);
+  const emp2Id = insertUser('Employee Two', 'emp2@bebest.am', 'employee', emp2Hash, emp2Secret);
+  const empNoMfaId = insertUser('Employee No2FA', 'nomfa@bebest.am', 'employee', empNoMfaHash, null);
+
+  // Store Nextcloud credentials for emp1 to verify MCP admin NEVER triggers Nextcloud traffic
+  upsertIntegration(db, cfg, {
+    userId: emp1Id,
+    provider: 'nextcloud',
+    baseUrl: fakeNcOrigin,
+    authType: 'admin_preconfigured',
+    accountLogin: 'emp1',
+    secret: { username: 'emp1', password: 'nc-secret-password' },
+    status: 'connected',
+  });
+
+  // Restrict global allowedRoles to super_admin + admin only (reproducing role denial for employee & hr)
+  saveMcpSettings(db, { id: saId, access: 'super_admin' }, {
+    enabled: true,
+    allowedRoles: ['super_admin', 'admin'],
+    allowedScopes: ['pm.read', 'pm.write'],
+    personalTokensEnabled: true,
+    rateLimitPerMin: 90,
+  });
+
+  const routes = createRoutes(db, cfg);
+  const handler = createRequestHandler({ db, cfg, routes });
+  appServer = http.createServer(handler);
+  await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+  cfg.appOrigin = baseUrl;
+
+  const loginAs = async (email, password, secret = null) => {
+    let res = await httpReq(baseUrl, 'POST', '/api/v1/login', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    assert.equal(res.status, 200, `Login for ${email} must succeed (got ${res.status}: ${res.text})`);
+    if (res.json?.mfaRequired) {
+      assert.ok(secret, `MFA required for ${email} but no TOTP secret supplied`);
+      res = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/verify', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: res.json.challengeId, code: generateTotpAt(secret, 0) }),
+      });
+      assert.equal(res.status, 200, `MFA verify for ${email} must succeed (got ${res.status}: ${res.text})`);
+    }
+    const cookies = (res.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    const csrf = (res.headers['set-cookie'] || []).map(c => /^(?:stpm_)?csrf=([^;]+)/.exec(c)?.[1]).find(Boolean) || res.json?.csrfToken || '';
+    return { cookies, csrf };
+  };
+
+    assert.ok(MCP_ALLOWED_ROLES.includes('hr'), 'hr role must be supported in MCP_ALLOWED_ROLES');
+
+    const sa = await loginAs('sa@bebest.am', 'SuperAdmin!2026', saSecret);
+    const adm = await loginAs('adm@bebest.am', 'AdminPass!2026');
+    const emp1 = await loginAs('emp1@bebest.am', 'EmpOnePass!2026', emp1Secret);
+    const emp2 = await loginAs('emp2@bebest.am', 'EmpTwoPass!2026', emp2Secret);
+
+    // 1. Register DCR OAuth client for authorization checks
+    const dcr = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude Policy Test',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    assert.equal(dcr.status, 201);
+
+    const attemptOAuth = async (email, password, secret, scope = 'pm.read', stepOffset = 0) => {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const challenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+      const ag = await httpReq(
+        baseUrl,
+        'GET',
+        `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(dcr.json.client_id)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&code_challenge=${challenge}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}&scope=${encodeURIComponent(scope)}`
+      );
+      const ck = (ag.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+      const cs = /name="csrf_token" value="([^"]+)"/.exec(ag.text)[1];
+      const ap = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: ck },
+        body: new URLSearchParams({
+          csrf_token: cs,
+          response_type: 'code',
+          client_id: dcr.json.client_id,
+          redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+          resource: `${baseUrl}/mcp`,
+          scope,
+          email,
+          password,
+          totp_code: secret ? generateTotpAt(secret, stepOffset) : '',
+          approved_scopes: scope,
+          decision: 'approve',
+        }).toString(),
+      });
+      return { ap, verifier };
+    };
+
+    // 2. Reproduce "Для вашей роли подключение MCP отключено администратором" for emp1 & hr
+    const deniedEmp1 = await attemptOAuth('emp1@bebest.am', 'EmpOnePass!2026', emp1Secret, 'pm.read', -1);
+    assert.notEqual(deniedEmp1.ap.status, 302, 'Role-denied employee must NOT receive OAuth redirect');
+    assert.match(deniedEmp1.ap.text, /Для вашей роли подключение MCP отключено администратором/);
+
+    // 3. Regular Admin can read overview (200) but CANNOT mutate settings or permissions (403)
+    const admOv = await httpReq(baseUrl, 'GET', '/api/admin/mcp/overview', { headers: { Cookie: adm.cookies } });
+    assert.equal(admOv.status, 200);
+    const admMutate = await httpReq(baseUrl, 'PUT', `/api/admin/mcp/users/${emp1Id}/permission`, {
+      headers: { Cookie: adm.cookies, 'X-CSRF-Token': adm.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policyMode: 'allow', allowedScopes: ['pm.read'] }),
+    });
+    assert.equal(admMutate.status, 403);
+
+    // Employee CANNOT read admin overview or audit (403)
+    const empOv = await httpReq(baseUrl, 'GET', '/api/admin/mcp/overview', { headers: { Cookie: emp1.cookies } });
+    assert.equal(empOv.status, 403);
+    const empAud = await httpReq(baseUrl, 'GET', '/api/admin/mcp/audit', { headers: { Cookie: emp1.cookies } });
+    assert.equal(empAud.status, 403);
+
+    // 4. Super Admin grants individual read-only allow ONLY to emp1 WITHOUT changing emp1's role or opening emp2
+    const grantRes = await httpReq(baseUrl, 'PUT', `/api/admin/mcp/users/${emp1Id}/permission`, {
+      headers: { Cookie: sa.cookies, 'X-CSRF-Token': sa.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policyMode: 'allow', allowedScopes: ['pm.read'] }),
+    });
+    assert.equal(grantRes.status, 200);
+    assert.equal(grantRes.json.policyMode, 'allow');
+    assert.deepEqual(grantRes.json.allowedScopes, ['pm.read']);
+
+    // Verify role stayed 'employee'
+    const emp1Db = db.get('SELECT access FROM users WHERE id = ?', emp1Id);
+    assert.equal(emp1Db.access, 'employee', 'Individual MCP override must NEVER escalate user role');
+
+    // Verify emp1 OAuth now SUCCEEDS, while emp2 is STILL denied
+    const okEmp1 = await attemptOAuth('emp1@bebest.am', 'EmpOnePass!2026', emp1Secret, 'pm.read pm.write', 1);
+    assert.equal(okEmp1.ap.status, 302, `Individually allowed employee must pass OAuth without role escalation (got ${okEmp1.ap.status})`);
+    const emp1Code = new URL(okEmp1.ap.headers.location).searchParams.get('code');
+    const emp1Tok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: emp1Code,
+        client_id: dcr.json.client_id,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: okEmp1.verifier,
+      }).toString(),
+    });
+    assert.equal(emp1Tok.status, 200);
+    assert.equal(emp1Tok.json.scope, 'pm.read', 'Per-employee allowedScopes must cap granted OAuth scopes to pm.read');
+
+    const deniedEmp2 = await attemptOAuth('emp2@bebest.am', 'EmpTwoPass!2026', emp2Secret, 'pm.read', 1);
+    assert.notEqual(deniedEmp2.ap.status, 302, 'Other employees in the same role must remain denied');
+    assert.match(deniedEmp2.ap.text, /Для вашей роли подключение MCP отключено администратором/);
+
+    // 5. Individual allow STILL enforces mandatory 2FA (empNoMfa cannot connect)
+    const grantNoMfa = await httpReq(baseUrl, 'PUT', `/api/admin/mcp/users/${empNoMfaId}/permission`, {
+      headers: { Cookie: sa.cookies, 'X-CSRF-Token': sa.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policyMode: 'allow', allowedScopes: ['pm.read'] }),
+    });
+    assert.equal(grantNoMfa.status, 200);
+    const deniedNoMfa = await attemptOAuth('nomfa@bebest.am', 'EmpNoMfa!2026', null, 'pm.read');
+    assert.notEqual(deniedNoMfa.ap.status, 302, 'Employee without 2FA must remain blocked even with individual allow');
+    assert.match(deniedNoMfa.ap.text, /двухфакторн|2FA/i);
+
+    // 6. Verify HR role can be enabled in allowedRoles via Super Admin settings
+    const settingsRes = await httpReq(baseUrl, 'PUT', '/api/admin/mcp/settings', {
+      headers: { Cookie: sa.cookies, 'X-CSRF-Token': sa.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: true,
+        allowedRoles: ['super_admin', 'admin', 'hr'],
+        allowedScopes: ['pm.read', 'pm.write'],
+        personalTokensEnabled: true,
+        rateLimitPerMin: 90,
+      }),
+    });
+    assert.equal(settingsRes.status, 200);
+    assert.ok(settingsRes.json.allowedRoles.includes('hr'));
+
+    const okHr = await attemptOAuth('hr@bebest.am', 'HrPass!2026', hrSecret, 'pm.read');
+    assert.equal(okHr.ap.status, 302, 'HR role must authorize once enabled in allowedRoles');
+
+    // 7. Individual deny revokes emp1 active OAuth tokens immediately
+    const denyEmp1 = await httpReq(baseUrl, 'PUT', `/api/admin/mcp/users/${emp1Id}/permission`, {
+      headers: { Cookie: sa.cookies, 'X-CSRF-Token': sa.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policyMode: 'deny' }),
+    });
+    assert.equal(denyEmp1.status, 200);
+    const revokedPing = await httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${emp1Tok.json.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+    });
+    assert.equal(revokedPing.status, 401, 'Denied employee active bearer token must be revoked immediately');
+
+    // 8. Overview, Diagnostics (all 8 checks + diagnoseIntegrations), and Audit filtering
+    const ov = await httpReq(baseUrl, 'GET', '/api/admin/mcp/overview?includeRevoked=1', { headers: { Cookie: sa.cookies } });
+    assert.equal(ov.status, 200);
+    assert.ok(Array.isArray(ov.json.employees) && ov.json.employees.length >= 6);
+    assert.ok(Array.isArray(ov.json.diagnostics?.checks) && ov.json.diagnostics.checks.length === 8);
+    assert.ok(ov.json.stats.authFailuresTotal >= 3, 'Real auth failures must be recorded in stats');
+    assert.ok(ov.json.stats.revokedConnections >= 1, 'Revoked connections must be counted');
+
+    const intDiag = diagnoseIntegrationsLocal(db, cfg);
+    assert.ok(intDiag.components.claudeMcp, 'diagnoseIntegrationsLocal must include claudeMcp');
+    assert.equal(intDiag.components.claudeMcp.checksCount, 8);
+
+    const audFail = await httpReq(baseUrl, 'GET', '/api/admin/mcp/audit?status=denied&limit=20', { headers: { Cookie: sa.cookies } });
+    assert.equal(audFail.status, 200);
+    assert.ok(audFail.json.items.length >= 2);
+    assert.ok(audFail.json.items.every(l => l.status === 'denied'));
+    // Ensure zero token or secret exposure in audit payloads
+    const audText = JSON.stringify(audFail.json);
+    assert.ok(!audText.includes('stpm_mcpa_'), 'Audit logs must never expose access tokens');
+    assert.ok(!audText.includes('nc-secret-password'), 'Audit logs must never expose credentials');
+
+    // 9. Zero Nextcloud HTTP requests generated by any MCP admin operation
+    assert.equal(nextcloudHits, 0, 'MCP administration & diagnostics must generate ZERO Nextcloud requests');
+
+    // Suppress unused helper warnings
+    assert.equal(typeof buildMcpDiagnostics, 'function');
+    assert.equal(typeof evaluateEmployeeMcpAccess, 'function');
+    assert.ok(emp2 && saId && admId && hrId);
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    try { fakeNc?.closeAllConnections?.(); } catch { /* ignore */ }
+    if (appServer) await new Promise(r => appServer.close(r));
+    await new Promise(r => fakeNc.close(r));
+    try { db?.close(); } catch { /* ignore */ }
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });

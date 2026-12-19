@@ -16,3 +16,18 @@
 
 ## 5. `www.bebest.am` Redirect
 - SmartTech PM redirects `https://www.bebest.am/*` with `308 Permanent Redirect` to `https://bebest.am/*`. Ensure cPanel AutoSSL covers both hostnames and configure Claude with the canonical URL `https://bebest.am/mcp`.
+
+## 6. `Для вашей роли подключение MCP отключено администратором` (Role Not Permitted)
+- **Cause:** The employee's SmartTech PM role (for example `employee`, `manager`, or `hr`) is not enabled in the global MCP allowed roles list (`mcp_settings.allowed_roles_json`), and the employee does not have an individual `allow` override.
+- **Resolution via UI (no Terminal, no DB edits, no role escalation, 2FA stays mandatory):**
+  1. Sign in as **Super Admin** and open **Admin Panel → Claude AI / MCP** (`#mcp`).
+  2. Open **Diagnostics** (`#mcp/diagnostics`), select the employee in **Employee access troubleshooter**, and click **Allow individually (pm.read)** — OR open **Employee Connections** (`#mcp/employees`), click **Access** on the employee row, choose **Allow individually**, and select the permitted scopes (`pm.read` recommended by default).
+  3. To enable an entire role (including `hr`), open **Access & Permissions** (`#mcp/access`) and enable that role in **Allowed employee roles**.
+  4. Verify the employee has enabled **2FA (TOTP)** in `Settings → Security` — mandatory 2FA is never bypassed by individual permissions.
+
+## 7. Dedicated Claude AI / MCP Administration Center (`#mcp`, v2.0.1+)
+- **Overview (`#mcp/overview`):** Live MCP status, Connector URL with copy button, OAuth 2.1 status, connected employees, active/expired/revoked connections, authorization failures, and real request counts.
+- **Access & Permissions (`#mcp/access`):** Global kill switch, allowed roles (`super_admin`, `admin`, `hr`, `manager`, `employee`), scopes (`pm.read` default read-only, `pm.write`, `chat.read`), personal tokens toggle, per-user rate limits (`10..1200` req/min), and individual override list.
+- **Employee Connections (`#mcp/employees`):** Searchable/filterable table of all employees with avatar, role, policy/effective access status, connection status, 2FA status, granted scopes, last connection/activity, individual policy editor, and revocation controls.
+- **Diagnostics (`#mcp/diagnostics`):** 8 local diagnostic checks (0 outbound Nextcloud requests) integrated with **System Administration → Diagnostics** plus the interactive per-employee troubleshooter.
+- **Activity & Audit Logs (`#mcp/logs`):** Filterable MCP audit log viewer (date range, employee, event type, status, keyword) with automatic secret/token redaction.

@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.1 — 2026-12-19
+
+**Claude AI / MCP Administration Center & Fail-Closed Permissions**
+
+- **Dedicated Claude AI / MCP Admin Panel Page (`public/mcp-admin.js`, `public/index.html`, `public/app.js`, `public/app.css`, `public/i18n.js`, `public/sw.js`, `src/http.mjs`, `lib/release.mjs`):**
+  - Added dedicated **Claude AI / MCP** (`#mcp`) section in the Admin Panel sidebar right between **Security** and **System Setup** (and in mobile navigation + Admin Panel overview), with full HY/RU/EN localization, dark/light themes, and desktop/tablet/mobile/PWA responsiveness.
+  - Implemented 5 fully functional backend-connected tabs:
+    - **Overview** (`#mcp/overview`): live MCP server status, global enable/disable status, Connector URL with Copy button, OAuth 2.1 configuration status, connected employees, active/expired/revoked connections, real authorization failures, and total MCP request statistics (zero fabricated metrics).
+    - **Access & Permissions** (`#mcp/access`): Super Admin global toggle, allowed employee roles (`super_admin`, `admin`, `hr`, `manager`, `employee`), allowed scopes (`pm.read` default read-only, `pm.write`, `chat.read`), personal tokens toggle, per-user rate limit (`10..1200` req/min), and individual overrides summary (read-only view for regular `admin`, server-enforced 403 on unauthorized writes).
+    - **Employee Connections** (`#mcp/employees`): searchable and filterable employee table (avatar, email, role, policy & effective access status, connection status, 2FA status, granted scopes, last connection/activity), individual policy modal (`inherit` / `allow` / `deny` + per-employee scope subset), and confirmation-gated per-connection and revoke-all controls.
+    - **Diagnostics** (`#mcp/diagnostics`): 8 local diagnostic checks (globally disabled, role policy, individual denials, missing 2FA, OAuth configuration, expired/revoked connections, rate limits, DB schema) plus an interactive Employee Access Troubleshooter with 1-click read-only individual allow resolution and **zero outbound Nextcloud requests**.
+    - **Activity & Audit Logs** (`#mcp/logs`): filterable MCP audit log viewer (`dateFrom`, `dateTo`, `userId`, `eventType`, `status`, keyword search) with real counters and automatic redaction of all credentials, secrets, and tokens.
+- **Authorization Fix & Fail-Closed Per-Employee Policy (`migrations/023_mcp_employee_permissions.sql`, `src/mcp-oauth.mjs`, `src/mcp-server.mjs`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/diagnostics.mjs`, Schema `023`):**
+  - Builds cleanly on Codex's MCP admin backend foundation (`mcp_employee_permissions`, Schema `023`), adding `hr` to `MCP_ALLOWED_ROLES` and extending `mcp_employee_permissions` with `policy_mode` (`inherit` / `allow` / `deny`) and `allowed_scopes_json` (per-employee scope cap).
+  - Resolved `Для вашей роли подключение MCP отключено администратором`: Super Admin can now authorize a specific employee individually (defaulting to read-only `pm.read`) directly through the UI without Terminal commands, manual DB edits, role escalation, opening MCP to other employees, or disabling mandatory 2FA.
+  - Integrated local MCP diagnostics into `src/diagnostics.mjs` (`diagnoseIntegrationsLocal().components.claudeMcp`) and added `GET /api/admin/mcp/audit`.
+  - Fixed `audit_logs` timestamp column (`ts`) queries in MCP diagnostics and audit endpoints, and wired `user_avatars` join for employee avatars in `/api/admin/mcp/overview`.
+
 ## 2.0.0 — 2026-12-19
 
 **SmartTech PM Security, Stability & Automation Major Release**

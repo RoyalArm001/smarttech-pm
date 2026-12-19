@@ -1085,7 +1085,13 @@ export const TABLE_SPECS = [
     },
   },
   {
-    table: 'mcp_employee_permissions', pk: ['user_id'], autoInc: false, uniqueKeys: [], datetimeCols: new Set(['updated_at']), cols: ['user_id', 'enabled', 'updated_by', 'updated_at'], defaults: { enabled: 0 },
+    table: 'mcp_employee_permissions',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: ['user_id', 'enabled', 'policy_mode', 'allowed_scopes_json', 'updated_by', 'updated_at'],
+    defaults: { enabled: 0, policy_mode: 'inherit' },
   },
   {
     table: 'presence_settings',

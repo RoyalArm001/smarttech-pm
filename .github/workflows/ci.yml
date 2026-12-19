@@ -218,6 +218,7 @@ jobs:
         env:
           SCREENSHOT_DIR: ${{ runner.temp }}/ui-screenshots
       - run: node tests/browser-system-admin.mjs
+      - run: node tests/browser-mcp-admin.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

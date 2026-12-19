@@ -24,6 +24,7 @@ import {
 } from './monitoring-and-incidents.mjs';
 import { ensureSystemSettingsRow, getExpectedMysqlSchemaChecksums, MYSQL_SCHEMA_VERSION } from './mysql-schema.mjs';
 import { buildPresenceSummary, getPresenceRuntimeStats } from './presence.mjs';
+import { buildMcpDiagnostics } from './mcp-server.mjs';
 import { ROLES } from './rbac.mjs';
 
 const VALID_ROLES = new Set(ROLES);
@@ -1102,14 +1103,26 @@ export function diagnoseIntegrationsLocal(db, cfg, { employeeDiag = null } = {})
       configuredAccounts: emp.summary.googleConfigured,
       decryptErrors: emp.summary.googleDecryptErrors,
     },
-    claudeMcp: {
-      status: mcpEnabled ? DIAG_STATUS.HEALTHY : DIAG_STATUS.NOT_VERIFIED,
-      failureScope: 'none',
-      enabled: mcpEnabled,
-      oauthClients: mcpClientsCount,
-      activeConnections: mcpConnectionsCount,
-      activeTokens: mcpTokensCount,
-    },
+    claudeMcp: (() => {
+      const mcpDiag = buildMcpDiagnostics(db, cfg);
+      const hasCritical = mcpDiag.checks.some(c => c.status === 'critical');
+      const hasOperationalWarning = mcpDiag.checks.some(c =>
+        c.status === 'warning' && ['oauth_configuration', 'rate_limit_restrictions'].includes(c.code)
+      );
+      return {
+        status: hasCritical
+          ? DIAG_STATUS.CRITICAL
+          : (hasOperationalWarning ? DIAG_STATUS.WARNING : (mcpEnabled ? DIAG_STATUS.HEALTHY : DIAG_STATUS.NOT_VERIFIED)),
+        failureScope: hasCritical ? 'local_configuration' : 'none',
+        enabled: mcpEnabled,
+        oauthClients: mcpClientsCount,
+        activeConnections: mcpConnectionsCount,
+        activeTokens: mcpTokensCount,
+        checksCount: mcpDiag.checks.length,
+        warningChecks: mcpDiag.checks.filter(c => c.status === 'warning' || c.status === 'critical').map(c => c.code),
+        summary: mcpDiag.summary,
+      };
+    })(),
     oauthConfig: {
       status: googleSystemDecryptError ? DIAG_STATUS.CRITICAL : DIAG_STATUS.HEALTHY,
       failureScope: googleSystemDecryptError ? 'local_configuration' : 'none',

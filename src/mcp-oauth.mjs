@@ -15,7 +15,8 @@ import { isMissingSchemaError, resolveUserPermissions } from './rbac.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
 export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read']);
-export const MCP_ALLOWED_ROLES = Object.freeze(['super_admin', 'admin', 'manager', 'employee']);
+export const MCP_ALLOWED_ROLES = Object.freeze(['super_admin', 'admin', 'hr', 'manager', 'employee']);
+export const MCP_POLICY_MODES = Object.freeze(['inherit', 'allow', 'deny']);
 
 export const OFFICIAL_CLAUDE_CALLBACK_URIS = Object.freeze([
   'https://claude.ai/api/mcp/auth_callback',
@@ -605,7 +606,8 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
     return renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage: 'Неверный email, пароль или учётная запись отключена' });
   }
 
-  if (!employeeMcpAllowed(db, userRow.id) || !authParams.settings.allowedRoles.includes(userRow.access)) {
+  const accessEval = evaluateEmployeeMcpAccess(db, userRow, authParams.settings, { requireMfa: false });
+  if (!accessEval.allowed) {
     db.appendAuditLog({
       actorUserId: userRow.id,
       actorRole: userRow.access,
@@ -615,12 +617,30 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
       status: 'denied',
       ipAddress: ip,
       userAgent,
-      details: { reason: 'role_not_allowed' },
+      details: { reason: accessEval.reason, policyMode: accessEval.policyMode },
     });
-    return renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage: 'Для вашей роли подключение MCP отключено администратором' });
+    const denyMsg = accessEval.reason === 'individual_access_denied'
+      ? 'Индивидуальный доступ MCP для вашего аккаунта отключён администратором'
+      : accessEval.reason === 'mcp_globally_disabled'
+        ? 'Интеграция Claude AI / MCP отключена администратором'
+        : accessEval.reason === 'no_allowed_scopes'
+          ? 'Для вашего аккаунта не разрешено ни одного scope MCP'
+          : 'Для вашей роли подключение MCP отключено администратором';
+    return renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage: denyMsg });
   }
 
   if (!userRow.mfa_enabled || !userRow.mfa_secret_enc) {
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: 'mfa_required' },
+    });
     return renderOAuthAuthorizePage({
       cfg,
       res,
@@ -658,16 +678,18 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
 
   db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', matchedStep, userRow.id);
 
-  // Intersect approved scopes with requested & globally allowed scopes; default to pm.read if empty.
+  // Intersect approved scopes with requested, globally allowed, and per-employee allowed scopes; default to pm.read if permitted.
   const rawApproved = Array.isArray(body.approved_scopes)
     ? body.approved_scopes
     : (body.approved_scopes ? [body.approved_scopes] : []);
   const approved = [...new Set(
     rawApproved
       .map(s => String(s).trim())
-      .filter(s => authParams.requestedScopes.includes(s) && authParams.settings.allowedScopes.includes(s))
+      .filter(s => authParams.requestedScopes.includes(s) && accessEval.effectiveScopes.includes(s))
   )];
-  const finalScopes = approved.length ? approved : ['pm.read'];
+  const finalScopes = approved.length
+    ? approved
+    : (accessEval.effectiveScopes.includes('pm.read') ? ['pm.read'] : [accessEval.effectiveScopes[0]]);
 
   const rawCode = randomToken(32);
   const codeHash = sha256Hex(rawCode);
@@ -809,10 +831,11 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
     }
 
     const user = db.get(
-      "SELECT id, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
+      "SELECT id, access, active, mfa_enabled, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
       codeRow.user_id
     );
-    if (!user || !user.active || user.deleted_at || user.account_status !== 'active' || !employeeMcpAllowed(db, user.id) || !settings.allowedRoles.includes(user.access)) {
+    const codeAccess = user ? evaluateEmployeeMcpAccess(db, user, settings, { requireMfa: true }) : { allowed: false };
+    if (!codeAccess.allowed) {
       throw new HttpError(403, 'Пользователь не имеет права на подключение MCP', 'ACCESS_DENIED');
     }
 
@@ -940,10 +963,11 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
     }
 
     const user = db.get(
-      "SELECT id, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
+      "SELECT id, access, active, mfa_enabled, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
       tok.user_id
     );
-    if (!user || !user.active || user.deleted_at || user.account_status !== 'active' || !employeeMcpAllowed(db, user.id) || !settings.allowedRoles.includes(user.access)) {
+    const refreshAccess = user ? evaluateEmployeeMcpAccess(db, user, settings, { requireMfa: true }) : { allowed: false };
+    if (!refreshAccess.allowed) {
       revokeMcpConnection(db, tok.connection_id, null, 'account_disabled_or_role_denied');
       throw new HttpError(403, 'Доступ MCP для аккаунта отозван', 'ACCESS_DENIED');
     }
@@ -1142,8 +1166,16 @@ export function authenticateMcpBearer(db, cfg, req) {
     throw new HttpError(403, 'Персональные API-токены MCP отключены администратором', 'MCP_PERSONAL_TOKENS_DISABLED');
   }
   if (!row.active || !row.mfaEnabled || row.deletedAt || row.accountStatus !== 'active') return null;
-  if (!employeeMcpAllowed(db, row.userId) || !settings.allowedRoles.includes(row.access)) {
-    throw new HttpError(403, 'Доступ MCP для вашей роли отключён', 'MCP_ROLE_FORBIDDEN');
+  const bearerAccess = evaluateEmployeeMcpAccess(db, {
+    id: row.userId,
+    access: row.access,
+    active: row.active,
+    mfa_enabled: row.mfaEnabled,
+    deleted_at: row.deletedAt,
+    account_status: row.accountStatus,
+  }, settings, { requireMfa: true });
+  if (!bearerAccess.allowed) {
+    throw new HttpError(403, 'Доступ MCP для вашей роли или аккаунта отключён', 'MCP_ROLE_FORBIDDEN');
   }
 
   // Audience / resource validation
@@ -1155,8 +1187,8 @@ export function authenticateMcpBearer(db, cfg, req) {
   // Enforce distributed 120 req/min rate limit per user
   checkDistributedMcpRateLimit(db, `mcp:u:${row.userId}`, settings.rateLimitPerMin);
 
-  // Intersect granted scopes with currently permitted global scopes
-  const effectiveScopes = parseScopesString(row.scopes, settings.allowedScopes);
+  // Intersect granted scopes with currently permitted global & per-employee scopes
+  const effectiveScopes = parseScopesString(row.scopes, bearerAccess.effectiveScopes);
   const nowSql = utcNowSql();
   try {
     db.run('UPDATE mcp_tokens SET last_used_at = ? WHERE id = ?', nowSql, row.tokenId);
@@ -1194,8 +1226,15 @@ export function createPersonalMcpToken(db, cfg, req, user, input = {}, ip = '', 
   if (!settings.enabled || !settings.personalTokensEnabled) {
     throw new HttpError(403, 'Персональные API-токены MCP отключены администратором', 'MCP_PERSONAL_TOKENS_DISABLED');
   }
-  if (!employeeMcpAllowed(db, user.id) || !settings.allowedRoles.includes(user.access)) {
-    throw new HttpError(403, 'Вашей роли не разрешено создавать MCP токены');
+  const ptAccess = evaluateEmployeeMcpAccess(db, {
+    id: user.id,
+    access: user.access,
+    active: 1,
+    mfa_enabled: 1,
+    account_status: 'active',
+  }, settings, { requireMfa: false });
+  if (!ptAccess.allowed) {
+    throw new HttpError(403, 'Для вашего аккаунта или роли не разрешено создавать MCP токены');
   }
   const uRow = db.get('SELECT id, mfa_enabled, mfa_secret_enc, mfa_last_used_step FROM users WHERE id = ?', user.id);
   if (!uRow?.mfa_enabled || !uRow.mfa_secret_enc) {
@@ -1216,7 +1255,7 @@ export function createPersonalMcpToken(db, cfg, req, user, input = {}, ip = '', 
 
   const label = str(input.label || 'Claude Code Token', 'Название токена', { required: true, max: 120 });
   const rawScopes = Array.isArray(input.scopes) ? input.scopes.join(' ') : String(input.scopes || 'pm.read');
-  const scopes = parseScopesString(rawScopes, settings.allowedScopes);
+  const scopes = parseScopesString(rawScopes, ptAccess.effectiveScopes);
   if (!scopes.length) throw new HttpError(400, 'Укажите хотя бы один допустимый scope');
   const days = Math.trunc(Number(input.expiresInDays || 30));
   if (!Number.isInteger(days) || days < 1 || days > 90) {
@@ -1320,26 +1359,157 @@ export function listMcpConnections(db, { userId = null, includeRevoked = false }
   }
 }
 
-export function employeeMcpAllowed(db, userId) {
+export function getEmployeeMcpPolicy(db, userId) {
   try {
-    const row = db.get('SELECT enabled FROM mcp_employee_permissions WHERE user_id = ?', userId);
-    return !row || Number(row.enabled) === 1;
-  } catch { return false; }
+    const row = db.get(
+      'SELECT enabled, policy_mode AS policyMode, allowed_scopes_json AS allowedScopesJson, updated_by AS updatedBy, updated_at AS updatedAt FROM mcp_employee_permissions WHERE user_id = ?',
+      userId
+    );
+    if (!row) {
+      return { exists: false, enabled: true, policyMode: 'inherit', allowedScopes: null, updatedBy: null, updatedAt: null, dbError: false };
+    }
+    let policyMode = MCP_POLICY_MODES.includes(row.policyMode) ? row.policyMode : (Number(row.enabled) === 1 ? 'allow' : 'deny');
+    if (policyMode === 'inherit' && Number(row.enabled) === 0 && !row.policyMode) policyMode = 'deny';
+    let allowedScopes = null;
+    if (row.allowedScopesJson) {
+      try {
+        const parsed = JSON.parse(row.allowedScopesJson);
+        if (Array.isArray(parsed)) {
+          const clean = [...new Set(parsed.filter(s => MCP_SCOPES.includes(s)))];
+          if (clean.length) allowedScopes = clean;
+        }
+      } catch { /* corrupt scopes JSON fails closed below if needed */ }
+    }
+    return {
+      exists: true,
+      enabled: policyMode !== 'deny',
+      policyMode,
+      allowedScopes,
+      updatedBy: row.updatedBy ? Number(row.updatedBy) : null,
+      updatedAt: row.updatedAt || null,
+      dbError: false,
+    };
+  } catch (err) {
+    // Fallback for pre-023 or legacy column layout; fail closed on DB error!
+    try {
+      const legacy = db.get('SELECT enabled FROM mcp_employee_permissions WHERE user_id = ?', userId);
+      if (!legacy) return { exists: false, enabled: true, policyMode: 'inherit', allowedScopes: null, updatedBy: null, updatedAt: null, dbError: false };
+      const isOn = Number(legacy.enabled) === 1;
+      return { exists: true, enabled: isOn, policyMode: isOn ? 'allow' : 'deny', allowedScopes: null, updatedBy: null, updatedAt: null, dbError: false };
+    } catch {
+      return { exists: false, enabled: false, policyMode: 'deny', allowedScopes: [], updatedBy: null, updatedAt: null, dbError: true };
+    }
+  }
+}
+
+export function evaluateEmployeeMcpAccess(db, userRow, settingsInput = null, { requireMfa = false } = {}) {
+  const settings = settingsInput || getMcpSettings(db);
+  const policy = getEmployeeMcpPolicy(db, userRow?.id);
+  const roleAllowed = Boolean(userRow?.access && settings.allowedRoles.includes(userRow.access));
+  const effectiveScopes = policy.allowedScopes
+    ? settings.allowedScopes.filter(s => policy.allowedScopes.includes(s))
+    : [...settings.allowedScopes];
+
+  const base = {
+    policyMode: policy.policyMode,
+    employeeEnabled: policy.enabled,
+    roleAllowed,
+    allowedScopes: policy.allowedScopes,
+    effectiveScopes,
+    mfaEnabled: Boolean(userRow?.mfa_enabled ?? userRow?.mfaEnabled),
+  };
+
+  if (policy.dbError) return { ...base, allowed: false, reason: 'db_error' };
+  if (!settings.enabled) return { ...base, allowed: false, reason: 'mcp_globally_disabled' };
+  if (!userRow || !userRow.active || userRow.deleted_at || (userRow.account_status && userRow.account_status !== 'active')) {
+    return { ...base, allowed: false, reason: 'account_inactive' };
+  }
+  if (policy.policyMode === 'deny') return { ...base, allowed: false, reason: 'individual_access_denied' };
+  if (policy.policyMode === 'inherit' && !roleAllowed) return { ...base, allowed: false, reason: 'role_not_permitted' };
+  if (!effectiveScopes.length) return { ...base, allowed: false, reason: 'no_allowed_scopes' };
+  if (requireMfa && !base.mfaEnabled) return { ...base, allowed: false, reason: 'mfa_required' };
+  return { ...base, allowed: true, reason: 'ok' };
+}
+
+export function employeeMcpAllowed(db, userId) {
+  const policy = getEmployeeMcpPolicy(db, userId);
+  return !policy.dbError && policy.policyMode !== 'deny';
 }
 
 export function saveEmployeeMcpPermission(db, actor, userId, input, ip = '', userAgent = '') {
   if (actor?.access !== 'super_admin') throw new HttpError(403, 'Super Admin required');
-  rejectUnknownFields(input || {}, ['enabled']);
-  if (!Number.isSafeInteger(userId) || userId <= 0 || typeof input?.enabled !== 'boolean') throw new HttpError(400, 'Invalid employee permission');
-  if (!db.get('SELECT id FROM users WHERE id = ? AND deleted_at IS NULL', userId)) throw new HttpError(404, 'Employee not found');
-  db.tx(() => {
-    db.run('INSERT OR IGNORE INTO mcp_employee_permissions (user_id, enabled) VALUES (?, 0)', userId);
-    db.run('UPDATE mcp_employee_permissions SET enabled = ?, updated_by = ?, updated_at = ? WHERE user_id = ?', input.enabled ? 1 : 0, actor.id, utcNowSql(), userId);
-    if (!input.enabled) {
-      db.run("UPDATE mcp_connections SET revoked_at = ?, revoked_by = ?, revoked_reason = 'employee_permission_revoked', updated_at = ? WHERE user_id = ? AND revoked_at IS NULL", utcNowSql(), actor.id, utcNowSql(), userId);
-      db.run('UPDATE mcp_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', utcNowSql(), userId);
+  rejectUnknownFields(input || {}, ['enabled', 'policyMode', 'allowedScopes']);
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new HttpError(400, 'Invalid employee permission');
+  const hasEnabled = input?.enabled !== undefined;
+  const hasPolicyMode = input?.policyMode !== undefined;
+  if (!hasEnabled && !hasPolicyMode && input?.allowedScopes === undefined) {
+    throw new HttpError(400, 'Invalid employee permission');
+  }
+  if (hasEnabled && typeof input.enabled !== 'boolean') throw new HttpError(400, 'Invalid employee permission');
+  if (hasPolicyMode && !MCP_POLICY_MODES.includes(input.policyMode)) throw new HttpError(400, 'Invalid policyMode');
+
+  let nextScopesJson = undefined;
+  if (input?.allowedScopes !== undefined) {
+    if (input.allowedScopes === null) {
+      nextScopesJson = null;
+    } else if (!Array.isArray(input.allowedScopes) || !input.allowedScopes.length || input.allowedScopes.some(s => !MCP_SCOPES.includes(s))) {
+      throw new HttpError(400, 'Invalid employee MCP scopes');
+    } else {
+      nextScopesJson = JSON.stringify([...new Set(input.allowedScopes)]);
     }
-    db.appendAuditLog({ actorUserId: actor.id, actorRole: actor.access, action: 'mcp.employee_permission_updated', targetType: 'user', targetId: String(userId), status: 'success', ipAddress: ip, userAgent, details: { enabled: input.enabled } });
+  }
+
+  const targetUser = db.get("SELECT id, access, active, COALESCE(account_status, 'active') AS account_status, deleted_at FROM users WHERE id = ? AND deleted_at IS NULL", userId);
+  if (!targetUser) throw new HttpError(404, 'Employee not found');
+
+  const curPolicy = getEmployeeMcpPolicy(db, userId);
+  const nextPolicyMode = hasPolicyMode
+    ? input.policyMode
+    : (hasEnabled ? (input.enabled ? 'allow' : 'deny') : curPolicy.policyMode);
+  const nextEnabledBit = nextPolicyMode === 'deny' ? 0 : 1;
+  const finalScopesJson = nextScopesJson !== undefined
+    ? nextScopesJson
+    : (curPolicy.allowedScopes ? JSON.stringify(curPolicy.allowedScopes) : null);
+
+  const settings = getMcpSettings(db);
+  const willBeDenied = nextPolicyMode === 'deny' || (nextPolicyMode === 'inherit' && !settings.allowedRoles.includes(targetUser.access));
+  const nowSql = utcNowSql();
+
+  db.tx(() => {
+    db.run('INSERT OR IGNORE INTO mcp_employee_permissions (user_id, enabled, policy_mode) VALUES (?, 0, ?)', userId, 'inherit');
+    db.run(
+      'UPDATE mcp_employee_permissions SET enabled = ?, policy_mode = ?, allowed_scopes_json = ?, updated_by = ?, updated_at = ? WHERE user_id = ?',
+      nextEnabledBit, nextPolicyMode, finalScopesJson, actor.id, nowSql, userId
+    );
+    if (willBeDenied) {
+      db.run(
+        "UPDATE mcp_connections SET revoked_at = ?, revoked_by = ?, revoked_reason = 'employee_permission_revoked', updated_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        nowSql, actor.id, nowSql, userId
+      );
+      db.run('UPDATE mcp_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', nowSql, userId);
+    }
+    db.appendAuditLog({
+      actorUserId: actor.id,
+      actorRole: actor.access,
+      action: 'mcp.employee_permission_updated',
+      targetType: 'user',
+      targetId: String(userId),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        enabled: nextEnabledBit === 1,
+        policyMode: nextPolicyMode,
+        allowedScopes: finalScopesJson ? JSON.parse(finalScopesJson) : null,
+        revokedExisting: willBeDenied,
+      },
+    });
   });
-  return { userId, enabled: input.enabled };
+
+  return {
+    userId,
+    enabled: nextEnabledBit === 1,
+    policyMode: nextPolicyMode,
+    allowedScopes: finalScopesJson ? JSON.parse(finalScopesJson) : null,
+  };
 }

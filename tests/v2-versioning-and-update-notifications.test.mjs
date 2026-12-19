@@ -116,19 +116,19 @@ test('1. Three-digit release versioning policy (0-9 minor/patch) and historical 
   const pkgJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const lockJson = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'public/manifest.webmanifest'), 'utf8'));
-  assert.equal(verJson.version, '2.0.0');
-  assert.equal(pkgJson.version, '2.0.0');
-  assert.equal(lockJson.version, '2.0.0');
-  assert.equal(lockJson.packages[''].version, '2.0.0');
-  assert.equal(manifest.version, '2.0.0');
-  assert.equal(manifest.version_name, 'v2.0.0');
+  const currentVer = verJson.version;
+  assert.equal(pkgJson.version, currentVer);
+  assert.equal(lockJson.version, currentVer);
+  assert.equal(lockJson.packages[''].version, currentVer);
+  assert.equal(manifest.version, currentVer);
+  assert.equal(manifest.version_name, `v${currentVer}`);
   assertValidReleaseVersion(verJson.version, { requireV2Policy: true });
 
-  // Release inspector rejects non-compliant 2.0.10 bundle while accepting valid 2.0.0 bundle
+  // Release inspector rejects non-compliant 2.0.10 bundle while accepting valid current bundle
   const packed = pack(root);
   const digest = 'sha256:' + createHash('sha256').update(packed).digest('hex');
-  const okRes = inspect(packed, { version: '2.0.0', digest });
-  assert.equal(okRes.meta.version, '2.0.0');
+  const okRes = inspect(packed, { version: currentVer, digest });
+  assert.equal(okRes.meta.version, currentVer);
 
   const badBundle = JSON.parse(packed);
   for (const name of ['version.json', 'package.json', 'package-lock.json']) {
@@ -308,7 +308,8 @@ test('3. Global update controls, RBAC, presence piggyback, pause guards, 0 Nextc
   // Super Admin reads announcement overview & sees connected employees (SA + Emp)
   const ann0 = await reqJson(base, '/api/v1/system/announcement', { cookie: sa.cookie });
   assert.equal(ann0.status, 200);
-  assert.equal(ann0.data.currentVersion, '2.0.0');
+  const expectedVer = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).version;
+  assert.equal(ann0.data.currentVersion, expectedVer);
   assert.equal(ann0.data.versionPolicy.scheme, 'three-digit-0-9');
   assert.ok(ann0.data.connectedEmployees.totalConnected >= 2, 'Connected employees must reflect live presence sessions');
 

@@ -302,7 +302,7 @@ const upgradeServices = {
 const postHealth = await probePassengerHealth(ctx, vNewId, targetMeta.version);
 assert.equal(postHealth.secure, true);
 assert.equal(postHealth.data.version, targetMeta.version);
-assert.equal(Number(postHealth.data.schema), 22);
+assert.equal(Number(postHealth.data.schema), 23);
 assert.match(String(postHealth.data.dbVersion || ''), /10\.11.*MariaDB/i);
 
 // Confirm canonical ledger upgrade, business row preservation, and verified pre_update encrypted backup
