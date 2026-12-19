@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.10.7">
-    <img alt="Release" src="https://img.shields.io/badge/release-v1.10.7-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.1">
+    <img alt="Release" src="https://img.shields.io/badge/release-v2.0.1-2f81f7?style=for-the-badge">
   </a>
-  <img alt="Source Version" src="https://img.shields.io/badge/source-1.10.7-1f6feb?style=for-the-badge">
+  <img alt="Source Version" src="https://img.shields.io/badge/source-2.0.1-1f6feb?style=for-the-badge">
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
   </a>
@@ -56,13 +56,15 @@
 
 | Параметр | Значение |
 |---|---|
-| Application version | **1.10.7** (`main`) |
-| Release | [v1.10.7](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.10.7) (publication requires CI) |
-| Database schema | **020** |
-| API | `v1` |
+| Application version | **2.0.1** (`main`) |
+| Release | [v2.0.1](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.1) (9/9 CI verified) |
+| Versioning policy | Three-digit `0..9` minor/patch (`2.0.0 → 2.0.1 → … → 2.0.9 → 2.1.0 → … → 3.0.0`) |
+| Database schema | **023** (72 tables, additive migrations, encrypted SQLite backup compatible) |
+| API | `v1` + MCP `2025-11-25` (OAuth 2.1 + PKCE + 2FA) |
 | Live database | **MySQL / MariaDB only** |
 | Recovery snapshot | SQLite, encrypted AES-256-GCM |
 | Server runtime | Node.js **22.13+** |
+| Web / PWA version | **2.0.1** (`manifest.webmanifest` + stamped `sw.js`) |
 | Mobile client | Expo, Android / iOS, mobile version **1.2.0** |
 | Production domain | [https://bebest.am](https://bebest.am) |
 
@@ -121,16 +123,16 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - Notification deep links to tasks and discussions.
 - Notification preferences and per-device push subscriptions.
 
-### Обновления и администрирование
+### Обновления, диагностика и администрирование
 
-- Super Admin system status dashboard.
+- Super Admin **System Administration Center** (`#system`): System Overview, Diagnostics, Nextcloud Control, Update Center, Backups, Recovery & Rollback, System Logs.
+- **Automated System Diagnostics & Self-Healing (`#system/diagnostics`)**: pre-update and post-update integrity baselines, local credential decryptability checks (zero external traffic), bounded recovery actions, and 6-tier overload protection.
+- **Real-Time Employee Presence Monitoring**: 4-state live presence (`Online`, `Away`, `Offline`, `Never logged in`) with cross-tab heartbeat deduplication and zero Nextcloud dependency.
+- **Global Real-Time Update Notifications**: 15-state synchronized rollout lifecycle with live `30 → 0s` countdown across all tabs and installed PWAs, draft preservation, controlled maintenance mode, and jittered reload.
+- **Dedicated Claude AI / MCP Administration Center (`#mcp`)**: 5 tabs (Overview, Access & Permissions, Employee Connections, Diagnostics with per-employee troubleshooter, Activity & Audit Logs) with fail-closed `inherit` / `allow` / `deny` per-employee policies and per-employee scope caps.
 - Permanent Setup Lock after database configuration.
-- GitHub Release / Git update checks.
-- Verified release SHA-256 and schema compatibility.
-- Pre-update encrypted backup.
-- Health check and automatic rollback.
+- GitHub Release / Git update checks, SHA-256 verification, pre-update encrypted backup, health check and automatic rollback.
 - Security overview, incident view and detailed audit log.
-- Backup history and retention view.
 
 ## Безопасность и контроль доступа
 
@@ -156,7 +158,13 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - Official Nextcloud Login Flow v2.
 - Nextcloud Files browsing, preview and attachment import.
 - Nextcloud Talk rooms, message history, incremental sync, read status and file sharing.
+- Centralized **Nextcloud Control Center (`#system/nextcloud`)**: `manual` / `balanced` / `automatic` modes, distributed rate limits, request deduplication, adaptive circuit breaker, emergency background/full pause, and local `1h`–`30d` telemetry charts.
 - SSRF protection and host allow-list.
+
+### Claude AI / MCP
+
+- Remote Streamable HTTP MCP server (`https://bebest.am/mcp`, protocol `2025-11-25`) with OAuth 2.1 + PKCE S256, CIMD/DCR, and mandatory 2FA.
+- Dedicated 5-tab **Claude AI / MCP** Admin Center (`#mcp`) supporting global kill switch, allowed roles (`super_admin`, `admin`, `hr`, `manager`, `employee`), read-only default scopes (`pm.read`, `pm.write`, `chat.read`), individual employee `allow`/`deny`/`inherit` overrides without role escalation, 8 local diagnostic checks, and redacted audit logs.
 
 ### Google Drive
 
@@ -301,6 +309,11 @@ tests/              — server, browser and staging tests
 
 - [CHANGELOG.md](CHANGELOG.md)
 - [AI-PROMPTS.md](docs/AI-PROMPTS.md)
+- [Diagnostics and recovery](docs/operations/DIAGNOSTICS-AND-RECOVERY.md)
+- [Employee presence monitoring](docs/operations/PRESENCE-MONITORING.md)
+- [Update notifications & versioning policy](docs/operations/UPDATE-NOTIFICATIONS-AND-VERSIONING.md)
+- [Nextcloud Control Center](docs/integrations/NEXTCLOUD-CONTROL.md)
+- [Claude AI / MCP Setup & Troubleshooting](docs/integrations/MCP-TROUBLESHOOTING.md)
 - [cPanel installation](docs/deployment/CPANEL_INSTALLATION.md)
 - [Deployment and rollback](docs/deployment/DEPLOYMENT.md)
 - [Backup and recovery](docs/deployment/BACKUP_RECOVERY.md)
