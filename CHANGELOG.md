@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.2 — 2026-12-19
+
+- Publish the MCP connection-page fixes from ea14930 and 9c3d9fb so Update Center can install them from a new release.
+- Use the existing profile authenticator for Claude authorization; explain fresh-code and disabled-factor behavior.
+- Add a same-origin button to authenticated QR enrollment in a new tab, preserving the OAuth consent page.
+- Correct Settings → Security enrollment instructions and verify the full missing-MFA → QR setup → confirmation → successful OAuth flow.
+- No schema or dependency changes; existing permissions, 2FA, CSRF and PKCE protections remain enforced.
+
 ## 2.0.1 — 2026-12-19
 
 **Claude AI / MCP Administration Center & Fail-Closed Permissions**
