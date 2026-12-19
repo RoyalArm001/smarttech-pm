@@ -827,3 +827,17 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   3. Added **«Доступ по отделам»** card/modal in `#mcp/access` and department filter/badge in `#mcp/employees` (`public/mcp-admin.js`, `public/i18n.js`, HY/RU/EN).
   4. Updated `public/integrations.js` so **Claude AI & Gemini / MCP** appears automatically only to employees/departments with AI access (`effectiveAllowed === true`), admins, or users with existing connections.
 - **Verification:** Extended `tests/mcp-claude-integration.test.mjs` with end-to-end `v2.0.6` test (all 25 tools, CRUD, Talk write + `chat.read` rejection, department allow/deny + immediate revocation, individual override, schema 024 diagnostics), updated schema assertions across migration/backup/wizard tests, verified `tests/i18n-ui.test.mjs`, `tests/migration-007-to-011.test.mjs`, `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.6`.
+
+---
+
+## 44. 2026-12-19 — Antigravity: `v2.0.7` Complete MCP Write Toolset (Move Tasks, Approvals, Files, Time Logs, Notifications & Employees)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.7 Complete MCP Write Tools log](worklogs/antigravity-2026-12-19-v207-mcp-complete-write-tools.md)
+- **Implemented Additions (`src/mcp-server.mjs`, `src/mcp-oauth.mjs`, `public/mcp-admin.js`, `public/i18n.js` — 32 MCP tools total, Schema `024` unchanged):**
+  - Moving tasks/requests between projects (`projectId` on `update_task`/`update_request`).
+  - Reviewer (`managerId`), approver (`directorId`), `coassignees`, `watchers`, `workflowType`, `approvalNote` on tasks/requests, plus **`update_task_approval`** (`submit_manager`, `manager_approve`, `director_approve`, `reject`, `reopen`) matching `POST /api/tasks/:id/approval`.
+  - Encrypted file uploads via **`upload_file`** (up to 5 MiB base64/text, `/mcp` body cap 8 MiB) reusing `handleStreamingUpload`.
+  - Time tracking CRUD: **`create_time_entry`**, **`update_time_entry`**, **`delete_time_entry`**.
+  - Notifications read: **`mark_notifications_read`** (by ID list or `all: true`).
+  - Employee updates: **`update_user`** (strict role hierarchy, last-super-admin protection, immediate session/MCP revocation on deactivation, zero password/MFA access).
+- **Verification:** Extended `tests/mcp-claude-integration.test.mjs` with comprehensive `v2.0.7` test (all 7 tests PASS), `tests/i18n-ui.test.mjs` (2/2 PASS), Playwright `tests/browser-mcp-admin.mjs`, `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.7`.

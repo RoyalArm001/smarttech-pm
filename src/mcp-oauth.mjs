@@ -730,7 +730,7 @@ export function renderOAuthAuthorizePage({
 
   const scopeDescs = {
     'pm.read': 'Чтение проектов, задач, заявок, сотрудников, учёта времени и уведомлений / Read projects, tasks, requests, employees & notifications',
-    'pm.write': 'Создание, изменение и удаление проектов, задач, заявок и комментариев / Create, update & delete projects, tasks, requests & comments',
+    'pm.write': 'Создание, изменение, перенос и удаление проектов/задач/заявок/комментариев, согласования, загрузка файлов, учёт времени, уведомления и изменение сотрудников (по вашим правам) / Full authorized PM write access',
     'chat.read': 'Чтение доступных чатов Nextcloud Talk / Read authorized Nextcloud Talk conversations',
     'chat.write': 'Отправка сообщений и создание комнат Nextcloud Talk / Send messages & create Nextcloud Talk rooms',
   };
@@ -771,7 +771,7 @@ export function renderOAuthAuthorizePage({
   const scopesFieldset = `
       <fieldset style="border:none;padding:0;margin:0 0 16px">
         <legend style="font-size:13px;font-weight:600;margin-bottom:4px">Разрешения / Scopes (по умолчанию отмечено только чтение)</legend>
-        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать, редактировать и удалять проекты, задачи, заявки и комментарии, отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>, для отправки сообщений и создания комнат — <strong>chat.write</strong>. Фактический доступ также ограничен политикой вашей роли, отдела и индивидуальными правами.</p>
+        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать, редактировать, переносить и удалять проекты/задачи, управлять согласованиями, файлами, временем, уведомлениями и сотрудниками (по вашим правам), отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>, для отправки сообщений и создания комнат — <strong>chat.write</strong>.</p>
         ${scopeRows}
       </fieldset>`;
 

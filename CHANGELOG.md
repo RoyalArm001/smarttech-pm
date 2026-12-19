@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.7 — 2026-12-19
+
+**Complete MCP Write Toolset (Move Tasks, Approvals, File Uploads, Time Logs, Notifications & Employees)**
+
+- **Full SmartTech PM Write Parity in MCP (`src/mcp-server.mjs`, `src/mcp-oauth.mjs`, `public/mcp-admin.js`, `public/i18n.js` — 32 tools total):**
+  - **Move tasks/requests between projects:** added `projectId` to `update_task` and `update_request` with target project existence & access checks (`isAdminOrAbove || canAccessProject`) and `updated_at` updates on both projects.
+  - **Reviewer / Approver & Approval Workflow:** added `managerId`, `directorId`, `workflowType`, `coassignees`, `watchers`, and `approvalNote` to `create_task` / `update_task` / `update_request`, plus new **`update_task_approval`** (`submit_manager`, `manager_approve`, `director_approve`, `reject`, `reopen`) with full checklist enforcement, notifications, and audit logging.
+  - **Encrypted File Upload:** added **`upload_file`** (up to 5 MiB via `contentBase64` or `contentText`; `/mcp` JSON body limit raised to 8 MiB) routing through `handleStreamingUpload` for full AES-256-GCM encryption, magic-byte validation, quotas, deduplication, and audit logging.
+  - **Time Tracking (Work Logs):** added **`create_time_entry`**, **`update_time_entry`**, and **`delete_time_entry`** with `worklogs` permission & project ownership parity.
+  - **Notifications:** added **`mark_notifications_read`** (`notificationIds` or `all: true`) scoped strictly to the connected user.
+  - **Employee Management:** added **`update_user`** (`title`, `access`, `active`, `departmentId`/`department`, `positionId`, `managerId`, `directorId`, `preferredLanguage`, `permissions`) enforcing role hierarchy, last-active-super-admin guard, and immediate session/MCP revocation on deactivation (never touching passwords or 2FA).
+- **No schema changes (stays Schema `024`).**
+
 ## 2.0.6 — 2026-12-19
 
 **Full MCP Create/Edit/Delete + Talk Write, Per-Department AI Access Control (Schema `024`) & Conditional User AI Visibility**

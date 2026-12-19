@@ -2496,6 +2496,8 @@
     ['Отправка сообщений в Nextcloud Talk', 'Send messages to Nextcloud Talk', 'Հաղորդագրությունների ուղարկում Nextcloud Talk-ում'],
     ['Отправка сообщений и создание комнат Nextcloud Talk от имени подключённого сотрудника.', 'Send messages and create Nextcloud Talk rooms on behalf of the connected employee.', 'Հաղորդագրությունների ուղարկում և սենյակների ստեղծում Nextcloud Talk-ում՝ միացված աշխատակցի անունից։'],
     ['Изменён доступ MCP для отдела', 'Department MCP access updated', 'Բաժնի MCP հասանելիությունը փոփոխվել է'],
+    ['Полная запись в SmartTech PM (по вашим правам)', 'Full write access in SmartTech PM (within your permissions)', 'SmartTech PM-ում գրառման լիարժեք հասանելիություն (ձեր իրավունքներով)'],
+    ['Проекты, задачи (включая перенос и согласования), заявки, комментарии, удаление, загрузка файлов, учёт времени, отметка уведомлений и изменение сотрудников.', 'Projects, tasks (including moving and approvals), requests, comments, deletion, file uploads, time tracking, marking notifications read, and employee updates.', 'Նախագծեր, առաջադրանքներ (ներառյալ տեղափոխում և հաստատումներ), հայտեր, մեկնաբանություններ, ջնջում, ֆայլերի վերբեռնում, ժամանակի հաշվառում, ծանուցումների նշում և աշխատակիցների խմբագրում։'],
     ['Сотрудники с индивидуальным разрешением, запретом или персональным ограничением областей доступа.', 'Employees with an individual allow/deny override or custom scope restriction.', 'Անհատական թույլտվություն, արգելք կամ տիրույթների անհատական սահմանափակում ունեցող աշխատակիցներ։'],
     ['Управлять сотрудниками', 'Manage employees', 'Կառավարել աշխատակիցներին'],
     ['Индивидуальная политика', 'Individual policy', 'Անհատական քաղաքականություն'],

@@ -334,7 +334,7 @@ test('MCP OAuth 2.1 + 2FA, all 18 tools, RBAC isolation, concurrency, Nextcloud 
     assert.equal(initRes.json.result.protocolVersion, '2025-03-26');
 
     const dirTools = await mcpCall(dirTokens.access_token, 'tools/list');
-    assert.equal(dirTools.json.result.tools.length, 23, 'All 23 pm.read/pm.write/chat.read MCP tools must be exposed');
+    assert.equal(dirTools.json.result.tools.length, 30, 'All 30 pm.read/pm.write/chat.read MCP tools must be exposed');
 
     const pm2Tools = await mcpCall(pm2Tokens.access_token, 'tools/list');
     assert.equal(pm2Tools.json.result.tools.every(t => t.annotations.readOnlyHint === true), true, 'pm.read token must only list read-only tools');
@@ -2163,6 +2163,254 @@ test('v2.0.6: Full MCP CRUD (create/edit/delete + Talk write), per-department ac
     try { ncServer?.closeAllConnections?.(); } catch { /* ignore */ }
     await new Promise(r => appServer?.close(r));
     await new Promise(r => ncServer?.close(r));
+    try { db?.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('v2.0.7: Move task, reviewer/approver workflow, file upload, time tracking, notifications read, and update_user with strict RBAC', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-v207-'));
+  let db = null;
+  let appServer = null;
+  try {
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      SMARTTECH_DATA_DIR: dir,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3307',
+      DB_NAME: 'cfg_only_mcp_v207',
+      DB_USER: 'root',
+      DB_PASSWORD: 'test-config-password',
+      SESSION_SECRET: 's'.repeat(48),
+      DATA_ENCRYPTION_KEY: 'd'.repeat(64),
+    });
+    cfg.integrations.allowLocalInTest = true;
+    db = openDatabase(path.join(dir, 'v207.sqlite'));
+    initSqliteBackupSchema(db.raw);
+
+    const routes = createRoutes(db, cfg);
+    const handler = createRequestHandler({ db, cfg, routes });
+    appServer = http.createServer(handler);
+    await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+    cfg.appOrigin = baseUrl;
+
+    const hash = await hashPassword('StrongPass!2026');
+    const makeUser = (name, email, role, deptId = null, deptName = '') => {
+      const secret = generateTotpSecret();
+      const uid = Number(db.run(
+        "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, mfa_secret_enc, department_id, department, account_status) VALUES (?, 'Staff', ?, ?, ?, 1, 1, '', ?, ?, 'active')",
+        name, email, hash, role, deptId, deptName
+      ).lastInsertRowid);
+      db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(secret, mfaSubkey(cfg), `user:${uid}`), uid);
+      return { uid, secret };
+    };
+
+    const deptId = Number(db.run("INSERT INTO departments (name, description, active) VALUES ('Engineering', 'Eng', 1)").lastInsertRowid);
+    const sa = makeUser('Super', 'sa@bebest.am', 'super_admin');
+    const adm = makeUser('Director', 'dir@bebest.am', 'admin');
+    const hr = makeUser('HR Lead', 'hr@bebest.am', 'hr');
+    const mgr = makeUser('PM Mgr', 'mgr@bebest.am', 'manager');
+    const emp = makeUser('Dev Emp', 'emp@bebest.am', 'employee');
+
+    saveMcpSettings(db, { id: sa.uid, access: 'super_admin' }, {
+      enabled: true,
+      allowedRoles: ['super_admin', 'admin', 'hr', 'manager', 'employee'],
+      allowedScopes: ['pm.read', 'pm.write', 'chat.read', 'chat.write'],
+      personalTokensEnabled: true,
+      rateLimitPerMin: 120,
+    });
+
+    const p1Id = Number(db.run("INSERT INTO projects (name, status, priority, owner_id) VALUES ('Proj A', 'active', 'high', ?)", mgr.uid).lastInsertRowid);
+    const p2Id = Number(db.run("INSERT INTO projects (name, status, priority, owner_id) VALUES ('Proj B', 'active', 'medium', ?)", adm.uid).lastInsertRowid);
+    db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", p1Id, emp.uid);
+
+    const dcr = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude v207',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    assert.equal(dcr.status, 201);
+    const clientId = dcr.json.client_id;
+
+    const getTokenFor = async (email, secret, scopes) => {
+      const r = await httpReq(baseUrl, 'POST', '/api/v1/login', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'StrongPass!2026' }),
+      });
+      const mfa = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/verify', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: r.json.challengeId, code: generateTotpAt(secret, 0) }),
+      });
+      const cookies = (mfa.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+      const qs = new URLSearchParams({
+        response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: challenge, code_challenge_method: 'S256', resource: `${baseUrl}/mcp`, state: 'v207',
+      });
+      const g = await httpReq(baseUrl, 'GET', `/oauth/authorize?${qs}`, { headers: { Cookie: cookies } });
+      const csrfCookie = (g.headers['set-cookie'] || []).find(c => c.startsWith('stpm_mcp_oauth_csrf=')).split(';')[0];
+      const csrfVal = /name="csrf_token"\s+value="([^"]+)"/.exec(g.text)[1];
+      const form = new URLSearchParams({
+        csrf_token: csrfVal, response_type: 'code', client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: challenge, code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`, state: 'v207', auth_mode: 'session', decision: 'approve',
+      });
+      for (const sc of scopes) form.append('approved_scopes', sc);
+      const p = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${cookies}; ${csrfCookie}` },
+        body: form.toString(),
+      });
+      assert.equal(p.status, 302);
+      const tok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: new URL(p.headers.location).searchParams.get('code'),
+          client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', code_verifier: verifier,
+        }).toString(),
+      });
+      assert.equal(tok.status, 200);
+      return tok.json.access_token;
+    };
+
+    const admTok = await getTokenFor('dir@bebest.am', adm.secret, ['pm.read', 'pm.write', 'chat.read', 'chat.write']);
+    const hrTok = await getTokenFor('hr@bebest.am', hr.secret, ['pm.read', 'pm.write']);
+    const empTok = await getTokenFor('emp@bebest.am', emp.secret, ['pm.read', 'pm.write']);
+
+    const callTool = (tok, name, args, id = 1) => httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+    });
+
+    // Verify total 32 tools exposed for full scopes
+    const listAll = await httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${admTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert.equal(listAll.json.result.tools.length, 32);
+
+    // 1. Create task with reviewer (managerId), approver (directorId), coassignees, watchers
+    const ct = await callTool(admTok, 'create_task', {
+      projectId: p1Id,
+      title: 'Full Feature Task',
+      assigneeId: emp.uid,
+      managerId: mgr.uid,
+      directorId: adm.uid,
+      coassignees: [mgr.uid],
+      watchers: [hr.uid],
+    }, 2);
+    assert.equal(Boolean(ct.json.result?.isError), false, ct.text);
+    const taskId = ct.json.result.structuredContent.id;
+    assert.equal(ct.json.result.structuredContent.managerId, mgr.uid);
+    assert.equal(ct.json.result.structuredContent.directorId, adm.uid);
+
+    // 2. Move task between projects (Admin succeeds; Emp moving to inaccessible Proj B fails 403)
+    const empMoveFail = await callTool(empTok, 'update_task', { taskId, projectId: p2Id }, 3);
+    assert.equal(empMoveFail.json.result?.isError, true, 'Employee must not move task to inaccessible project');
+
+    const admMoveOk = await callTool(admTok, 'update_task', { taskId, projectId: p2Id, managerId: mgr.uid, directorId: adm.uid }, 4);
+    assert.equal(Boolean(admMoveOk.json.result?.isError), false, admMoveOk.text);
+    assert.equal(admMoveOk.json.result.structuredContent.projectId, p2Id);
+
+    // 3. Approval workflow: submit_manager -> manager_approve -> director_approve -> reopen -> reject (note required)
+    const sub = await callTool(admTok, 'update_task_approval', { taskId, action: 'submit_manager', managerId: mgr.uid, directorId: adm.uid }, 5);
+    assert.equal(Boolean(sub.json.result?.isError), false, sub.text);
+    assert.equal(sub.json.result.structuredContent.approvalStage, 'manager_review');
+
+    const empDirDenied = await callTool(empTok, 'update_task_approval', { taskId, action: 'director_approve' }, 6);
+    assert.equal(empDirDenied.json.result?.isError, true, 'Employee must not perform director_approve');
+
+    const mgrOk = await callTool(admTok, 'update_task_approval', { taskId, action: 'manager_approve', directorId: adm.uid }, 7);
+    assert.equal(Boolean(mgrOk.json.result?.isError), false, mgrOk.text);
+    assert.equal(mgrOk.json.result.structuredContent.approvalStage, 'director_review');
+
+    const rejNoNote = await callTool(admTok, 'update_task_approval', { taskId, action: 'reject' }, 8);
+    assert.equal(rejNoNote.json.result?.isError, true, 'reject must require a note');
+
+    const rejOk = await callTool(admTok, 'update_task_approval', { taskId, action: 'reject', note: 'Need extra detail' }, 9);
+    assert.equal(Boolean(rejOk.json.result?.isError), false, rejOk.text);
+    assert.equal(rejOk.json.result.structuredContent.approvalStage, 'rejected');
+
+    await callTool(admTok, 'update_task_approval', { taskId, action: 'submit_manager', managerId: mgr.uid, directorId: adm.uid }, 10);
+    const dirOk = await callTool(admTok, 'update_task_approval', { taskId, action: 'director_approve' }, 11);
+    assert.equal(Boolean(dirOk.json.result?.isError), false, dirOk.text);
+    assert.equal(dirOk.json.result.structuredContent.approvalStage, 'approved');
+    assert.equal(dirOk.json.result.structuredContent.status, 'done');
+
+    const reopenOk = await callTool(admTok, 'update_task_approval', { taskId, action: 'reopen' }, 12);
+    assert.equal(Boolean(reopenOk.json.result?.isError), false, reopenOk.text);
+    assert.equal(reopenOk.json.result.structuredContent.approvalStage, 'none');
+
+    // 4. File upload: valid .txt and .pdf succeed; forbidden .exe blocked
+    const upTxt = await callTool(admTok, 'upload_file', { filename: 'notes.txt', contentText: 'Hello MCP File!', projectId: p2Id, taskId }, 13);
+    assert.equal(Boolean(upTxt.json.result?.isError), false, upTxt.text);
+    assert.ok(upTxt.json.result.structuredContent.id > 0);
+
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n', 'utf8');
+    const upPdf = await callTool(admTok, 'upload_file', { filename: 'report.pdf', contentBase64: pdfBytes.toString('base64'), projectId: p2Id }, 14);
+    assert.equal(Boolean(upPdf.json.result?.isError), false, upPdf.text);
+
+    const upBad = await callTool(admTok, 'upload_file', { filename: 'malware.exe', contentBase64: Buffer.from('MZ1234').toString('base64'), projectId: p2Id }, 15);
+    assert.equal(upBad.json.result?.isError, true, 'Forbidden .exe extension must be rejected');
+
+    // 5. Time tracking: create -> update -> unauthorized delete blocked -> delete
+    const wl = await callTool(admTok, 'create_time_entry', { projectId: p2Id, taskId, hours: 2.5, workDate: '2026-12-19', description: 'MCP Work', billable: true }, 16);
+    assert.equal(Boolean(wl.json.result?.isError), false, wl.text);
+    const wlId = wl.json.result.structuredContent.id;
+
+    const wlUpd = await callTool(admTok, 'update_time_entry', { entryId: wlId, hours: 3.5, description: 'Updated Work' }, 17);
+    assert.equal(Boolean(wlUpd.json.result?.isError), false, wlUpd.text);
+    assert.equal(wlUpd.json.result.structuredContent.hours, 3.5);
+
+    const empDelWl = await callTool(empTok, 'delete_time_entry', { entryId: wlId }, 18);
+    assert.equal(empDelWl.json.result?.isError, true, 'Employee must not delete another user time entry');
+
+    const wlDel = await callTool(admTok, 'delete_time_entry', { entryId: wlId }, 19);
+    assert.equal(Boolean(wlDel.json.result?.isError), false, wlDel.text);
+
+    // 6. Notifications mark read (by ID and all:true)
+    const empUnreadBefore = Number(db.get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL', emp.uid).n);
+    const n1 = Number(db.run("INSERT INTO notifications (user_id, type, title, body) VALUES (?, 'info', 'N1', 'Body 1')", adm.uid).lastInsertRowid);
+    db.run("INSERT INTO notifications (user_id, type, title, body) VALUES (?, 'info', 'N2', 'Body 2')", adm.uid);
+    db.run("INSERT INTO notifications (user_id, type, title, body) VALUES (?, 'info', 'Other', 'Body 3')", emp.uid);
+
+    const mr1 = await callTool(admTok, 'mark_notifications_read', { notificationIds: [n1] }, 20);
+    assert.equal(Boolean(mr1.json.result?.isError), false, mr1.text);
+    assert.equal(mr1.json.result.structuredContent.unreadCount, 1);
+
+    const mrAll = await callTool(admTok, 'mark_notifications_read', { all: true }, 21);
+    assert.equal(Boolean(mrAll.json.result?.isError), false, mrAll.text);
+    assert.equal(mrAll.json.result.structuredContent.unreadCount, 0);
+    assert.equal(Number(db.get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read_at IS NULL', emp.uid).n), empUnreadBefore + 1, 'Must never touch other user notifications');
+
+    // 7. update_user: Admin updates emp; HR blocked from admin; Emp blocked; deactivating revokes MCP tokens
+    const uOk = await callTool(admTok, 'update_user', { userId: emp.uid, title: 'Senior Dev', departmentId: deptId, managerId: mgr.uid, directorId: adm.uid }, 22);
+    assert.equal(Boolean(uOk.json.result?.isError), false, uOk.text);
+    assert.equal(uOk.json.result.structuredContent.title, 'Senior Dev');
+    assert.equal(uOk.json.result.structuredContent.departmentId, deptId);
+
+    const hrEsc = await callTool(hrTok, 'update_user', { userId: adm.uid, title: 'Hacked' }, 23);
+    assert.equal(hrEsc.json.result?.isError, true, 'HR must not modify admin');
+
+    const empSelf = await callTool(empTok, 'update_user', { userId: emp.uid, access: 'super_admin' }, 24);
+    assert.equal(empSelf.json.result?.isError, true, 'Employee must not call update_user');
+
+    const deact = await callTool(admTok, 'update_user', { userId: emp.uid, active: false }, 25);
+    assert.equal(Boolean(deact.json.result?.isError), false, deact.text);
+    assert.equal(deact.json.result.structuredContent.active, false);
+
+    const empAfterDeact = await callTool(empTok, 'get_overview', {}, 26);
+    assert.equal(empAfterDeact.status, 401, 'Deactivating user must immediately revoke active MCP token');
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    await new Promise(r => appServer?.close(r));
     try { db?.close(); } catch { /* ignore */ }
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }

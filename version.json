@@ -1,6 +1,6 @@
 {
-  "version": "2.0.6",
-  "releaseTitle": "v2.0.6 — Full MCP CRUD (Create/Edit/Delete + Talk Write), Department AI Access Control & Conditional Visibility",
+  "version": "2.0.7",
+  "releaseTitle": "v2.0.7 — Complete MCP Write Toolset (Move Tasks, Approvals, Files, Time Logs, Notifications & Users)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
