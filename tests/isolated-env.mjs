@@ -40,3 +40,4 @@ for (const name of Object.keys(process.env)) {
 
 export const HEALTHY_TEST_DISK = { totalBytes: 100 * 1024 ** 3, availableBytes: 80 * 1024 ** 3 };
 process.env.SMARTTECH_TEST_DISK_STATS = JSON.stringify(HEALTHY_TEST_DISK);
+process.env.SMARTTECH_UPDATE_COUNTDOWN_MS = '0';

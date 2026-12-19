@@ -146,6 +146,7 @@ try {
     await page.locator('input[data-pref="dashboard.stats"]').setChecked(false, { force: true });
     await wait;
     await open(page, 'dashboard');
+    await page.locator('#view .panel h2', { hasText: 'Ближайшие сроки' }).waitFor();
     assert.equal(await page.locator('#view .cards').count(), 0, 'statistics hidden');
     assert.ok(await page.locator('#view .panel h2', { hasText: 'Ближайшие сроки' }).count());
 

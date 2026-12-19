@@ -437,10 +437,11 @@ assert.equal(readValidPointer(ctx)?.current, vNewId, 'automatic rollback must re
 const rolledBackHealth = await probePassengerHealth(ctx, vNewId, targetMeta.version);
 assert.equal(rolledBackHealth.data.version, targetMeta.version);
 
-// Confirm zero artificial 30s/60s sleep waits in maintenance UI reload path
+// Confirm zero artificial 30s/60s sleep waits in maintenance UI reload path while using server-authoritative countdown & jittered refresh
 const maintJs = fs.readFileSync(path.join(repoDir, 'public', 'maintenance.js'), 'utf8');
 assert.doesNotMatch(maintJs, /setTimeout\([^)]*(?:30000|30_000|60000|60_000)/);
-assert.doesNotMatch(maintJs, /countdown/i);
+assert.match(maintJs, /countdownEndsAt/);
+assert.match(maintJs, /computeReloadJitterMs/);
 
 // 6. Verify 15+ Nextcloud accounts, historical 'warning'/'error'/'info' audit_logs, MCP/OAuth & schema-19 backup/restore on live MariaDB 10.11
 const mariaSeedDb = wrapMysqlHelpers(new MysqlDatabase(sharedCfg.mysqlConfig, { queryTimeoutMs: 120000 }));
