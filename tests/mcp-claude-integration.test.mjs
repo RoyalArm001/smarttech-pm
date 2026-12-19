@@ -334,7 +334,7 @@ test('MCP OAuth 2.1 + 2FA, all 18 tools, RBAC isolation, concurrency, Nextcloud 
     assert.equal(initRes.json.result.protocolVersion, '2025-03-26');
 
     const dirTools = await mcpCall(dirTokens.access_token, 'tools/list');
-    assert.equal(dirTools.json.result.tools.length, 18, 'All 18 MCP tools must be exposed for full scopes');
+    assert.equal(dirTools.json.result.tools.length, 23, 'All 23 pm.read/pm.write/chat.read MCP tools must be exposed');
 
     const pm2Tools = await mcpCall(pm2Tokens.access_token, 'tools/list');
     assert.equal(pm2Tools.json.result.tools.every(t => t.annotations.readOnlyHint === true), true, 'pm.read token must only list read-only tools');
@@ -1842,6 +1842,327 @@ test('v2.0.5: OAuth authorize auto-detects active 2FA session, hides QR when 2FA
   } finally {
     try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
     await new Promise(r => appServer?.close(r));
+    try { db?.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('v2.0.6: Full MCP CRUD (create/edit/delete + Talk write), per-department access control (schema 024), and conditional visibility', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-v206-'));
+  let db = null;
+  let appServer = null;
+  let ncServer = null;
+  try {
+    // Mock Nextcloud Talk server for send_chat_message & create_chat_room
+    const sentMessages = [];
+    const createdRooms = [];
+    ncServer = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', c => { raw += c; });
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.url.includes('/chat/') && req.method === 'POST') {
+          let payload = {};
+          try { payload = JSON.parse(raw); } catch { /* ignore */ }
+          sentMessages.push({ url: req.url, payload });
+          return res.end(JSON.stringify({
+            ocs: {
+              meta: { status: 'ok', statuscode: 201 },
+              data: { id: 9001, actorDisplayName: 'Admin', message: payload.message || '', timestamp: Math.floor(Date.now() / 1000) },
+            },
+          }));
+        }
+        if (req.url.includes('/room') && req.method === 'POST') {
+          let payload = {};
+          try { payload = JSON.parse(raw); } catch { /* ignore */ }
+          createdRooms.push({ url: req.url, payload });
+          return res.end(JSON.stringify({
+            ocs: {
+              meta: { status: 'ok', statuscode: 201 },
+              data: { token: 'roomv206', displayName: payload.roomName || payload.invite || 'Talk Room', type: payload.roomType || 2 },
+            },
+          }));
+        }
+        if (req.url.includes('/capabilities')) {
+          return res.end(JSON.stringify({
+            ocs: { meta: { status: 'ok', statuscode: 200 }, data: { version: { string: '30.0.0' }, capabilities: { spreed: { features: ['conversation-v4'] } } } },
+          }));
+        }
+        return res.end(JSON.stringify({ ocs: { meta: { status: 'ok', statuscode: 200 }, data: [] } }));
+      });
+    });
+    await new Promise(r => ncServer.listen(0, '127.0.0.1', r));
+    const ncOrigin = `http://127.0.0.1:${ncServer.address().port}`;
+
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      SMARTTECH_DATA_DIR: dir,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3307',
+      DB_NAME: 'cfg_only_mcp_v206',
+      DB_USER: 'root',
+      DB_PASSWORD: 'test-config-password',
+      SESSION_SECRET: 's'.repeat(48),
+      DATA_ENCRYPTION_KEY: 'd'.repeat(64),
+      NEXTCLOUD_DEFAULT_URL: ncOrigin,
+      NEXTCLOUD_ALLOWED_HOSTS: new URL(ncOrigin).host,
+    });
+    cfg.integrations.allowLocalInTest = true;
+    db = openDatabase(path.join(dir, 'v206.sqlite'));
+    initSqliteBackupSchema(db.raw);
+
+    const routes = createRoutes(db, cfg);
+    const handler = createRequestHandler({ db, cfg, routes });
+    appServer = http.createServer(handler);
+    await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+    cfg.appOrigin = baseUrl;
+
+    const hash = await hashPassword('StrongPass!2026');
+    const makeUser = (name, email, role, deptId = null, deptName = '') => {
+      const secret = generateTotpSecret();
+      const uid = Number(db.run(
+        "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, mfa_secret_enc, department_id, department, account_status) VALUES (?, 'Title', ?, ?, ?, 1, 1, '', ?, ?, 'active')",
+        name, email, hash, role, deptId, deptName
+      ).lastInsertRowid);
+      db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(secret, mfaSubkey(cfg), `user:${uid}`), uid);
+      return { uid, secret };
+    };
+
+    const itDeptId = Number(db.run("INSERT INTO departments (name, description, active) VALUES ('IT', 'IT Department', 1)").lastInsertRowid);
+    const salesDeptId = Number(db.run("INSERT INTO departments (name, description, active) VALUES ('Sales', 'Sales Department', 1)").lastInsertRowid);
+
+    const sa = makeUser('Super Admin', 'sa@bebest.am', 'super_admin');
+    const adm = makeUser('Ops Admin', 'adm@bebest.am', 'admin');
+    const itEmp = makeUser('IT Emp', 'it@bebest.am', 'employee', itDeptId, 'IT');
+    const salesEmp = makeUser('Sales Emp', 'sales@bebest.am', 'employee', salesDeptId, 'Sales');
+
+    // Connect Nextcloud for Admin so Talk write tools can run
+    upsertIntegration(db, cfg, {
+      userId: adm.uid,
+      provider: 'nextcloud',
+      baseUrl: ncOrigin,
+      authType: 'admin_preconfigured',
+      accountId: 'adm',
+      loginName: 'adm',
+      accountEmail: 'adm@bebest.am',
+      accountName: 'Ops Admin',
+      accessSecret: 'nc-secret',
+      capabilities: { talkInstalled: true, talkRoomApiVersion: 'v4', filesEnabled: true },
+      status: 'connected',
+    });
+
+    // Global MCP policy: only super_admin & admin by role; all 4 scopes enabled
+    saveMcpSettings(db, { id: sa.uid, access: 'super_admin' }, {
+      enabled: true,
+      allowedRoles: ['super_admin', 'admin'],
+      allowedScopes: ['pm.read', 'pm.write', 'chat.read', 'chat.write'],
+      personalTokensEnabled: true,
+      rateLimitPerMin: 120,
+    });
+
+    const loginSession = async (email, totpSecret, stepOffset = 0) => {
+      const r = await httpReq(baseUrl, 'POST', '/api/v1/login', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'StrongPass!2026' }),
+      });
+      assert.equal(r.status, 200);
+      const mfa = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/verify', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: r.json.challengeId, code: generateTotpAt(totpSecret, stepOffset) }),
+      });
+      assert.equal(mfa.status, 200);
+      const cookies = (mfa.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+      const csrf = (mfa.headers['set-cookie'] || []).map(c => /^(?:stpm_)?csrf=([^;]+)/.exec(c)?.[1]).find(Boolean) || mfa.json?.csrfToken || '';
+      return { cookies, csrf };
+    };
+
+    const saSess = await loginSession('sa@bebest.am', sa.secret);
+    const admSess = await loginSession('adm@bebest.am', adm.secret);
+    const itSess = await loginSession('it@bebest.am', itEmp.secret);
+    const salesSess = await loginSession('sales@bebest.am', salesEmp.secret);
+
+    const dcr = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude CRUD v206',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    assert.equal(dcr.status, 201);
+    const clientId = dcr.json.client_id;
+
+    const oauthViaSession = async (sessCookies, approvedScopes) => {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+      const qs = new URLSearchParams({
+        response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: challenge, code_challenge_method: 'S256', resource: `${baseUrl}/mcp`, state: 's206',
+      });
+      const g = await httpReq(baseUrl, 'GET', `/oauth/authorize?${qs}`, { headers: { Cookie: sessCookies } });
+      assert.equal(g.status, 200);
+      const csrfCookie = (g.headers['set-cookie'] || []).find(c => c.startsWith('stpm_mcp_oauth_csrf=')).split(';')[0];
+      const csrfVal = /name="csrf_token"\s+value="([^"]+)"/.exec(g.text)[1];
+      const form = new URLSearchParams({
+        csrf_token: csrfVal, response_type: 'code', client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: challenge, code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`, state: 's206', auth_mode: 'session', decision: 'approve',
+      });
+      for (const sc of approvedScopes) form.append('approved_scopes', sc);
+      const p = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${sessCookies}; ${csrfCookie}` },
+        body: form.toString(),
+      });
+      assert.equal(p.status, 302, `Expected OAuth redirect, got ${p.status}`);
+      const tok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: new URL(p.headers.location).searchParams.get('code'),
+          client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', code_verifier: verifier,
+        }).toString(),
+      });
+      assert.equal(tok.status, 200);
+      return tok.json;
+    };
+
+    const mcpRpc = (token, method, params = {}, id = 1) => httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+
+    // 1. Admin gets ALL 4 scopes -> verify all 25 tools including CRUD + Talk write
+    const admTok = await oauthViaSession(admSess.cookies, ['pm.read', 'pm.write', 'chat.read', 'chat.write']);
+    assert.equal(admTok.scope, 'pm.read pm.write chat.read chat.write');
+    const listRes = await mcpRpc(admTok.access_token, 'tools/list');
+    assert.equal(listRes.status, 200);
+    const names = listRes.json.result.tools.map(t => t.name);
+    for (const tool of ['create_project', 'delete_project', 'delete_task', 'delete_request', 'delete_task_comment', 'send_chat_message', 'create_chat_room']) {
+      assert.ok(names.includes(tool), `Missing tool ${tool}`);
+    }
+
+    // Create -> Task -> Comment -> Delete Comment -> Update Task -> Delete Task -> Request -> Delete Request -> Delete Project
+    const cp = await mcpRpc(admTok.access_token, 'tools/call', { name: 'create_project', arguments: { name: 'AI CRUD Project', client: 'ACME', description: 'Created by AI' } }, 2);
+    assert.equal(Boolean(cp.json.result?.isError), false, cp.text);
+    const projId = cp.json.result.structuredContent.id;
+
+    const ct = await mcpRpc(admTok.access_token, 'tools/call', { name: 'create_task', arguments: { projectId: projId, title: 'AI Task', assigneeId: itEmp.uid } }, 3);
+    assert.equal(Boolean(ct.json.result?.isError), false, ct.text);
+    const taskId = ct.json.result.structuredContent.id;
+
+    const cc = await mcpRpc(admTok.access_token, 'tools/call', { name: 'add_task_comment', arguments: { taskId, body: 'Admin note' } }, 4);
+    assert.equal(Boolean(cc.json.result?.isError), false, cc.text);
+    const commentId = cc.json.result.structuredContent.id;
+
+    const dc = await mcpRpc(admTok.access_token, 'tools/call', { name: 'delete_task_comment', arguments: { commentId } }, 5);
+    assert.equal(Boolean(dc.json.result?.isError), false, dc.text);
+
+    const ut = await mcpRpc(admTok.access_token, 'tools/call', { name: 'update_task', arguments: { taskId, status: 'progress' } }, 6);
+    assert.equal(Boolean(ut.json.result?.isError), false, ut.text);
+
+    const dt = await mcpRpc(admTok.access_token, 'tools/call', { name: 'delete_task', arguments: { taskId } }, 7);
+    assert.equal(Boolean(dt.json.result?.isError), false, dt.text);
+
+    const cr = await mcpRpc(admTok.access_token, 'tools/call', { name: 'create_request', arguments: { projectId: projId, title: 'AI Purchase Request' } }, 8);
+    assert.equal(Boolean(cr.json.result?.isError), false, cr.text);
+    const reqId = cr.json.result.structuredContent.id;
+
+    const dr = await mcpRpc(admTok.access_token, 'tools/call', { name: 'delete_request', arguments: { requestId: reqId } }, 9);
+    assert.equal(Boolean(dr.json.result?.isError), false, dr.text);
+
+    // Talk write tools work with chat.write
+    const crRoom = await mcpRpc(admTok.access_token, 'tools/call', { name: 'create_chat_room', arguments: { roomType: 2, roomName: 'AI War Room' } }, 10);
+    assert.equal(Boolean(crRoom.json.result?.isError), false, crRoom.text);
+    assert.equal(createdRooms.length, 1);
+
+    const sm = await mcpRpc(admTok.access_token, 'tools/call', { name: 'send_chat_message', arguments: { roomToken: 'roomv206', message: 'Hello from AI!' } }, 11);
+    assert.equal(Boolean(sm.json.result?.isError), false, sm.text);
+    assert.equal(sentMessages.length, 1);
+
+    // chat.read-only token MUST be blocked from send_chat_message
+    const readOnlyTok = await oauthViaSession(admSess.cookies, ['pm.read', 'chat.read']);
+    const deniedSend = await mcpRpc(readOnlyTok.access_token, 'tools/call', { name: 'send_chat_message', arguments: { roomToken: 'roomv206', message: 'Blocked!' } }, 12);
+    assert.equal(deniedSend.json.result?.isError, true, 'chat.read token must NOT send Talk messages');
+
+    // 2. Department access control & conditional user visibility
+    const itBefore = await httpReq(baseUrl, 'GET', '/api/mcp/status', { headers: { Cookie: itSess.cookies } });
+    assert.equal(itBefore.status, 200);
+    assert.equal(itBefore.json.effectiveAllowed, false, 'IT employee must NOT see AI integration before department is opened');
+
+    const salesBefore = await httpReq(baseUrl, 'GET', '/api/mcp/status', { headers: { Cookie: salesSess.cookies } });
+    assert.equal(salesBefore.json.effectiveAllowed, false);
+
+    // Super Admin opens IT department ONLY with pm.read + pm.write
+    const openIt = await httpReq(baseUrl, 'PUT', `/api/admin/mcp/departments/${itDeptId}/permission`, {
+      headers: { Cookie: saSess.cookies, 'X-CSRF-Token': saSess.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policyMode: 'allow', allowedScopes: ['pm.read', 'pm.write'] }),
+    });
+    assert.equal(openIt.status, 200, openIt.text);
+
+    const itAfter = await httpReq(baseUrl, 'GET', '/api/mcp/status', { headers: { Cookie: itSess.cookies } });
+    assert.equal(itAfter.json.effectiveAllowed, true, 'IT employee must now see AI integration');
+    assert.equal(itAfter.json.departmentPolicyMode, 'allow');
+    assert.deepEqual(itAfter.json.allowedScopes, ['pm.read', 'pm.write']);
+
+    const salesAfter = await httpReq(baseUrl, 'GET', '/api/mcp/status', { headers: { Cookie: salesSess.cookies } });
+    assert.equal(salesAfter.json.effectiveAllowed, false, 'Sales employee must remain hidden/blocked');
+
+    // IT employee connects and verifies RBAC: cannot delete_project (no projects_manage), can create & delete OWN task
+    const itTok = await oauthViaSession(itSess.cookies, ['pm.read', 'pm.write', 'chat.write']);
+    assert.equal(itTok.scope, 'pm.read pm.write', 'Department scope cap must block chat.write');
+
+    const empDelProj = await mcpRpc(itTok.access_token, 'tools/call', { name: 'delete_project', arguments: { projectId: projId } }, 13);
+    assert.equal(empDelProj.json.result?.isError, true, 'Regular employee must NOT delete project');
+
+    db.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", projId, itEmp.uid);
+    const empTask = await mcpRpc(itTok.access_token, 'tools/call', { name: 'create_task', arguments: { projectId: projId, title: 'IT Self Task' } }, 14);
+    assert.equal(Boolean(empTask.json.result?.isError), false, empTask.text);
+    const empTaskId = empTask.json.result.structuredContent.id;
+    const empDelOwn = await mcpRpc(itTok.access_token, 'tools/call', { name: 'delete_task', arguments: { taskId: empTaskId } }, 15);
+    assert.equal(Boolean(empDelOwn.json.result?.isError), false, empDelOwn.text);
+
+    // Denying IT department IMMEDIATELY revokes IT employee active token
+    const denyIt = await httpReq(baseUrl, 'PUT', `/api/admin/mcp/departments/${itDeptId}/permission`, {
+      headers: { Cookie: saSess.cookies, 'X-CSRF-Token': saSess.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policyMode: 'deny' }),
+    });
+    assert.equal(denyIt.status, 200);
+    const revokedPing = await mcpRpc(itTok.access_token, 'ping');
+    assert.equal(revokedPing.status, 401, 'Department deny must immediately revoke active employee MCP token');
+
+    const itDeniedStatus = await httpReq(baseUrl, 'GET', '/api/mcp/status', { headers: { Cookie: itSess.cookies } });
+    assert.equal(itDeniedStatus.json.effectiveAllowed, false);
+    assert.equal(itDeniedStatus.json.effectiveReason, 'department_access_denied');
+
+    // Individual allow overrides department deny
+    const indAllow = await httpReq(baseUrl, 'PUT', `/api/admin/mcp/users/${itEmp.uid}/permission`, {
+      headers: { Cookie: saSess.cookies, 'X-CSRF-Token': saSess.csrf, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ policyMode: 'allow', allowedScopes: ['pm.read'] }),
+    });
+    assert.equal(indAllow.status, 200);
+    const itIndStatus = await httpReq(baseUrl, 'GET', '/api/mcp/status', { headers: { Cookie: itSess.cookies } });
+    assert.equal(itIndStatus.json.effectiveAllowed, true);
+    assert.deepEqual(itIndStatus.json.allowedScopes, ['pm.read']);
+
+    // Overview returns departments array & schema 024 diagnostic check passes
+    const ov = await httpReq(baseUrl, 'GET', '/api/admin/mcp/overview', { headers: { Cookie: saSess.cookies } });
+    assert.equal(ov.status, 200);
+    assert.ok(Array.isArray(ov.json.departments) && ov.json.departments.length === 2);
+    const dbCheck = ov.json.diagnostics.checks.find(c => c.code === 'database_configuration');
+    assert.equal(dbCheck.status, 'healthy');
+
+    // Delete the project cleanly via Admin
+    const delProj = await mcpRpc(admTok.access_token, 'tools/call', { name: 'delete_project', arguments: { projectId: projId } }, 16);
+    assert.equal(Boolean(delProj.json.result?.isError), false, delProj.text);
+    assert.equal(db.get('SELECT id FROM projects WHERE id = ?', projId), undefined);
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    try { ncServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    await new Promise(r => appServer?.close(r));
+    await new Promise(r => ncServer?.close(r));
     try { db?.close(); } catch { /* ignore */ }
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }

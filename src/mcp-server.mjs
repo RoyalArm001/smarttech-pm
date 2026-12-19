@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import { version } from '../lib/operations.mjs';
 import { utcNowSql, utcShiftSql } from './db.mjs';
 import {
+  createTalkRoom,
   fetchTalkMessages,
   listTalkRooms,
   searchNextcloudFiles,
+  sendTalkMessage,
 } from './integrations-nextcloud.mjs';
 import { getIntegrationWithSecrets } from './integrations-store.mjs';
 import {
@@ -15,8 +17,10 @@ import {
   buildProtectedResourceMetadata,
   createPersonalMcpToken,
   evaluateEmployeeMcpAccess,
+  getDepartmentMcpPolicy,
   getMcpSettings,
   employeeMcpAllowed,
+  saveDepartmentMcpPermission,
   saveEmployeeMcpPermission,
   handleOAuthAuthorizePost,
   handleOAuthRevoke,
@@ -33,6 +37,8 @@ import {
 import { isTemporaryUpstreamError, sanitizeErrorMessage } from './monitoring-and-incidents.mjs';
 import {
   canAccessProject,
+  canDeleteProject,
+  canDeleteTask,
   canEditProject,
   canEditTask,
   canViewTask,
@@ -489,7 +495,128 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
     },
   },
 
-  // Phase 3: Nextcloud Talk & authorized files (chat.read / pm.read)
+  {
+    name: 'create_project',
+    scope: 'pm.write',
+    description: 'Create a new project (requires projects_manage or admin role). Supports idempotencyKey.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['name'],
+      properties: {
+        name: { type: 'string', minLength: 1, maxLength: 200 },
+        client: { type: 'string', maxLength: 200 },
+        description: { type: 'string', maxLength: 5000 },
+        status: { type: 'string', enum: ['active', 'planning', 'on_hold', 'completed', 'archived'] },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+        startDate: { type: 'string', maxLength: 32 },
+        deadline: { type: 'string', maxLength: 32 },
+        ownerId: { type: 'integer', minimum: 1 },
+        budget: { type: 'number', minimum: 0 },
+        memberIds: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 100 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_project',
+    scope: 'pm.write',
+    description: 'Delete an authorized project permanently (requires project owner with projects_manage or admin role).',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['projectId'],
+      properties: {
+        projectId: { type: 'integer', minimum: 1 },
+        expectedUpdatedAt: { type: 'string', maxLength: 64 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_task',
+    scope: 'pm.write',
+    description: 'Delete an authorized task permanently (requires task author, project manager owner, or admin role).',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['taskId'],
+      properties: {
+        taskId: { type: 'integer', minimum: 1 },
+        expectedUpdatedAt: { type: 'string', maxLength: 64 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_request',
+    scope: 'pm.write',
+    description: 'Delete an authorized business or material request permanently (requires author, project manager owner, or admin role).',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['requestId'],
+      properties: {
+        requestId: { type: 'integer', minimum: 1 },
+        expectedUpdatedAt: { type: 'string', maxLength: 64 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_task_comment',
+    scope: 'pm.write',
+    description: 'Delete a task comment permanently (requires comment author or admin role).',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['commentId'],
+      properties: {
+        commentId: { type: 'integer', minimum: 1 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // Phase 3: Nextcloud Talk & authorized files (chat.read / chat.write / pm.read)
+  {
+    name: 'send_chat_message',
+    scope: 'chat.write',
+    description: 'Send a message to an authorized Nextcloud Talk room on behalf of the connected employee.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['roomToken', 'message'],
+      properties: {
+        roomToken: { type: 'string', minLength: 2, maxLength: 128 },
+        message: { type: 'string', minLength: 1, maxLength: 4000 },
+        replyTo: { type: 'integer', minimum: 1 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'create_chat_room',
+    scope: 'chat.write',
+    description: 'Create a Nextcloud Talk direct (roomType=1) or group (roomType=2) conversation using the connected employee account.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        roomType: { type: 'integer', enum: [1, 2], description: '1 = direct 1-on-1, 2 = group (default 2).' },
+        roomName: { type: 'string', maxLength: 150 },
+        invite: { type: 'string', maxLength: 190, description: 'Nextcloud login name for direct rooms.' },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
   {
     name: 'list_chats',
     scope: 'chat.read',
@@ -1230,6 +1357,259 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       return out;
     }
 
+    case 'create_project': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'projects_manage')) {
+        throw new HttpError(403, 'Недостаточно прав для создания проектов', 'FORBIDDEN');
+      }
+      const name = str(a.name, 'Название проекта', { required: true, max: MAX_TITLE_LEN });
+      const client = str(a.client || '', 'Клиент', { required: false, max: MAX_TITLE_LEN });
+      const description = str(a.description || '', 'Описание проекта', { required: false, max: MAX_TEXT_LEN });
+      const status = ['active', 'planning', 'on_hold', 'completed', 'archived'].includes(a.status) ? a.status : 'active';
+      const priority = ['low', 'medium', 'high', 'critical'].includes(a.priority) ? a.priority : 'medium';
+      const startDate = a.startDate ? str(a.startDate, 'Дата начала', { required: false, max: 32 }) : null;
+      if (startDate && !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) throw new HttpError(400, 'Дата начала должна быть в формате YYYY-MM-DD');
+      const deadline = a.deadline ? str(a.deadline, 'Дедлайн', { required: false, max: 32 }) : null;
+      if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) throw new HttpError(400, 'Дедлайн должен быть в формате YYYY-MM-DD');
+      const ownerId = isAdminOrAbove(user) && a.ownerId ? Math.trunc(Number(a.ownerId)) : user.id;
+      const ownerRow = workDb.get("SELECT id FROM users WHERE id = ? AND active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'", ownerId);
+      if (!ownerRow) throw new HttpError(400, 'Указанный руководитель проекта не найден или неактивен');
+      const budget = a.budget !== undefined && a.budget !== null ? Number(a.budget) : 0;
+      if (!Number.isFinite(budget) || budget < 0) throw new HttpError(400, 'Некорректный бюджет проекта');
+
+      const memberIds = Array.isArray(a.memberIds)
+        ? [...new Set(a.memberIds.map(v => Math.trunc(Number(v))).filter(v => Number.isInteger(v) && v > 0))]
+        : [];
+      for (const uid of memberIds) {
+        const u = workDb.get("SELECT id FROM users WHERE id = ? AND active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'", uid);
+        if (!u) throw new HttpError(400, `Участник проекта #${uid} не найден или неактивен`);
+      }
+
+      const dup = workDb.get(
+        'SELECT id FROM projects WHERE lower(trim(name)) = lower(trim(?)) AND lower(trim(client)) = lower(trim(?))',
+        name, client
+      );
+      if (dup) throw new HttpError(409, 'Проект с таким названием и клиентом уже существует', 'CONFLICT');
+
+      const nowSql = utcNowSql();
+      const newId = workDb.tx(() => {
+        const r = workDb.run(
+          `INSERT INTO projects (name, client, description, status, priority, start_date, deadline, owner_id, budget, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          name, client, description, status, priority, startDate, deadline, ownerId, budget, nowSql, nowSql
+        );
+        const pid = Number(r.lastInsertRowid);
+        workDb.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')", pid, ownerId);
+        for (const uid of memberIds) {
+          workDb.run("INSERT OR IGNORE INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", pid, uid);
+        }
+        return pid;
+      });
+      try {
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: 'project.create',
+          targetType: 'project',
+          targetId: newId,
+          status: 'success',
+          details: { source: auth.sourceLabel },
+        });
+      } catch { /* non-fatal */ }
+
+      const out = {
+        id: newId,
+        name,
+        client,
+        status,
+        priority,
+        ownerId,
+        startDate,
+        deadline,
+        budget,
+        createdSource: auth.sourceLabel,
+        updatedAt: toIsoTimestamp(nowSql),
+      };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'delete_project': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'projects_manage')) {
+        throw new HttpError(403, 'Недостаточно прав для удаления проектов', 'FORBIDDEN');
+      }
+      const projectId = Math.trunc(Number(a.projectId));
+      if (!Number.isInteger(projectId) || projectId <= 0) throw new HttpError(400, 'Некорректный projectId');
+      const proj = workDb.get('SELECT * FROM projects WHERE id = ?', projectId);
+      if (!proj) throw new HttpError(404, 'Проект не найден');
+      if (!canDeleteProject(user, { ownerId: Number(proj.owner_id || 0) })) {
+        throw new HttpError(403, 'Удалить проект может только его руководитель или администратор', 'FORBIDDEN');
+      }
+      if (a.expectedUpdatedAt) {
+        const curIso = toIsoTimestamp(proj.updated_at);
+        const expIso = toIsoTimestamp(a.expectedUpdatedAt);
+        if (curIso && expIso && curIso !== expIso) {
+          throw new HttpError(409, 'Проект был изменён другим пользователем', 'CONFLICT');
+        }
+      }
+      workDb.run('DELETE FROM projects WHERE id = ?', projectId);
+      try {
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: 'project.delete',
+          targetType: 'project',
+          targetId: projectId,
+          status: 'success',
+          details: { name: proj.name || '', source: auth.sourceLabel },
+        });
+      } catch { /* non-fatal */ }
+      const out = { ok: true, deleted: true, projectId, name: proj.name || '' };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'delete_task':
+    case 'delete_request': {
+      const isReq = toolName === 'delete_request';
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      const taskId = Math.trunc(Number(isReq ? a.requestId : a.taskId));
+      if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный ID');
+      const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
+      if (!task) throw new HttpError(404, isReq ? 'Заявка не найдена' : 'Задача не найдена');
+      if (isReq && task.workflow_type !== 'request') throw new HttpError(400, 'Указанный ID не является заявкой');
+      if (!canDeleteTask(workDb, user, normalizeTaskForRbac(workDb, task))) {
+        throw new HttpError(403, 'Удалять задачу может её автор, руководитель проекта или администратор', 'FORBIDDEN');
+      }
+      if (a.expectedUpdatedAt) {
+        const curIso = toIsoTimestamp(task.updated_at);
+        const expIso = toIsoTimestamp(a.expectedUpdatedAt);
+        if (curIso && expIso && curIso !== expIso) {
+          throw new HttpError(409, 'Объект был изменён другим пользователем; обновите данные перед удалением', 'CONFLICT');
+        }
+      }
+      workDb.run('DELETE FROM tasks WHERE id = ?', taskId);
+      try {
+        workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', utcNowSql(), task.project_id);
+      } catch { /* non-fatal */ }
+      try {
+        db.appendAuditLog({
+          actorUserId: user.id,
+          actorRole: user.access,
+          action: 'task.delete',
+          targetType: 'task',
+          targetId: taskId,
+          status: 'success',
+          details: { projectId: Number(task.project_id), title: task.title || '', workflowType: task.workflow_type || 'task', source: auth.sourceLabel },
+        });
+      } catch { /* non-fatal */ }
+      const out = { ok: true, deleted: true, id: taskId, projectId: Number(task.project_id), title: task.title || '', workflowType: isReq ? 'request' : 'task' };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'delete_task_comment': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      const commentId = Math.trunc(Number(a.commentId));
+      if (!Number.isInteger(commentId) || commentId <= 0) throw new HttpError(400, 'Некорректный commentId');
+      const comment = workDb.get('SELECT id, task_id AS taskId, user_id AS userId FROM comments WHERE id = ?', commentId);
+      if (!comment) throw new HttpError(404, 'Комментарий не найден');
+      if (Number(comment.userId) !== user.id && !isAdminOrAbove(user)) {
+        throw new HttpError(403, 'Можно удалять только свои комментарии', 'FORBIDDEN');
+      }
+      workDb.run('DELETE FROM comments WHERE id = ?', commentId);
+      const out = { ok: true, deleted: true, commentId, taskId: Number(comment.taskId) };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'send_chat_message': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      const conn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+      if (!conn || !conn.accessSecret) {
+        throw new HttpError(409, 'Подключите личный аккаунт Nextcloud в Настройках → Интеграции', 'INTEGRATION_NOT_CONNECTED');
+      }
+      if (conn.status === 'needs_reauth') {
+        throw new HttpError(401, 'Требуется повторная авторизация Nextcloud', 'INTEGRATION_REAUTH_REQUIRED');
+      }
+      const roomToken = str(a.roomToken, 'roomToken', { required: true, max: 128 });
+      const message = str(a.message, 'Сообщение', { required: true, max: 4000 });
+      const replyTo = a.replyTo ? Math.trunc(Number(a.replyTo)) : null;
+      const referenceId = a.idempotencyKey ? crypto.createHash('sha256').update(String(a.idempotencyKey)).digest('hex').slice(0, 32) : '';
+      try {
+        const res = await sendTalkMessage(conn, cfg, {
+          token: roomToken,
+          message,
+          replyTo,
+          referenceId,
+          db,
+          employeeId: user.id,
+        });
+        const out = {
+          ok: true,
+          roomToken,
+          message: res ? {
+            id: res.id,
+            senderName: res.senderName,
+            body: res.body,
+            createdAt: res.createdAt,
+          } : { body: message },
+        };
+        saveIdempotency(db, user.id, toolName, idem, out);
+        return out;
+      } catch (err) {
+        if (isTemporaryUpstreamError(err)) {
+          throw new HttpError(err.status || 503, sanitizeErrorMessage(err.message, 200), err.code || 'UPSTREAM_UNAVAILABLE');
+        }
+        throw err;
+      }
+    }
+
+    case 'create_chat_room': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      const conn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
+      if (!conn || !conn.accessSecret) {
+        throw new HttpError(409, 'Подключите личный аккаунт Nextcloud в Настройках → Интеграции', 'INTEGRATION_NOT_CONNECTED');
+      }
+      if (conn.status === 'needs_reauth') {
+        throw new HttpError(401, 'Требуется повторная авторизация Nextcloud', 'INTEGRATION_REAUTH_REQUIRED');
+      }
+      const roomType = Number(a.roomType || 2) === 1 ? 1 : 2;
+      const roomName = roomType === 2 ? str(a.roomName, 'Название комнаты', { required: true, max: 150 }) : '';
+      const invite = roomType === 1 ? str(a.invite, 'Логин Nextcloud', { required: true, max: 190 }) : '';
+      try {
+        const room = await createTalkRoom(conn, cfg, { roomType, roomName, invite, db, employeeId: user.id });
+        const out = {
+          ok: true,
+          room: {
+            token: room.token,
+            title: room.title,
+            kind: room.kind,
+          },
+        };
+        saveIdempotency(db, user.id, toolName, idem, out);
+        return out;
+      } catch (err) {
+        if (isTemporaryUpstreamError(err)) {
+          throw new HttpError(err.status || 503, sanitizeErrorMessage(err.message, 200), err.code || 'UPSTREAM_UNAVAILABLE');
+        }
+        throw err;
+      }
+    }
+
     case 'list_chats': {
       const conn = getIntegrationWithSecrets(db, cfg, user.id, 'nextcloud');
       if (!conn || !conn.accessSecret) {
@@ -1775,6 +2155,7 @@ export function buildMcpDiagnostics(db, cfg, req = null) {
   const requiredTables = [
     'mcp_settings',
     'mcp_employee_permissions',
+    'mcp_department_permissions',
     'mcp_oauth_clients',
     'mcp_oauth_codes',
     'mcp_connections',
@@ -1959,7 +2340,7 @@ export function buildMcpDiagnostics(db, cfg, req = null) {
       title: 'Схема и доступность таблиц MCP в БД',
       detail: (!dbReadable || missingTables.length > 0)
         ? `Обнаружены отсутствующие или недоступные таблицы MCP: ${missingTables.join(', ') || 'ошибка БД'}.`
-        : `Все ${requiredTables.length} таблиц MCP присутствуют и доступны (включая схему 023).`,
+        : `Все ${requiredTables.length} таблиц MCP присутствуют и доступны (включая схему 024).`,
       remediation: (!dbReadable || missingTables.length > 0)
         ? 'Выполните миграцию базы данных (scripts/migrate.mjs) или проверьте подключение MySQL/MariaDB.'
         : '',
@@ -2002,12 +2383,18 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
   route('GET', '/api/mcp/status', {}, ({ req, user }) => {
     const settings = getMcpSettings(db);
     const connections = listMcpConnections(db, { userId: user.id, includeRevoked: false });
+    let uDept = { department_id: null, department: '' };
+    try {
+      uDept = db.get('SELECT department_id, department FROM users WHERE id = ?', user.id) || uDept;
+    } catch { /* ignore older schema */ }
     const access = evaluateEmployeeMcpAccess(db, {
       id: user.id,
       access: user.access,
       active: 1,
       mfa_enabled: user.mfaEnabled ? 1 : 0,
       account_status: 'active',
+      department_id: uDept.department_id,
+      department: uDept.department,
     }, settings, { requireMfa: false });
     return {
       endpointUrl: `${resolveMcpOrigin(cfg, req)}/mcp`,
@@ -2015,6 +2402,9 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
       roleAllowed: access.roleAllowed,
       employeeAllowed: access.employeeEnabled,
       policyMode: access.policyMode,
+      departmentId: access.departmentId,
+      department: access.departmentName,
+      departmentPolicyMode: access.departmentPolicyMode,
       effectiveAllowed: access.allowed,
       effectiveReason: access.reason,
       allowedScopes: access.effectiveScopes,
@@ -2057,27 +2447,25 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
     }
 
     const hasAvatarsTable = mcpTableExists(db, 'user_avatars');
+    const hasDeptsTable = mcpTableExists(db, 'departments');
+    const deptSelect = hasDeptsTable
+      ? "u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department"
+      : "NULL AS departmentId, '' AS department";
+    const deptJoin = hasDeptsTable ? 'LEFT JOIN departments d ON d.id = u.department_id' : '';
+    const avatarSelect = hasAvatarsTable ? 'COALESCE(ua.version, 0) AS avatarVersion' : '0 AS avatarVersion';
+    const avatarJoin = hasAvatarsTable ? 'LEFT JOIN user_avatars ua ON ua.user_id = u.id' : '';
     const userRows = db.all(
-      hasAvatarsTable
-        ? `SELECT u.id AS userId, u.name, u.email, u.access AS role, u.active, u.gender,
-                  COALESCE(ua.version, 0) AS avatarVersion,
-                  u.mfa_enabled AS mfaEnabled, COALESCE(u.account_status, 'active') AS accountStatus,
-                  p.enabled AS permEnabled, p.policy_mode AS policyMode, p.allowed_scopes_json AS allowedScopesJson,
-                  p.updated_at AS permUpdatedAt
-           FROM users u
-           LEFT JOIN user_avatars ua ON ua.user_id = u.id
-           LEFT JOIN mcp_employee_permissions p ON p.user_id = u.id
-           WHERE u.deleted_at IS NULL
-           ORDER BY u.active DESC, u.name ASC`
-        : `SELECT u.id AS userId, u.name, u.email, u.access AS role, u.active, u.gender,
-                  0 AS avatarVersion,
-                  u.mfa_enabled AS mfaEnabled, COALESCE(u.account_status, 'active') AS accountStatus,
-                  p.enabled AS permEnabled, p.policy_mode AS policyMode, p.allowed_scopes_json AS allowedScopesJson,
-                  p.updated_at AS permUpdatedAt
-           FROM users u
-           LEFT JOIN mcp_employee_permissions p ON p.user_id = u.id
-           WHERE u.deleted_at IS NULL
-           ORDER BY u.active DESC, u.name ASC`
+      `SELECT u.id AS userId, u.name, u.email, u.access AS role, u.active, u.gender,
+              ${deptSelect}, ${avatarSelect},
+              u.mfa_enabled AS mfaEnabled, COALESCE(u.account_status, 'active') AS accountStatus,
+              p.enabled AS permEnabled, p.policy_mode AS policyMode, p.allowed_scopes_json AS allowedScopesJson,
+              p.updated_at AS permUpdatedAt
+       FROM users u
+       ${deptJoin}
+       ${avatarJoin}
+       LEFT JOIN mcp_employee_permissions p ON p.user_id = u.id
+       WHERE u.deleted_at IS NULL
+       ORDER BY u.active DESC, u.name ASC`
     );
 
     const employees = userRows.map(r => {
@@ -2088,6 +2476,8 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
         active: Number(r.active) === 1,
         mfa_enabled: Number(r.mfaEnabled) === 1,
         account_status: r.accountStatus,
+        department_id: r.departmentId ? Number(r.departmentId) : null,
+        department: r.department || '',
         deleted_at: null,
       }, settings, { requireMfa: false });
       const uConns = connByUser.get(uid) || [];
@@ -2109,6 +2499,9 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
         name: r.name || '',
         email: r.email || '',
         role: r.role || 'employee',
+        departmentId: ev.departmentId,
+        department: ev.departmentName || r.department || '',
+        departmentPolicyMode: ev.departmentPolicyMode,
         active: Number(r.active) === 1,
         accountStatus: r.accountStatus || 'active',
         gender: r.gender || '',
@@ -2134,6 +2527,36 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
         permUpdatedAt: toIsoTimestamp(r.permUpdatedAt),
       };
     });
+
+    let departments = [];
+    if (hasDeptsTable) {
+      try {
+        const deptRows = db.all('SELECT id, name, description, active FROM departments WHERE active = 1 ORDER BY name ASC');
+        departments = deptRows.map(d => {
+          const deptId = Number(d.id);
+          const dPol = getDepartmentMcpPolicy(db, deptId);
+          const deptEmps = employees.filter(e =>
+            e.active && (e.departmentId === deptId || (d.name && String(e.department || '').trim().toLowerCase() === String(d.name).trim().toLowerCase()))
+          );
+          const effectiveScopes = dPol.allowedScopes
+            ? settings.allowedScopes.filter(s => dPol.allowedScopes.includes(s))
+            : [...settings.allowedScopes];
+          return {
+            departmentId: deptId,
+            name: d.name || '',
+            description: d.description || '',
+            active: Number(d.active) === 1,
+            employeeCount: deptEmps.length,
+            connectedCount: deptEmps.filter(e => e.connectionStatus === 'connected').length,
+            policyMode: dPol.policyMode,
+            enabled: dPol.enabled,
+            allowedScopes: dPol.allowedScopes,
+            effectiveScopes,
+            updatedAt: toIsoTimestamp(dPol.updatedAt),
+          };
+        });
+      } catch { departments = []; }
+    }
 
     let auditLogs = [];
     try {
@@ -2195,6 +2618,7 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
         totalRequests,
       },
       diagnostics,
+      departments,
       employees,
       connections,
       auditLogs,
@@ -2232,7 +2656,7 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
     const eventTypeMap = {
       connections: ['mcp.oauth_authorized', 'mcp.oauth_token_issued', 'mcp.personal_token_created'],
       auth_failures: ['mcp.oauth_authorize_denied', 'mcp.auth_code_replay_detected', 'mcp.refresh_reuse_detected'],
-      permissions: ['mcp.employee_permission_updated', 'mcp.settings_updated'],
+      permissions: ['mcp.employee_permission_updated', 'mcp.department_permission_updated', 'mcp.settings_updated'],
       revocations: ['mcp.connection_revoked', 'mcp.user_connections_revoked_all'],
       tool_calls: ['mcp.tool_call'],
     };
@@ -2290,7 +2714,7 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
       failedAuthorizations: items.filter(i => ['denied', 'failure', 'error'].includes(i.status)).length,
       permissionChanges: items.filter(i => eventTypeMap.permissions.includes(i.action)).length,
       revocations: items.filter(i => eventTypeMap.revocations.includes(i.action)).length,
-      adminActions: items.filter(i => ['mcp.settings_updated', 'mcp.employee_permission_updated', 'mcp.user_connections_revoked_all', 'mcp.connection_revoked'].includes(i.action)).length,
+      adminActions: items.filter(i => ['mcp.settings_updated', 'mcp.employee_permission_updated', 'mcp.department_permission_updated', 'mcp.user_connections_revoked_all', 'mcp.connection_revoked'].includes(i.action)).length,
     };
 
     return { ok: true, items, counters };
@@ -2313,6 +2737,8 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
   });
 
   route('PUT', '/api/admin/mcp/users/:id/permission', { roles: ['super_admin'], maxBodyBytes: 4096 }, ({ user, params, body, ip, userAgent }) => saveEmployeeMcpPermission(db, user, Number(params.id), body, ip, userAgent));
+
+  route('PUT', '/api/admin/mcp/departments/:id/permission', { roles: ['super_admin'], maxBodyBytes: 4096 }, ({ user, params, body, ip, userAgent }) => saveDepartmentMcpPermission(db, user, Number(params.id), body, ip, userAgent));
 
   route('POST', '/api/admin/mcp/users/:id/revoke-all', { roles: ['super_admin'], maxBodyBytes: 4 * 1024 }, ({ user, params, ip, userAgent }) => {
     const uid = Number(params.id);

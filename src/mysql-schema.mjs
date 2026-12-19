@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '023';
+export const MYSQL_SCHEMA_VERSION = '024';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1342,6 +1342,14 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mcp_employee_permissions (
  updated_by BIGINT NULL,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mcp_department_permissions (
+ department_id BIGINT PRIMARY KEY,
+ enabled TINYINT NOT NULL DEFAULT 0,
+ policy_mode VARCHAR(16) NOT NULL DEFAULT 'inherit',
+ allowed_scopes_json TEXT NULL,
+ updated_by BIGINT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
 const SCHEMA_LEDGER = [
@@ -1368,6 +1376,7 @@ const SCHEMA_LEDGER = [
   ['021', '021_system_diagnostics_and_recovery.sql'],
   ['022', '022_employee_presence_monitoring.sql'],
   ['023', '023_mcp_employee_permissions.sql'],
+  ['024', '024_mcp_department_permissions.sql'],
 ];
 
 function mysqlTableExists(db, table) {

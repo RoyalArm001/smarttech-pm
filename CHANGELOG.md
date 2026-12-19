@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.6 — 2026-12-19
+
+**Full MCP Create/Edit/Delete + Talk Write, Per-Department AI Access Control (Schema `024`) & Conditional User AI Visibility**
+
+- **Full MCP CRUD & Nextcloud Talk Write (`src/mcp-server.mjs`, `src/mcp-oauth.mjs` — 25 tools total):**
+  - Added `create_project`, `delete_project`, `delete_task`, `delete_request`, and `delete_task_comment` under `pm.write` with exact SmartTech PM RBAC parity (`projects_manage`, `canDeleteProject`, `canDeleteTask`, author/admin comment delete), optimistic concurrency (`expectedUpdatedAt`), idempotency keys, and audit logging.
+  - Added new **`chat.write`** OAuth/MCP scope (`MCP_SCOPES = ['pm.read', 'pm.write', 'chat.read', 'chat.write']`) and two Nextcloud Talk write tools: `send_chat_message` and `create_chat_room`, strictly executing through the connected employee's own Nextcloud credentials.
+  - Updated `/oauth/authorize` consent descriptions and kept `pm.read` as the only default checked scope.
+- **Per-Department AI / MCP Access Control (`migrations/024_mcp_department_permissions.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/mcp-oauth.mjs`, `src/mcp-server.mjs`, `public/mcp-admin.js`, `public/i18n.js` — Schema `024`):**
+  - Added additive table `mcp_department_permissions` (all historical `001..023` migration checksums preserved) and encrypted SQLite backup/restore support.
+  - Enforced server-side precedence: Global enabled → Active account → Individual override (`deny` > `allow` > `inherit`) → **Department policy (`deny` > `allow` > `inherit`)** → Role policy (`allowedRoles`), with scope intersection and mandatory 2FA.
+  - Denying a department immediately revokes active MCP tokens/connections for affected employees in that department (`department_permission_revoked`).
+  - Added `PUT /api/admin/mcp/departments/:id/permission` (`super_admin` only), **«Доступ по отделам»** card & modal in **Admin Panel → Claude AI / MCP → Доступ и права**, department column/filter in **Employee Connections**, and HY/RU/EN localization.
+- **Conditional AI Integration Visibility for Users (`public/integrations.js`):**
+  - **Settings → Integrations** now displays **Claude AI & Gemini / MCP** only when `effectiveAllowed === true` (granted by role, department, or individual override), user is `super_admin`/`admin`, or user already has an active MCP connection. Opening AI access for a role, department, or employee automatically reveals the integration card for them.
+- **Action Required After Upgrading to `v2.0.6`:**
+  - Reconnect Claude / Gemini to grant the new **`pm.write`** (create/edit/delete) and/or **`chat.write`** (send Talk messages / create rooms) scopes if desired.
+
 ## 2.0.5 — 2026-12-19
 
 **MCP OAuth Smart Session Auto-Detection & Inline 2FA QR Enrollment**

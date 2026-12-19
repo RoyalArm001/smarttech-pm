@@ -21,7 +21,7 @@ import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 const requireCjs = createRequire(import.meta.url);
 const qrEncoder = requireCjs('../public/qr.js');
 
-export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read']);
+export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read', 'chat.write']);
 export const MCP_ALLOWED_ROLES = Object.freeze(['super_admin', 'admin', 'hr', 'manager', 'employee']);
 export const MCP_POLICY_MODES = Object.freeze(['inherit', 'allow', 'deny']);
 
@@ -537,11 +537,13 @@ function verifyInlineMfaToken(cfg, token, { clientId, codeChallenge }) {
 function denyReasonMessage(accessEval) {
   return accessEval?.reason === 'individual_access_denied'
     ? 'Индивидуальный доступ MCP для вашего аккаунта отключён администратором'
-    : accessEval?.reason === 'mcp_globally_disabled'
-      ? 'Интеграция Claude AI / MCP отключена администратором'
-      : accessEval?.reason === 'no_allowed_scopes'
-        ? 'Для вашего аккаунта не разрешено ни одного scope MCP'
-        : 'Для вашей роли подключение MCP отключено администратором';
+    : accessEval?.reason === 'department_access_denied'
+      ? 'Для вашего отдела подключение MCP отключено администратором'
+      : accessEval?.reason === 'mcp_globally_disabled'
+        ? 'Интеграция Claude AI / MCP отключена администратором'
+        : accessEval?.reason === 'no_allowed_scopes'
+          ? 'Для вашего аккаунта не разрешено ни одного scope MCP'
+          : 'Для вашей роли подключение MCP отключено администратором';
 }
 
 function stageInlineMfaSecret(db, cfg, userRow) {
@@ -728,8 +730,9 @@ export function renderOAuthAuthorizePage({
 
   const scopeDescs = {
     'pm.read': 'Чтение проектов, задач, заявок, сотрудников, учёта времени и уведомлений / Read projects, tasks, requests, employees & notifications',
-    'pm.write': 'Создание и обновление задач, заявок, комментариев и прогресса проектов / Create & update tasks, requests, comments & project progress',
+    'pm.write': 'Создание, изменение и удаление проектов, задач, заявок и комментариев / Create, update & delete projects, tasks, requests & comments',
     'chat.read': 'Чтение доступных чатов Nextcloud Talk / Read authorized Nextcloud Talk conversations',
+    'chat.write': 'Отправка сообщений и создание комнат Nextcloud Talk / Send messages & create Nextcloud Talk rooms',
   };
   const baseScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
     ? authParams.availableScopes
@@ -768,7 +771,7 @@ export function renderOAuthAuthorizePage({
   const scopesFieldset = `
       <fieldset style="border:none;padding:0;margin:0 0 16px">
         <legend style="font-size:13px;font-weight:600;margin-bottom:4px">Разрешения / Scopes (по умолчанию отмечено только чтение)</legend>
-        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать и редактировать задачи, отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>. Фактический доступ также ограничен политикой вашей роли и индивидуальными правами.</p>
+        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать, редактировать и удалять проекты, задачи, заявки и комментарии, отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>, для отправки сообщений и создания комнат — <strong>chat.write</strong>. Фактический доступ также ограничен политикой вашей роли, отдела и индивидуальными правами.</p>
         ${scopeRows}
       </fieldset>`;
 
@@ -2061,33 +2064,215 @@ export function getEmployeeMcpPolicy(db, userId) {
   }
 }
 
+function resolveUserDepartment(db, userRow) {
+  let deptId = Number(userRow?.department_id ?? userRow?.departmentId ?? 0) || null;
+  let deptName = String(userRow?.department || '').trim();
+  if (!deptId && !deptName && userRow?.id) {
+    try {
+      const u = db.get('SELECT department_id AS departmentId, department FROM users WHERE id = ?', userRow.id);
+      if (u) {
+        deptId = u.departmentId ? Number(u.departmentId) : null;
+        deptName = String(u.department || '').trim();
+      }
+    } catch { /* older schema without department columns */ }
+  }
+  if (deptId) {
+    try {
+      const d = db.get('SELECT id, name FROM departments WHERE id = ? AND active = 1', deptId)
+        || db.get('SELECT id, name FROM departments WHERE id = ?', deptId);
+      if (d) return { departmentId: Number(d.id), departmentName: String(d.name || deptName) };
+    } catch (err) {
+      if (!isMissingSchemaError(err)) return { departmentId: deptId, departmentName: deptName };
+    }
+    return { departmentId: deptId, departmentName: deptName };
+  }
+  if (deptName) {
+    try {
+      const d = db.get('SELECT id, name FROM departments WHERE lower(trim(name)) = lower(trim(?)) AND active = 1', deptName);
+      if (d) return { departmentId: Number(d.id), departmentName: String(d.name || deptName) };
+    } catch (err) {
+      if (!isMissingSchemaError(err)) return { departmentId: null, departmentName: deptName };
+    }
+  }
+  return { departmentId: null, departmentName: deptName };
+}
+
+export function getDepartmentMcpPolicy(db, departmentId) {
+  const deptId = Number(departmentId || 0);
+  if (!deptId) {
+    return { exists: false, enabled: true, policyMode: 'inherit', allowedScopes: null, updatedBy: null, updatedAt: null, dbError: false };
+  }
+  try {
+    const row = db.get(
+      'SELECT enabled, policy_mode AS policyMode, allowed_scopes_json AS allowedScopesJson, updated_by AS updatedBy, updated_at AS updatedAt FROM mcp_department_permissions WHERE department_id = ?',
+      deptId
+    );
+    if (!row) {
+      return { exists: false, enabled: true, policyMode: 'inherit', allowedScopes: null, updatedBy: null, updatedAt: null, dbError: false };
+    }
+    let policyMode = MCP_POLICY_MODES.includes(row.policyMode) ? row.policyMode : (Number(row.enabled) === 1 ? 'allow' : 'deny');
+    if (policyMode === 'inherit' && Number(row.enabled) === 0 && !row.policyMode) policyMode = 'deny';
+    let allowedScopes = null;
+    if (row.allowedScopesJson) {
+      try {
+        const parsed = JSON.parse(row.allowedScopesJson);
+        if (Array.isArray(parsed)) {
+          const clean = [...new Set(parsed.filter(s => MCP_SCOPES.includes(s)))];
+          if (clean.length) allowedScopes = clean;
+        }
+      } catch { /* ignore malformed scopes */ }
+    }
+    return {
+      exists: true,
+      enabled: policyMode !== 'deny',
+      policyMode,
+      allowedScopes,
+      updatedBy: row.updatedBy ? Number(row.updatedBy) : null,
+      updatedAt: row.updatedAt || null,
+      dbError: false,
+    };
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      return { exists: false, enabled: true, policyMode: 'inherit', allowedScopes: null, updatedBy: null, updatedAt: null, dbError: false };
+    }
+    return { exists: false, enabled: false, policyMode: 'deny', allowedScopes: [], updatedBy: null, updatedAt: null, dbError: true };
+  }
+}
+
 export function evaluateEmployeeMcpAccess(db, userRow, settingsInput = null, { requireMfa = false } = {}) {
   const settings = settingsInput || getMcpSettings(db);
   const policy = getEmployeeMcpPolicy(db, userRow?.id);
+  const dept = resolveUserDepartment(db, userRow);
+  const deptPolicy = getDepartmentMcpPolicy(db, dept.departmentId);
   const roleAllowed = Boolean(userRow?.access && settings.allowedRoles.includes(userRow.access));
-  const effectiveScopes = policy.allowedScopes
-    ? settings.allowedScopes.filter(s => policy.allowedScopes.includes(s))
-    : [...settings.allowedScopes];
+
+  let effectiveScopes = [...settings.allowedScopes];
+  if (policy.policyMode === 'inherit' && deptPolicy.allowedScopes) {
+    effectiveScopes = effectiveScopes.filter(s => deptPolicy.allowedScopes.includes(s));
+  }
+  if (policy.allowedScopes) {
+    effectiveScopes = effectiveScopes.filter(s => policy.allowedScopes.includes(s));
+  }
 
   const base = {
     policyMode: policy.policyMode,
     employeeEnabled: policy.enabled,
     roleAllowed,
+    departmentId: dept.departmentId,
+    departmentName: dept.departmentName,
+    departmentPolicyMode: deptPolicy.policyMode,
+    departmentAllowedScopes: deptPolicy.allowedScopes,
     allowedScopes: policy.allowedScopes,
     effectiveScopes,
     mfaEnabled: Boolean(userRow?.mfa_enabled ?? userRow?.mfaEnabled),
   };
 
-  if (policy.dbError) return { ...base, allowed: false, reason: 'db_error' };
+  if (policy.dbError || deptPolicy.dbError) return { ...base, allowed: false, reason: 'db_error' };
   if (!settings.enabled) return { ...base, allowed: false, reason: 'mcp_globally_disabled' };
   if (!userRow || !userRow.active || userRow.deleted_at || (userRow.account_status && userRow.account_status !== 'active')) {
     return { ...base, allowed: false, reason: 'account_inactive' };
   }
   if (policy.policyMode === 'deny') return { ...base, allowed: false, reason: 'individual_access_denied' };
-  if (policy.policyMode === 'inherit' && !roleAllowed) return { ...base, allowed: false, reason: 'role_not_permitted' };
+  if (policy.policyMode === 'inherit') {
+    if (deptPolicy.policyMode === 'deny') return { ...base, allowed: false, reason: 'department_access_denied' };
+    if (deptPolicy.policyMode === 'inherit' && !roleAllowed) return { ...base, allowed: false, reason: 'role_not_permitted' };
+  }
   if (!effectiveScopes.length) return { ...base, allowed: false, reason: 'no_allowed_scopes' };
   if (requireMfa && !base.mfaEnabled) return { ...base, allowed: false, reason: 'mfa_required' };
   return { ...base, allowed: true, reason: 'ok' };
+}
+
+export function saveDepartmentMcpPermission(db, actor, departmentId, input, ip = '', userAgent = '') {
+  if (actor?.access !== 'super_admin') throw new HttpError(403, 'Super Admin required');
+  rejectUnknownFields(input || {}, ['enabled', 'policyMode', 'allowedScopes']);
+  const deptId = Number(departmentId);
+  if (!Number.isSafeInteger(deptId) || deptId <= 0) throw new HttpError(400, 'Invalid department permission');
+  const hasEnabled = input?.enabled !== undefined;
+  const hasPolicyMode = input?.policyMode !== undefined;
+  if (!hasEnabled && !hasPolicyMode && input?.allowedScopes === undefined) {
+    throw new HttpError(400, 'Invalid department permission');
+  }
+  if (hasEnabled && typeof input.enabled !== 'boolean') throw new HttpError(400, 'Invalid department permission');
+  if (hasPolicyMode && !MCP_POLICY_MODES.includes(input.policyMode)) throw new HttpError(400, 'Invalid policyMode');
+
+  let nextScopesJson = undefined;
+  if (input?.allowedScopes !== undefined) {
+    if (input.allowedScopes === null) {
+      nextScopesJson = null;
+    } else if (!Array.isArray(input.allowedScopes) || !input.allowedScopes.length || input.allowedScopes.some(s => !MCP_SCOPES.includes(s))) {
+      throw new HttpError(400, 'Invalid department MCP scopes');
+    } else {
+      nextScopesJson = JSON.stringify([...new Set(input.allowedScopes)]);
+    }
+  }
+
+  const dept = db.get('SELECT id, name, active FROM departments WHERE id = ?', deptId);
+  if (!dept) throw new HttpError(404, 'Department not found');
+
+  const curPolicy = getDepartmentMcpPolicy(db, deptId);
+  const nextPolicyMode = hasPolicyMode
+    ? input.policyMode
+    : (hasEnabled ? (input.enabled ? 'allow' : 'deny') : curPolicy.policyMode);
+  const nextEnabledBit = nextPolicyMode === 'deny' ? 0 : 1;
+  const finalScopesJson = nextScopesJson !== undefined
+    ? nextScopesJson
+    : (curPolicy.allowedScopes ? JSON.stringify(curPolicy.allowedScopes) : null);
+
+  const settings = getMcpSettings(db);
+  const nowSql = utcNowSql();
+  let revokedUsersCount = 0;
+
+  db.tx(() => {
+    db.run('INSERT OR IGNORE INTO mcp_department_permissions (department_id, enabled, policy_mode) VALUES (?, 0, ?)', deptId, 'inherit');
+    db.run(
+      'UPDATE mcp_department_permissions SET enabled = ?, policy_mode = ?, allowed_scopes_json = ?, updated_by = ?, updated_at = ? WHERE department_id = ?',
+      nextEnabledBit, nextPolicyMode, finalScopesJson, actor.id, nowSql, deptId
+    );
+    const deptUsers = db.all(
+      `SELECT id, access, active, mfa_enabled, deleted_at, COALESCE(account_status, 'active') AS account_status, department_id, department
+       FROM users
+       WHERE deleted_at IS NULL AND (department_id = ? OR lower(trim(department)) = lower(trim(?)))`,
+      deptId, dept.name || ''
+    );
+    for (const u of deptUsers) {
+      const ev = evaluateEmployeeMcpAccess(db, u, settings, { requireMfa: false });
+      if (!ev.allowed) {
+        const cRes = db.run(
+          "UPDATE mcp_connections SET revoked_at = ?, revoked_by = ?, revoked_reason = 'department_permission_revoked', updated_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+          nowSql, actor.id, nowSql, u.id
+        );
+        db.run('UPDATE mcp_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', nowSql, u.id);
+        if (Number(cRes?.changes || 0) > 0) revokedUsersCount++;
+      }
+    }
+    db.appendAuditLog({
+      actorUserId: actor.id,
+      actorRole: actor.access,
+      action: 'mcp.department_permission_updated',
+      targetType: 'department',
+      targetId: String(deptId),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        departmentId: deptId,
+        departmentName: dept.name || '',
+        enabled: nextEnabledBit === 1,
+        policyMode: nextPolicyMode,
+        allowedScopes: finalScopesJson ? JSON.parse(finalScopesJson) : null,
+        revokedUsersCount,
+      },
+    });
+  });
+
+  return {
+    departmentId: deptId,
+    departmentName: dept.name || '',
+    enabled: nextEnabledBit === 1,
+    policyMode: nextPolicyMode,
+    allowedScopes: finalScopesJson ? JSON.parse(finalScopesJson) : null,
+    revokedUsersCount,
+  };
 }
 
 export function employeeMcpAllowed(db, userId) {

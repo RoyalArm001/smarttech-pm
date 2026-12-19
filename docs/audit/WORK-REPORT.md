@@ -815,3 +815,15 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   3. Added `stageInlineMfaSecret` (reusing unexpired `mfa_pending_secret_enc` with AAD `user:${id}:pending` and rendering zero-dependency inline `<svg class="mfa-qr">` via `public/qr.js` under strict CSP) + signed `mfa_enroll_token` (`inline_mfa_confirm`) enabling 2FA and issuing the OAuth code in one atomic step while keeping `mfa_enabled = 0` until valid confirmation.
   4. Distinguished missing, replayed (same 30s interval), and invalid TOTP codes on unauthenticated credentials flow without ever showing a QR box when 2FA is active; preserved all Codex `9c3d9fb` assertions and `href="/#settings/security" target="_blank" rel="noopener noreferrer"` fallback.
 - **Verification:** Added comprehensive `v2.0.5` test in `tests/mcp-claude-integration.test.mjs` (5/5 PASS), verified `tests/i18n-ui.test.mjs`, `tests/v2-versioning-and-update-notifications.test.mjs`, `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required before reporting `v2.0.5`.
+
+---
+
+## 43. 2026-12-19 — Antigravity: `v2.0.6` Full MCP CRUD + Talk Write, Per-Department AI Access Control (Schema `024`) & Conditional User AI Visibility
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.6 MCP CRUD & Departments log](worklogs/antigravity-2026-12-19-v206-mcp-crud-departments.md)
+- **Root Causes Confirmed & Resolved:**
+  1. MCP previously lacked `create_project`, all delete tools (`delete_project`, `delete_task`, `delete_request`, `delete_task_comment`), and Nextcloud Talk write tools (`send_chat_message`, `create_chat_room`). Added all 7 tools (25 total) plus `chat.write` scope while strictly preserving SmartTech PM RBAC parity, idempotency, concurrency safety, and audit logging.
+  2. Added additive Schema `024` (`migrations/024_mcp_department_permissions.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`) + `PUT /api/admin/mcp/departments/:id/permission` so Super Admin can independently enable/disable/scope AI access per department (`individual > department > role`) with immediate token revocation when denied.
+  3. Added **«Доступ по отделам»** card/modal in `#mcp/access` and department filter/badge in `#mcp/employees` (`public/mcp-admin.js`, `public/i18n.js`, HY/RU/EN).
+  4. Updated `public/integrations.js` so **Claude AI & Gemini / MCP** appears automatically only to employees/departments with AI access (`effectiveAllowed === true`), admins, or users with existing connections.
+- **Verification:** Extended `tests/mcp-claude-integration.test.mjs` with end-to-end `v2.0.6` test (all 25 tools, CRUD, Talk write + `chat.read` rejection, department allow/deny + immediate revocation, individual override, schema 024 diagnostics), updated schema assertions across migration/backup/wizard tests, verified `tests/i18n-ui.test.mjs`, `tests/migration-007-to-011.test.mjs`, `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.6`.

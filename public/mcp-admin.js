@@ -41,13 +41,18 @@
       recommended: true,
     },
     'pm.write': {
-      title: 'Создание и обновление задач',
-      desc: 'Запись в SmartTech PM с соблюдением прав сотрудника: создание и изменение задач, добавление комментариев.',
+      title: 'Создание, изменение и удаление задач и проектов',
+      desc: 'Запись в SmartTech PM с соблюдением прав сотрудника: создание, изменение и удаление проектов, задач, заявок и комментариев.',
       recommended: false,
     },
     'chat.read': {
       title: 'Чтение чатов Nextcloud Talk',
       desc: 'Чтение доступных сотруднику комнат и сообщений Talk при настроенной интеграции Nextcloud.',
+      recommended: false,
+    },
+    'chat.write': {
+      title: 'Отправка сообщений в Nextcloud Talk',
+      desc: 'Отправка сообщений и создание комнат Nextcloud Talk от имени подключённого сотрудника.',
       recommended: false,
     },
   };
@@ -63,6 +68,7 @@
     'mcp.user_connections_revoked_all': 'Отозваны все подключения сотрудника',
     'mcp.settings_updated': 'Обновлены настройки MCP',
     'mcp.employee_permission_updated': 'Изменён индивидуальный доступ MCP',
+    'mcp.department_permission_updated': 'Изменён доступ MCP для отдела',
     'mcp.tool_call': 'Вызов инструмента MCP',
   };
 
@@ -86,6 +92,7 @@
     empFilters: {
       q: '',
       role: 'all',
+      department: 'all',
       permission: 'all',
       connection: 'all',
       mfa: 'all',
@@ -122,6 +129,8 @@
   function policyModeMeta(emp) {
     if (emp.policyMode === 'allow') return { label: 'Разрешено индивидуально', cls: 'b-ok' };
     if (emp.policyMode === 'deny') return { label: 'Запрещено индивидуально', cls: 'b-bad' };
+    if (emp.departmentPolicyMode === 'allow') return { label: 'Разрешено отделом', cls: 'b-ok' };
+    if (emp.departmentPolicyMode === 'deny') return { label: 'Запрещено отделом', cls: 'b-bad' };
     return { label: 'По роли', cls: 'b-mute' };
   }
 
@@ -130,6 +139,7 @@
     if (emp.effectiveReason === 'mfa_required') return { label: 'Требуется 2FA', cls: 'b-warn' };
     if (emp.effectiveReason === 'mcp_globally_disabled') return { label: 'MCP отключён глобально', cls: 'b-bad' };
     if (emp.effectiveReason === 'individual_access_denied') return { label: 'Индивидуальный запрет', cls: 'b-bad' };
+    if (emp.effectiveReason === 'department_access_denied') return { label: 'Доступ отдела запрещён', cls: 'b-bad' };
     if (emp.effectiveReason === 'role_not_permitted') return { label: 'Роль не разрешена', cls: 'b-warn' };
     if (emp.effectiveReason === 'no_allowed_scopes') return { label: 'Нет доступных областей', cls: 'b-warn' };
     if (emp.effectiveReason === 'account_inactive') return { label: 'Аккаунт неактивен', cls: 'b-mute' };
@@ -248,7 +258,7 @@
           <span>${esc(tr('Ограничить индивидуальный набор областей (по умолчанию — только чтение pm.read для индивидуального разрешения)'))}</span>
         </label>
         <div class="mcp-modal-scopes" id="mcpEmpScopesList">
-          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read']).map(sc => {
+          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write']).map(sc => {
             const globalAllowed = globalScopes.includes(sc);
             const checked = selectedScopes.includes(sc) && globalAllowed;
             const meta = SCOPE_META[sc] || { title: sc, desc: '' };
@@ -320,6 +330,126 @@
         await onSaved();
       } catch (err) {
         toast(err?.message || tr('Не удалось обновить права MCP'), true);
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    };
+
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function openDepartmentAccessModal(dept, overview, onSaved) {
+    const { dlg, dlgForm, api, toast } = ctx();
+    if (!dlg || !dlgForm || !isSuperAdmin()) return;
+    const globalScopes = Array.isArray(overview?.settings?.allowedScopes) ? overview.settings.allowedScopes : ['pm.read'];
+    const currentPolicy = dept.policyMode || 'inherit';
+    const selectedScopes = Array.isArray(dept.allowedScopes) && dept.allowedScopes.length
+      ? dept.allowedScopes
+      : ['pm.read'];
+
+    dlgForm.innerHTML = `
+      <h3>${esc(tr('Доступ к Claude AI / MCP для отдела'))}</h3>
+      <div class="mcp-modal-emp">
+        <div>
+          <strong>${esc(dept.name)}</strong>
+          <div class="sub">${esc(tr('Активных сотрудников'))}: ${Number(dept.employeeCount || 0)} · ${esc(tr('Подключено'))}: ${Number(dept.connectedCount || 0)}</div>
+        </div>
+      </div>
+      <div class="alert-banner alert-ok mcp-modal-note">
+        ${esc(tr('Политика отдела применяется ко всем сотрудникам отдела без изменения их ролей. При включении раздел AI-интеграции автоматически появится в их настройках. Обязательная 2FA сохраняется всегда.'))}
+      </div>
+      <fieldset class="mcp-fieldset">
+        <legend>${esc(tr('Политика доступа отдела'))}</legend>
+        <label class="mcp-radio-row">
+          <input type="radio" name="policyMode" value="inherit" ${currentPolicy === 'inherit' ? 'checked' : ''}>
+          <span>
+            <strong>${esc(tr('По правилам роли'))}</strong>
+            <small class="sub">${esc(tr('Используются глобальные правила ролей'))}</small>
+          </span>
+        </label>
+        <label class="mcp-radio-row">
+          <input type="radio" name="policyMode" value="allow" ${currentPolicy === 'allow' ? 'checked' : ''}>
+          <span>
+            <strong>${esc(tr('Разрешить отделу'))}</strong>
+            <small class="sub">${esc(tr('Открывает подключение MCP всем сотрудникам этого отдела без смены их ролей'))}</small>
+          </span>
+        </label>
+        <label class="mcp-radio-row">
+          <input type="radio" name="policyMode" value="deny" ${currentPolicy === 'deny' ? 'checked' : ''}>
+          <span>
+            <strong>${esc(tr('Запретить отделу'))}</strong>
+            <small class="sub">${esc(tr('Блокирует MCP для отдела и отзывает активные токены его сотрудников (если нет индивидуального разрешения)'))}</small>
+          </span>
+        </label>
+      </fieldset>
+      <fieldset class="mcp-fieldset" id="mcpDeptScopesBox">
+        <legend>${esc(tr('Разрешённые области (scopes) для отдела'))}</legend>
+        <label class="mcp-check-row">
+          <input type="checkbox" name="useCustomScopes" id="mcpDeptUseCustomScopes" ${Array.isArray(dept.allowedScopes) && dept.allowedScopes.length ? 'checked' : ''}>
+          <span>${esc(tr('Ограничить набор областей для этого отдела (иначе действуют глобальные области)'))}</span>
+        </label>
+        <div class="mcp-modal-scopes">
+          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write']).map(sc => {
+            const globalAllowed = globalScopes.includes(sc);
+            const checked = selectedScopes.includes(sc) && globalAllowed;
+            const meta = SCOPE_META[sc] || { title: sc, desc: '' };
+            return `<label class="mcp-check-row ${globalAllowed ? '' : 'is-disabled'}">
+              <input type="checkbox" name="deptScope" value="${esc(sc)}" ${checked ? 'checked' : ''} ${globalAllowed ? '' : 'disabled'}>
+              <span>
+                <strong><code>${esc(sc)}</code> — ${esc(tr(meta.title))}</strong>
+                ${!globalAllowed ? `<small class="sub">(${esc(tr('отключено в глобальных настройках'))})</small>` : ''}
+              </span>
+            </label>`;
+          }).join('')}
+        </div>
+      </fieldset>
+      <div class="dlg-actions">
+        <button type="button" class="btn" id="mcpDeptModalCancel">${esc(tr('Отмена'))}</button>
+        <button type="submit" class="btn primary" id="mcpDeptModalSave">${esc(tr('Сохранить права'))}</button>
+      </div>
+    `;
+
+    const syncScopeControls = () => {
+      const mode = dlgForm.querySelector('input[name="policyMode"]:checked')?.value || 'inherit';
+      const customChk = dlgForm.querySelector('#mcpDeptUseCustomScopes');
+      const scopesBox = dlgForm.querySelector('#mcpDeptScopesBox');
+      const scopeInputs = [...dlgForm.querySelectorAll('input[name="deptScope"]')];
+      if (scopesBox) scopesBox.hidden = mode === 'deny';
+      const useCustom = Boolean(customChk?.checked);
+      scopeInputs.forEach(inp => {
+        const globalAllowed = globalScopes.includes(inp.value);
+        inp.disabled = !globalAllowed || !useCustom;
+      });
+    };
+
+    dlgForm.querySelectorAll('input[name="policyMode"]').forEach(r => { r.onchange = syncScopeControls; });
+    const customChkEl = dlgForm.querySelector('#mcpDeptUseCustomScopes');
+    if (customChkEl) customChkEl.onchange = syncScopeControls;
+    syncScopeControls();
+
+    const cancelBtn = dlgForm.querySelector('#mcpDeptModalCancel');
+    if (cancelBtn) cancelBtn.onclick = () => dlg.close();
+
+    dlgForm.onsubmit = async ev => {
+      ev.preventDefault();
+      const mode = dlgForm.querySelector('input[name="policyMode"]:checked')?.value || 'inherit';
+      const useCustom = Boolean(dlgForm.querySelector('#mcpDeptUseCustomScopes')?.checked);
+      const chosenScopes = [...dlgForm.querySelectorAll('input[name="deptScope"]:checked')].map(i => i.value);
+      if (mode !== 'deny' && useCustom && !chosenScopes.length) {
+        toast(tr('Выберите хотя бы одну область доступа (рекомендуется pm.read)'), true);
+        return;
+      }
+      const saveBtn = dlgForm.querySelector('#mcpDeptModalSave');
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        await api('PUT', `/api/admin/mcp/departments/${dept.departmentId}/permission`, {
+          policyMode: mode,
+          allowedScopes: mode === 'deny' ? null : (useCustom ? chosenScopes : null),
+        });
+        toast(tr('Права MCP отдела обновлены'), false);
+        dlg.close();
+        await onSaved();
+      } catch (err) {
+        toast(err?.message || tr('Не удалось обновить права MCP отдела'), true);
         if (saveBtn) saveBtn.disabled = false;
       }
     };
@@ -542,9 +672,10 @@
     const settings = data.settings || {};
     const canEdit = isSuperAdmin();
     const roles = data.availableRoles || ['super_admin', 'admin', 'hr', 'manager', 'employee'];
-    const scopes = data.availableScopes || ['pm.read', 'pm.write', 'chat.read'];
+    const scopes = data.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write'];
     const allowedRoles = new Set(settings.allowedRoles || []);
     const allowedScopes = new Set(settings.allowedScopes || ['pm.read']);
+    const departments = Array.isArray(data.departments) ? data.departments : [];
     const overrides = (data.employees || []).filter(e => e.policyMode !== 'inherit' || (Array.isArray(e.allowedScopes) && e.allowedScopes.length));
 
     return `
@@ -620,6 +751,44 @@
         </div>` : ''}
       </form>
 
+      <section class="card mcp-card" id="mcpDepartmentsAccessCard">
+        <div class="mcp-card-head">
+          <div>
+            <h3>${esc(tr('Доступ по отделам'))} (${departments.length})</h3>
+            <p class="sub">${esc(tr('Откройте AI-интеграцию нужному отделу (например, IT, HR, Продажи) — у сотрудников этого отдела автоматически появится раздел Claude AI & Gemini / MCP в настройках.'))}</p>
+          </div>
+        </div>
+        ${departments.length ? `
+          <div class="mcp-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>${esc(tr('Отдел'))}</th>
+                  <th>${esc(tr('Сотрудников'))}</th>
+                  <th>${esc(tr('Политика отдела'))}</th>
+                  <th>${esc(tr('Эффективные области'))}</th>
+                  ${canEdit ? `<th>${esc(tr('Действия'))}</th>` : ''}
+                </tr>
+              </thead>
+              <tbody>
+                ${departments.map(d => {
+                  const dMeta = d.policyMode === 'allow'
+                    ? { label: 'Разрешено отделу', cls: 'b-ok' }
+                    : (d.policyMode === 'deny' ? { label: 'Запрещено отделу', cls: 'b-bad' } : { label: 'По роли', cls: 'b-mute' });
+                  return `<tr data-mcp-dept-row="${d.departmentId}">
+                    <td><strong>${esc(d.name)}</strong>${d.description ? `<div class="sub">${esc(d.description)}</div>` : ''}</td>
+                    <td>${Number(d.employeeCount || 0)} <span class="sub">(${esc(tr('подкл.'))}: ${Number(d.connectedCount || 0)})</span></td>
+                    <td>${badge(tr(dMeta.label), dMeta.cls)}</td>
+                    <td><div class="mcp-scope-badges">${(d.effectiveScopes || []).map(sc => badge(sc, sc === 'pm.write' || sc === 'chat.write' ? 'b-warn' : 'b-ok')).join('') || '<span class="muted">—</span>'}</div></td>
+                    ${canEdit ? `<td><button type="button" class="btn sm" data-mcp-edit-dept="${d.departmentId}">${esc(tr('Настроить'))}</button></td>` : ''}
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        ` : `<div class="empty">${esc(tr('Отделы пока не созданы. Создайте отделы в разделе «Люди и доступ».'))}</div>`}
+      </section>
+
       <section class="card mcp-card">
         <div class="mcp-card-head">
           <div>
@@ -663,8 +832,9 @@
     const f = uiState.empFilters;
     const q = String(f.q || '').trim().toLowerCase();
     return (employees || []).filter(e => {
-      if (q && !`${e.name} ${e.email} ${e.role}`.toLowerCase().includes(q)) return false;
+      if (q && !`${e.name} ${e.email} ${e.role} ${e.department || ''}`.toLowerCase().includes(q)) return false;
       if (f.role !== 'all' && e.role !== f.role) return false;
+      if (f.department !== 'all' && String(e.department || '') !== f.department) return false;
       if (f.connection !== 'all' && e.connectionStatus !== f.connection) return false;
       if (f.mfa === 'enabled' && !e.mfaEnabled) return false;
       if (f.mfa === 'disabled' && e.mfaEnabled) return false;
@@ -683,6 +853,10 @@
     const allEmployees = data.employees || [];
     const filtered = filterEmployees(allEmployees);
     const roles = data.availableRoles || ['super_admin', 'admin', 'hr', 'manager', 'employee'];
+    const deptNames = [...new Set([
+      ...(data.departments || []).map(d => d.name),
+      ...allEmployees.map(e => e.department).filter(Boolean),
+    ])].sort((a, b) => a.localeCompare(b));
     const connections = (data.connections || []).filter(c => uiState.showRevokedConnections || c.status !== 'revoked');
 
     return `
@@ -704,6 +878,13 @@
             <select id="mcpEmpRoleFilter">
               <option value="all">${esc(tr('Все роли'))}</option>
               ${roles.map(r => `<option value="${esc(r)}" ${f.role === r ? 'selected' : ''}>${esc(roleLabel(r))}</option>`).join('')}
+            </select>
+          </label>
+          <label class="mcp-filter-item">
+            <span>${esc(tr('Отдел'))}</span>
+            <select id="mcpEmpDeptFilter">
+              <option value="all">${esc(tr('Все отделы'))}</option>
+              ${deptNames.map(d => `<option value="${esc(d)}" ${f.department === d ? 'selected' : ''}>${esc(d)}</option>`).join('')}
             </select>
           </label>
           <label class="mcp-filter-item">
@@ -763,7 +944,7 @@
                         ${ctx().avatarHtml({ id: e.userId, name: e.name, gender: e.gender, avatarVersion: e.avatarVersion })}
                         <div>
                           <strong>${esc(e.name)}</strong>
-                          <div class="sub">${esc(e.email)}</div>
+                          <div class="sub">${esc(e.email)}${e.department ? ` · ${esc(e.department)}` : ''}</div>
                         </div>
                       </div>
                     </td>
@@ -1382,6 +1563,16 @@
       };
     }
 
+    // Department edit permission buttons (Access tab)
+    root.querySelectorAll('[data-mcp-edit-dept]').forEach(btn => {
+      btn.onclick = () => {
+        const did = Number(btn.dataset.mcpEditDept);
+        const dept = (data.departments || []).find(d => d.departmentId === did);
+        if (!dept) return;
+        openDepartmentAccessModal(dept, data, () => paint({ reloadOverview: true }));
+      };
+    });
+
     // Employee edit permission buttons (Access overrides table, Employees table, Diagnostics)
     root.querySelectorAll('[data-mcp-edit-emp]').forEach(btn => {
       btn.onclick = () => {
@@ -1434,6 +1625,7 @@
     if (validTab === 'employees') {
       const searchEl = root.querySelector('#mcpEmpSearch');
       const roleEl = root.querySelector('#mcpEmpRoleFilter');
+      const deptEl = root.querySelector('#mcpEmpDeptFilter');
       const permEl = root.querySelector('#mcpEmpPermFilter');
       const connEl = root.querySelector('#mcpEmpConnFilter');
       const mfaEl = root.querySelector('#mcpEmpMfaFilter');
@@ -1453,6 +1645,7 @@
         };
       }
       if (roleEl) roleEl.onchange = () => { uiState.empFilters.role = roleEl.value; paint({ reloadOverview: false }); };
+      if (deptEl) deptEl.onchange = () => { uiState.empFilters.department = deptEl.value; paint({ reloadOverview: false }); };
       if (permEl) permEl.onchange = () => { uiState.empFilters.permission = permEl.value; paint({ reloadOverview: false }); };
       if (connEl) connEl.onchange = () => { uiState.empFilters.connection = connEl.value; paint({ reloadOverview: false }); };
       if (mfaEl) mfaEl.onchange = () => { uiState.empFilters.mfa = mfaEl.value; paint({ reloadOverview: false }); };

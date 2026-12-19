@@ -1094,6 +1094,15 @@ export const TABLE_SPECS = [
     defaults: { enabled: 0, policy_mode: 'inherit' },
   },
   {
+    table: 'mcp_department_permissions',
+    pk: ['department_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: ['department_id', 'enabled', 'policy_mode', 'allowed_scopes_json', 'updated_by', 'updated_at'],
+    defaults: { enabled: 0, policy_mode: 'inherit' },
+  },
+  {
     table: 'presence_settings',
     pk: ['id'],
     autoInc: false,
