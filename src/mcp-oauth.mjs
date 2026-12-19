@@ -515,6 +515,11 @@ export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = 
       Для подтверждения обязательны пароль и код 2FA (TOTP).
     </p>
     ${errorMessage ? `<div role="alert" style="background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;padding:10px 12px;border-radius:8px;margin-bottom:14px;font-size:14px">${escapeHtml(errorMessage)}</div>` : ''}
+    <section aria-label="Настройка 2FA" style="background:#eff6ff;padding:12px;border-radius:8px;margin-bottom:16px;font-size:14px">
+      <p style="margin:0 0 10px">Если 2FA уже включена, используйте новый код того же аккаунта SmartTech PM из приложения-аутентификатора. Код, уже использованный для входа, повторно не принимается — дождитесь следующего.</p>
+      <a href="/#settings/security" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none">Настроить 2FA / получить новый QR-код</a>
+      <p style="margin:10px 0 0">Откроется SmartTech PM в новой вкладке. Войдите в тот же аккаунт, выберите «Включить 2FA», добавьте новый QR-код в authenticator и подтвердите настройку. Если 2FA уже включена, используйте её текущие коды; замена устройства доступна в настройках. Затем вернитесь в эту вкладку и подтвердите подключение Claude новым кодом. Старые коды отключённой 2FA не подходят.</p>
+    </section>
     <form method="POST" action="/oauth/authorize" autocomplete="off">
       <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
       <input type="hidden" name="response_type" value="code">

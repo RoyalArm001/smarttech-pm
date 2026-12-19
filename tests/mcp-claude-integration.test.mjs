@@ -1027,6 +1027,24 @@ test('MCP Admin policy_mode (allow/deny/inherit), HR role, per-employee scopes, 
     assert.match(deniedNoMfa.ap.text, /двухфакторн|2FA/i);
     assert.match(deniedNoMfa.ap.text, /Настройки → Безопасность → Включить 2FA/);
     assert.match(deniedNoMfa.ap.text, /подтвердите настройку кодом/);
+    assert.match(deniedNoMfa.ap.text, /href="\/#settings\/security" target="_blank" rel="noopener noreferrer"/);
+    // Reuse the existing authenticated QR enrollment API, then authorize MCP with that same factor.
+    const enrolling = await loginAs('nomfa@bebest.am', 'EmpNoMfa!2026');
+    const enrollmentHeaders = { Cookie: enrolling.cookies, 'X-CSRF-Token': enrolling.csrf, 'Content-Type': 'application/json' };
+    const setup = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/setup', {
+      headers: enrollmentHeaders, body: JSON.stringify({ currentPassword: 'EmpNoMfa!2026' }),
+    });
+    assert.equal(setup.status, 200);
+    assert.match(setup.json.otpauthUri, /^otpauth:\/\/totp\//);
+    assert.ok(setup.json.secret);
+    assert.equal(db.get('SELECT mfa_enabled FROM users WHERE id = ?', empNoMfaId).mfa_enabled, 0, 'Generating a QR must not activate MFA before confirmation');
+    const confirmed = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/confirm', {
+      headers: enrollmentHeaders, body: JSON.stringify({ code: generateTotpAt(setup.json.secret) }),
+    });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.json.mfaEnabled, true);
+    const connectedAfterEnrollment = await attemptOAuth('nomfa@bebest.am', 'EmpNoMfa!2026', setup.json.secret, 'pm.read', 1);
+    assert.equal(connectedAfterEnrollment.ap.status, 302, 'Confirmed profile factor must also authorize Claude MCP');
 
     // 6. Verify HR role can be enabled in allowedRoles via Super Admin settings
     const settingsRes = await httpReq(baseUrl, 'PUT', '/api/admin/mcp/settings', {
