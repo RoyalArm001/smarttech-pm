@@ -235,7 +235,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     Object.assign(cfg, nextCfg);
     cfg.setupMode = false;
     cfg.setupLocked = true;
-    bindNextcloudControlDb(currentDb);
+    bindNextcloudControlDb(currentDb, cfg.sharedDir || cfg.dataRoot || null);
     bindPresenceDb(currentDb);
     hydrateCentralGoogleConfig(currentDb, cfg);
     ensureVapidKeys(currentDb, cfg);
@@ -253,7 +253,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
   let autoUpdateTimer = null;
   let lastDiagRunMs = 0;
   const routes = createRoutes(dbProxy, cfg, { activateConfiguredDatabase });
-  bindNextcloudControlDb(dbProxy);
+  bindNextcloudControlDb(dbProxy, cfg.sharedDir || cfg.dataRoot || null);
   bindPresenceDb(dbProxy);
   if (!cfg.isTest) {
     // On cPanel/Passenger where workers recycle when idle, check the 7-day weekly backup schedule shortly after boot.

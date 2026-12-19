@@ -9,6 +9,7 @@ import path from 'node:path';
 import { openDatabase } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { hashPasswordSync } from '../src/crypto.mjs';
+import { version as CURRENT_VERSION } from '../lib/operations.mjs';
 import { initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
 import { bindNextcloudControlDb, saveNextcloudControlSettings } from '../src/nextcloud-control.mjs';
 import { collectSystemHealth, capturePreUpdateBaseline, verifyPostUpdateBaseline } from '../src/diagnostics.mjs';
@@ -354,9 +355,9 @@ test('5. Diagnostics integration & pre/post-update baseline compatibility on sch
     assert.equal(health.employeePresence.neverLoggedIn, 3);
 
     // Pre/post-update baseline passes cleanly on schema 022
-    const pre = capturePreUpdateBaseline(fx.db, fx.cfg, { fromVersion: '1.10.8', toVersion: '1.10.9' });
+    const pre = capturePreUpdateBaseline(fx.db, fx.cfg, { fromVersion: '1.10.9', toVersion: CURRENT_VERSION });
     assert.equal(pre.blocked, false);
-    const post = verifyPostUpdateBaseline(fx.db, fx.cfg, { baselineUuid: pre.baselineUuid, toVersion: '1.10.9', expectedSchema: 22 });
+    const post = verifyPostUpdateBaseline(fx.db, fx.cfg, { baselineUuid: pre.baselineUuid, toVersion: CURRENT_VERSION, expectedSchema: 22 });
     assert.equal(post.ok, true);
     assert.equal(getPresenceSettings(fx.db).enabled, true);
   } finally {

@@ -2949,9 +2949,30 @@ dialog.emp-center-dlg{width:min(920px,96vw);max-height:90vh;border:1px solid var
 .emp-presence.is-never{color:var(--muted);background:var(--panel-alt);border-color:var(--line)}
 .emp-presence.is-never .emp-presence-dot{background:#94a3b8;opacity:.65}
 .pres-note{font-size:12px}
+.upd-delay-inp{width:84px;min-width:72px}
+.global-upd-notice{position:fixed;right:18px;bottom:18px;z-index:1200;width:min(440px,calc(100vw - 24px));background:var(--panel);color:var(--text);border:1.5px solid var(--accent);border-radius:14px;box-shadow:0 14px 36px rgba(15,23,42,.22);padding:14px 16px}
+.global-upd-notice[hidden]{display:none}
+.global-upd-notice.is-countdown-active,.global-upd-notice.is-saving-work{border-color:#d97706}
+.global-upd-notice.is-saving-work{border-color:var(--bad)}
+.global-upd-notice.is-update-completed{border-color:var(--ok)}
+.global-upd-notice.is-update-failed,.global-upd-notice.is-previous-version-restored{border-color:var(--bad)}
+.global-upd-inner{display:flex;flex-direction:column;gap:8px}
+.global-upd-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.global-upd-stage{font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--panel-alt);border:1px solid var(--line);color:var(--muted)}
+.global-upd-body{display:flex;flex-direction:column;gap:5px;font-size:13.5px}
+.global-upd-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.global-upd-ver{font-size:12.5px;color:var(--muted)}
+.global-upd-countdown{display:flex;align-items:baseline;gap:6px;font-size:14px}
+.global-upd-timer{font-size:22px;line-height:1;font-variant-numeric:tabular-nums;color:#d97706}
+.global-upd-notice.is-saving-work .global-upd-timer{color:var(--bad)}
+.global-upd-warn{font-size:13px;font-weight:600}
+.global-upd-sub{font-size:12.5px;color:var(--muted)}
+.global-upd-bar{width:100%;height:7px;border-radius:999px}
+.global-upd-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:2px}
 @media(max-width:760px){
   .sys-center-tabs{gap:6px;padding:6px}
   .sys-center-tabs .btn{flex:1 1 calc(50% - 6px);justify-content:flex-start;padding:8px 10px;font-size:12.5px}
   .sys-stage-list{grid-template-columns:minmax(0,1fr)}
   .diag-filters input:not([type="checkbox"]),.diag-filters select{width:100%;min-width:0}
+  .global-upd-notice{left:12px;right:12px;bottom:74px;width:auto}
 }

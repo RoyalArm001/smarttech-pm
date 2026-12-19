@@ -1,3 +1,4 @@
+import { readMaintenance } from '../lib/maintenance.mjs';
 import { utcNowSql } from './db.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 
@@ -854,7 +855,7 @@ export function cleanupExpiredPresence(db, { nowMs = Date.now() } = {}) {
 }
 
 /* ==================== HTTP Routes ==================== */
-export function registerPresenceRoutes(route, { db, audit }) {
+export function registerPresenceRoutes(route, { db, cfg = null, audit }) {
   route('GET', '/api/presence/policy', { allowWhenMustChangePassword: true, allowRestricted: true }, () => {
     return { policy: getClientPresencePolicy(db) };
   });
@@ -862,7 +863,7 @@ export function registerPresenceRoutes(route, { db, audit }) {
   route('POST', '/api/presence/heartbeat', { allowWhenMustChangePassword: true, allowRestricted: true, maxBodyBytes: 2048 }, ({ auth, user, body, req }) => {
     rejectUnknownFields(body || {}, ['active', 'hidden', 'idleSeconds', 'clientType']);
     const clientType = str(body?.clientType || (auth?.authType === 'bearer' ? 'mobile' : 'web'), 'clientType', { required: false, max: 16 });
-    return recordPresenceHeartbeat(db, {
+    const result = recordPresenceHeartbeat(db, {
       userId: user.id,
       sessionId: auth?.sessionId || `u-${user.id}`,
       active: body?.active !== false,
@@ -871,6 +872,16 @@ export function registerPresenceRoutes(route, { db, audit }) {
       clientType,
       userAgent: req?.headers?.['user-agent'] || '',
     });
+    const sharedDir = cfg?.sharedDir || cfg?.dataRoot || null;
+    if (sharedDir) {
+      try {
+        const maint = readMaintenance(sharedDir);
+        if (maint && (maint.active || (maint.lifecycleState && maint.lifecycleState !== 'idle'))) {
+          result.updateStatus = maint;
+        }
+      } catch { /* non-fatal */ }
+    }
+    return result;
   });
 
   route('GET', '/api/presence/summary', {}, ({ user, url, query }) => {

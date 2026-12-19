@@ -14,7 +14,8 @@ import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from './integrations-routes.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from './nextcloud-control.mjs';
 import { registerDiagnosticsRoutes } from './diagnostics-routes.mjs';
-import { getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
+import { buildPresenceSummary, getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
+import { clearUpdatePauseCache, readMaintenance } from '../lib/maintenance.mjs';
 import { registerMcpManagementRoutes } from './mcp-server.mjs';
 import { revokeAllUserMcpConnections } from './mcp-oauth.mjs';
 import { registerInternalSupportRoutes, registerSupportRoutes } from './support-routes.mjs';
@@ -23,6 +24,7 @@ import {
   recordEmployeeIncident,
   registerMonitoringAndIncidentRoutes,
   runIntegrationMonitoringSweep,
+  sanitizeErrorMessage,
 } from './monitoring-and-incidents.mjs';
 import { buildBackupCenterData, registerSystemAdminRoutes } from './system-admin-routes.mjs';
 import {
@@ -1156,6 +1158,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const clean = pickAllowed(body || {}, [
       'enabled', 'autoInstall', 'intervalMinutes', 'preferredHourLocal',
       'timezoneOffsetMin', 'windowMinutes', 'selfHeal', 'syncGit',
+      'countdownSeconds', 'autoAnnounce',
     ]);
     let statusOut;
     let shouldTriggerAuto = false;
@@ -1179,6 +1182,8 @@ export function createRoutes(db, cfg, opts = {}) {
           timezoneOffsetMin: updated.timezoneOffsetMin,
           selfHeal: updated.selfHeal,
           syncGit: updated.syncGit,
+          countdownSeconds: updated.countdownSeconds,
+          autoAnnounce: updated.autoAnnounce,
         },
       });
       shouldTriggerAuto = Boolean(!cfg.isTest && cfg.deploymentRoot && updated.enabled && updated.autoInstall);
@@ -1256,6 +1261,324 @@ export function createRoutes(db, cfg, opts = {}) {
       }
     });
   }
+
+  /* ---------- Super Admin Global Update Announcement, Countdown & Schedule Controls ---------- */
+  function buildConnectedPresenceCounts() {
+    try {
+      const summary = buildPresenceSummary(db, { includeEmployees: false });
+      return {
+        online: Number(summary.online || 0),
+        away: Number(summary.away || 0),
+        offline: Number(summary.offline || 0),
+        neverLoggedIn: Number(summary.neverLoggedIn || 0),
+        totalConnected: Number(summary.online || 0) + Number(summary.away || 0),
+        activeSessions: Number(summary.activeSessionsTotal || 0),
+        totalEmployees: Number(summary.total || 0),
+      };
+    } catch {
+      return { online: 0, away: 0, offline: 0, neverLoggedIn: 0, totalConnected: 0, activeSessions: 0, totalEmployees: 0 };
+    }
+  }
+
+  function readLatestUpdateDiagnosticSummary() {
+    try {
+      const row = db.get(
+        `SELECT baseline_uuid AS baselineUuid, from_version AS fromVersion, to_version AS toVersion,
+                status, rollback_available AS rollbackAvailable, rollback_triggered AS rollbackTriggered,
+                created_at AS createdAt, completed_at AS completedAt
+         FROM update_diagnostics ORDER BY id DESC LIMIT 1`
+      );
+      return row || null;
+    } catch {
+      return null;
+    }
+  }
+
+  route('GET', '/api/system/announcement', { roles: ['super_admin'] }, async () => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const opsDb = opsMod.openOperations(sharedDir);
+    let announcement;
+    let autoUpdate;
+    let latest;
+    let lastFailure;
+    let recovery;
+    try {
+      announcement = opsMod.getUpdateAnnouncement(opsDb);
+      autoUpdate = opsMod.getAutoUpdateSettings(opsDb);
+      latest = opsMod.setting(opsDb, 'latest');
+      lastFailure = opsMod.setting(opsDb, 'lastFailure');
+      recovery = opsMod.setting(opsDb, 'recovery');
+    } finally {
+      opsDb.close();
+    }
+    const liveStatus = readMaintenance(sharedDir);
+    const safeReason = announcement.sanitizedFailureReason || lastFailure?.reason
+      ? sanitizeErrorMessage(announcement.sanitizedFailureReason || lastFailure?.reason, 300)
+      : null;
+    return {
+      ok: true,
+      currentVersion: opsMod.version,
+      versionPolicy: opsMod.VERSIONING_POLICY,
+      latestVersion: latest?.version || null,
+      announcement: { ...announcement, sanitizedFailureReason: announcement.sanitizedFailureReason ? sanitizeErrorMessage(announcement.sanitizedFailureReason, 300) : null },
+      liveStatus,
+      autoUpdate,
+      connectedEmployees: buildConnectedPresenceCounts(),
+      latestDiagnostic: readLatestUpdateDiagnosticSummary(),
+      recoveryStatus: announcement.recoveryStatus || (recovery?.status ? String(recovery.status) : 'none'),
+      lastFailureReason: safeReason,
+    };
+  });
+
+  route('POST', '/api/system/announcement/notify', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    rejectUnknownFields(body || {}, ['targetVersion']);
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const opsDb = opsMod.openOperations(sharedDir);
+    try {
+      const latest = opsMod.setting(opsDb, 'latest');
+      const targetVersion = body?.targetVersion ? String(body.targetVersion).replace(/^v/i, '').trim() : (latest?.version || opsMod.version);
+      if (targetVersion && !opsMod.stable.test(targetVersion)) throw new HttpError(400, 'Invalid targetVersion');
+      const updated = opsMod.saveUpdateAnnouncement(opsDb, {
+        state: 'new_version_available',
+        targetVersion,
+        currentVersion: opsMod.version,
+        announcedAt: new Date().toISOString(),
+        countdownStartsAt: null,
+        countdownEndsAt: null,
+        scheduledFor: null,
+        cancelledAt: null,
+        postponeReason: 'none',
+        updatedBy: String(user.id),
+      });
+      clearUpdatePauseCache(sharedDir);
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'system.announcement_notify',
+        targetType: 'update_announcement',
+        targetId: targetVersion,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: { targetVersion },
+      });
+      return { ok: true, announcement: updated, liveStatus: readMaintenance(sharedDir), connectedEmployees: buildConnectedPresenceCounts() };
+    } finally {
+      opsDb.close();
+    }
+  });
+
+  route('POST', '/api/system/announcement/schedule', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    rejectUnknownFields(body || {}, ['targetVersion', 'scheduledFor', 'delayMinutes', 'countdownSeconds']);
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const opsDb = opsMod.openOperations(sharedDir);
+    try {
+      const autoCfg = opsMod.getAutoUpdateSettings(opsDb);
+      const latest = opsMod.setting(opsDb, 'latest');
+      const targetVersion = body?.targetVersion ? String(body.targetVersion).replace(/^v/i, '').trim() : (latest?.version || opsMod.version);
+      if (!opsMod.stable.test(targetVersion)) throw new HttpError(400, 'Invalid targetVersion');
+      let scheduledIso = null;
+      if (body?.scheduledFor) {
+        const ms = Date.parse(String(body.scheduledFor));
+        if (!Number.isFinite(ms) || ms <= Date.now() + 5000) throw new HttpError(400, 'scheduledFor must be a valid future timestamp');
+        scheduledIso = new Date(ms).toISOString();
+      } else {
+        const delayMin = Number(body?.delayMinutes ?? 15);
+        if (!Number.isFinite(delayMin) || delayMin < 1 || delayMin > 10080) throw new HttpError(400, 'delayMinutes must be 1..10080');
+        scheduledIso = new Date(Date.now() + Math.round(delayMin * 60_000)).toISOString();
+      }
+      const cd = body?.countdownSeconds !== undefined ? Number(body.countdownSeconds) : autoCfg.countdownSeconds;
+      if (!Number.isFinite(cd) || cd < 10 || cd > 300) throw new HttpError(400, 'countdownSeconds must be 10..300');
+      const updated = opsMod.saveUpdateAnnouncement(opsDb, {
+        state: 'update_scheduled',
+        targetVersion,
+        currentVersion: opsMod.version,
+        countdownSeconds: Math.round(cd),
+        announcedAt: new Date().toISOString(),
+        scheduledFor: scheduledIso,
+        countdownStartsAt: null,
+        countdownEndsAt: null,
+        cancelledAt: null,
+        postponeReason: 'none',
+        updatedBy: String(user.id),
+      });
+      clearUpdatePauseCache(sharedDir);
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'system.announcement_schedule',
+        targetType: 'update_announcement',
+        targetId: targetVersion,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: { targetVersion, scheduledFor: scheduledIso, countdownSeconds: Math.round(cd) },
+      });
+      return { ok: true, announcement: updated, liveStatus: readMaintenance(sharedDir), connectedEmployees: buildConnectedPresenceCounts() };
+    } finally {
+      opsDb.close();
+    }
+  });
+
+  route('POST', '/api/system/announcement/start-countdown', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    rejectUnknownFields(body || {}, ['targetVersion', 'countdownSeconds', 'enqueueInstall']);
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const opsDb = opsMod.openOperations(sharedDir);
+    let jobId = null;
+    let workerTriggered = false;
+    try {
+      const autoCfg = opsMod.getAutoUpdateSettings(opsDb);
+      const latest = opsMod.setting(opsDb, 'latest');
+      const targetVersion = body?.targetVersion ? String(body.targetVersion).replace(/^v/i, '').trim() : (latest?.version || opsMod.version);
+      if (!opsMod.stable.test(targetVersion)) throw new HttpError(400, 'Invalid targetVersion');
+      const cd = body?.countdownSeconds !== undefined ? Number(body.countdownSeconds) : autoCfg.countdownSeconds;
+      if (!Number.isFinite(cd) || cd < 10 || cd > 300) throw new HttpError(400, 'countdownSeconds must be 10..300');
+      const nowMs = Date.now();
+      const startsIso = new Date(nowMs).toISOString();
+      const endsIso = new Date(nowMs + Math.round(cd) * 1000).toISOString();
+      if (body?.enqueueInstall === true && cfg.deploymentRoot) {
+        const st = opsMod.statusOf(opsDb);
+        if (st.available) {
+          try {
+            jobId = opsMod.enqueue(opsDb, 'install', String(user.id));
+            workerTriggered = triggerDeploymentWorker('cron');
+          } catch (e) {
+            if (e.code !== 'BUSY') throw e;
+          }
+        }
+      }
+      const updated = opsMod.saveUpdateAnnouncement(opsDb, {
+        state: Math.round(cd) <= 10 ? 'saving_work' : 'countdown_active',
+        targetVersion,
+        currentVersion: opsMod.version,
+        countdownSeconds: Math.round(cd),
+        announcedAt: startsIso,
+        countdownStartsAt: startsIso,
+        countdownEndsAt: endsIso,
+        scheduledFor: null,
+        cancelledAt: null,
+        postponedCount: 0,
+        postponeReason: 'none',
+        recoveryStatus: 'none',
+        sanitizedFailureReason: null,
+        updatedBy: String(user.id),
+        ...(jobId ? { jobId } : {}),
+      });
+      clearUpdatePauseCache(sharedDir);
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'system.announcement_start_countdown',
+        targetType: 'update_announcement',
+        targetId: targetVersion,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: { targetVersion, countdownSeconds: Math.round(cd), jobId, workerTriggered },
+      });
+      return {
+        ok: true,
+        announcement: updated,
+        liveStatus: readMaintenance(sharedDir),
+        connectedEmployees: buildConnectedPresenceCounts(),
+        jobId,
+        workerTriggered,
+      };
+    } finally {
+      opsDb.close();
+    }
+  });
+
+  route('POST', '/api/system/announcement/postpone', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    rejectUnknownFields(body || {}, ['addSeconds']);
+    const addSec = Number(body?.addSeconds ?? 60);
+    if (!Number.isFinite(addSec) || addSec < 10 || addSec > 3600) throw new HttpError(400, 'addSeconds must be 10..3600');
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const opsDb = opsMod.openOperations(sharedDir);
+    try {
+      const cur = opsMod.getUpdateAnnouncement(opsDb);
+      if (!['countdown_active', 'saving_work', 'update_scheduled'].includes(cur.state)) {
+        throw new HttpError(409, 'No active update countdown or scheduled update to postpone');
+      }
+      const addMs = Math.round(addSec) * 1000;
+      const patch = {
+        postponedCount: (cur.postponedCount || 0) + 1,
+        postponeReason: 'admin_postponed',
+        updatedBy: String(user.id),
+      };
+      if (cur.state === 'update_scheduled') {
+        const baseMs = Math.max(Date.now(), cur.scheduledFor ? Date.parse(cur.scheduledFor) : Date.now());
+        patch.scheduledFor = new Date(baseMs + addMs).toISOString();
+      } else {
+        const baseMs = Math.max(Date.now(), cur.countdownEndsAt ? Date.parse(cur.countdownEndsAt) : Date.now());
+        patch.state = 'countdown_active';
+        patch.countdownEndsAt = new Date(baseMs + addMs).toISOString();
+      }
+      const updated = opsMod.saveUpdateAnnouncement(opsDb, patch);
+      clearUpdatePauseCache(sharedDir);
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'system.announcement_postpone',
+        targetType: 'update_announcement',
+        targetId: updated.targetVersion || 'update',
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+        details: { addSeconds: Math.round(addSec), postponedCount: updated.postponedCount },
+      });
+      return { ok: true, announcement: updated, liveStatus: readMaintenance(sharedDir), connectedEmployees: buildConnectedPresenceCounts() };
+    } finally {
+      opsDb.close();
+    }
+  });
+
+  route('POST', '/api/system/announcement/cancel', { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
+    const opsMod = await loadOpsModule();
+    if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
+    rejectUnknownFields(body || {}, []);
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const opsDb = opsMod.openOperations(sharedDir);
+    try {
+      const live = readMaintenance(sharedDir);
+      if (live.active) {
+        throw new HttpError(409, 'Cannot cancel after maintenance cutover has already begun');
+      }
+      const updated = opsMod.saveUpdateAnnouncement(opsDb, {
+        state: 'idle',
+        scheduledFor: null,
+        countdownStartsAt: null,
+        countdownEndsAt: null,
+        cancelledAt: new Date().toISOString(),
+        postponeReason: 'none',
+        updatedBy: String(user.id),
+      });
+      clearUpdatePauseCache(sharedDir);
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'system.announcement_cancel',
+        targetType: 'update_announcement',
+        targetId: updated.targetVersion || 'update',
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+      });
+      return { ok: true, announcement: updated, liveStatus: readMaintenance(sharedDir), connectedEmployees: buildConnectedPresenceCounts() };
+    } finally {
+      opsDb.close();
+    }
+  });
 
   /**
    * Shapes a login result for web (cookies) or mobile (tokens). A restricted (MFA enrolment) session never
@@ -6855,7 +7178,7 @@ export function createRoutes(db, cfg, opts = {}) {
     });
   };
   registerDiagnosticsRoutes(route, { db, cfg, audit: auditFn });
-  registerPresenceRoutes(route, { db, audit: auditFn });
+  registerPresenceRoutes(route, { db, cfg, audit: auditFn });
 
   routes.sendTaskNotifications = sendTaskNotifications;
   routes.runIntegrationMonitoringSweep = () => runIntegrationMonitoringSweep(workDb, cfg, { notify: sendTaskNotifications });

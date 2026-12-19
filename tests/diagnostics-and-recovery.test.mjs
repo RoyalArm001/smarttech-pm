@@ -10,6 +10,7 @@ import { Readable } from 'node:stream';
 import { openDatabase } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { encryptField, deriveSubkey, generateTotpSecret, hashPasswordSync, generateTotpCode } from '../src/crypto.mjs';
+import { version as CURRENT_VERSION } from '../lib/operations.mjs';
 import { initSqliteBackupSchema } from '../src/sqlite-backup.mjs';
 import { upsertIntegration, getIntegrationWithSecrets, updateIntegrationStatus } from '../src/integrations-store.mjs';
 import { ensureFreshGoogleConnection } from '../src/integrations-google.mjs';
@@ -462,7 +463,7 @@ test('3. Pre-update & post-update baselines: authorized concurrent password chan
 
     const postOk = verifyPostUpdateBaseline(fx.db, fx.cfg, {
       baselineUuid: pre.baselineUuid,
-      toVersion: '1.10.9',
+      toVersion: CURRENT_VERSION,
       expectedSchema: 22,
       rollbackAvailable: true,
     });
@@ -479,7 +480,7 @@ test('3. Pre-update & post-update baselines: authorized concurrent password chan
 
     const postFail = verifyPostUpdateBaseline(fx.db, fx.cfg, {
       baselineUuid: pre2.baselineUuid,
-      toVersion: '1.10.9',
+      toVersion: CURRENT_VERSION,
       expectedSchema: 22,
       rollbackAvailable: true,
     });
@@ -495,7 +496,7 @@ test('3. Pre-update & post-update baselines: authorized concurrent password chan
     const wrongKeyCfg = { ...fx.cfg, dataKey: crypto.randomBytes(32) };
     const postKeyMismatch = verifyPostUpdateBaseline(fx.db, wrongKeyCfg, {
       baselineUuid: pre2.baselineUuid,
-      toVersion: '1.10.9',
+      toVersion: CURRENT_VERSION,
       expectedSchema: 22,
       rollbackAvailable: true,
     });

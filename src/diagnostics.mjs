@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isUpdatePauseActive } from '../lib/maintenance.mjs';
 import { inspectEnvReadiness, isSubpath, MIGRATIONS_DIR } from './config.mjs';
 import { assertPasswordRuntimeCompatibility, decryptField, deriveSubkey, sha256Hex } from './crypto.mjs';
 import { utcNowSql } from './db.mjs';
@@ -625,6 +626,12 @@ export function collectSystemHealth(db, cfg, { settings = null } = {}) {
 
 export function evaluateResourcePressure(db, cfg, priority = WORKLOAD_PRIORITY.OPTIONAL_DIAGNOSTICS) {
   const settings = getDiagnosticSettings(db);
+  if (priority >= WORKLOAD_PRIORITY.BACKGROUND_INTEGRATION) {
+    const updPause = isUpdatePauseActive(cfg?.sharedDir || cfg?.dataRoot || null);
+    if (updPause.paused) {
+      return { allowed: false, reason: 'update_countdown_or_maintenance', health: null };
+    }
+  }
   if (priority >= WORKLOAD_PRIORITY.BACKGROUND_INTEGRATION && settings.pauseBackgroundDiagnostics && priority === WORKLOAD_PRIORITY.OPTIONAL_DIAGNOSTICS) {
     return { allowed: false, reason: 'background_diagnostics_paused', health: null };
   }

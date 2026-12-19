@@ -327,6 +327,19 @@ try {
   await page.locator('#btnDiagRunLocal').click();
   await page.locator('#diagActionFeedback .alert-banner').waitFor();
 
+  // v2.0.0 Global Real-Time Update Notification, 30s Countdown, Postpone & Cancel controls on #system
+  await page.evaluate(() => { location.hash = 'system'; });
+  await page.locator('#sysUpdateAnnPanel').waitFor();
+  await page.locator('#btnUpdStartCountdown').click();
+  await page.locator('#globalUpdateNotice').waitFor({ state: 'visible' });
+  const timerVal = Number(await page.locator('#globalUpdTimer').textContent());
+  assert.ok(timerVal >= 1 && timerVal <= 30, `Global update countdown timer must show 1..30s (got ${timerVal})`);
+  await page.locator('#btnUpdPostpone').click();
+  await page.waitForTimeout(200);
+  await page.locator('#btnUpdCancel').click();
+  await page.locator('#globalUpdateNotice').waitFor({ state: 'hidden' });
+  await page.evaluate(() => window.scrollTo(0, 0));
+
   // Employee Management filter bar layout verification across HY / RU / EN and Desktop / Tablet / Mobile
   for (const lang of ['ru', 'en', 'am']) {
     await setUiLang(page, lang);

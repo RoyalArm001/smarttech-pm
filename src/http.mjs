@@ -146,6 +146,7 @@ export function applySecurityHeaders(cfg, req, res, pathname = '') {
   res.setHeader('Cross-Origin-Opener-Policy', googleConfigured ? 'same-origin-allow-popups' : 'same-origin');
   const isMcpCors = pathname === '/mcp' || MCP_DISCOVERY_CORS_PATHS.has(pathname);
   res.setHeader('Cross-Origin-Resource-Policy', isMcpCors ? 'cross-origin' : 'same-origin');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
   if (cfg.cookieSecure) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -538,7 +539,8 @@ export function createRequestHandler({ db, cfg, routes }) {
         }
         if (url.pathname === '/api/maintenance' && req.method === 'GET') {
           maintenanceLimiter.check(`m:${ip}`);
-          const status = shared ? readMaintenance(shared) : { active: false, id: null };
+          const maintDir = shared || cfg.sharedDir || cfg.dataRoot || null;
+          const status = readMaintenance(maintDir);
           let ready = true;
           if (shared && cfg.releaseInstance !== 'development') {
             try {

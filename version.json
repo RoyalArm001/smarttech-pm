@@ -1,5 +1,11 @@
 {
-  "version": "1.10.9",
+  "version": "2.0.0",
+  "releaseTitle": "v2.0.0 — SmartTech PM Security, Stability & Automation Major Release",
+  "versionPolicy": {
+    "scheme": "three-digit-0-9",
+    "minorMax": 9,
+    "patchMax": 9
+  },
   "api": 1,
   "schema": {
     "target": 22,

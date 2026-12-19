@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.0 — 2026-12-19
+
+**SmartTech PM Security, Stability & Automation Major Release**
+
+- **Three-Digit Release Versioning Policy (`lib/versioning.mjs`, `lib/operations.mjs`, `lib/release.mjs`, `scripts/package.mjs`, `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`):**
+  - Published major release **v2.0.0** introducing the three-digit `0..9` minor and patch progression policy (`v2.0.0 → v2.0.1 → ... → v2.0.9 → v2.1.0 → ... → v2.9.9 → v3.0.0`).
+  - Preserved full compatibility with all historical versions (`v0.x` and `v1.x`, including `v1.8.5` and `v1.10.0..v1.10.9`) for version comparisons, upgrades, backups, and diagnostics while rejecting non-compliant `v2.0.0+` bundles during packaging and release inspection.
+- **Global Real-Time Update Notifications & Synchronized 15-State Lifecycle (`lib/maintenance.mjs`, `lib/operations.mjs`, `lib/deployment.mjs`, `src/http.mjs`, `src/routes.mjs`, `src/presence.mjs`, `public/maintenance.js`, `public/app.js`, `public/system-admin.js`, `public/app.css`, `public/i18n.js`):**
+  - Implemented all 15 synchronized server-authoritative update lifecycle states (`new_version_available`, `preparing_update`, `update_scheduled`, `countdown_active`, `saving_work`, `maintenance_mode`, `creating_backup`, `installing_update`, `migrating_database`, `restarting_application`, `post_update_diagnostics`, `update_completed`, `update_failed`, `rollback_in_progress`, `previous_version_restored`).
+  - Added global update announcement banner (`#globalUpdateNotice`) visible across all roles, pages, desktop/mobile browsers, and installed PWAs without manual reload, featuring an authoritative live `30 → 0s` countdown computed locally from server timestamps (`0` per-second server requests), adaptive cross-tab deduplicated polling (`BroadcastChannel` + `localStorage`), and heartbeat piggybacking (`POST /api/v1/presence/heartbeat`).
+  - Protected employee work during countdown & cutover: automatic local draft preservation (`window.SmartTechDrafts.saveAll()`), safe postponement when active HTTP/DB requests (`web_requests`) are still running at T=0, automatic pause of background Nextcloud requests (`503 UPDATE_COUNTDOWN_PAUSED`, **0 outbound Nextcloud requests**) and scheduled Diagnostics, and controlled randomized reload jitter (`1.5s..6.0s`) after verified completion to prevent mass reload stampedes while preserving sessions and route hashes.
+  - Strictly sanitized public `/api/v1/maintenance` payloads (zero internal paths, stack traces, DB errors, or credentials) while surfacing sanitized failure diagnostics, connected employee counts (`online`, `away`, active sessions), diagnostic verdicts, and recovery status to Super Admin.
+- **Super Admin Update Center Rollout Controls (`#system`, `src/routes.mjs`, `public/system-admin.js`):**
+  - Added `GET /api/v1/system/announcement` and Super Admin actions (`notify`, `schedule`, `start-countdown`, `postpone`, `cancel`), plus configurable `countdownSeconds` (`10..300`, default `30s`) and `autoAnnounce` (`true`) settings.
+- **Comprehensive Security, Resilience, Diagnostics, Nextcloud Control & Presence Consolidation:**
+  - Consolidates all v1.10.x security, credential protection, automated pre/post-update Diagnostics & self-healing, centralized Nextcloud overload control, and real-time 4-state employee presence monitoring into the verified v2.0.0 baseline, adding `X-Permitted-Cross-Domain-Policies: none` header hardening.
+  - Documented in `docs/operations/UPDATE-NOTIFICATIONS-AND-VERSIONING.md` and verified in `tests/v2-versioning-and-update-notifications.test.mjs` and `tests/browser-system-admin.mjs`.
+
 ## 1.10.9 — 2026-12-18
 
 - **Real-Time Employee Presence Monitoring (`src/presence.mjs`, `src/auth.mjs`, `src/monitoring-and-incidents.mjs`, `src/diagnostics.mjs`, `src/routes.mjs`, `src/app.mjs`, `migrations/022_employee_presence_monitoring.sql`, Schema `022`):**

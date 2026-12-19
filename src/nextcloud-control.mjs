@@ -1,3 +1,4 @@
+import { isUpdatePauseActive } from '../lib/maintenance.mjs';
 import { utcNowSql } from './db.mjs';
 import { safeOutboundRequest, upstreamBreakers, upstreamHostScheduler, validateIntegrationUrl } from './integrations-net.mjs';
 import { isMissingSchemaError } from './rbac.mjs';
@@ -59,6 +60,7 @@ const SETTINGS_CACHE_TTL_MS = 5_000;
 const HALF_OPEN_PROBE_TIMEOUT_MS = 30_000;
 
 let boundControlDb = null;
+let boundControlSharedDir = null;
 const settingsCache = new WeakMap(); // db -> { value, expiresAt }
 const inFlightReads = new Map(); // dedupeKey -> Promise
 const localQueues = new Map(); // origin -> { activeInteractive, activeBackground, interactiveQueue, backgroundQueue }
@@ -67,12 +69,13 @@ const localMetricsRuntime = {
   cancelledObsoleteSession: 0,
 };
 
-export function bindNextcloudControlDb(db) {
+export function bindNextcloudControlDb(db, sharedDir = null) {
   if (db) {
     boundControlDb = db;
     // Prime short settings cache on bind so /api/state maintains constant SQL query count
     try { getNextcloudControlSettings(db, { fresh: true }); } catch { /* ignore pre-schema */ }
   }
+  if (sharedDir) boundControlSharedDir = sharedDir;
 }
 
 export function getBoundNextcloudControlDb() {
@@ -1054,6 +1057,17 @@ export async function governedNextcloudRequest(rawUrl, cfg, {
       'NEXTCLOUD_SUSPENDED'
     );
   }
+  if (isBg && boundControlSharedDir) {
+    const updPause = isUpdatePauseActive(boundControlSharedDir);
+    if (updPause.paused) {
+      recordNextcloudMetric(activeDb, { installationKey: origin, component, triggerMode, employeeId, blockedCount: 1 });
+      throw new HttpError(
+        503,
+        'Фоновые запросы Nextcloud временно приостановлены на время обновления системы',
+        'UPDATE_COUNTDOWN_PAUSED'
+      );
+    }
+  }
   if (isBg && !policy.allowBackground) {
     recordNextcloudMetric(activeDb, { installationKey: origin, component, triggerMode, employeeId, blockedCount: 1 });
     const code = policy.pauseBackground ? 'NEXTCLOUD_BACKGROUND_PAUSED' : 'NEXTCLOUD_MANUAL_MODE';
@@ -1596,7 +1610,7 @@ export function cleanupNextcloudTelemetry(db = boundControlDb) {
 /* ==================== Super Admin Nextcloud Control Center & Client Policy Routes ==================== */
 
 export function registerNextcloudControlRoutes(route, { db, cfg }) {
-  bindNextcloudControlDb(db);
+  bindNextcloudControlDb(db, cfg?.sharedDir || cfg?.dataRoot || null);
 
   route('GET', '/api/integrations/nextcloud/client-policy', {}, () => {
     return { ok: true, policy: getClientNextcloudPolicy(db) };

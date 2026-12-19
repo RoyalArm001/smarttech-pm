@@ -296,15 +296,17 @@
       // Load primary APIs while handling mock environments cleanly
       let sysInfo = null;
       let overview = null;
+      let annInfo = null;
       let setupInfo = null;
       let intDiag = null;
       let backupData = null;
 
       if (resolvedTab === 'updates') {
-        // Trigger both endpoints in parallel so Playwright mocks on **/api/v1/system capture cleanly while minimizing latency
-        [sysInfo, overview] = await Promise.all([
+        // Trigger endpoints in parallel so Playwright mocks on **/api/v1/system capture cleanly while minimizing latency
+        [sysInfo, overview, annInfo] = await Promise.all([
           api('GET', '/api/system'),
           api('GET', '/api/admin/system/overview').catch(() => null),
+          api('GET', '/api/system/announcement').catch(() => null),
         ]);
       } else if (resolvedTab === 'nextcloud') {
         // Rendered inside dedicated Nextcloud Control Center loader (reads local metrics only, zero Nextcloud calls)
@@ -1428,6 +1430,62 @@
             </div>
           </section>
 
+          ${(() => {
+            const ann = annInfo?.announcement || info.announcement || {};
+            const liveSt = annInfo?.liveStatus || {};
+            const conn = annInfo?.connectedEmployees || { online: 0, away: 0, totalConnected: 0, activeSessions: 0, totalEmployees: 0 };
+            const lDiag = annInfo?.latestDiagnostic || null;
+            const curPhase = liveSt.lifecycleState || ann.state || 'idle';
+            const recSt = annInfo?.recoveryStatus || ann.recoveryStatus || 'none';
+            const phaseLabels = {
+              idle: 'Ожидание',
+              new_version_available: 'Доступна новая версия',
+              preparing_update: 'Подготовка обновления',
+              update_scheduled: 'Обновление запланировано',
+              countdown_active: 'Обратный отсчёт до обновления',
+              saving_work: 'Сохранение текущей работы перед обновлением',
+              maintenance_mode: 'Режим технического обслуживания',
+              creating_backup: 'Создание проверенной резервной копии',
+              installing_update: 'Установка обновления',
+              migrating_database: 'Миграция базы данных',
+              restarting_application: 'Перезапуск приложения',
+              post_update_diagnostics: 'Выполнение пост-диагностики обновления',
+              update_completed: 'Обновление завершено',
+              update_failed: 'Сбой обновления. Рабочая версия сохранена.',
+              rollback_in_progress: 'Выполняется откат к предыдущей версии',
+              previous_version_restored: 'Предыдущая рабочая версия восстановлена',
+            };
+            const phaseTone = curPhase === 'update_completed' ? 'b-ok'
+              : (curPhase === 'update_failed' ? 'b-bad'
+                : (curPhase === 'idle' ? 'b-mute' : 'b-warn'));
+            const canPostpone = ['countdown_active', 'saving_work', 'update_scheduled'].includes(curPhase);
+            const canCancel = curPhase !== 'idle' && !liveSt.active;
+            return `<section class="panel" id="sysUpdateAnnPanel">
+              <div class="sec-panel-head">
+                <div>
+                  <h2>${esc(tr('Оповещение сотрудников и управление запуском обновления'))}</h2>
+                  <p class="sub">${esc(tr('Единое синхронизированное оповещение с обратным отсчётом для всех подключённых сотрудников, вкладок и PWA.'))}</p>
+                </div>
+                ${badge(tr(phaseLabels[curPhase] || curPhase), phaseTone)}
+              </div>
+              <div class="ro-grid mt-8">
+                <div><span>${esc(tr('Подключённые сотрудники'))}</span><b>${Number(conn.totalConnected || 0)}</b> (${esc(tr('В сети'))}: ${Number(conn.online || 0)}, ${esc(tr('Отошёл'))}: ${Number(conn.away || 0)} · ${esc(tr('Сессий'))}: ${Number(conn.activeSessions || 0)})</div>
+                <div><span>${esc(tr('Текущая фаза обновления'))}</span><b>${esc(tr(phaseLabels[curPhase] || curPhase))}</b>${liveSt.remainingSeconds != null ? ` · ${Number(liveSt.remainingSeconds)} ${esc(tr('сек.'))}` : ''}</div>
+                <div><span>${esc(tr('Результаты диагностики'))}</span>${lDiag ? `${badge(tr(lDiag.status === 'passed' ? 'Успешно' : (lDiag.status === 'failed' ? 'Ошибка' : lDiag.status)), lDiag.status === 'passed' ? 'b-ok' : (lDiag.status === 'failed' ? 'b-bad' : 'b-warn'))} <span class="sub">v${esc(lDiag.fromVersion || '—')} → v${esc(lDiag.toVersion || '—')}</span>` : `<span class="sub">${esc(tr('Нет записей'))}</span>`}</div>
+                <div><span>${esc(tr('Статус восстановления'))}</span><b>${esc(tr(recSt === 'restored' ? 'Предыдущая рабочая версия восстановлена' : recSt === 'in_progress' ? 'Выполняется откат к предыдущей версии' : recSt === 'preserved' ? 'Рабочая версия сохранена' : 'Штатный режим'))}</b></div>
+              </div>
+              ${annInfo?.lastFailureReason ? `<div class="sub mt-8"><b>${esc(tr('Последняя причина сбоя'))}:</b> ${esc(annInfo.lastFailureReason)}</div>` : ''}
+              <div class="hdr-actions mt-12">
+                <button type="button" class="btn sm" id="btnUpdNotifyAll">${esc(tr('Уведомить всех сотрудников'))}</button>
+                <button type="button" class="btn sm primary" id="btnUpdStartCountdown">${esc(tr('Запустить обратный отсчёт'))} (${Number(au.countdownSeconds || 30)} ${esc(tr('сек.'))})</button>
+                <input type="number" id="updScheduleDelayMin" class="upd-delay-inp" min="1" max="1440" value="15" aria-label="${esc(tr('Задержка планирования (мин.)'))}">
+                <button type="button" class="btn sm" id="btnUpdSchedule">${esc(tr('Запланировать обновление'))}</button>
+                <button type="button" class="btn sm" id="btnUpdPostpone" ${canPostpone ? '' : 'disabled'}>${esc(tr('Отложить (+60 сек.)'))}</button>
+                <button type="button" class="btn sm danger" id="btnUpdCancel" ${canCancel ? '' : 'disabled'}>${esc(tr('Отменить запланированное обновление'))}</button>
+              </div>
+            </section>`;
+          })()}
+
           <section class="panel">
             <h2>${esc(tr('Настройки автообновления'))}</h2>
             <p class="sub">${esc(tr('Часовой пояс'))}: <b>${esc(tzLabel)}</b> · ${esc(tr('Последняя автопроверка'))}: <b>${esc(formatStamp(au.lastCheckAt))}</b> · ${esc(tr('Последнее автообновление'))}: <b>${esc(formatStamp(au.lastAutoUpdateAt))}</b></p>
@@ -1437,6 +1495,8 @@
                 <label><input type="checkbox" id="auAutoInstall" ${au.autoInstall ? 'checked' : ''}> ${esc(tr('Автоматически устанавливать обновления в выбранное время'))}</label>
                 <label><input type="checkbox" id="auSyncGit" ${au.syncGit !== false ? 'checked' : ''}> ${esc(tr('Синхронизировать Git cPanel при обновлении'))}</label>
                 <label><input type="checkbox" id="auSelfHeal" ${au.selfHeal !== false ? 'checked' : ''}> ${esc(tr('Автоматическое самовосстановление при сбое / HTTP 500'))}</label>
+                <label><input type="checkbox" id="auAutoAnnounce" ${au.autoAnnounce !== false ? 'checked' : ''}> ${esc(tr('Автоматически оповещать сотрудников об обновлении'))}</label>
+                <div class="field"><label for="auCountdownSeconds">${esc(tr('Обратный отсчёт перед обновлением (сек.)'))}</label><input id="auCountdownSeconds" type="number" min="10" max="300" value="${Number(au.countdownSeconds || 30)}"></div>
                 <div class="field"><label for="auInterval">${esc(tr('Интервал проверки (мин.)'))}</label><input id="auInterval" type="number" min="5" max="1440" value="${Number(au.intervalMinutes || 60)}"></div>
                 <div class="field"><label for="auHour"><span>${esc(tr('Час автоустановки'))}</span> (${esc(tzLabel)})</label><select id="auHour">${hourOpts}</select></div>
               </div>
@@ -1470,6 +1530,8 @@
                 autoInstall: document.getElementById('auAutoInstall').checked,
                 syncGit: document.getElementById('auSyncGit').checked,
                 selfHeal: document.getElementById('auSelfHeal').checked,
+                autoAnnounce: document.getElementById('auAutoAnnounce')?.checked !== false,
+                countdownSeconds: Number(document.getElementById('auCountdownSeconds')?.value || 30),
                 intervalMinutes: Number(document.getElementById('auInterval').value || 60),
                 preferredHourLocal: document.getElementById('auHour').value === '' ? null : Number(document.getElementById('auHour').value),
                 timezoneOffsetMin: localTzOffsetMin,
@@ -1479,6 +1541,26 @@
             } catch (err) { toast(err.message, true); }
           };
         }
+        const wireAnnAction = (elId, path, payloadFn, okMsg) => {
+          document.getElementById(elId)?.addEventListener('click', async () => {
+            try {
+              const res = await api('POST', path, payloadFn ? payloadFn() : {});
+              if (res?.liveStatus) window.SmartTechMaintenance?.ingestStatus?.(res.liveStatus);
+              toast(okMsg);
+              await renderCenter({ activeTab: 'updates', isCurrentFn: isCurrent, silent: true });
+            } catch (err) { toast(err.message, true); }
+          });
+        };
+        wireAnnAction('btnUpdNotifyAll', '/api/system/announcement/notify', () => ({}), 'Оповещение отправлено всем подключённым сотрудникам');
+        wireAnnAction('btnUpdStartCountdown', '/api/system/announcement/start-countdown', () => ({
+          countdownSeconds: Number(document.getElementById('auCountdownSeconds')?.value || au.countdownSeconds || 30),
+        }), 'Обратный отсчёт обновления запущен');
+        wireAnnAction('btnUpdSchedule', '/api/system/announcement/schedule', () => ({
+          delayMinutes: Math.max(1, Number(document.getElementById('updScheduleDelayMin')?.value || 15)),
+          countdownSeconds: Number(document.getElementById('auCountdownSeconds')?.value || au.countdownSeconds || 30),
+        }), 'Обновление запланировано');
+        wireAnnAction('btnUpdPostpone', '/api/system/announcement/postpone', () => ({ addSeconds: 60 }), 'Обновление отложено на 60 секунд');
+        wireAnnAction('btnUpdCancel', '/api/system/announcement/cancel', () => ({}), 'Запланированное обновление отменено');
         const scheduleUpdatesPoll = () => {
           stopPolling();
           window.__sysPollTimer = setTimeout(async () => {

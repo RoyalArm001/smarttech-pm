@@ -722,6 +722,7 @@ function restorePwaDrafts() {
     try { sessionStorage.removeItem(PWA_DRAFTS_KEY); } catch { /* ignore */ }
   }
 }
+window.SmartTechDrafts = { saveAll: savePwaDrafts, restoreAll: restorePwaDrafts };
 
 document.addEventListener('compositionstart', () => { pwaComposing = true; });
 document.addEventListener('compositionend', () => { pwaComposing = false; tryApplyPendingPwaUpdate(); });
@@ -8855,6 +8856,7 @@ const presenceClient = (() => {
       try { bc?.postMessage({ type: 'hb', ts: now }); } catch { /* ignore */ }
       const res = await api('POST', '/api/presence/heartbeat', { active, hidden, idleSeconds, clientType });
       if (res?.policy) S.presencePolicy = res.policy;
+      if (res?.updateStatus) window.SmartTechMaintenance?.ingestStatus?.(res.updateStatus);
     } catch { /* non-fatal when offline or rate-limited */ }
   }
 

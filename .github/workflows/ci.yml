@@ -242,6 +242,7 @@ jobs:
       - run: |
           VER="$(node -p "require('./version.json').version")"
           TAG="v${VER}"
+          TITLE="$(node -p "require('./version.json').releaseTitle || ('v' + require('./version.json').version)")"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             test "$GITHUB_REF_NAME" = "$TAG"
           fi
@@ -258,9 +259,9 @@ jobs:
               cmp dist/SHA256SUMS.txt verified-release/SHA256SUMS.txt
             fi
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$TAG" --notes-file CHANGELOG.md --latest
+            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$TITLE" --notes-file CHANGELOG.md --latest
           else
-            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$TAG" --notes-file CHANGELOG.md --latest
+            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$TITLE" --notes-file CHANGELOG.md --latest
           fi
         env:
           GH_TOKEN: ${{ github.token }}
