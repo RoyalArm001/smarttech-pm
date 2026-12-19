@@ -3040,6 +3040,14 @@ dialog.emp-center-dlg{width:min(920px,96vw);max-height:90vh;border:1px solid var
 .mcp-radio-row span,.mcp-check-row span{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 auto}
 .mcp-check-row.is-disabled{opacity:.6}
 .mcp-modal-scopes{display:flex;flex-direction:column;gap:6px;padding-left:22px}
+.mcp-guide-tabs{display:flex;flex-wrap:wrap;gap:6px}
+.mcp-guide-panel{display:flex;flex-direction:column;gap:10px}
+.mcp-guide-panel[hidden]{display:none}
+.mcp-step-list{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.5}
+.mcp-snippet-box{margin:0;white-space:pre-wrap;word-break:break-word;overflow-x:auto;font-size:12.5px}
+.mcp-preset-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mcp-token-once{display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.mcp-token-raw{word-break:break-all;overflow-wrap:anywhere;font-size:12.5px}
 
 @media(max-width:900px){
   .mcp-filter-search{grid-column:span 1}

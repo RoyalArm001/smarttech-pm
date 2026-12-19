@@ -1315,6 +1315,14 @@ export function createPersonalMcpToken(db, cfg, req, user, input = {}, ip = '', 
   };
 }
 
+export function detectMcpClientFamily(clientName = '', label = '', isVerifiedClaude = false) {
+  if (isVerifiedClaude) return 'claude';
+  const hay = `${clientName || ''} ${label || ''}`.toLowerCase();
+  if (/\b(gemini|antigravity|google\s*ai|code\s*assist)\b/.test(hay)) return 'gemini';
+  if (/\bclaude\b/.test(hay)) return 'claude';
+  return 'other';
+}
+
 export function listMcpConnections(db, { userId = null, includeRevoked = false } = {}) {
   try {
     const where = [];
@@ -1337,27 +1345,33 @@ export function listMcpConnections(db, { userId = null, includeRevoked = false }
        LIMIT 200`,
       ...args
     );
-    return rows.map(r => ({
-      id: Number(r.id),
-      userId: Number(r.userId),
-      userName: r.userName || '',
-      userEmail: r.userEmail || '',
-      userRole: r.userRole || '',
-      clientId: r.clientId,
-      clientName: r.clientName || r.label || 'MCP Client',
-      connectionType: r.connectionType || 'oauth',
-      label: r.label || r.clientName || '',
-      scopes: parseScopesString(r.scopes, MCP_SCOPES),
-      isVerifiedClaude: Boolean(r.isVerifiedClaude),
-      status: r.revokedAt ? 'revoked' : (r.expiresAt && parseSqlUtcMs(r.expiresAt) < Date.now() ? 'expired' : 'connected'),
-      totalRequests: Number(r.totalRequests || 0),
-      lastRequestAt: r.lastRequestAt || null,
-      lastError: r.lastError || '',
-      expiresAt: r.expiresAt || null,
-      revokedAt: r.revokedAt || null,
-      revokedReason: r.revokedReason || '',
-      createdAt: r.createdAt || null,
-    }));
+    return rows.map(r => {
+      const isVerifiedClaude = Boolean(r.isVerifiedClaude);
+      const clientName = r.clientName || r.label || 'MCP Client';
+      const label = r.label || r.clientName || '';
+      return {
+        id: Number(r.id),
+        userId: Number(r.userId),
+        userName: r.userName || '',
+        userEmail: r.userEmail || '',
+        userRole: r.userRole || '',
+        clientId: r.clientId,
+        clientName,
+        clientFamily: detectMcpClientFamily(clientName, label, isVerifiedClaude),
+        connectionType: r.connectionType || 'oauth',
+        label,
+        scopes: parseScopesString(r.scopes, MCP_SCOPES),
+        isVerifiedClaude,
+        status: r.revokedAt ? 'revoked' : (r.expiresAt && parseSqlUtcMs(r.expiresAt) < Date.now() ? 'expired' : 'connected'),
+        totalRequests: Number(r.totalRequests || 0),
+        lastRequestAt: r.lastRequestAt || null,
+        lastError: r.lastError || '',
+        expiresAt: r.expiresAt || null,
+        revokedAt: r.revokedAt || null,
+        revokedReason: r.revokedReason || '',
+        createdAt: r.createdAt || null,
+      };
+    });
   } catch (err) {
     if (isMissingSchemaError(err)) return [];
     throw err;

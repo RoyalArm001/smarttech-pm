@@ -1,6 +1,6 @@
 {
-  "version": "2.0.2",
-  "releaseTitle": "v2.0.2 — MCP Connection and QR Enrollment Guidance",
+  "version": "2.0.3",
+  "releaseTitle": "v2.0.3 — Google Gemini & Claude AI MCP Support + Step-by-Step Setup Guides",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

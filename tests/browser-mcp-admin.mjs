@@ -221,11 +221,17 @@ try {
   await page.waitForSelector('[data-mcp-active-tab="overview"]', { timeout: 10000 });
   await assertNoOverflow(page, 'desktop overview');
 
-  // Verify Overview real metrics & Connector URL copy button
+  // Verify Overview real metrics, Connector URL copy button & Gemini/Claude step-by-step guide tabs
   const connUrlVal = await page.inputValue('#mcpConnectorUrl');
   assert.equal(connUrlVal, `${origin}/mcp`);
   await page.click('#mcpCopyUrlBtn');
   await page.waitForTimeout(200);
+  await page.waitForSelector('#mcpAdminGuideCard', { timeout: 5000 });
+  for (const gtab of ['gemini-cli', 'antigravity', 'claude', 'gemini-web']) {
+    await page.click(`[data-mcp-admin-guide="${gtab}"]`);
+    await page.waitForSelector(`[data-mcp-admin-guide-panel="${gtab}"]:not([hidden])`, { timeout: 5000 });
+  }
+  await page.click('[data-mcp-admin-guide="gemini-cli"]');
 
   if (screenshotDir) {
     await setUiLang(page, 'am');

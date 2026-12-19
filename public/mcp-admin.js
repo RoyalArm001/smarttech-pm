@@ -336,6 +336,13 @@
     </nav>`;
   }
 
+  function clientBadgeHtml(conn) {
+    const fam = conn?.clientFamily || (conn?.isVerifiedClaude ? 'claude' : (/\b(gemini|antigravity|google\s*ai|code\s*assist)\b/i.test(`${conn?.clientName || ''} ${conn?.label || ''}`) ? 'gemini' : 'other'));
+    if (fam === 'gemini') return ` ${badge('Gemini', 'b-ok')}`;
+    if (fam === 'claude') return ` ${badge('Claude', 'b-ok')}`;
+    return '';
+  }
+
   function renderOverviewTab(data) {
     const settings = data.settings || {};
     const stats = data.stats || {};
@@ -343,6 +350,23 @@
     const diag = data.diagnostics || {};
     const diagMeta = DIAG_STATUS_META[diag.overallStatus] || DIAG_STATUS_META.healthy;
     const activeConnections = (data.connections || []).filter(c => c.status === 'connected').slice(0, 8);
+    const endpointUrl = data.endpointUrl || `${location.origin}/mcp`;
+    const geminiCliSnippet = JSON.stringify({
+      mcpServers: {
+        'smarttech-pm': {
+          httpUrl: endpointUrl,
+          headers: { Authorization: 'Bearer YOUR_PERSONAL_MCP_TOKEN' },
+        },
+      },
+    }, null, 2);
+    const antigravitySnippet = JSON.stringify({
+      mcpServers: {
+        'smarttech-pm': {
+          serverUrl: endpointUrl,
+          headers: { Authorization: 'Bearer YOUR_PERSONAL_MCP_TOKEN' },
+        },
+      },
+    }, null, 2);
 
     return `
       <div class="mcp-status-banner alert-banner ${settings.enabled ? 'alert-ok' : 'alert-warn'}">
@@ -361,8 +385,8 @@
       <section class="card mcp-card">
         <div class="mcp-card-head">
           <div>
-            <h3>${esc(tr('URL коннектора Claude AI / MCP'))}</h3>
-            <p class="sub">${esc(tr('Используйте этот адрес при добавлении Custom Connector в Claude Desktop, Claude Web или MCP Inspector.'))}</p>
+            <h3>${esc(tr('URL коннектора Claude AI & Gemini / MCP'))}</h3>
+            <p class="sub">${esc(tr('Используйте этот адрес при подключении Claude (Custom Connector OAuth 2.1) или Google Gemini (Gemini CLI / Antigravity / Code Assist).'))}</p>
           </div>
           <div class="mcp-status-pills">
             ${badge(settings.enabled ? tr('Глобально включён') : tr('Глобально отключён'), settings.enabled ? 'b-ok' : 'b-bad')}
@@ -447,7 +471,7 @@
               <tbody>
                 ${activeConnections.map(c => `<tr>
                   <td><strong>${esc(c.userName || `#${c.userId}`)}</strong><div class="sub">${esc(c.userEmail || '')}</div></td>
-                  <td>${esc(c.clientName || 'Claude')}<div class="sub">${esc(c.connectionType === 'personal_token' ? tr('Персональный токен') : 'OAuth 2.1')}</div></td>
+                  <td>${esc(c.clientName || 'MCP')}${clientBadgeHtml(c)}<div class="sub">${esc(c.connectionType === 'personal_token' ? tr('Персональный токен') : 'OAuth 2.1')}</div></td>
                   <td><div class="mcp-scope-badges">${(c.scopes || []).map(sc => badge(sc, sc === 'pm.write' ? 'b-warn' : 'b-ok')).join('') || '—'}</div></td>
                   <td>${Number(c.totalRequests || 0)}</td>
                   <td class="sub">${esc(formatStamp(c.lastRequestAt || c.createdAt))}</td>
@@ -455,7 +479,61 @@
               </tbody>
             </table>
           </div>
-        ` : `<div class="empty">${esc(tr('Активных подключений MCP пока нет. Сотрудники с разрешённым доступом и включённой 2FA могут подключить Claude AI по URL выше.'))}</div>`}
+        ` : `<div class="empty">${esc(tr('Активных подключений MCP пока нет. Сотрудники с разрешённым доступом и включённой 2FA могут подключить Claude AI или Google Gemini по инструкции ниже.'))}</div>`}
+      </section>
+
+      <section class="card mcp-card" id="mcpAdminGuideCard">
+        <div class="mcp-card-head">
+          <div>
+            <h3>${esc(tr('Пошаговое подключение Google Gemini и Claude AI'))}</h3>
+            <p class="sub">${esc(tr('Claude подключается автоматически через OAuth 2.1, а Google Gemini (Gemini CLI / Antigravity / Code Assist) — вручную с помощью персонального токена MCP и 2FA.'))}</p>
+          </div>
+          <div class="mcp-banner-actions">
+            ${!settings.personalTokensEnabled ? `<button type="button" class="btn sm primary" data-mcp-jump="access">${esc(tr('Включить персональные токены'))}</button>` : badge(tr('Токены для Gemini разрешены'), 'b-ok')}
+            <button type="button" class="btn sm" data-act="nav" data-view="settings/integrations">${esc(tr('Создать свой токен MCP'))}</button>
+          </div>
+        </div>
+        <div class="mcp-guide-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected="true" class="btn sm primary" data-mcp-admin-guide="gemini-cli">Gemini CLI</button>
+          <button type="button" role="tab" aria-selected="false" class="btn sm" data-mcp-admin-guide="antigravity">Antigravity / Code Assist</button>
+          <button type="button" role="tab" aria-selected="false" class="btn sm" data-mcp-admin-guide="claude">Claude Web / Desktop</button>
+          <button type="button" role="tab" aria-selected="false" class="btn sm" data-mcp-admin-guide="gemini-web">Gemini Web</button>
+        </div>
+        <div class="mcp-guide-panel" data-mcp-admin-guide-panel="gemini-cli">
+          <ol class="mcp-step-list">
+            <li><strong>${esc(tr('Шаг 1. Включите персональные токены MCP'))}</strong> — ${esc(tr('На вкладке «Доступ и права» включите «Разрешить персональные токены MCP» и сохраните политику.'))}</li>
+            <li><strong>${esc(tr('Шаг 2. Создайте токен с 2FA'))}</strong> — ${esc(tr('Откройте «Настройки → Интеграции → Claude AI & Gemini / MCP», выберите шаблон «Gemini CLI» и подтвердите 6-значным кодом 2FA.'))}</li>
+            <li><strong>${esc(tr('Шаг 3. Вставьте конфигурацию в ~/.gemini/settings.json'))}</strong> — ${esc(tr('Подставьте выданный токен вместо YOUR_PERSONAL_MCP_TOKEN (или скопируйте готовый JSON сразу после создания токена).'))}</li>
+            <li><strong>${esc(tr('Шаг 4. Перезапустите Gemini CLI и введите /mcp'))}</strong> — ${esc(tr('Проверьте, что сервер smarttech-pm подключён и отображает инструменты SmartTech PM.'))}</li>
+          </ol>
+          <pre class="code-box mcp-snippet-box" id="mcpAdminGeminiCliSnippet">${esc(geminiCliSnippet)}</pre>
+          <div class="mcp-form-actions">
+            <button type="button" class="btn sm" data-mcp-admin-copy="mcpAdminGeminiCliSnippet">${esc(tr('Копировать JSON для Gemini CLI'))}</button>
+          </div>
+        </div>
+        <div class="mcp-guide-panel" data-mcp-admin-guide-panel="antigravity" hidden>
+          <ol class="mcp-step-list">
+            <li><strong>${esc(tr('Шаг 1. Создайте персональный токен MCP'))}</strong> — ${esc(tr('В «Настройки → Интеграции» выберите шаблон «Antigravity» или «Gemini Code Assist» и введите 6-значный код 2FA.'))}</li>
+            <li><strong>${esc(tr('Шаг 2. Откройте файл конфигурации MCP в IDE'))}</strong> — ${esc(tr('В Antigravity: MCP Servers → Manage MCP Servers → View raw config (или настройки MCP в Gemini Code Assist).'))}</li>
+            <li><strong>${esc(tr('Шаг 3. Вставьте JSON и обновите MCP-серверы'))}</strong> — ${esc(tr('Замените YOUR_PERSONAL_MCP_TOKEN на ваш токен и нажмите Refresh / Reload.'))}</li>
+          </ol>
+          <pre class="code-box mcp-snippet-box" id="mcpAdminAntigravitySnippet">${esc(antigravitySnippet)}</pre>
+          <div class="mcp-form-actions">
+            <button type="button" class="btn sm" data-mcp-admin-copy="mcpAdminAntigravitySnippet">${esc(tr('Копировать JSON для Antigravity'))}</button>
+          </div>
+        </div>
+        <div class="mcp-guide-panel" data-mcp-admin-guide-panel="claude" hidden>
+          <ol class="mcp-step-list">
+            <li><strong>${esc(tr('Шаг 1. Скопируйте URL коннектора выше'))}</strong> — <code>${esc(endpointUrl)}</code></li>
+            <li><strong>${esc(tr('Шаг 2. Добавьте Custom Connector в Claude Web / Desktop'))}</strong> — ${esc(tr('Claude автоматически выполнит OAuth 2.1 Discovery и откроет окно входа SmartTech PM с обязательной 2FA.'))}</li>
+          </ol>
+        </div>
+        <div class="mcp-guide-panel" data-mcp-admin-guide-panel="gemini-web" hidden>
+          <div class="alert-banner alert-warn">
+            <strong>${esc(tr('Ограничение веб-версии gemini.google.com'))}</strong>
+            <div class="sub">${esc(tr('Обычный браузерный чат gemini.google.com пока не поддерживает подключение произвольных внешних MCP-серверов. Для работы Gemini с SmartTech PM используйте Gemini CLI, Antigravity или Gemini Code Assist (вкладки выше).'))}</div>
+          </div>
+        </div>
       </section>
     `;
   }
@@ -757,7 +835,7 @@
                   const cm = connectionStatusMeta(c.status);
                   return `<tr>
                     <td><strong>${esc(c.userName || `#${c.userId}`)}</strong><div class="sub">${esc(c.userEmail || '')}</div></td>
-                    <td>${esc(c.clientName || 'Claude')}<div class="sub">${esc(c.connectionType === 'personal_token' ? tr('Персональный токен') : 'OAuth 2.1')}</div></td>
+                    <td>${esc(c.clientName || 'MCP')}${clientBadgeHtml(c)}<div class="sub">${esc(c.connectionType === 'personal_token' ? tr('Персональный токен') : 'OAuth 2.1')}</div></td>
                     <td>${badge(tr(cm.label), cm.cls)}${c.revokedReason ? `<div class="sub">${esc(c.revokedReason)}</div>` : ''}</td>
                     <td><div class="mcp-scope-badges">${(c.scopes || []).map(sc => badge(sc, sc === 'pm.write' ? 'b-warn' : 'b-ok')).join('') || '—'}</div></td>
                     <td class="sub">${esc(formatStamp(c.createdAt))}</td>
@@ -1218,7 +1296,7 @@
   function wireTabHandlers(root, data, validTab, paint, toast) {
     const { api } = ctx();
 
-    // Overview: Copy URL
+    // Overview: Copy URL + Admin Guide tabs & JSON copy
     const copyBtn = root.querySelector('#mcpCopyUrlBtn');
     if (copyBtn) {
       copyBtn.onclick = async () => {
@@ -1226,6 +1304,27 @@
         toast(ok ? tr('URL коннектора MCP скопирован') : tr('Не удалось скопировать URL'), !ok);
       };
     }
+    root.querySelectorAll('[data-mcp-admin-guide]').forEach(btn => {
+      btn.onclick = () => {
+        const key = btn.getAttribute('data-mcp-admin-guide');
+        root.querySelectorAll('[data-mcp-admin-guide]').forEach(b => {
+          const active = b.getAttribute('data-mcp-admin-guide') === key;
+          b.classList.toggle('primary', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        root.querySelectorAll('[data-mcp-admin-guide-panel]').forEach(p => {
+          p.hidden = p.getAttribute('data-mcp-admin-guide-panel') !== key;
+        });
+      };
+    });
+    root.querySelectorAll('[data-mcp-admin-copy]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.getAttribute('data-mcp-admin-copy');
+        const el = id ? root.querySelector(`#${id}`) : null;
+        const ok = await copyText(el?.textContent || '');
+        toast(ok ? tr('JSON-конфигурация скопирована') : tr('Не удалось скопировать JSON'), !ok);
+      };
+    });
 
     // Access & Permissions form
     const accessForm = root.querySelector('#mcpAccessForm');

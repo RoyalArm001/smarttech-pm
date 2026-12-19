@@ -119,7 +119,15 @@ const MCP_DISCOVERY_CORS_PATHS = new Set([
 function isMcpPublicOriginAllowed(cfg, req, origin) {
   if (!origin) return true;
   if (cfg?.appOrigin && origin === cfg.appOrigin.replace(/\/+$/, '')) return true;
-  if (origin === 'https://claude.ai' || origin === 'https://claude.com' || origin === 'https://inspector.modelcontextprotocol.io') return true;
+  if (
+    origin === 'https://claude.ai'
+    || origin === 'https://claude.com'
+    || origin === 'https://gemini.google.com'
+    || origin === 'https://aistudio.google.com'
+    || origin === 'https://idx.google.com'
+    || origin === 'https://codeassist.google.com'
+    || origin === 'https://inspector.modelcontextprotocol.io'
+  ) return true;
   if (/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return true;
   const reqHost = getRequestHost(cfg, req);
   if (reqHost) {

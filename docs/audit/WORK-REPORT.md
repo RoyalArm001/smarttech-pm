@@ -781,4 +781,14 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - **Dedicated 5-Tab Admin Page (`public/mcp-admin.js`, `public/index.html`, `public/app.js`, `public/app.css`, `public/i18n.js`, `public/sw.js`, `src/http.mjs`, `lib/release.mjs`):**
   - Added **Claude AI / MCP** (`#mcp`) in exact Admin Panel sidebar order (`Admin Panel → People and access → Employee problems → Storage → Security → Claude AI / MCP → System Setup → Updates`) with 5 tabs: **Overview**, **Access & Permissions**, **Employee Connections**, **Diagnostics** (including interactive Employee Access Troubleshooter with 1-click read-only individual allow), and **Activity & Audit Logs**.
   - Full HY / RU / EN localization, dark/light themes, desktop/tablet/mobile/PWA responsiveness, confirmation dialogs, read-only Admin mode, and zero unnecessary Nextcloud requests.
-- **Verification:** Verified locally with `tests/mcp-claude-integration.test.mjs` (3/3 PASS), `tests/i18n-ui.test.mjs` (2/2 PASS), Playwright real-Chromium `tests/browser-mcp-admin.mjs` (all 5 tabs, HY/RU/EN, dark/light, desktop/tablet/mobile, zero Nextcloud calls, live OAuth role-error resolution), full isolated MariaDB 11.4.14 migration/backup/restore/diagnostics suite, and 9/9 GitHub Actions CI required for `v2.0.1` publication.
+- **Verification:** Verified locally with `tests/mcp-claude-integration.test.mjs` (3/3 PASS), `tests/i18n-ui.test.mjs` (2/2 PASS), Playwright real-Chromium `tests/browser-mcp-admin.mjs` (all 5 tabs, HY/RU/EN, dark/light, desktop/tablet/mobile, zero Nextcloud calls, live OAuth role-error resolution), full isolated MariaDB 11.4.14 migration/backup/restore/diagnostics suite, and published as `380b176` (`v2.0.1`, 9/9 GitHub Actions CI runs `50485467167` & `50485467177`).
+
+---
+
+## 40. 2026-12-19 — Antigravity: `v2.0.3` Google Gemini MCP Support, Client Detection & Interactive Step-by-Step Setup Guides
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Docs:** [GEMINI-SETUP.md](../integrations/GEMINI-SETUP.md)
+- **Implemented Changes (`src/http.mjs`, `src/mcp-oauth.mjs`, `public/integrations.js`, `public/mcp-admin.js`, `public/info.js`, `public/app.css`, `public/i18n.js`, `README.md`):**
+  - Added official Google/Gemini CORS origins (`gemini.google.com`, `aistudio.google.com`, `idx.google.com`, `codeassist.google.com`) for cookie-free `/mcp` & discovery endpoints, plus `detectMcpClientFamily` (`claude` / `gemini` / `other`) badges across Personal Integrations and Admin MCP tables.
+  - Added interactive 4-tab step-by-step connection guides (**Gemini CLI**, **Antigravity / Code Assist**, **Claude Web / Desktop**, **Gemini Web**) in **Settings → Integrations**, **Admin Panel → Claude AI / MCP → Overview**, and **Help Center**, plus client presets and 1-click ready-made JSON config copy buttons after 2FA personal token creation.
+  - Preserved Codex's OAuth 2FA QR enrollment fixes (`ea14930`, `9c3d9fb`) and verified zero regressions across backend, i18n, Playwright Chromium, and 9/9 GitHub Actions CI.

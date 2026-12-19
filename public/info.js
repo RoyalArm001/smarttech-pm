@@ -349,6 +349,40 @@
       },
     },
     {
+      id: 'ai-mcp', audience: 'all', related: ['security', 'settings', 'nextcloud'],
+      title: {
+        ru: 'Claude AI и Google Gemini (MCP)',
+        en: 'Claude AI & Google Gemini (MCP)',
+        am: 'Claude AI և Google Gemini (MCP)',
+      },
+      body: {
+        ru: [
+          'SmartTech PM предоставляет защищённый удалённый MCP-сервер (https://bebest.am/mcp), к которому можно подключить Claude AI и Google Gemini в пределах ваших прав доступа и при обязательной 2FA.',
+          '- Автоматическое подключение Claude (Web / Desktop): добавьте URL https://bebest.am/mcp в Claude → Settings → Connectors → Add custom connector и пройдите вход по паролю и коду 2FA.',
+          '- Ручное подключение Google Gemini (Gemini CLI): 1) Включите 2FA и убедитесь, что Super Admin разрешил персональные токены MCP; 2) Откройте «Настройки → Интеграции → Claude AI & Gemini / MCP» и создайте персональный токен с кодом 2FA; 3) Скопируйте готовый JSON-блок и вставьте его в ~/.gemini/settings.json; 4) Перезапустите Gemini CLI и выполните /mcp.',
+          '- Ручное подключение Antigravity / Gemini Code Assist: создайте персональный токен в «Настройки → Интеграции», скопируйте готовый JSON-блок для Antigravity, добавьте его в конфигурацию MCP-серверов IDE и обновите список серверов.',
+          '- Примечание про gemini.google.com: обычный браузерный чат gemini.google.com пока не поддерживает добавление произвольных внешних MCP-серверов; используйте Gemini CLI, Antigravity или Gemini Code Assist.',
+          '- Отключить любой клиент или отозвать токен можно мгновенно в «Настройки → Интеграции» или в «Админ-панель → Claude AI / MCP».',
+        ],
+        en: [
+          'SmartTech PM provides a secure remote MCP server (https://bebest.am/mcp) that connects with both Claude AI and Google Gemini within your account permissions and with mandatory 2FA.',
+          '- Automatic Claude (Web / Desktop) setup: add https://bebest.am/mcp in Claude → Settings → Connectors → Add custom connector and sign in with your password and 6-digit 2FA code.',
+          '- Manual Google Gemini (Gemini CLI) setup: 1) Ensure 2FA is enabled and Super Admin enabled personal MCP tokens; 2) Open “Settings → Integrations → Claude AI & Gemini / MCP” and create a personal token with 2FA; 3) Copy the ready-made JSON snippet into ~/.gemini/settings.json; 4) Restart Gemini CLI and run /mcp.',
+          '- Manual Antigravity / Gemini Code Assist setup: generate a personal token in “Settings → Integrations”, copy the ready-made Antigravity JSON snippet into your IDE MCP configuration, and reload MCP servers.',
+          '- Note about gemini.google.com: standard browser chat on gemini.google.com does not yet support custom external MCP URLs; use Gemini CLI, Antigravity, or Gemini Code Assist instead.',
+          '- Any connection or token can be revoked immediately in “Settings → Integrations” or “Admin Panel → Claude AI / MCP”.',
+        ],
+        am: [
+          'SmartTech PM-ը տրամադրում է պաշտպանված հեռակա MCP սերվեր (https://bebest.am/mcp), որին կարելի է միացնել թե՛ Claude AI-ն, թե՛ Google Gemini-ն՝ ձեր իրավունքների սահմաններում և պարտադիր 2FA-ով։',
+          '- Claude (Web / Desktop) ավտոմատ միացում. ավելացրեք https://bebest.am/mcp հասցեն Claude → Settings → Connectors → Add custom connector բաժնում և հաստատեք մուտքը գաղտնաբառով ու 6-նիշ 2FA կոդով։',
+          '- Google Gemini (Gemini CLI) ձեռքով միացում. 1) Միացրեք 2FA-ն և համոզվեք, որ Super Admin-ը թույլատրել է MCP անձնական թոքենները. 2) Բացեք «Կարգավորումներ → Ինտեգրումներ → Claude AI & Gemini / MCP» և 2FA կոդով ստեղծեք անձնական թոքեն. 3) Պատճենեք պատրաստի JSON կոդը և տեղադրեք ~/.gemini/settings.json ֆայլում. 4) Վերագործարկեք Gemini CLI-ն և գրեք /mcp։',
+          '- Antigravity / Gemini Code Assist ձեռքով միացում. «Կարգավորումներ → Ինտեգրումներ» բաժնում ստեղծեք անձնական թոքեն, պատճենեք պատրաստի Antigravity JSON կոդը IDE-ի MCP կարգավորումներում և թարմացրեք MCP սերվերները։',
+          '- Նշում gemini.google.com-ի մասին. սովորական բրաուզերային gemini.google.com չաթը դեռ չի աջակցում արտաքին կամայական MCP URL-ներ. Gemini-ով աշխատելու համար օգտագործեք Gemini CLI, Antigravity կամ Gemini Code Assist։',
+          '- Ցանկացած միացում կամ թոքեն կարելի է անմիջապես հետ կանչել «Կարգավորումներ → Ինտեգրումներ» կամ «Ադմին վահանակ → Claude AI / MCP» բաժնում։',
+        ],
+      },
+    },
+    {
       id: 'settings', audience: 'all', related: ['security', 'notifications'],
       title: { ru: 'Настройки аккаунта', en: 'Account settings', am: 'Հաշվի կարգավորումներ' },
       body: {

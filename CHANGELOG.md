@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.3 — 2026-12-19
+
+**Google Gemini & Claude AI MCP Support + Interactive Step-by-Step Setup Guides**
+
+- **Google Gemini MCP Client Compatibility (`src/http.mjs`, `src/mcp-oauth.mjs`):**
+  - Added official Google/Gemini origins (`https://gemini.google.com`, `https://aistudio.google.com`, `https://idx.google.com`, `https://codeassist.google.com`) to the cookie-free `/mcp` & `/.well-known/*` CORS allowlist while preserving strict origin blocking for untrusted domains.
+  - Added `detectMcpClientFamily()` and `clientFamily` (`claude` / `gemini` / `other`) on MCP connection records so **Gemini CLI**, **Antigravity**, and **Gemini Code Assist** connections display crisp `Gemini` badges alongside `Claude` connections.
+- **In-App Step-by-Step Connection Guides (`public/integrations.js`, `public/mcp-admin.js`, `public/info.js`, `public/app.css`, `public/i18n.js`, `docs/integrations/GEMINI-SETUP.md`):**
+  - Added interactive 4-tab step-by-step connection guides (**Gemini CLI**, **Antigravity / Code Assist**, **Claude Web / Desktop**, **Gemini Web**) in **Settings → Integrations → Claude AI & Gemini / MCP**, **Admin Panel → Claude AI / MCP → Overview**, and **Help Center → Claude AI & Google Gemini (MCP)** in Armenian, Russian, and English.
+  - Upgraded the Personal MCP Token creator with quick client presets (`Gemini CLI`, `Antigravity`, `Gemini Code Assist`, `Claude Code`) and 1-click **Copy ready Gemini CLI JSON** / **Copy ready Antigravity JSON** buttons pre-filled with the live MCP endpoint and one-time Bearer token (never persisted or exposed again).
+  - Updated `README.md` to reflect `v2.0.3`, Schema `023`, and all recent system capabilities.
+
 ## 2.0.2 — 2026-12-19
 
 - Publish the MCP connection-page fixes from ea14930 and 9c3d9fb so Update Center can install them from a new release.

@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.1">
-    <img alt="Release" src="https://img.shields.io/badge/release-v2.0.1-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.3">
+    <img alt="Release" src="https://img.shields.io/badge/release-v2.0.3-2f81f7?style=for-the-badge">
   </a>
-  <img alt="Source Version" src="https://img.shields.io/badge/source-2.0.1-1f6feb?style=for-the-badge">
+  <img alt="Source Version" src="https://img.shields.io/badge/source-2.0.3-1f6feb?style=for-the-badge">
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
   </a>
@@ -56,15 +56,15 @@
 
 | Параметр | Значение |
 |---|---|
-| Application version | **2.0.1** (`main`) |
-| Release | [v2.0.1](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.1) (9/9 CI verified) |
+| Application version | **2.0.3** (`main`) |
+| Release | [v2.0.3](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.3) (9/9 CI verified) |
 | Versioning policy | Three-digit `0..9` minor/patch (`2.0.0 → 2.0.1 → … → 2.0.9 → 2.1.0 → … → 3.0.0`) |
 | Database schema | **023** (72 tables, additive migrations, encrypted SQLite backup compatible) |
 | API | `v1` + MCP `2025-11-25` (OAuth 2.1 + PKCE + 2FA) |
 | Live database | **MySQL / MariaDB only** |
 | Recovery snapshot | SQLite, encrypted AES-256-GCM |
 | Server runtime | Node.js **22.13+** |
-| Web / PWA version | **2.0.1** (`manifest.webmanifest` + stamped `sw.js`) |
+| Web / PWA version | **2.0.3** (`manifest.webmanifest` + stamped `sw.js`) |
 | Mobile client | Expo, Android / iOS, mobile version **1.2.0** |
 | Production domain | [https://bebest.am](https://bebest.am) |
 
@@ -161,9 +161,10 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - Centralized **Nextcloud Control Center (`#system/nextcloud`)**: `manual` / `balanced` / `automatic` modes, distributed rate limits, request deduplication, adaptive circuit breaker, emergency background/full pause, and local `1h`–`30d` telemetry charts.
 - SSRF protection and host allow-list.
 
-### Claude AI / MCP
+### Claude AI & Google Gemini / MCP
 
-- Remote Streamable HTTP MCP server (`https://bebest.am/mcp`, protocol `2025-11-25`) with OAuth 2.1 + PKCE S256, CIMD/DCR, and mandatory 2FA.
+- Remote Streamable HTTP MCP server (`https://bebest.am/mcp`, protocol `2025-11-25`) with OAuth 2.1 + PKCE S256, CIMD/DCR, Bearer personal tokens, and mandatory 2FA.
+- Supports both **Claude AI** (Web / Desktop / Claude Code) and **Google Gemini** (Gemini CLI, Antigravity, Gemini Code Assist) with interactive in-app step-by-step setup guides and 1-click JSON config generation.
 - Dedicated 5-tab **Claude AI / MCP** Admin Center (`#mcp`) supporting global kill switch, allowed roles (`super_admin`, `admin`, `hr`, `manager`, `employee`), read-only default scopes (`pm.read`, `pm.write`, `chat.read`), individual employee `allow`/`deny`/`inherit` overrides without role escalation, 8 local diagnostic checks, and redacted audit logs.
 
 ### Google Drive
@@ -314,6 +315,7 @@ tests/              — server, browser and staging tests
 - [Update notifications & versioning policy](docs/operations/UPDATE-NOTIFICATIONS-AND-VERSIONING.md)
 - [Nextcloud Control Center](docs/integrations/NEXTCLOUD-CONTROL.md)
 - [Claude AI / MCP Setup & Troubleshooting](docs/integrations/MCP-TROUBLESHOOTING.md)
+- [Google Gemini (MCP) Connection Guide](docs/integrations/GEMINI-SETUP.md)
 - [cPanel installation](docs/deployment/CPANEL_INSTALLATION.md)
 - [Deployment and rollback](docs/deployment/DEPLOYMENT.md)
 - [Backup and recovery](docs/deployment/BACKUP_RECOVERY.md)
