@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.8 — 2026-12-19
+
+**Super Admin Platform Work-Time Tracking (Schema `025`) & AI System Mode (`system.read`)**
+
+- **Super Admin-Only Platform Working Hours Tracking (`migrations/025_employee_work_time_tracking.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/presence.mjs`, `public/work-time-admin.js` — Schema `025`):**
+  - Automatically accrues elapsed time each employee spends on SmartTech PM (`active_seconds`, `idle_seconds`, `total_seconds`, `sessions_count`, `first_seen_at`, `last_seen_at`) directly from existing presence login/heartbeat/activity/logout events — **zero extra HTTP polling, zero multi-tab double-counting, zero overnight sleep inflation, zero Nextcloud requests**.
+  - Strictly restricted to **`super_admin` ONLY**: `GET /api/admin/work-time` and `GET /api/admin/work-time/:userId` return `403` for `admin`, `hr`, `manager`, and `employee`, and the **`#worktime`** Admin Panel page is hidden from all non-`super_admin` accounts.
+  - Added dedicated **«Рабочее время на платформе»** (`#worktime`) section with Today / 7d / 30d / This Month / Custom range filters, Department/Role/Search filters, KPI summary cards, per-employee day-by-day + session history modal, and CSV export in HY/RU/EN.
+- **AI System Mode Permission (`system.read` scope — `src/mcp-oauth.mjs`, `src/mcp-server.mjs`, `public/mcp-admin.js`, `public/integrations.js`, `public/i18n.js` — 39 tools total):**
+  - Added new **`system.read`** scope (`OFF` by default; explicitly granted by Super Admin) providing 7 sanitized System Mode tools:
+    - `get_system_status_and_updates` (active version, schema, maintenance/update state, update diagnostic baselines)
+    - `list_system_problems_and_bugs` (`employee_incidents` + `support_requests` with errors, severity, notes & resolutions)
+    - `update_system_problem` (requires BOTH `system.read` + `pm.write` + `admin`/`super_admin`)
+    - `get_system_diagnostics` (Stage A local health, employee integrity, integration diagnostics, Nextcloud governor state, diagnostic history — zero external requests, zero secrets)
+    - `list_system_users_and_activity` (roles, departments, 2FA, integration statuses, open incidents, presence; includes today platform work-time **ONLY for `super_admin`**)
+    - `get_employee_work_time_report` (**strictly `super_admin` ONLY**)
+    - `list_system_audit_logs` (sanitized system & security audit logs with automatic secret redaction)
+- **All historical `001..024` migration checksums preserved.**
+
 ## 2.0.7 — 2026-12-19
 
 **Complete MCP Write Toolset (Move Tasks, Approvals, File Uploads, Time Logs, Notifications & Employees)**

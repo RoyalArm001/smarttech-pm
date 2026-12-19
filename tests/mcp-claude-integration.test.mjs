@@ -2417,3 +2417,231 @@ test('v2.0.7: Move task, reviewer/approver workflow, file upload, time tracking,
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('v2.0.8: Super Admin-only platform work-time accrual (schema 025) & AI System Mode (system.read)', async () => {
+  const { recordPresenceLogin, recordPresenceHeartbeat, markPresenceSessionEnded } = await import('../src/presence.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-v208-'));
+  let db = null;
+  let appServer = null;
+  try {
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      SMARTTECH_DATA_DIR: dir,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3307',
+      DB_NAME: 'cfg_only_mcp_v208',
+      DB_USER: 'root',
+      DB_PASSWORD: 'test-config-password',
+      SESSION_SECRET: 's'.repeat(48),
+      DATA_ENCRYPTION_KEY: 'd'.repeat(64),
+    });
+    cfg.integrations.allowLocalInTest = true;
+    db = openDatabase(path.join(dir, 'v208.sqlite'));
+    initSqliteBackupSchema(db.raw);
+
+    const routes = createRoutes(db, cfg);
+    const handler = createRequestHandler({ db, cfg, routes });
+    appServer = http.createServer(handler);
+    await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+    cfg.appOrigin = baseUrl;
+
+    const hash = await hashPassword('StrongPass!2026');
+    const makeUser = (name, email, role) => {
+      const secret = generateTotpSecret();
+      const uid = Number(db.run(
+        "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, mfa_secret_enc, department, account_status) VALUES (?, 'Staff', ?, ?, ?, 1, 1, '', 'IT', 'active')",
+        name, email, hash, role
+      ).lastInsertRowid);
+      db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(secret, mfaSubkey(cfg), `user:${uid}`), uid);
+      return { uid, secret };
+    };
+    const sa = makeUser('Super Admin', 'sa@bebest.am', 'super_admin');
+    const adm = makeUser('Ops Admin', 'adm@bebest.am', 'admin');
+    const emp = makeUser('Worker', 'worker@bebest.am', 'employee');
+
+    // Simulate worker platform time with exact timestamps:
+    // t0 login -> t0+60s active -> t0+61s duplicate tab (+1s, no double count!) -> t0+121s away (+60s idle)
+    // -> t0+6000s offline sleep gap (+0s!) -> t0+6060s active (+60s) -> t0+6090s logout (+30s)
+    // Expected: active = 60 + 1 + 60 + 30 = 151s, idle = 60s, total = 211s
+    const t0 = Date.now() - 10_000_000;
+    recordPresenceLogin(db, { userId: emp.uid, sessionId: 'sess-w1', clientType: 'web', nowMs: t0 });
+    recordPresenceHeartbeat(db, { userId: emp.uid, sessionId: 'sess-w1', active: true, hidden: false, idleSeconds: 0, nowMs: t0 + 60_000 });
+    recordPresenceHeartbeat(db, { userId: emp.uid, sessionId: 'sess-w2', active: true, hidden: false, idleSeconds: 0, nowMs: t0 + 61_000 });
+    recordPresenceHeartbeat(db, { userId: emp.uid, sessionId: 'sess-w1', active: false, hidden: true, idleSeconds: 300, nowMs: t0 + 121_000 });
+    recordPresenceHeartbeat(db, { userId: emp.uid, sessionId: 'sess-w1', active: true, hidden: false, idleSeconds: 0, nowMs: t0 + 6_000_000 });
+    recordPresenceHeartbeat(db, { userId: emp.uid, sessionId: 'sess-w1', active: true, hidden: false, idleSeconds: 0, nowMs: t0 + 6_060_000 });
+    markPresenceSessionEnded(db, { sessionId: 'sess-w1', userId: emp.uid, reason: 'logout', nowMs: t0 + 6_090_000 });
+
+    // Seed 1 technical incident and 1 support request
+    const incId = Number(db.run(
+      `INSERT INTO employee_incidents (incident_code, employee_id, component, category, severity, sanitized_message, error_code, status, investigation_notes, resolution_notes)
+       VALUES ('INC-V208TEST', ?, 'nextcloud', 'rate_limited', 'high', 'Upstream 429 burst', 'UPSTREAM_RATE_LIMIT', 'new', '', '')`,
+      emp.uid
+    ).lastInsertRowid);
+    db.run(
+      `INSERT INTO support_requests (request_code, employee_id, subject, description, category, priority, status, resolution_description)
+       VALUES ('SUP-V208TEST', ?, 'Bug report', 'Cannot open modal', 'system_error', 'high', 'new', '')`,
+      emp.uid
+    );
+
+    saveMcpSettings(db, { id: sa.uid, access: 'super_admin' }, {
+      enabled: true,
+      allowedRoles: ['super_admin', 'admin', 'employee'],
+      allowedScopes: ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read'],
+      personalTokensEnabled: true,
+      rateLimitPerMin: 120,
+    });
+
+    const loginAndGet = async (email, secret) => {
+      const r = await httpReq(baseUrl, 'POST', '/api/v1/login', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'StrongPass!2026' }),
+      });
+      const mfa = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/verify', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: r.json.challengeId, code: generateTotpAt(secret, 0) }),
+      });
+      assert.equal(mfa.status, 200);
+      return (mfa.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    };
+    const saCookies = await loginAndGet('sa@bebest.am', sa.secret);
+    const admCookies = await loginAndGet('adm@bebest.am', adm.secret);
+    const empCookies = await loginAndGet('worker@bebest.am', emp.secret);
+
+    // 1. REST Work-Time endpoints: STRICTLY Super Admin ONLY
+    const saWt = await httpReq(baseUrl, 'GET', '/api/admin/work-time?period=7d', { headers: { Cookie: saCookies } });
+    assert.equal(saWt.status, 200, saWt.text);
+    const empWtRow = saWt.json.employees.find(e => e.userId === emp.uid);
+    assert.ok(empWtRow, 'Worker must appear in work-time report');
+    assert.equal(empWtRow.activeSeconds, 151, `Expected 151 activeSeconds (got ${empWtRow.activeSeconds})`);
+    assert.equal(empWtRow.idleSeconds, 60, `Expected 60 idleSeconds (got ${empWtRow.idleSeconds})`);
+    assert.equal(empWtRow.totalSeconds, 211, `Expected 211 totalSeconds (got ${empWtRow.totalSeconds})`);
+
+    const saDetail = await httpReq(baseUrl, 'GET', `/api/admin/work-time/${emp.uid}?period=7d`, { headers: { Cookie: saCookies } });
+    assert.equal(saDetail.status, 200);
+    assert.ok(saDetail.json.daily.length >= 1);
+
+    const admWtDenied = await httpReq(baseUrl, 'GET', '/api/admin/work-time', { headers: { Cookie: admCookies } });
+    assert.equal(admWtDenied.status, 403, 'Regular admin MUST NOT read /api/admin/work-time');
+    const empWtDenied = await httpReq(baseUrl, 'GET', '/api/admin/work-time', { headers: { Cookie: empCookies } });
+    assert.equal(empWtDenied.status, 403, 'Employee MUST NOT read /api/admin/work-time');
+
+    // 2. MCP System Mode (system.read)
+    const dcr = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude System v208',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    const clientId = dcr.json.client_id;
+    const oauthTok = async (cookies, scopes) => {
+      const v = crypto.randomBytes(32).toString('base64url');
+      const c = crypto.createHash('sha256').update(v).digest('base64url');
+      const qs = new URLSearchParams({
+        response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: c, code_challenge_method: 'S256', resource: `${baseUrl}/mcp`, state: 'v208',
+      });
+      const g = await httpReq(baseUrl, 'GET', `/oauth/authorize?${qs}`, { headers: { Cookie: cookies } });
+      const csrfCookie = (g.headers['set-cookie'] || []).find(x => x.startsWith('stpm_mcp_oauth_csrf=')).split(';')[0];
+      const csrfVal = /name="csrf_token"\s+value="([^"]+)"/.exec(g.text)[1];
+      const form = new URLSearchParams({
+        csrf_token: csrfVal, response_type: 'code', client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: c, code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`, state: 'v208', auth_mode: 'session', decision: 'approve',
+      });
+      for (const sc of scopes) form.append('approved_scopes', sc);
+      const p = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${cookies}; ${csrfCookie}` },
+        body: form.toString(),
+      });
+      const tok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: new URL(p.headers.location).searchParams.get('code'),
+          client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', code_verifier: v,
+        }).toString(),
+      });
+      return tok.json.access_token;
+    };
+
+    const saTok = await oauthTok(saCookies, ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read']);
+    const saSysOnlyTok = await oauthTok(saCookies, ['system.read']);
+    const admTok = await oauthTok(admCookies, ['pm.read', 'pm.write', 'system.read']);
+    const empTok = await oauthTok(empCookies, ['pm.read', 'system.read']);
+
+    const callTool = (tok, name, args = {}, id = 1) => httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+    });
+
+    // Total 39 tools for Super Admin with all 5 scopes; 38 for Admin (no get_employee_work_time_report)
+    const saList = await httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${saTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert.equal(saList.json.result.tools.length, 39);
+
+    const admList = await httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${admTok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert.equal(admList.json.result.tools.some(t => t.name === 'get_employee_work_time_report'), false);
+
+    // Employee MUST be blocked from all system.read tools
+    const empSysDenied = await callTool(empTok, 'get_system_status_and_updates');
+    assert.equal(empSysDenied.json.result?.isError, true);
+
+    // Admin reads updates, problems, diagnostics, users (WITHOUT workTimeToday), audit logs — and is blocked from work-time report
+    const stRes = await callTool(admTok, 'get_system_status_and_updates');
+    assert.equal(Boolean(stRes.json.result?.isError), false, stRes.text);
+    assert.equal(stRes.json.result.structuredContent.schemaVersion, '025');
+
+    const probRes = await callTool(admTok, 'list_system_problems_and_bugs', { includeSupportRequests: true });
+    assert.equal(Boolean(probRes.json.result?.isError), false, probRes.text);
+    assert.ok(probRes.json.result.structuredContent.items.some(i => i.code === 'INC-V208TEST'));
+    assert.ok(probRes.json.result.structuredContent.items.some(i => i.code === 'SUP-V208TEST'));
+
+    const diagRes = await callTool(admTok, 'get_system_diagnostics', { includeEmployees: true });
+    assert.equal(Boolean(diagRes.json.result?.isError), false, diagRes.text);
+    assert.ok(diagRes.json.result.structuredContent.health);
+
+    const usersAdmRes = await callTool(admTok, 'list_system_users_and_activity');
+    assert.equal(Boolean(usersAdmRes.json.result?.isError), false, usersAdmRes.text);
+    assert.equal(usersAdmRes.json.result.structuredContent.includesWorkTime, false);
+    assert.equal(usersAdmRes.json.result.structuredContent.items[0].workTimeToday, undefined);
+
+    const admWorkTimeDenied = await callTool(admTok, 'get_employee_work_time_report', { period: '7d' });
+    assert.equal(admWorkTimeDenied.json.result?.isError, true, 'Admin MUST NOT invoke get_employee_work_time_report');
+
+    const audRes = await callTool(admTok, 'list_system_audit_logs', { limit: 20 });
+    assert.equal(Boolean(audRes.json.result?.isError), false, audRes.text);
+
+    // Super Admin CAN read work-time report & workTimeToday in users list
+    const saWtMcp = await callTool(saTok, 'get_employee_work_time_report', { period: '7d' });
+    assert.equal(Boolean(saWtMcp.json.result?.isError), false, saWtMcp.text);
+    assert.equal(saWtMcp.json.result.structuredContent.employees.find(e => e.userId === emp.uid).totalSeconds, 211);
+
+    const saUsersMcp = await callTool(saTok, 'list_system_users_and_activity');
+    assert.equal(saUsersMcp.json.result.structuredContent.includesWorkTime, true);
+    assert.ok(saUsersMcp.json.result.structuredContent.items[0].workTimeToday);
+
+    // update_system_problem requires BOTH system.read AND pm.write
+    const updNoWrite = await callTool(saSysOnlyTok, 'update_system_problem', { targetType: 'incident', id: incId, status: 'resolved', resolutionNotes: 'Nope' });
+    assert.equal(updNoWrite.json.result?.isError, true, 'system.read alone must not mutate incidents');
+
+    const updOk = await callTool(saTok, 'update_system_problem', { targetType: 'incident', id: incId, status: 'resolved', resolutionNotes: 'Fixed via governor' });
+    assert.equal(Boolean(updOk.json.result?.isError), false, updOk.text);
+    assert.equal(updOk.json.result.structuredContent.status, 'resolved');
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    await new Promise(r => appServer?.close(r));
+    try { db?.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

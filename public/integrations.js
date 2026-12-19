@@ -1294,7 +1294,7 @@
                   </div>
                   <div class="integ-caps mt-8">
                     <span class="sub">${tr('Разрешённые права (Scopes)')}:</span>
-                    ${['pm.read', 'pm.write', 'chat.read', 'chat.write'].map(sc => `<label class="badge b-mute"><input type="checkbox" name="allowedScopes" value="${sc}" ${(st.allowedScopes || []).includes(sc) ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
+                    ${['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read'].map(sc => `<label class="badge b-mute"><input type="checkbox" name="allowedScopes" value="${sc}" ${(st.allowedScopes || []).includes(sc) ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
                   </div>
                   <div class="row mt-8">
                     <label>${tr('Лимит запросов в минуту')}<input type="number" name="rateLimitPerMin" min="10" max="1200" value="${Number(st.rateLimitPerMin || 120)}"></label>

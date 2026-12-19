@@ -212,7 +212,7 @@ try {
   );
   assert.deepEqual(
     navOrder,
-    ['admin', 'users', 'problems', 'storage', 'security', 'mcp', 'setup', 'system'],
+    ['admin', 'users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'setup', 'system'],
     `Admin sidebar order must match specification exactly, got: ${navOrder.join(', ')}`
   );
 

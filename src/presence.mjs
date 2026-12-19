@@ -243,6 +243,106 @@ export function canViewPresenceSessionDetails(viewer, targetUserId = null) {
   return false;
 }
 
+/* ==================== Platform Work-Time Accrual (Super Admin Only) ==================== */
+const WORK_TIME_TZ = 'Asia/Yerevan';
+
+export function toYerevanDateStr(ms = Date.now()) {
+  const d = new Date(Number(ms) || Date.now());
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: WORK_TIME_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+function shiftYerevanDate(dateStr, deltaDays) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Accrues bounded elapsed time since the user's previous heartbeat into employee_work_time_daily.
+ * - Multi-tab / multi-device heartbeats only advance once (prevRow.last_heartbeat_at is per-user).
+ * - Gaps exceeding offlineTimeoutSeconds are never added (prevents overnight sleep inflation).
+ */
+export function accrueWorkTimeDelta(db, { userId, nowMs = Date.now(), isAway = false, isNewLogin = false, prevRow = null }) {
+  if (!db || db.isSetupMemory || !userId) return 0;
+  const uid = Number(userId);
+  const workDate = toYerevanDateStr(nowMs);
+  const nowSql = utcNowSql();
+  try {
+    const prev = prevRow || db.get(
+      'SELECT last_heartbeat_at, last_activity_at, disconnected_at FROM employee_presence WHERE user_id = ?',
+      uid
+    );
+    const settings = getPresenceSettings(db);
+    const maxDeltaSec = Math.max(60, Number(settings.offlineTimeoutSeconds || 180));
+    const prevHb = Number(prev?.last_heartbeat_at || 0);
+    const wasConnected = prevHb > 0 && !prev?.disconnected_at && nowMs > prevHb;
+    const rawDeltaSec = wasConnected ? Math.floor((nowMs - prevHb) / 1000) : 0;
+
+    if (rawDeltaSec > 0 && rawDeltaSec <= maxDeltaSec) {
+      const activeAdd = isAway ? 0 : rawDeltaSec;
+      const idleAdd = isAway ? rawDeltaSec : 0;
+      const sessionAdd = isNewLogin ? 1 : 0;
+      upsertSql(
+        db,
+        `INSERT INTO employee_work_time_daily (user_id, work_date, active_seconds, idle_seconds, total_seconds, sessions_count, first_seen_at, last_seen_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           active_seconds = active_seconds + VALUES(active_seconds),
+           idle_seconds = idle_seconds + VALUES(idle_seconds),
+           total_seconds = total_seconds + VALUES(total_seconds),
+           sessions_count = sessions_count + VALUES(sessions_count),
+           first_seen_at = LEAST(COALESCE(first_seen_at, VALUES(first_seen_at)), VALUES(first_seen_at)),
+           last_seen_at = GREATEST(COALESCE(last_seen_at, 0), VALUES(last_seen_at)),
+           updated_at = VALUES(updated_at)`,
+        `INSERT INTO employee_work_time_daily (user_id, work_date, active_seconds, idle_seconds, total_seconds, sessions_count, first_seen_at, last_seen_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, work_date) DO UPDATE SET
+           active_seconds = active_seconds + excluded.active_seconds,
+           idle_seconds = idle_seconds + excluded.idle_seconds,
+           total_seconds = total_seconds + excluded.total_seconds,
+           sessions_count = sessions_count + excluded.sessions_count,
+           first_seen_at = MIN(COALESCE(first_seen_at, excluded.first_seen_at), excluded.first_seen_at),
+           last_seen_at = MAX(COALESCE(last_seen_at, 0), excluded.last_seen_at),
+           updated_at = excluded.updated_at`,
+        uid, workDate, activeAdd, idleAdd, rawDeltaSec, sessionAdd, nowMs, nowMs, nowSql
+      );
+      return rawDeltaSec;
+    }
+
+    if (isNewLogin || !wasConnected || rawDeltaSec > maxDeltaSec) {
+      const sessionAdd = (isNewLogin || rawDeltaSec > maxDeltaSec || !wasConnected) ? 1 : 0;
+      upsertSql(
+        db,
+        `INSERT INTO employee_work_time_daily (user_id, work_date, active_seconds, idle_seconds, total_seconds, sessions_count, first_seen_at, last_seen_at, updated_at)
+         VALUES (?, ?, 0, 0, 0, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           sessions_count = sessions_count + VALUES(sessions_count),
+           first_seen_at = LEAST(COALESCE(first_seen_at, VALUES(first_seen_at)), VALUES(first_seen_at)),
+           last_seen_at = GREATEST(COALESCE(last_seen_at, 0), VALUES(last_seen_at)),
+           updated_at = VALUES(updated_at)`,
+        `INSERT INTO employee_work_time_daily (user_id, work_date, active_seconds, idle_seconds, total_seconds, sessions_count, first_seen_at, last_seen_at, updated_at)
+         VALUES (?, ?, 0, 0, 0, ?, ?, ?, ?)
+         ON CONFLICT(user_id, work_date) DO UPDATE SET
+           sessions_count = sessions_count + excluded.sessions_count,
+           first_seen_at = MIN(COALESCE(first_seen_at, excluded.first_seen_at), excluded.first_seen_at),
+           last_seen_at = MAX(COALESCE(last_seen_at, 0), excluded.last_seen_at),
+           updated_at = excluded.updated_at`,
+        uid, workDate, sessionAdd, nowMs, nowMs, nowSql
+      );
+    }
+    return 0;
+  } catch {
+    return 0; // non-fatal on pre-025 schema
+  }
+}
+
 /* ==================== Lightweight Session & Heartbeat Writes ==================== */
 export function recordPresenceLogin(db, { userId, sessionId, clientType = 'web', userAgent = '', nowMs = Date.now() }) {
   if (!db || db.isSetupMemory || !userId || !sessionId) return;
@@ -251,6 +351,8 @@ export function recordPresenceLogin(db, { userId, sessionId, clientType = 'web',
   const deviceLabel = sanitizeDeviceLabel(userAgent, clientType);
   const ct = ['web', 'pwa', 'mobile'].includes(String(clientType)) ? String(clientType) : 'web';
   try {
+    const prevEmp = db.get('SELECT last_heartbeat_at, last_activity_at, disconnected_at FROM employee_presence WHERE user_id = ?', uid);
+    accrueWorkTimeDelta(db, { userId: uid, nowMs, isAway: false, isNewLogin: true, prevRow: prevEmp });
     upsertSql(
       db,
       `INSERT INTO employee_presence (user_id, last_login_at, last_heartbeat_at, last_activity_at, last_online_at, disconnected_at, updated_at)
@@ -321,6 +423,8 @@ export function touchPresenceFromAuth(db, { userId, sessionId, clientType = 'web
   const deviceLabel = sanitizeDeviceLabel(userAgent, clientType);
   const ct = ['web', 'pwa', 'mobile'].includes(String(clientType)) ? String(clientType) : 'web';
   try {
+    const prevEmp = db.get('SELECT last_heartbeat_at, last_activity_at, disconnected_at FROM employee_presence WHERE user_id = ?', uid);
+    accrueWorkTimeDelta(db, { userId: uid, nowMs, isAway: !isInteractive, isNewLogin: false, prevRow: prevEmp });
     if (isInteractive) {
       upsertSql(
         db,
@@ -460,7 +564,8 @@ export function recordPresenceHeartbeat(db, {
       sid, uid, ct, deviceLabel, Number(existingSess?.started_at || nowMs), nowMs, effectiveActMs, isAway ? 1 : 0
     );
 
-    const existingEmp = db.get('SELECT last_login_at, last_activity_at, last_online_at FROM employee_presence WHERE user_id = ?', uid);
+    const existingEmp = db.get('SELECT last_login_at, last_heartbeat_at, last_activity_at, last_online_at, disconnected_at FROM employee_presence WHERE user_id = ?', uid);
+    accrueWorkTimeDelta(db, { userId: uid, nowMs, isAway, isNewLogin: false, prevRow: existingEmp });
     const nextEmpAct = active && !hidden
       ? Math.max(Number(existingEmp?.last_activity_at || 0), effectiveActMs)
       : (Number(existingEmp?.last_activity_at || 0) || effectiveActMs);
@@ -527,6 +632,8 @@ export function markPresenceSessionEnded(db, { sessionId = null, userId = null, 
         targetUid, cutoff
       )?.n || 0);
       if (stillActive === 0) {
+        const prevEmp = db.get('SELECT last_heartbeat_at, last_activity_at, disconnected_at FROM employee_presence WHERE user_id = ?', targetUid);
+        accrueWorkTimeDelta(db, { userId: targetUid, nowMs, isAway: false, isNewLogin: false, prevRow: prevEmp });
         upsertSql(
           db,
           `INSERT INTO employee_presence (user_id, disconnected_at, updated_at)
@@ -854,6 +961,239 @@ export function cleanupExpiredPresence(db, { nowMs = Date.now() } = {}) {
   return { expiredMarked, prunedSessions };
 }
 
+/* ==================== Super Admin Work-Time Report Builders ==================== */
+function resolveWorkTimeRange({ period = 'today', dateFrom = '', dateTo = '' } = {}) {
+  const today = toYerevanDateStr();
+  const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+  let from = today;
+  let to = today;
+  let key = String(period || 'today');
+  if (isDate(dateFrom) && isDate(dateTo)) {
+    from = dateFrom <= dateTo ? dateFrom : dateTo;
+    to = dateFrom <= dateTo ? dateTo : dateFrom;
+    key = 'custom';
+  } else if (key === '7d') {
+    from = shiftYerevanDate(today, -6);
+  } else if (key === '30d') {
+    from = shiftYerevanDate(today, -29);
+  } else if (key === 'month') {
+    from = `${today.slice(0, 7)}-01`;
+  } else {
+    key = 'today';
+  }
+  const diffDays = Math.floor((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+  if (diffDays > 366) {
+    from = shiftYerevanDate(to, -365);
+  }
+  return { key, dateFrom: from, dateTo: to, timezone: WORK_TIME_TZ };
+}
+
+export function buildEmployeeWorkTimeReport(db, {
+  period = 'today',
+  dateFrom = '',
+  dateTo = '',
+  department = '',
+  role = '',
+  q = '',
+  userId = null,
+} = {}) {
+  const range = resolveWorkTimeRange({ period, dateFrom, dateTo });
+  const hasAvatars = dbHasTable(db, 'user_avatars');
+  const hasDepts = dbHasTable(db, 'departments');
+  const hasWorkTime = dbHasTable(db, 'employee_work_time_daily');
+  const deptSelect = hasDepts
+    ? "u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department"
+    : "NULL AS departmentId, '' AS department";
+  const deptJoin = hasDepts ? 'LEFT JOIN departments d ON d.id = u.department_id' : '';
+  const avatarSelect = hasAvatars ? 'COALESCE(ua.version, 0) AS avatarVersion' : '0 AS avatarVersion';
+  const avatarJoin = hasAvatars ? 'LEFT JOIN user_avatars ua ON ua.user_id = u.id' : '';
+
+  const users = db.all(
+    `SELECT u.id, u.name, u.email, u.access AS role, u.active, u.gender,
+            ${deptSelect}, ${avatarSelect}
+     FROM users u
+     ${deptJoin}
+     ${avatarJoin}
+     WHERE u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
+     ORDER BY u.name ASC`
+  );
+
+  const presSummary = buildPresenceSummary(db, { includeEmployees: true, includeSessions: false });
+  const presById = new Map((presSummary.employees || []).map(e => [Number(e.userId), e]));
+
+  let aggRows = [];
+  let dailyRows = [];
+  if (hasWorkTime) {
+    try {
+      const uidFilter = userId && Number.isInteger(Number(userId)) && Number(userId) > 0 ? Number(userId) : null;
+      const where = ['work_date >= ?', 'work_date <= ?'];
+      const params = [range.dateFrom, range.dateTo];
+      if (uidFilter) { where.push('user_id = ?'); params.push(uidFilter); }
+      aggRows = db.all(
+        `SELECT user_id AS userId,
+                COALESCE(SUM(active_seconds), 0) AS activeSeconds,
+                COALESCE(SUM(idle_seconds), 0) AS idleSeconds,
+                COALESCE(SUM(total_seconds), 0) AS totalSeconds,
+                COALESCE(SUM(sessions_count), 0) AS sessionsCount,
+                COUNT(*) AS daysPresent,
+                MIN(first_seen_at) AS firstSeenAt,
+                MAX(last_seen_at) AS lastSeenAt
+         FROM employee_work_time_daily
+         WHERE ${where.join(' AND ')}
+         GROUP BY user_id`,
+        ...params
+      );
+      dailyRows = db.all(
+        `SELECT work_date AS workDate,
+                COALESCE(SUM(active_seconds), 0) AS activeSeconds,
+                COALESCE(SUM(idle_seconds), 0) AS idleSeconds,
+                COALESCE(SUM(total_seconds), 0) AS totalSeconds,
+                COUNT(*) AS employeesCount
+         FROM employee_work_time_daily
+         WHERE ${where.join(' AND ')}
+         GROUP BY work_date
+         ORDER BY work_date ASC`,
+        ...params
+      );
+    } catch { /* ignore */ }
+  }
+  const aggById = new Map(aggRows.map(r => [Number(r.userId), r]));
+  const deptSet = new Set();
+  const qLower = String(q || '').trim().toLowerCase();
+  const deptFilter = String(department || '').trim().toLowerCase();
+  const roleFilter = String(role || '').trim();
+  const uidTarget = userId && Number.isInteger(Number(userId)) && Number(userId) > 0 ? Number(userId) : null;
+
+  const employees = [];
+  for (const u of users) {
+    const uid = Number(u.id);
+    if (uidTarget && uid !== uidTarget) continue;
+    const deptName = String(u.department || '').trim();
+    if (deptName) deptSet.add(deptName);
+    if (roleFilter && roleFilter !== 'all' && u.role !== roleFilter) continue;
+    if (deptFilter && deptFilter !== 'all' && deptName.toLowerCase() !== deptFilter) continue;
+    if (qLower && !`${u.name} ${u.email} ${u.role} ${deptName}`.toLowerCase().includes(qLower)) continue;
+    const a = aggById.get(uid) || {};
+    const p = presById.get(uid) || {};
+    const activeSeconds = Number(a.activeSeconds || 0);
+    const idleSeconds = Number(a.idleSeconds || 0);
+    const totalSeconds = Number(a.totalSeconds || 0);
+    employees.push({
+      userId: uid,
+      name: u.name || '',
+      email: u.email || '',
+      role: u.role || 'employee',
+      department: deptName,
+      gender: u.gender || '',
+      avatarVersion: Number(u.avatarVersion || 0),
+      presenceStatus: p.status || PRESENCE_STATUS.OFFLINE,
+      activeSeconds,
+      idleSeconds,
+      totalSeconds,
+      totalHours: Math.round((totalSeconds / 3600) * 100) / 100,
+      activeHours: Math.round((activeSeconds / 3600) * 100) / 100,
+      idleHours: Math.round((idleSeconds / 3600) * 100) / 100,
+      daysPresent: Number(a.daysPresent || 0),
+      sessionsCount: Number(a.sessionsCount || 0),
+      firstSeenAt: isoOrNull(a.firstSeenAt),
+      lastSeenAt: isoOrNull(a.lastSeenAt),
+      lastLoginAt: p.lastLoginAt || null,
+      lastActivityAt: p.lastActivityAt || null,
+    });
+  }
+  employees.sort((a, b) => (b.totalSeconds - a.totalSeconds) || a.name.localeCompare(b.name));
+
+  const totalSeconds = employees.reduce((s, e) => s + e.totalSeconds, 0);
+  const activeSeconds = employees.reduce((s, e) => s + e.activeSeconds, 0);
+  const idleSeconds = employees.reduce((s, e) => s + e.idleSeconds, 0);
+
+  return {
+    period: range,
+    summary: {
+      totalEmployees: employees.length,
+      employeesWithTime: employees.filter(e => e.totalSeconds > 0).length,
+      totalSeconds,
+      activeSeconds,
+      idleSeconds,
+      totalHours: Math.round((totalSeconds / 3600) * 100) / 100,
+      onlineNow: employees.filter(e => e.presenceStatus === PRESENCE_STATUS.ONLINE).length,
+      awayNow: employees.filter(e => e.presenceStatus === PRESENCE_STATUS.AWAY).length,
+    },
+    departments: [...deptSet].sort((a, b) => a.localeCompare(b)),
+    employees,
+    dailyTotals: dailyRows.map(r => ({
+      workDate: r.workDate,
+      activeSeconds: Number(r.activeSeconds || 0),
+      idleSeconds: Number(r.idleSeconds || 0),
+      totalSeconds: Number(r.totalSeconds || 0),
+      totalHours: Math.round((Number(r.totalSeconds || 0) / 3600) * 100) / 100,
+      employeesCount: Number(r.employeesCount || 0),
+    })),
+  };
+}
+
+export function getEmployeeWorkTimeDetail(db, userId, { period = '30d', dateFrom = '', dateTo = '' } = {}) {
+  const uid = Math.trunc(Number(userId));
+  if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
+  const u = db.get('SELECT id, name, email, access AS role, department FROM users WHERE id = ? AND deleted_at IS NULL', uid);
+  if (!u) throw new HttpError(404, 'Сотрудник не найден');
+  const range = resolveWorkTimeRange({ period, dateFrom, dateTo });
+  let daily = [];
+  if (dbHasTable(db, 'employee_work_time_daily')) {
+    daily = db.all(
+      `SELECT work_date AS workDate, active_seconds AS activeSeconds, idle_seconds AS idleSeconds,
+              total_seconds AS totalSeconds, sessions_count AS sessionsCount,
+              first_seen_at AS firstSeenAt, last_seen_at AS lastSeenAt
+       FROM employee_work_time_daily
+       WHERE user_id = ? AND work_date >= ? AND work_date <= ?
+       ORDER BY work_date DESC`,
+      uid, range.dateFrom, range.dateTo
+    ).map(r => ({
+      workDate: r.workDate,
+      activeSeconds: Number(r.activeSeconds || 0),
+      idleSeconds: Number(r.idleSeconds || 0),
+      totalSeconds: Number(r.totalSeconds || 0),
+      totalHours: Math.round((Number(r.totalSeconds || 0) / 3600) * 100) / 100,
+      sessionsCount: Number(r.sessionsCount || 0),
+      firstSeenAt: isoOrNull(r.firstSeenAt),
+      lastSeenAt: isoOrNull(r.lastSeenAt),
+    }));
+  }
+  let sessions = [];
+  if (dbHasTable(db, 'employee_presence_sessions')) {
+    try {
+      sessions = db.all(
+        `SELECT session_id AS sessionId, client_type AS clientType, device_label AS deviceLabel,
+                started_at AS startedAt, last_heartbeat_at AS lastHeartbeatAt,
+                ended_at AS endedAt, end_reason AS endReason, is_away AS isAway
+         FROM employee_presence_sessions
+         WHERE user_id = ?
+         ORDER BY started_at DESC LIMIT 30`,
+        uid
+      ).map(s => {
+        const start = Number(s.startedAt || 0);
+        const end = Number(s.endedAt || s.lastHeartbeatAt || start);
+        return {
+          clientType: s.clientType || 'web',
+          deviceLabel: s.deviceLabel || '',
+          startedAt: isoOrNull(start),
+          endedAt: s.endedAt ? isoOrNull(s.endedAt) : null,
+          lastHeartbeatAt: isoOrNull(s.lastHeartbeatAt),
+          durationSeconds: Math.max(0, Math.floor((end - start) / 1000)),
+          endReason: s.endReason || '',
+          isActive: !s.endedAt,
+        };
+      });
+    } catch { sessions = []; }
+  }
+  return {
+    period: range,
+    employee: { userId: Number(u.id), name: u.name || '', email: u.email || '', role: u.role || 'employee', department: u.department || '' },
+    daily,
+    sessions,
+  };
+}
+
 /* ==================== HTTP Routes ==================== */
 export function registerPresenceRoutes(route, { db, cfg = null, audit }) {
   route('GET', '/api/presence/policy', { allowWhenMustChangePassword: true, allowRestricted: true }, () => {
@@ -928,5 +1268,27 @@ export function registerPresenceRoutes(route, { db, cfg = null, audit }) {
       visibilityMode: saved.visibilityMode,
     });
     return { ok: true, settings: saved };
+  });
+
+  // Strictly Super Admin ONLY: automatic platform working-hours tracking
+  route('GET', '/api/admin/work-time', { roles: ['super_admin'] }, ({ url }) => {
+    const q = k => String(url?.searchParams?.get(k) || '').trim();
+    return buildEmployeeWorkTimeReport(db, {
+      period: q('period') || 'today',
+      dateFrom: q('dateFrom'),
+      dateTo: q('dateTo'),
+      department: q('department'),
+      role: q('role'),
+      q: q('q'),
+    });
+  });
+
+  route('GET', '/api/admin/work-time/:userId', { roles: ['super_admin'] }, ({ params, url }) => {
+    const q = k => String(url?.searchParams?.get(k) || '').trim();
+    return getEmployeeWorkTimeDetail(db, Number(params.userId), {
+      period: q('period') || '30d',
+      dateFrom: q('dateFrom'),
+      dateTo: q('dateTo'),
+    });
   });
 }

@@ -124,7 +124,7 @@ let S = {me:null, users:[], projects:[], tasks:[]};
 let view = location.hash.slice(1) || 'dashboard';
 let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
-const adminViews = new Set(['admin', 'users', 'problems', 'storage', 'security', 'mcp', 'setup', 'system']);
+const adminViews = new Set(['admin', 'users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
 const boardFilter = {project:'', assignee:'', approval:'', q:''};
 const projFilter = {status:'', priority:'', q:''};
@@ -1569,7 +1569,7 @@ $('#activateAccountForm')?.addEventListener('submit', async e => {
 });
 
 const BACKGROUND_PRESERVE_DOM_VIEWS = new Set([
-  'chat', 'users', 'team', 'system', 'setup', 'problems', 'support', 'security', 'mcp', 'storage', 'settings',
+  'chat', 'users', 'worktime', 'team', 'system', 'setup', 'problems', 'support', 'security', 'mcp', 'storage', 'settings',
 ]);
 function hasBlockingUiInteraction() {
   if (document.querySelector('dialog[open]')) return true;
@@ -2029,6 +2029,7 @@ const DOCK_ICONS = {
   team: '<path d="M16.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H7.2a3.7 3.7 0 0 0-3.7 3.7v1.8"/><circle cx="10" cy="7.5" r="3.5"/><path d="M20.5 20.5v-1.7a3.3 3.3 0 0 0-2.5-3.2"/><path d="M15.2 4.3a3.3 3.3 0 0 1 0 6.4"/>',
   admin: '<path d="M12 2.5l7.5 3.2v5.8c0 4.9-3.2 8.7-7.5 10-4.3-1.3-7.5-5.1-7.5-10V5.7L12 2.5z"/><path d="M9.2 12.2l2 2 3.8-4"/>',
   users: '<path d="M15.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H6.7A3.7 3.7 0 0 0 3 18.7v1.8"/><circle cx="9.2" cy="7.5" r="3.5"/><path d="M19 8v6"/><path d="M16 11h6"/>',
+  worktime: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>',
   storage: '<ellipse cx="12" cy="5.5" rx="8.5" ry="3"/><path d="M3.5 5.5v13c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3v-13"/><path d="M3.5 12c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3"/>',
   security: '<rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.8" r="1.2"/>',
   mcp: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
@@ -2266,6 +2267,7 @@ function openMobileSheet({ preserveScroll = false } = {}) {
       items: [
         canOpenView('admin') && { key: 'admin', label: 'Админ-панель', icon: 'admin', active: curBase === 'admin' },
         canOpenView('users') && { key: 'users', label: 'Сотрудники и доступ', icon: 'users', active: curBase === 'users' },
+        canOpenView('worktime') && { key: 'worktime', label: 'Рабочее время', icon: 'worktime', active: curBase === 'worktime' },
         canOpenView('problems') && { key: 'problems', label: 'Проблемы сотрудников', icon: 'problems', active: curBase === 'problems' },
         canOpenView('storage') && { key: 'storage', label: 'Хранилище', icon: 'storage', active: curBase === 'storage' },
         canOpenView('security') && { key: 'security', label: 'Безопасность', icon: 'security', active: curBase === 'security' },
@@ -2403,7 +2405,8 @@ function canOpenView(name) {
   if (base === 'setup') return isSuperAdmin();
   if (base === 'problems') return isAdmin();
   if (base === 'mcp') return isAdmin();
-  if (base === 'admin') return ['users', 'problems', 'storage', 'security', 'mcp', 'setup', 'system'].some(canOpenView);
+  if (base === 'worktime') return isSuperAdmin();
+  if (base === 'admin') return ['users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'setup', 'system'].some(canOpenView);
   if (base === 'users') return canManageUsers() && hasPerm('team');
   if (base === 'storage') return isAdmin() || hasPerm('storage_view');
   if (base === 'security') return isAdmin() || hasPerm('security_view');
@@ -2598,6 +2601,11 @@ function render() {
       isCurrentFn: beginPageLoad(view),
     });
   }
+  if (base === 'worktime' && window.SmartTechWorkTimeAdmin) {
+    return window.SmartTechWorkTimeAdmin.render({
+      isCurrentFn: beginPageLoad(view),
+    });
+  }
   if (base === 'support' && window.SmartTechDirectory) {
     return window.SmartTechDirectory.renderSupportWorkspace({
       requestIdParam: arg ? Number(arg) : null,
@@ -2621,6 +2629,7 @@ function renderAdmin() {
   setHeader('Админ-панель');
   const cards = [
     ['users', '👥', 'Сотрудники и доступ', 'Учётные записи, роли и HR-профили'],
+    ['worktime', '⏱', 'Рабочее время на платформе', 'Автоматический учёт часов присутствия сотрудников (только Super Admin)'],
     ['problems', '🚨', 'Проблемы сотрудников', 'Инциденты, интеграции и заявки'],
     ['support', '💬', 'Поддержка сотрудников', 'Обращения и архив заявок'],
     ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
@@ -8932,6 +8941,17 @@ window.SmartTechMcpAdmin?.init({
   badge,
   setHeader,
   go,
+  getMe: () => S.me,
+  dlg: $('#dlg'),
+  dlgForm: $('#dlgForm'),
+});
+window.SmartTechWorkTimeAdmin?.init({
+  api,
+  esc,
+  toast,
+  avatarHtml,
+  badge,
+  setHeader,
   getMe: () => S.me,
   dlg: $('#dlg'),
   dlgForm: $('#dlgForm'),

@@ -55,6 +55,11 @@
       desc: 'Отправка сообщений и создание комнат Nextcloud Talk от имени подключённого сотрудника.',
       recommended: false,
     },
+    'system.read': {
+      title: 'Системный режим (Admin / Super Admin)',
+      desc: 'Просмотр обновлений, диагностики, багов, проблем сотрудников, пользователей и аудита. Учёт рабочего времени на платформе доступен только Super Admin.',
+      recommended: false,
+    },
   };
 
   const AUDIT_ACTION_LABELS = {
@@ -258,7 +263,7 @@
           <span>${esc(tr('Ограничить индивидуальный набор областей (по умолчанию — только чтение pm.read для индивидуального разрешения)'))}</span>
         </label>
         <div class="mcp-modal-scopes" id="mcpEmpScopesList">
-          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write']).map(sc => {
+          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read']).map(sc => {
             const globalAllowed = globalScopes.includes(sc);
             const checked = selectedScopes.includes(sc) && globalAllowed;
             const meta = SCOPE_META[sc] || { title: sc, desc: '' };
@@ -388,7 +393,7 @@
           <span>${esc(tr('Ограничить набор областей для этого отдела (иначе действуют глобальные области)'))}</span>
         </label>
         <div class="mcp-modal-scopes">
-          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write']).map(sc => {
+          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read']).map(sc => {
             const globalAllowed = globalScopes.includes(sc);
             const checked = selectedScopes.includes(sc) && globalAllowed;
             const meta = SCOPE_META[sc] || { title: sc, desc: '' };
@@ -672,7 +677,7 @@
     const settings = data.settings || {};
     const canEdit = isSuperAdmin();
     const roles = data.availableRoles || ['super_admin', 'admin', 'hr', 'manager', 'employee'];
-    const scopes = data.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write'];
+    const scopes = data.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read'];
     const allowedRoles = new Set(settings.allowedRoles || []);
     const allowedScopes = new Set(settings.allowedScopes || ['pm.read']);
     const departments = Array.isArray(data.departments) ? data.departments : [];

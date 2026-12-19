@@ -21,7 +21,7 @@ import { HttpError, rejectUnknownFields, str } from './validation.mjs';
 const requireCjs = createRequire(import.meta.url);
 const qrEncoder = requireCjs('../public/qr.js');
 
-export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read', 'chat.write']);
+export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read']);
 export const MCP_ALLOWED_ROLES = Object.freeze(['super_admin', 'admin', 'hr', 'manager', 'employee']);
 export const MCP_POLICY_MODES = Object.freeze(['inherit', 'allow', 'deny']);
 
@@ -733,6 +733,7 @@ export function renderOAuthAuthorizePage({
     'pm.write': 'Создание, изменение, перенос и удаление проектов/задач/заявок/комментариев, согласования, загрузка файлов, учёт времени, уведомления и изменение сотрудников (по вашим правам) / Full authorized PM write access',
     'chat.read': 'Чтение доступных чатов Nextcloud Talk / Read authorized Nextcloud Talk conversations',
     'chat.write': 'Отправка сообщений и создание комнат Nextcloud Talk / Send messages & create Nextcloud Talk rooms',
+    'system.read': 'Системный режим: обновления, диагностика, баги, проблемы сотрудников, аудит и учёт времени (только Admin / Super Admin; учёт времени — только Super Admin) / System mode',
   };
   const baseScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
     ? authParams.availableScopes

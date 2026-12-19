@@ -119,16 +119,16 @@ async function verifyUpgradeAndRollback(sourceDbPath, label) {
 
       // Run incremental migration from 007 -> latest (includes mandatory pre-migration encrypted backup)
       const migRes = runMigrations(beforeDb, cfg);
-      assert.equal(migRes.appliedCount, 16, `${label}: should apply 008..024`);
-      assert.equal(migRes.currentVersion, '024');
-      assert.equal(beforeDb.get('PRAGMA user_version').user_version, 24);
+      assert.equal(migRes.appliedCount, 17, `${label}: should apply 008..025`);
+      assert.equal(migRes.currentVersion, '025');
+      assert.equal(beforeDb.get('PRAGMA user_version').user_version, 25);
       assert.equal(beforeDb.get('PRAGMA integrity_check').integrity_check, 'ok');
       assert.equal(beforeDb.get('PRAGMA foreign_key_check'), undefined);
 
       // All original workspace/control data rows are 100% preserved (metadata tables advance by design)
       const afterCounts = tableCounts(beforeDb);
       for (const [tbl, cnt] of Object.entries(baselineCounts)) {
-        if (tbl === 'schema_migrations') assert.equal(afterCounts[tbl], cnt + 16, `${label}: 16 migrations recorded`);
+        if (tbl === 'schema_migrations') assert.equal(afterCounts[tbl], cnt + 17, `${label}: 17 migrations recorded`);
         else if (tbl === 'backup_history' || tbl === 'audit_logs') assert.ok(afterCounts[tbl] >= cnt, `${label}: ${tbl} preserved`);
         else assert.equal(afterCounts[tbl], cnt, `${label}: preserved row count for table ${tbl}`);
       }

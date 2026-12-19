@@ -1103,6 +1103,18 @@ export const TABLE_SPECS = [
     defaults: { enabled: 0, policy_mode: 'inherit' },
   },
   {
+    table: 'employee_work_time_daily',
+    pk: ['user_id', 'work_date'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'user_id', 'work_date', 'active_seconds', 'idle_seconds', 'total_seconds',
+      'sessions_count', 'first_seen_at', 'last_seen_at', 'updated_at',
+    ],
+    defaults: { active_seconds: 0, idle_seconds: 0, total_seconds: 0, sessions_count: 0 },
+  },
+  {
     table: 'presence_settings',
     pk: ['id'],
     autoInc: false,

@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '024';
+export const MYSQL_SCHEMA_VERSION = '025';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1350,6 +1350,19 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mcp_department_permissions (
  updated_by BIGINT NULL,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS employee_work_time_daily (
+ user_id BIGINT NOT NULL,
+ work_date VARCHAR(10) NOT NULL,
+ active_seconds INT NOT NULL DEFAULT 0,
+ idle_seconds INT NOT NULL DEFAULT 0,
+ total_seconds INT NOT NULL DEFAULT 0,
+ sessions_count INT NOT NULL DEFAULT 0,
+ first_seen_at BIGINT NULL DEFAULT NULL,
+ last_seen_at BIGINT NULL DEFAULT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (user_id, work_date),
+ KEY idx_emp_work_time_date (work_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
 const SCHEMA_LEDGER = [
@@ -1377,6 +1390,7 @@ const SCHEMA_LEDGER = [
   ['022', '022_employee_presence_monitoring.sql'],
   ['023', '023_mcp_employee_permissions.sql'],
   ['024', '024_mcp_department_permissions.sql'],
+  ['025', '025_employee_work_time_tracking.sql'],
 ];
 
 function mysqlTableExists(db, table) {

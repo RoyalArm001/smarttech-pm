@@ -841,3 +841,13 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Notifications read: **`mark_notifications_read`** (by ID list or `all: true`).
   - Employee updates: **`update_user`** (strict role hierarchy, last-super-admin protection, immediate session/MCP revocation on deactivation, zero password/MFA access).
 - **Verification:** Extended `tests/mcp-claude-integration.test.mjs` with comprehensive `v2.0.7` test (all 7 tests PASS), `tests/i18n-ui.test.mjs` (2/2 PASS), Playwright `tests/browser-mcp-admin.mjs`, `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.7`.
+
+---
+
+## 45. 2026-12-19 — Antigravity: `v2.0.8` Super Admin Platform Work-Time Tracking (Schema `025`) & AI System Mode (`system.read`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.8 Work-Time & AI System Mode log](worklogs/antigravity-2026-12-19-v208-worktime-and-ai-system-mode.md)
+- **Implemented Features:**
+  1. **Automatic Platform Work-Time Tracking (Schema `025`, `super_admin` ONLY):** additive `employee_work_time_daily` table (`migrations/025_employee_work_time_tracking.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`), bounded delta accrual inside `src/presence.mjs` (`accrueWorkTimeDelta`, zero double-counting across tabs/devices, zero overnight sleep inflation, zero extra polling), `GET /api/admin/work-time` & `/:userId` (`roles: ['super_admin']`), and dedicated `#worktime` Admin Panel view (`public/work-time-admin.js`, wired into `public/index.html`, `public/sw.js`, `src/http.mjs`, `lib/release.mjs`, `public/app.js`, `public/i18n.js`).
+  2. **AI System Mode (`system.read` scope, 39 MCP tools total):** added `system.read` to `MCP_SCOPES` (`src/mcp-oauth.mjs`), 7 sanitized System Mode tools in `src/mcp-server.mjs` (`get_system_status_and_updates`, `list_system_problems_and_bugs`, `update_system_problem`, `get_system_diagnostics`, `list_system_users_and_activity`, `get_employee_work_time_report`, `list_system_audit_logs`), strict `admin`/`super_admin` enforcement (`get_employee_work_time_report` and work-time fields strictly `super_admin` ONLY), and `system.read` UI controls in `public/mcp-admin.js` / `public/integrations.js`.
+- **Verification:** Added `v2.0.8` test in `tests/mcp-claude-integration.test.mjs`, updated schema `025` assertions across migration/backup/wizard tests, verified `tests/i18n-ui.test.mjs`, `tests/migration-007-to-011.test.mjs`, Playwright `tests/browser-mcp-admin.mjs`, `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.8`.
