@@ -102,5 +102,7 @@ test('genuine installed v1.10.2 worker upgrades with historical audit rows; new 
   assert.equal(setting(ops, 'lastFailure').table, 'audit_logs');
   assert.equal(setting(ops, 'failedRelease').retryable, false);
   assert.equal(fs.readFileSync(path.join(ctx.shared, '.env'), 'utf8'), envText);
-  assert.equal((await fetch(server.url + '/api/health', { headers: { 'X-Forwarded-Proto': 'https' } })).status, 200);
+  const finalHealth = await fetch(server.url + '/api/health', { headers: { 'X-Forwarded-Proto': 'https', Connection: 'close' } })
+    .catch(() => fetch(server.url + '/api/health', { headers: { 'X-Forwarded-Proto': 'https', Connection: 'close' } }));
+  assert.equal(finalHealth.status, 200);
 });

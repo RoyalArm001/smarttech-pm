@@ -249,6 +249,7 @@ jobs:
           npm ci --ignore-scripts
           npm run build
           npm run release
+          node -e "const fs=require('fs'),ver=require('./version.json').version,md=fs.readFileSync('CHANGELOG.md','utf8'),re=new RegExp('(^|\\n)## '+ver.replace(/\\./g,'\\\\.')+'\\b[\\s\\S]*?(?=\\n## |$)'),m=md.match(re);const out=(m?m[0].trim():md.slice(0,60000)).slice(0,115000);fs.writeFileSync('dist/RELEASE_NOTES.md',out+'\n');"
           (cd dist && sha256sum smarttech-pm.json > SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             mkdir -p verified-release
@@ -259,9 +260,9 @@ jobs:
               cmp dist/SHA256SUMS.txt verified-release/SHA256SUMS.txt
             fi
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$TITLE" --notes-file CHANGELOG.md --latest
+            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --verify-tag --title "$TITLE" --notes-file dist/RELEASE_NOTES.md --latest
           else
-            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$TITLE" --notes-file CHANGELOG.md --latest
+            gh release create "$TAG" dist/smarttech-pm.json dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "$TITLE" --notes-file dist/RELEASE_NOTES.md --latest
           fi
         env:
           GH_TOKEN: ${{ github.token }}
