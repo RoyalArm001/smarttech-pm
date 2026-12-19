@@ -1457,3 +1457,392 @@ test('v2.0.4 OAuth consent exposes pm.write/chat.read when client omits scope or
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('v2.0.5: OAuth authorize auto-detects active 2FA session, hides QR when 2FA is enabled, and renders inline SVG QR only when missing', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-v205-'));
+  let db = null;
+  let appServer = null;
+  try {
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      SMARTTECH_DATA_DIR: dir,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3307',
+      DB_NAME: 'cfg_only_mcp_v205',
+      DB_USER: 'root',
+      DB_PASSWORD: 'test-config-password',
+      SESSION_SECRET: 's'.repeat(48),
+      DATA_ENCRYPTION_KEY: 'd'.repeat(64),
+    });
+    cfg.integrations.allowLocalInTest = true;
+    db = openDatabase(path.join(dir, 'v205.sqlite'));
+    initSqliteBackupSchema(db.raw);
+
+    const routes = createRoutes(db, cfg);
+    const handler = createRequestHandler({ db, cfg, routes });
+    appServer = http.createServer(handler);
+    await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+    cfg.appOrigin = baseUrl;
+
+    const hash = await hashPassword('StrongPass!2026');
+    const saSecret = generateTotpSecret();
+    const blockedSecret = generateTotpSecret();
+    const saId = Number(db.run(
+      "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, mfa_secret_enc, account_status) VALUES ('Super Admin', 'CEO', 'sa@bebest.am', ?, 'super_admin', 1, 1, '', 'active')",
+      hash
+    ).lastInsertRowid);
+    db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(saSecret, mfaSubkey(cfg), `user:${saId}`), saId);
+
+    const noMfaId = Number(db.run(
+      "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, account_status) VALUES ('Admin No2FA', 'CTO', 'nomfa-admin@bebest.am', ?, 'admin', 1, 0, 'active')",
+      hash
+    ).lastInsertRowid);
+
+    const noMfaCredsId = Number(db.run(
+      "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, account_status) VALUES ('Admin CredsNo2FA', 'VP', 'creds-nomfa@bebest.am', ?, 'admin', 1, 0, 'active')",
+      hash
+    ).lastInsertRowid);
+
+    const blockedEmpId = Number(db.run(
+      "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, mfa_secret_enc, account_status) VALUES ('Blocked Emp', 'Staff', 'blocked@bebest.am', ?, 'employee', 1, 1, '', 'active')",
+      hash
+    ).lastInsertRowid);
+    db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(blockedSecret, mfaSubkey(cfg), `user:${blockedEmpId}`), blockedEmpId);
+
+    saveMcpSettings(db, { id: saId, access: 'super_admin' }, {
+      enabled: true,
+      allowedRoles: ['super_admin', 'admin'],
+      allowedScopes: ['pm.read', 'pm.write', 'chat.read'],
+      personalTokensEnabled: true,
+      rateLimitPerMin: 120,
+    });
+
+    const dcr = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    assert.equal(dcr.status, 201);
+    const clientId = dcr.json.client_id;
+
+    function makeOAuthQs(extra = {}) {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+      const qs = new URLSearchParams({
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        ...extra,
+      });
+      return { verifier, challenge, qs };
+    }
+
+    function extractCsrf(res) {
+      const cookie = (res.headers['set-cookie'] || []).find(c => c.startsWith('stpm_mcp_oauth_csrf=')).split(';')[0];
+      const match = /name="csrf_token"\s+value="([^"]+)"/.exec(res.text);
+      assert.ok(match, 'csrf_token hidden field must be present');
+      return { cookie, token: match[1] };
+    }
+
+    async function loginSession(email, totpSecret = null) {
+      const r = await httpReq(baseUrl, 'POST', '/api/v1/login', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'StrongPass!2026' }),
+      });
+      assert.equal(r.status, 200, `Login failed: ${r.text}`);
+      if (r.json?.mfaRequired) {
+        const mfaRes = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/verify', {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ challengeId: r.json.challengeId, code: generateTotpAt(totpSecret, 0) }),
+        });
+        assert.equal(mfaRes.status, 200, `MFA login failed: ${mfaRes.text}`);
+        const sid = (mfaRes.headers['set-cookie'] || []).find(c => c.startsWith('sid=')).split(';')[0];
+        return sid;
+      }
+      return (r.headers['set-cookie'] || []).find(c => c.startsWith('sid=')).split(';')[0];
+    }
+
+    // 1. Active 2FA-verified browser session fast-path (no password, no TOTP, no QR box)
+    const saSid = await loginSession('sa@bebest.am', saSecret);
+    const s1 = makeOAuthQs();
+    const getSession = await httpReq(baseUrl, 'GET', `/oauth/authorize?${s1.qs}`, {
+      headers: { Cookie: saSid },
+    });
+    assert.equal(getSession.status, 200);
+    assert.match(getSession.text, /name="auth_mode"\s+value="session"/);
+    assert.match(getSession.text, /2FA подтверждена в текущей сессии/);
+    assert.match(getSession.text, /switch_account=1/);
+    assert.doesNotMatch(getSession.text, /<svg class="mfa-qr"/);
+    assert.doesNotMatch(getSession.text, /Настроить 2FA \/ получить новый QR-код/);
+    assert.doesNotMatch(getSession.text, /<input type="password"/);
+
+    const csrf1 = extractCsrf(getSession);
+    const form1 = new URLSearchParams({
+      csrf_token: csrf1.token,
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+      code_challenge: s1.challenge,
+      code_challenge_method: 'S256',
+      resource: `${baseUrl}/mcp`,
+      state: 'v205state',
+      auth_mode: 'session',
+      decision: 'approve',
+    });
+    form1.append('approved_scopes', 'pm.read');
+    form1.append('approved_scopes', 'pm.write');
+    const postSession = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${saSid}; ${csrf1.cookie}` },
+      body: form1.toString(),
+    });
+    assert.equal(postSession.status, 302, 'Active 2FA session must approve MCP without re-entering password or TOTP');
+    const sessionCode = new URL(postSession.headers.location).searchParams.get('code');
+    const sessionTok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: sessionCode,
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: s1.verifier,
+      }).toString(),
+    });
+    assert.equal(sessionTok.status, 200);
+    assert.equal(sessionTok.json.scope, 'pm.read pm.write');
+
+    // ?switch_account=1 must show clean credentials form WITHOUT blue QR box
+    const getSwitch = await httpReq(baseUrl, 'GET', `/oauth/authorize?${s1.qs}&switch_account=1`, {
+      headers: { Cookie: saSid },
+    });
+    assert.equal(getSwitch.status, 200);
+    assert.match(getSwitch.text, /name="auth_mode"\s+value="credentials"/);
+    assert.doesNotMatch(getSwitch.text, /Настроить 2FA \/ получить новый QR-код/);
+    assert.doesNotMatch(getSwitch.text, /<svg class="mfa-qr"/);
+
+    // 2. Active browser session with mfa_enabled=0 shows inline SVG QR and enables 2FA + connects in 1 step
+    const noMfaSid = await loginSession('nomfa-admin@bebest.am');
+    const s2 = makeOAuthQs();
+    const getInline = await httpReq(baseUrl, 'GET', `/oauth/authorize?${s2.qs}`, {
+      headers: { Cookie: noMfaSid },
+    });
+    assert.equal(getInline.status, 200);
+    assert.match(getInline.text, /<svg class="mfa-qr"/);
+    assert.match(getInline.text, /name="auth_mode"\s+value="inline_mfa_confirm"/);
+    assert.match(getInline.text, /href="\/#settings\/security" target="_blank" rel="noopener noreferrer"/);
+    assert.equal(db.get('SELECT mfa_enabled FROM users WHERE id = ?', noMfaId).mfa_enabled, 0, 'Showing inline QR must NOT enable 2FA prematurely');
+
+    const enrollMatch = /name="mfa_enroll_token"\s+value="([^"]+)"/.exec(getInline.text);
+    assert.ok(enrollMatch);
+    const enrollToken = enrollMatch[1];
+    const secretMatch = /<code[^>]*>([A-Z2-7]{16,})<\/code>/.exec(getInline.text);
+    assert.ok(secretMatch, 'Manual Base32 secret must be rendered alongside inline QR');
+    const inlineSecret = secretMatch[1];
+    const csrf2 = extractCsrf(getInline);
+
+    // Wrong 6-digit code must fail and keep mfa_enabled=0
+    const badConfirm = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${noMfaSid}; ${csrf2.cookie}` },
+      body: new URLSearchParams({
+        csrf_token: csrf2.token,
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: s2.challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        auth_mode: 'inline_mfa_confirm',
+        mfa_enroll_token: enrollToken,
+        totp_code: '000000',
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(badConfirm.status, 200);
+    assert.match(badConfirm.text, /<svg class="mfa-qr"/);
+    assert.equal(db.get('SELECT mfa_enabled FROM users WHERE id = ?', noMfaId).mfa_enabled, 0);
+
+    // Tampered mfa_enroll_token must be rejected
+    const csrf2b = extractCsrf(badConfirm);
+    const tamperedConfirm = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${noMfaSid}; ${csrf2b.cookie}` },
+      body: new URLSearchParams({
+        csrf_token: csrf2b.token,
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: s2.challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        auth_mode: 'inline_mfa_confirm',
+        mfa_enroll_token: `${enrollToken.slice(0, -2)}AA`,
+        totp_code: generateTotpAt(inlineSecret, 0),
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(tamperedConfirm.status, 200);
+    assert.match(tamperedConfirm.text, /Время настройки 2FA истекло/);
+    assert.equal(db.get('SELECT mfa_enabled FROM users WHERE id = ?', noMfaId).mfa_enabled, 0);
+
+    // Valid 6-digit code enables 2FA atomically and issues OAuth code immediately
+    const csrf2c = extractCsrf(tamperedConfirm);
+    const okConfirm = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${noMfaSid}; ${csrf2c.cookie}` },
+      body: new URLSearchParams({
+        csrf_token: csrf2c.token,
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: s2.challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        auth_mode: 'inline_mfa_confirm',
+        mfa_enroll_token: enrollToken,
+        totp_code: generateTotpAt(inlineSecret, 0),
+        approved_scopes: 'pm.read',
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(okConfirm.status, 302, 'Confirming inline QR must enable 2FA and issue OAuth code in 1 step');
+    assert.equal(db.get('SELECT mfa_enabled FROM users WHERE id = ?', noMfaId).mfa_enabled, 1);
+    const inlineTok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: new URL(okConfirm.headers.location).searchParams.get('code'),
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: s2.verifier,
+      }).toString(),
+    });
+    assert.equal(inlineTok.status, 200);
+
+    // 3. Active browser session with blocked role shows denial immediately, NO QR code, NO approve button
+    const blockedSid = await loginSession('blocked@bebest.am', blockedSecret);
+    const s3 = makeOAuthQs();
+    const getBlocked = await httpReq(baseUrl, 'GET', `/oauth/authorize?${s3.qs}`, {
+      headers: { Cookie: blockedSid },
+    });
+    assert.equal(getBlocked.status, 200);
+    assert.match(getBlocked.text, /Для вашей роли подключение MCP отключено администратором/);
+    assert.doesNotMatch(getBlocked.text, /<svg class="mfa-qr"/);
+    assert.doesNotMatch(getBlocked.text, /value="approve"/);
+
+    // 4. Unauthenticated credentials flow: no giant QR box on initial render, clear errors for mfa_enabled=1, inline QR for mfa_enabled=0
+    const s4 = makeOAuthQs();
+    const getAnon = await httpReq(baseUrl, 'GET', `/oauth/authorize?${s4.qs}`);
+    assert.equal(getAnon.status, 200);
+    assert.doesNotMatch(getAnon.text, /Настроить 2FA \/ получить новый QR-код/);
+    assert.doesNotMatch(getAnon.text, /<svg class="mfa-qr"/);
+    const csrf4 = extractCsrf(getAnon);
+
+    // Empty TOTP on mfa_enabled=1 must NOT show QR box
+    const emptyTotp = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: csrf4.cookie },
+      body: new URLSearchParams({
+        csrf_token: csrf4.token,
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: s4.challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        auth_mode: 'credentials',
+        email: 'sa@bebest.am',
+        password: 'StrongPass!2026',
+        totp_code: '',
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(emptyTotp.status, 200);
+    assert.match(emptyTotp.text, /2FA уже включена/);
+    assert.doesNotMatch(emptyTotp.text, /<svg class="mfa-qr"/);
+
+    // Replayed TOTP (same step as sa's login just performed above) must show clear 30s replay message and NO QR box
+    const csrf4b = extractCsrf(emptyTotp);
+    const replayTotp = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: csrf4b.cookie },
+      body: new URLSearchParams({
+        csrf_token: csrf4b.token,
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: s4.challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        auth_mode: 'credentials',
+        email: 'sa@bebest.am',
+        password: 'StrongPass!2026',
+        totp_code: generateTotpAt(saSecret, 0),
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(replayTotp.status, 200);
+    assert.match(replayTotp.text, /30-секундном интервале/);
+    assert.doesNotMatch(replayTotp.text, /<svg class="mfa-qr"/);
+
+    // Unauthenticated credentials for mfa_enabled=0 renders inline QR and allows confirming in place
+    const csrf4c = extractCsrf(replayTotp);
+    const credsNoMfa = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: csrf4c.cookie },
+      body: new URLSearchParams({
+        csrf_token: csrf4c.token,
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: s4.challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        auth_mode: 'credentials',
+        email: 'creds-nomfa@bebest.am',
+        password: 'StrongPass!2026',
+        totp_code: '',
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(credsNoMfa.status, 200);
+    assert.match(credsNoMfa.text, /<svg class="mfa-qr"/);
+    assert.match(credsNoMfa.text, /Настройки → Безопасность → Включить 2FA/);
+    assert.equal(db.get('SELECT mfa_enabled FROM users WHERE id = ?', noMfaCredsId).mfa_enabled, 0);
+    const cEnroll = /name="mfa_enroll_token"\s+value="([^"]+)"/.exec(credsNoMfa.text)[1];
+    const cSecret = /<code[^>]*>([A-Z2-7]{16,})<\/code>/.exec(credsNoMfa.text)[1];
+    const csrf4d = extractCsrf(credsNoMfa);
+    const credsConfirmed = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: csrf4d.cookie },
+      body: new URLSearchParams({
+        csrf_token: csrf4d.token,
+        response_type: 'code',
+        client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: s4.challenge,
+        code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`,
+        state: 'v205state',
+        auth_mode: 'inline_mfa_confirm',
+        mfa_enroll_token: cEnroll,
+        totp_code: generateTotpAt(cSecret, 0),
+        decision: 'approve',
+      }).toString(),
+    });
+    assert.equal(credsConfirmed.status, 302);
+    assert.equal(db.get('SELECT mfa_enabled FROM users WHERE id = ?', noMfaCredsId).mfa_enabled, 1);
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    await new Promise(r => appServer?.close(r));
+    try { db?.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

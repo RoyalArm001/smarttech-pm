@@ -803,3 +803,15 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   2. `src/mcp-server.mjs` (`update_project`, `create_task`, `create_request`): fixed wrong `canEditProject(workDb, user, projectId)` signature (which previously rejected `update_project` with `403` for even `admin` / `super_admin`) and fixed non-existent permission key `'tasks_create'` → `'tasks_manage'`.
   3. `src/mcp-server.mjs` (`get_task`, `update_task`, `update_request`, `add_task_comment`): added `normalizeTaskForRbac()` mapping `snake_case` columns to `camelCase` plus `task_members` (`coassignee` / `watcher`) so non-admin owners/collaborators work cleanly alongside admins.
 - **Verification:** Extended `tests/mcp-claude-integration.test.mjs` with end-to-end `v2.0.4` test (omitted `scope`, `scope=claudeai`, retry checkbox preservation, real `create_task`/`update_task`/`add_task_comment`/`update_project` for `admin` & `manager`, tampered per-employee scope cap blocking, refresh-token monotonic downgrade); `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.4`.
+
+---
+
+## 42. 2026-12-19 — Antigravity: `v2.0.5` MCP OAuth Smart Session Auto-Detection & Inline 2FA QR Enrollment
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.5 OAuth Session & Inline QR log](worklogs/antigravity-2026-12-19-v205-oauth-session-inline-qr.md)
+- **Root Causes Confirmed & Fixed:**
+  1. `src/mcp-oauth.mjs` (`renderOAuthAuthorizePage`, `handleOAuthAuthorizePost`): `/oauth/authorize` unconditionally displayed the blue `"Настроить 2FA / получить новый QR-код"` banner even for accounts with 2FA enabled, ignored existing authenticated SmartTech PM browser sessions (`sid` cookie), and gave a generic error when `matchTotpStep` rejected a replayed same-30s code used moments earlier for SmartTech PM login.
+  2. Added `loadActiveBrowserSessionUser` (`authenticateRequest` cookie fast-path for non-restricted `mfa_enabled = 1` sessions with decryptable `mfa_secret_enc`), `?switch_account=1` link, immediate blocked-role banner without QR/approve button, and extracted shared `issueOAuthAuthorizationCode`.
+  3. Added `stageInlineMfaSecret` (reusing unexpired `mfa_pending_secret_enc` with AAD `user:${id}:pending` and rendering zero-dependency inline `<svg class="mfa-qr">` via `public/qr.js` under strict CSP) + signed `mfa_enroll_token` (`inline_mfa_confirm`) enabling 2FA and issuing the OAuth code in one atomic step while keeping `mfa_enabled = 0` until valid confirmation.
+  4. Distinguished missing, replayed (same 30s interval), and invalid TOTP codes on unauthenticated credentials flow without ever showing a QR box when 2FA is active; preserved all Codex `9c3d9fb` assertions and `href="/#settings/security" target="_blank" rel="noopener noreferrer"` fallback.
+- **Verification:** Added comprehensive `v2.0.5` test in `tests/mcp-claude-integration.test.mjs` (5/5 PASS), verified `tests/i18n-ui.test.mjs`, `tests/v2-versioning-and-update-notifications.test.mjs`, `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required before reporting `v2.0.5`.

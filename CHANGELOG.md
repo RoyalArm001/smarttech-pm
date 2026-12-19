@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.5 — 2026-12-19
+
+**MCP OAuth Smart Session Auto-Detection & Inline 2FA QR Enrollment**
+
+- **Active 2FA Session Auto-Detection (`src/mcp-oauth.mjs`, `src/mcp-server.mjs`):**
+  - `/oauth/authorize` now automatically detects an active, non-restricted, 2FA-verified SmartTech PM browser session (`sid` cookie) and skips re-entering email, password, and a 6-digit TOTP code. Users see a green verified-session summary card, selectable scopes (`pm.read` pre-checked, `pm.write` / `chat.read` available within policy), a 1-click **"Разрешить доступ"** button, and a **"Войти под другим аккаунтом"** link (`?switch_account=1`).
+  - Eliminates double-TOTP replay rejections caused by reusing the same 30-second code used moments earlier to sign into SmartTech PM.
+  - Blocked roles or individually denied accounts immediately see the exact denial reason (e.g. `Для вашей роли подключение MCP отключено администратором`) without a misleading QR box or approve button.
+- **Inline SVG QR Setup Only When 2FA Is Missing (`src/mcp-oauth.mjs`, `public/qr.js`):**
+  - Removed the unconditional blue `"Настроить 2FA / получить новый QR-код"` banner from the `/oauth/authorize` consent page. It is now never shown when 2FA is already enabled.
+  - When a permitted account does not yet have 2FA enabled (`mfa_enabled = 0`), `/oauth/authorize` stages `mfa_pending_secret_enc` (10-min TTL, keeping `mfa_enabled = 0` until confirmed) and renders a zero-dependency inline `<svg class="mfa-qr">` via `public/qr.js` alongside the manual Base32 secret and 6-digit confirmation input (plus the `Settings → Security` fallback link).
+  - Confirming the code (`auth_mode=inline_mfa_confirm`, protected by a signed HMAC `mfa_enroll_token` bound to `userId`, `clientId`, and `codeChallenge` + CSRF cookie) atomically activates 2FA and issues the OAuth 2.1 authorization code in one step.
+- **Clearer Unauthenticated Error Messaging (`src/mcp-oauth.mjs`):**
+  - Made `totp_code` optional in the HTML credentials form with a concise hint (enter current code if 2FA is active, or leave blank to display inline QR if 2FA is not yet set up).
+  - Clearly distinguishes missing TOTP code, replayed same-30s-window TOTP code, and invalid TOTP code for accounts where 2FA is already enabled — never showing a QR box in those states.
+- **No schema changes (stays Schema `023`), zero external QR requests, zero Nextcloud requests.**
+
 ## 2.0.4 — 2026-12-19
 
 **MCP OAuth Scope Selection (`pm.write` / `chat.read`) & Write RBAC Fix**

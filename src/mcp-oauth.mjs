@@ -1,18 +1,25 @@
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import {
+  buildOtpAuthUri,
   decryptField,
   DUMMY_PASSWORD_HASH,
+  encryptField,
+  generateTotpSecret,
   matchTotpStep,
   randomToken,
   randomUuid,
   sha256Hex,
   verifyPassword,
 } from './crypto.mjs';
-import { mfaSubkey } from './auth.mjs';
+import { authenticateRequest, mfaSubkey } from './auth.mjs';
 import { utcNowSql, utcShiftSql } from './db.mjs';
 import { allowLocalIntegrations, safeOutboundRequest } from './integrations-net.mjs';
 import { isMissingSchemaError, resolveUserPermissions } from './rbac.mjs';
 import { HttpError, rejectUnknownFields, str } from './validation.mjs';
+
+const requireCjs = createRequire(import.meta.url);
+const qrEncoder = requireCjs('../public/qr.js');
 
 export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read']);
 export const MCP_ALLOWED_ROLES = Object.freeze(['super_admin', 'admin', 'hr', 'manager', 'employee']);
@@ -27,6 +34,7 @@ export const OFFICIAL_CLAUDE_CALLBACK_URIS = Object.freeze([
 const ACCESS_TOKEN_TTL_SEC = 3600; // 1 hour
 const REFRESH_TOKEN_TTL_DAYS = 90; // up to 90 days
 const AUTH_CODE_TTL_SEC = 180; // 3 minutes
+const INLINE_MFA_TTL_MS = 10 * 60_000; // 10 minutes
 const OAUTH_CSRF_COOKIE = 'stpm_mcp_oauth_csrf';
 
 function parseJsonArray(raw, fallback) {
@@ -488,224 +496,121 @@ function applyOAuthAuthorizeCsp(res, redirectUri) {
   );
 }
 
-export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = '', selectedScopes = null }) {
-  const csrfToken = randomToken(24);
-  applyOAuthAuthorizeCsp(res, authParams.redirectUri);
-  res.setHeader('Set-Cookie', buildOAuthCsrfCookie(cfg, csrfToken));
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Pragma', 'no-cache');
-  const scopeDescs = {
-    'pm.read': 'Чтение проектов, задач, заявок, сотрудников, учёта времени и уведомлений / Read projects, tasks, requests, employees & notifications',
-    'pm.write': 'Создание и обновление задач, заявок, комментариев и прогресса проектов / Create & update tasks, requests, comments & project progress',
-    'chat.read': 'Чтение доступных чатов Nextcloud Talk / Read authorized Nextcloud Talk conversations',
-  };
-  const selectableScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
-    ? authParams.availableScopes
-    : authParams.requestedScopes;
-  const preChecked = new Set(
-    Array.isArray(selectedScopes) && selectedScopes.length
-      ? selectedScopes
-      : (selectableScopes.includes('pm.read') ? ['pm.read'] : selectableScopes.slice(0, 1))
-  );
-  const scopeRows = selectableScopes.map(sc => {
-    const checked = preChecked.has(sc) ? 'checked' : '';
-    return `<label style="display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid #d5dbe5;border-radius:8px;margin-bottom:8px;cursor:pointer">
-      <input type="checkbox" name="approved_scopes" value="${escapeHtml(sc)}" ${checked} style="margin-top:3px">
-      <span><strong>${escapeHtml(sc)}</strong><br><small style="color:#526075">${escapeHtml(scopeDescs[sc] || sc)}</small></span>
-    </label>`;
-  }).join('');
-
-  const html = `<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>SmartTech PM — Авторизация MCP / Claude AI</title>
-</head>
-<body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f6fa;color:#111827;margin:0;padding:24px">
-  <main style="max-width:480px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:24px;box-shadow:0 8px 30px rgba(15,23,42,.07)">
-    <h1 style="margin:0 0 8px;font-size:20px">SmartTech PM — Подключение MCP</h1>
-    <p style="margin:0 0 16px;color:#475569;font-size:14px">
-      Приложение <strong>${escapeHtml(authParams.client.clientName)}</strong>${authParams.client.isVerifiedClaude ? ' (Verified Claude)' : ''} запрашивает доступ к вашему аккаунту SmartTech PM.
-      Для подтверждения обязательны пароль и код 2FA (TOTP).
-    </p>
-    ${errorMessage ? `<div role="alert" style="background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;padding:10px 12px;border-radius:8px;margin-bottom:14px;font-size:14px">${escapeHtml(errorMessage)}</div>` : ''}
-    <section aria-label="Настройка 2FA" style="background:#eff6ff;padding:12px;border-radius:8px;margin-bottom:16px;font-size:14px">
-      <p style="margin:0 0 10px">Если 2FA уже включена, используйте новый код того же аккаунта SmartTech PM из приложения-аутентификатора. Код, уже использованный для входа, повторно не принимается — дождитесь следующего.</p>
-      <a href="/#settings/security" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px;background:#2563eb;color:#fff;border-radius:8px;text-decoration:none">Настроить 2FA / получить новый QR-код</a>
-      <p style="margin:10px 0 0">Откроется SmartTech PM в новой вкладке. Войдите в тот же аккаунт, выберите «Включить 2FA», добавьте новый QR-код в authenticator и подтвердите настройку. Если 2FA уже включена, используйте её текущие коды; замена устройства доступна в настройках. Затем вернитесь в эту вкладку и подтвердите подключение Claude новым кодом. Старые коды отключённой 2FA не подходят.</p>
-    </section>
-    <form method="POST" action="/oauth/authorize" autocomplete="off">
-      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
-      <input type="hidden" name="response_type" value="code">
-      <input type="hidden" name="client_id" value="${escapeHtml(authParams.client.clientId)}">
-      <input type="hidden" name="redirect_uri" value="${escapeHtml(authParams.redirectUri)}">
-      <input type="hidden" name="code_challenge" value="${escapeHtml(authParams.codeChallenge)}">
-      <input type="hidden" name="code_challenge_method" value="S256">
-      <input type="hidden" name="resource" value="${escapeHtml(authParams.resource)}">
-      <input type="hidden" name="scope" value="${escapeHtml(authParams.rawScope || authParams.requestedScopes.join(' '))}">
-      <input type="hidden" name="state" value="${escapeHtml(authParams.state)}">
-
-      <div style="margin-bottom:12px">
-        <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Email</label>
-        <input type="email" name="email" required style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5e1;border-radius:8px">
-      </div>
-      <div style="margin-bottom:12px">
-        <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Пароль / Password / Գաղտնաբառ</label>
-        <input type="password" name="password" required style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5e1;border-radius:8px">
-      </div>
-      <div style="margin-bottom:16px">
-        <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Код 2FA (TOTP) / 2FA Code</label>
-        <input type="text" name="totp_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="8" required placeholder="000000" style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5e1;border-radius:8px;letter-spacing:2px">
-      </div>
-
-      <fieldset style="border:none;padding:0;margin:0 0 16px">
-        <legend style="font-size:13px;font-weight:600;margin-bottom:4px">Разрешения / Scopes (по умолчанию отмечено только чтение)</legend>
-        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать и редактировать задачи, отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>. Фактический доступ также ограничен политикой вашей роли и индивидуальными правами.</p>
-        ${scopeRows}
-      </fieldset>
-
-      <div style="display:flex;gap:10px">
-        <button type="submit" name="decision" value="approve" style="flex:1;padding:11px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Разрешить доступ</button>
-        <button type="submit" name="decision" value="deny" formnovalidate style="padding:11px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;cursor:pointer">Отклонить</button>
-      </div>
-    </form>
-  </main>
-</body>
-</html>`;
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end(html);
+function inlineMfaSigningKey(cfg) {
+  return crypto.createHmac('sha256', String(cfg?.authSecret || 'stpm-dev')).update('mcp-oauth-inline-mfa-v1').digest();
 }
 
-export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, userAgent) {
-  const authParams = await validateAuthorizeParams(db, cfg, req, body);
-  applyOAuthAuthorizeCsp(res, authParams.redirectUri);
-  const cookies = parseCookiesSimple(req.headers.cookie);
-  const cookieCsrf = cookies[OAUTH_CSRF_COOKIE] || '';
-  const formCsrf = String(body.csrf_token || '');
-  if (!cookieCsrf || !formCsrf || !constantTimeEqual(cookieCsrf, formCsrf)) {
-    throw new HttpError(403, 'Недействительный CSRF-токен формы авторизации', 'INVALID_CSRF');
-  }
+function signInlineMfaToken(cfg, { userId, clientId, codeChallenge, expiresAt }) {
+  const payload = Buffer.from(JSON.stringify({
+    uid: Number(userId),
+    cid: String(clientId || ''),
+    cc: String(codeChallenge || ''),
+    exp: Number(expiresAt),
+  }), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', inlineMfaSigningKey(cfg)).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
 
-  const decision = String(body.decision || 'approve');
-  if (decision === 'deny') {
-    const target = new URL(authParams.redirectUri);
-    target.searchParams.set('error', 'access_denied');
-    if (authParams.state) target.searchParams.set('state', authParams.state);
-    res.writeHead(302, { Location: target.toString(), 'Cache-Control': 'no-store' });
-    res.end();
-    return;
-  }
-
-  const rawApprovedInput = Array.isArray(body.approved_scopes)
-    ? body.approved_scopes
-    : (body.approved_scopes ? [body.approved_scopes] : []);
-  const requestedPreCheck = rawApprovedInput
-    .map(s => String(s).trim())
-    .filter(s => MCP_SCOPES.includes(s));
-
-  const email = String(body.email || '').trim().toLowerCase();
-  const password = String(body.password || '');
-  const totpCode = String(body.totp_code || '').replace(/\s+/g, '');
-
-  const userRow = db.get(
-    `SELECT id, name, email, password_hash, access, active, mfa_enabled, mfa_secret_enc,
-            mfa_last_used_step, COALESCE(account_status, 'active') AS account_status, deleted_at
-     FROM users WHERE lower(email) = ?`,
-    email
-  );
-  const passCheck = userRow
-    ? await verifyPassword(password, userRow.password_hash)
-    : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => ({ valid: false }));
-  const passOk = Boolean(passCheck?.valid);
-
-  if (!userRow || !passOk || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active') {
-    db.appendAuditLog({
-      actorUserId: userRow?.id || null,
-      actorRole: userRow?.access || null,
-      action: 'mcp.oauth_authorize_denied',
-      targetType: 'mcp_oauth_client',
-      targetId: authParams.client.clientId,
-      status: 'denied',
-      ipAddress: ip,
-      userAgent,
-      details: { reason: 'invalid_credentials' },
-    });
-    return renderOAuthAuthorizePage({ cfg, res, authParams, selectedScopes: requestedPreCheck, errorMessage: 'Неверный email, пароль или учётная запись отключена' });
-  }
-
-  const accessEval = evaluateEmployeeMcpAccess(db, userRow, authParams.settings, { requireMfa: false });
-  if (!accessEval.allowed) {
-    db.appendAuditLog({
-      actorUserId: userRow.id,
-      actorRole: userRow.access,
-      action: 'mcp.oauth_authorize_denied',
-      targetType: 'mcp_oauth_client',
-      targetId: authParams.client.clientId,
-      status: 'denied',
-      ipAddress: ip,
-      userAgent,
-      details: { reason: accessEval.reason, policyMode: accessEval.policyMode },
-    });
-    const denyMsg = accessEval.reason === 'individual_access_denied'
-      ? 'Индивидуальный доступ MCP для вашего аккаунта отключён администратором'
-      : accessEval.reason === 'mcp_globally_disabled'
-        ? 'Интеграция Claude AI / MCP отключена администратором'
-        : accessEval.reason === 'no_allowed_scopes'
-          ? 'Для вашего аккаунта не разрешено ни одного scope MCP'
-          : 'Для вашей роли подключение MCP отключено администратором';
-    return renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage: denyMsg });
-  }
-
-  if (!userRow.mfa_enabled || !userRow.mfa_secret_enc) {
-    db.appendAuditLog({
-      actorUserId: userRow.id,
-      actorRole: userRow.access,
-      action: 'mcp.oauth_authorize_denied',
-      targetType: 'mcp_oauth_client',
-      targetId: authParams.client.clientId,
-      status: 'denied',
-      ipAddress: ip,
-      userAgent,
-      details: { reason: 'mfa_required' },
-    });
-    return renderOAuthAuthorizePage({
-      cfg,
-      res,
-      authParams,
-      errorMessage: 'Для подключения MCP обязательна двухфакторная аутентификация (2FA). В этом аккаунте настройка 2FA не завершена. Откройте SmartTech PM → Настройки → Безопасность → Включить 2FA, добавьте аккаунт в приложение-аутентификатор и подтвердите настройку кодом. Затем повторите подключение Claude с новым кодом из приложения. Разрешение администратора не заменяет настройку 2FA.',
-    });
-  }
-
-  let totpSecret = '';
+function verifyInlineMfaToken(cfg, token, { clientId, codeChallenge }) {
+  const raw = String(token || '').trim();
+  const dot = raw.indexOf('.');
+  if (dot <= 0 || dot >= raw.length - 1 || raw.indexOf('.', dot + 1) !== -1) return null;
+  const payloadB64 = raw.slice(0, dot);
+  const sigB64 = raw.slice(dot + 1);
+  const expectedSig = crypto.createHmac('sha256', inlineMfaSigningKey(cfg)).update(payloadB64).digest('base64url');
+  if (!constantTimeEqual(sigB64, expectedSig)) return null;
+  let payload = null;
   try {
-    totpSecret = decryptField(userRow.mfa_secret_enc, mfaSubkey(cfg), `user:${userRow.id}`);
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
   } catch {
-    return renderOAuthAuthorizePage({
-      cfg,
-      res,
-      authParams,
-      errorMessage: 'Локальная ошибка расшифровки настроек 2FA. Обратитесь к администратору (проверьте ключ шифрования).',
-    });
+    return null;
   }
-  const matchedStep = matchTotpStep(totpSecret, totpCode);
-  if (matchedStep === null || (userRow.mfa_last_used_step !== null && matchedStep <= Number(userRow.mfa_last_used_step))) {
-    db.appendAuditLog({
-      actorUserId: userRow.id,
-      actorRole: userRow.access,
-      action: 'mcp.oauth_authorize_denied',
-      targetType: 'mcp_oauth_client',
-      targetId: authParams.client.clientId,
-      status: 'denied',
-      ipAddress: ip,
-      userAgent,
-      details: { reason: 'invalid_totp' },
-    });
-    return renderOAuthAuthorizePage({ cfg, res, authParams, selectedScopes: requestedPreCheck, errorMessage: 'Неверный или уже использованный код 2FA (TOTP)' });
+  const uid = Number(payload?.uid);
+  const exp = Number(payload?.exp);
+  if (!Number.isInteger(uid) || uid <= 0) return null;
+  if (!Number.isFinite(exp) || exp <= Date.now()) return null;
+  if (!constantTimeEqual(String(payload?.cid || ''), String(clientId || ''))) return null;
+  if (!constantTimeEqual(String(payload?.cc || ''), String(codeChallenge || ''))) return null;
+  return { userId: uid };
+}
+
+function denyReasonMessage(accessEval) {
+  return accessEval?.reason === 'individual_access_denied'
+    ? 'Индивидуальный доступ MCP для вашего аккаунта отключён администратором'
+    : accessEval?.reason === 'mcp_globally_disabled'
+      ? 'Интеграция Claude AI / MCP отключена администратором'
+      : accessEval?.reason === 'no_allowed_scopes'
+        ? 'Для вашего аккаунта не разрешено ни одного scope MCP'
+        : 'Для вашей роли подключение MCP отключено администратором';
+}
+
+function stageInlineMfaSecret(db, cfg, userRow) {
+  const current = db.get(
+    'SELECT mfa_pending_secret_enc, mfa_pending_expires_at FROM users WHERE id = ?',
+    userRow.id
+  );
+  let secret = '';
+  let expiresAt = 0;
+  const existingExp = Number(current?.mfa_pending_expires_at || 0);
+  if (current?.mfa_pending_secret_enc && existingExp > Date.now() + 60_000) {
+    try {
+      secret = decryptField(current.mfa_pending_secret_enc, mfaSubkey(cfg), `user:${userRow.id}:pending`);
+      expiresAt = existingExp;
+    } catch {
+      secret = '';
+    }
   }
+  if (!secret) {
+    secret = generateTotpSecret();
+    expiresAt = Date.now() + INLINE_MFA_TTL_MS;
+    db.run(
+      'UPDATE users SET mfa_pending_secret_enc = ?, mfa_pending_expires_at = ? WHERE id = ?',
+      encryptField(secret, mfaSubkey(cfg), `user:${userRow.id}:pending`),
+      expiresAt,
+      userRow.id
+    );
+  }
+  const otpauthUri = buildOtpAuthUri(userRow.email, secret);
+  const qrSvg = qrEncoder.renderSvg(otpauthUri, `QR-код 2FA для ${userRow.email}`);
+  return { user: userRow, secret, otpauthUri, qrSvg, expiresAt };
+}
 
-  db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', matchedStep, userRow.id);
+function loadActiveBrowserSessionUser(db, cfg, req) {
+  if (!db || !req?.headers?.cookie) return null;
+  let auth = null;
+  try {
+    auth = authenticateRequest(db, cfg, req);
+  } catch {
+    return null;
+  }
+  if (!auth || auth.authType !== 'cookie' || !auth.user?.id) return null;
+  const userRow = db.get(
+    `SELECT id, name, email, access, active, mfa_enabled, mfa_secret_enc,
+            mfa_pending_secret_enc, mfa_pending_expires_at, mfa_last_used_step,
+            COALESCE(account_status, 'active') AS account_status, deleted_at
+     FROM users WHERE id = ?`,
+    auth.user.id
+  );
+  if (!userRow || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active') return null;
+  return { auth, userRow };
+}
 
+function buildSwitchAccountHref(authParams) {
+  const qs = new URLSearchParams({
+    response_type: 'code',
+    client_id: authParams.client.clientId,
+    redirect_uri: authParams.redirectUri,
+    code_challenge: authParams.codeChallenge,
+    code_challenge_method: 'S256',
+    resource: authParams.resource,
+  });
+  if (authParams.rawScope) qs.set('scope', authParams.rawScope);
+  if (authParams.state) qs.set('state', authParams.state);
+  qs.set('switch_account', '1');
+  return `/oauth/authorize?${qs.toString()}`;
+}
+
+function issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApprovedInput, ip, userAgent, res, extraAuditDetails = {}) {
   // Intersect approved scopes with globally selectable and per-employee effective scopes; default to pm.read if permitted.
   // Allows users to explicitly opt into pm.write / chat.read even when the OAuth client omitted them in ?scope=.
   const selectableScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
@@ -750,7 +655,12 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
     status: 'success',
     ipAddress: ip,
     userAgent,
-    details: { clientName: authParams.client.clientName, scopes: finalScopes, verifiedClaude: authParams.client.isVerifiedClaude },
+    details: {
+      clientName: authParams.client.clientName,
+      scopes: finalScopes,
+      verifiedClaude: authParams.client.isVerifiedClaude,
+      ...extraAuditDetails,
+    },
   });
 
   const target = new URL(authParams.redirectUri);
@@ -758,6 +668,709 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
   if (authParams.state) target.searchParams.set('state', authParams.state);
   res.writeHead(302, { Location: target.toString(), 'Cache-Control': 'no-store' });
   res.end();
+}
+
+export function renderOAuthAuthorizePage({
+  db = null,
+  cfg,
+  req = null,
+  res,
+  authParams,
+  errorMessage = '',
+  selectedScopes = null,
+  prefillEmail = '',
+  inlineMfa = null,
+  switchAccount = false,
+}) {
+  const csrfToken = randomToken(24);
+  applyOAuthAuthorizeCsp(res, authParams.redirectUri);
+  res.setHeader('Set-Cookie', buildOAuthCsrfCookie(cfg, csrfToken));
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+
+  let sessionMode = null; // 'ready' | 'blocked' | null
+  let sessionUser = null;
+  let effectiveInlineMfa = inlineMfa;
+  let effectiveUserAccessEval = null;
+  let effectiveError = errorMessage;
+  let effectivePrefillEmail = prefillEmail;
+
+  if (!effectiveInlineMfa && !switchAccount && db && req) {
+    const activeSession = loadActiveBrowserSessionUser(db, cfg, req);
+    if (activeSession) {
+      sessionUser = activeSession.userRow;
+      effectivePrefillEmail = effectivePrefillEmail || sessionUser.email;
+      const accessEval = evaluateEmployeeMcpAccess(db, sessionUser, authParams.settings, { requireMfa: false });
+      if (!accessEval.allowed) {
+        sessionMode = 'blocked';
+        effectiveError = effectiveError || denyReasonMessage(accessEval);
+      } else if (!sessionUser.mfa_enabled || !sessionUser.mfa_secret_enc) {
+        effectiveInlineMfa = stageInlineMfaSecret(db, cfg, sessionUser);
+        effectiveUserAccessEval = accessEval;
+      } else if (!activeSession.auth.sessionRestricted) {
+        let decryptOk = false;
+        try {
+          decryptField(sessionUser.mfa_secret_enc, mfaSubkey(cfg), `user:${sessionUser.id}`);
+          decryptOk = true;
+        } catch {
+          decryptOk = false;
+        }
+        if (decryptOk) {
+          sessionMode = 'ready';
+          effectiveUserAccessEval = accessEval;
+        } else {
+          sessionMode = 'blocked';
+          effectiveError = effectiveError || 'Локальная ошибка расшифровки настроек 2FA. Обратитесь к администратору (проверьте ключ шифрования).';
+        }
+      }
+    }
+  }
+
+  const scopeDescs = {
+    'pm.read': 'Чтение проектов, задач, заявок, сотрудников, учёта времени и уведомлений / Read projects, tasks, requests, employees & notifications',
+    'pm.write': 'Создание и обновление задач, заявок, комментариев и прогресса проектов / Create & update tasks, requests, comments & project progress',
+    'chat.read': 'Чтение доступных чатов Nextcloud Talk / Read authorized Nextcloud Talk conversations',
+  };
+  const baseScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
+    ? authParams.availableScopes
+    : authParams.requestedScopes;
+  const selectableScopes = effectiveUserAccessEval && Array.isArray(effectiveUserAccessEval.effectiveScopes)
+    ? baseScopes.filter(s => effectiveUserAccessEval.effectiveScopes.includes(s))
+    : baseScopes;
+  const preChecked = new Set(
+    Array.isArray(selectedScopes) && selectedScopes.length
+      ? selectedScopes.filter(s => selectableScopes.includes(s))
+      : (selectableScopes.includes('pm.read') ? ['pm.read'] : selectableScopes.slice(0, 1))
+  );
+  if (preChecked.size === 0 && selectableScopes.length > 0) {
+    preChecked.add(selectableScopes.includes('pm.read') ? 'pm.read' : selectableScopes[0]);
+  }
+  const scopeRows = selectableScopes.map(sc => {
+    const checked = preChecked.has(sc) ? 'checked' : '';
+    return `<label style="display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid #d5dbe5;border-radius:8px;margin-bottom:8px;cursor:pointer">
+      <input type="checkbox" name="approved_scopes" value="${escapeHtml(sc)}" ${checked} style="margin-top:3px">
+      <span><strong>${escapeHtml(sc)}</strong><br><small style="color:#526075">${escapeHtml(scopeDescs[sc] || sc)}</small></span>
+    </label>`;
+  }).join('');
+
+  const switchHref = buildSwitchAccountHref(authParams);
+  const hiddenOAuthFields = `
+      <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
+      <input type="hidden" name="response_type" value="code">
+      <input type="hidden" name="client_id" value="${escapeHtml(authParams.client.clientId)}">
+      <input type="hidden" name="redirect_uri" value="${escapeHtml(authParams.redirectUri)}">
+      <input type="hidden" name="code_challenge" value="${escapeHtml(authParams.codeChallenge)}">
+      <input type="hidden" name="code_challenge_method" value="S256">
+      <input type="hidden" name="resource" value="${escapeHtml(authParams.resource)}">
+      <input type="hidden" name="scope" value="${escapeHtml(authParams.rawScope || authParams.requestedScopes.join(' '))}">
+      <input type="hidden" name="state" value="${escapeHtml(authParams.state)}">`;
+
+  const scopesFieldset = `
+      <fieldset style="border:none;padding:0;margin:0 0 16px">
+        <legend style="font-size:13px;font-weight:600;margin-bottom:4px">Разрешения / Scopes (по умолчанию отмечено только чтение)</legend>
+        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать и редактировать задачи, отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>. Фактический доступ также ограничен политикой вашей роли и индивидуальными правами.</p>
+        ${scopeRows}
+      </fieldset>`;
+
+  let subtitleHtml = '';
+  let bodyContentHtml = '';
+
+  if (sessionMode === 'ready' && sessionUser) {
+    subtitleHtml = `Приложение <strong>${escapeHtml(authParams.client.clientName)}</strong>${authParams.client.isVerifiedClaude ? ' (Verified Claude)' : ''} запрашивает доступ к вашему аккаунту SmartTech PM. Обнаружена активная сессия с подтверждённой 2FA — повторный ввод пароля и кода не требуется.`;
+    bodyContentHtml = `
+    <div style="background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;padding:12px 14px;border-radius:10px;margin-bottom:16px;font-size:14px">
+      <div style="font-weight:600;margin-bottom:4px">Вы вошли как ${escapeHtml(sessionUser.name || sessionUser.email)} (${escapeHtml(sessionUser.email)}) · 2FA подтверждена в текущей сессии</div>
+      <div style="font-size:12px;color:#047857">Роль: <strong>${escapeHtml(sessionUser.access)}</strong> · <a href="${escapeHtml(switchHref)}" style="color:#065f46;font-weight:600">Войти под другим аккаунтом</a></div>
+    </div>
+    <form method="POST" action="/oauth/authorize" autocomplete="off">
+      ${hiddenOAuthFields}
+      <input type="hidden" name="auth_mode" value="session">
+      ${scopesFieldset}
+      <div style="display:flex;gap:10px">
+        <button type="submit" name="decision" value="approve" style="flex:1;padding:11px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Разрешить доступ</button>
+        <button type="submit" name="decision" value="deny" formnovalidate style="padding:11px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;cursor:pointer">Отклонить</button>
+      </div>
+    </form>`;
+  } else if (sessionMode === 'blocked' && sessionUser) {
+    subtitleHtml = `Приложение <strong>${escapeHtml(authParams.client.clientName)}</strong>${authParams.client.isVerifiedClaude ? ' (Verified Claude)' : ''} запрашивает доступ к вашему аккаунту SmartTech PM.`;
+    bodyContentHtml = `
+    <div style="background:#f8fafc;border:1px solid #cbd5e1;color:#1e293b;padding:12px 14px;border-radius:10px;margin-bottom:16px;font-size:14px">
+      <div>Аккаунт: <strong>${escapeHtml(sessionUser.name || sessionUser.email)}</strong> (${escapeHtml(sessionUser.email)}) · Роль: <strong>${escapeHtml(sessionUser.access)}</strong></div>
+      <div style="margin-top:6px"><a href="${escapeHtml(switchHref)}" style="color:#2563eb;font-weight:600;text-decoration:none">Войти под другим аккаунтом</a></div>
+    </div>
+    <form method="POST" action="/oauth/authorize" autocomplete="off">
+      ${hiddenOAuthFields}
+      <div style="display:flex;gap:10px">
+        <a href="${escapeHtml(switchHref)}" style="flex:1;text-align:center;padding:11px;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;text-decoration:none">Войти под другим аккаунтом</a>
+        <button type="submit" name="decision" value="deny" formnovalidate style="padding:11px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;cursor:pointer">Отклонить</button>
+      </div>
+    </form>`;
+  } else if (effectiveInlineMfa) {
+    const enrollToken = signInlineMfaToken(cfg, {
+      userId: effectiveInlineMfa.user.id,
+      clientId: authParams.client.clientId,
+      codeChallenge: authParams.codeChallenge,
+      expiresAt: effectiveInlineMfa.expiresAt,
+    });
+    subtitleHtml = `Приложение <strong>${escapeHtml(authParams.client.clientName)}</strong>${authParams.client.isVerifiedClaude ? ' (Verified Claude)' : ''} запрашивает доступ к вашему аккаунту SmartTech PM. На этом аккаунте ещё не настроена 2FA — подключите её прямо здесь.`;
+    bodyContentHtml = `
+    <div style="background:#f8fafc;border:1px solid #cbd5e1;color:#1e293b;padding:10px 12px;border-radius:8px;margin-bottom:14px;font-size:13px">
+      Аккаунт: <strong>${escapeHtml(effectiveInlineMfa.user.name || effectiveInlineMfa.user.email)}</strong> (${escapeHtml(effectiveInlineMfa.user.email)}) · <a href="${escapeHtml(switchHref)}" style="color:#2563eb">Войти под другим аккаунтом</a>
+    </div>
+    <section aria-label="Настройка 2FA" style="background:#eff6ff;border:1px solid #bfdbfe;padding:14px;border-radius:10px;margin-bottom:16px;font-size:13px;color:#1e3a8a">
+      <p style="margin:0 0 10px;font-weight:600">Отсканируйте QR-код в приложении-аутентификаторе (Google Authenticator, Authy, 1Password) и подтвердите настройку кодом ниже:</p>
+      <div style="display:flex;justify-content:center;background:#fff;border:1px solid #dbeafe;border-radius:10px;padding:12px;margin:0 auto 10px;width:fit-content">
+        ${effectiveInlineMfa.qrSvg}
+      </div>
+      <div style="text-align:center;margin-bottom:10px">
+        <span style="font-size:12px;color:#475569">Ключ для ручного ввода:</span><br>
+        <code style="display:inline-block;margin-top:4px;padding:4px 8px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;letter-spacing:1px;color:#0f172a;user-select:all">${escapeHtml(effectiveInlineMfa.secret)}</code>
+      </div>
+      <p style="margin:0;font-size:12px;color:#475569">
+        Также вы можете открыть <a href="/#settings/security" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:600">Настройки → Безопасность → Включить 2FA</a> и подтвердите настройку кодом в профиле.
+      </p>
+    </section>
+    <form method="POST" action="/oauth/authorize" autocomplete="off">
+      ${hiddenOAuthFields}
+      <input type="hidden" name="auth_mode" value="inline_mfa_confirm">
+      <input type="hidden" name="mfa_enroll_token" value="${escapeHtml(enrollToken)}">
+      <div style="margin-bottom:16px">
+        <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">6-значный код подтверждения 2FA / 2FA Code</label>
+        <input type="text" name="totp_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="8" autocomplete="one-time-code" required placeholder="000000" style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5e1;border-radius:8px;letter-spacing:2px;font-size:16px">
+      </div>
+      ${scopesFieldset}
+      <div style="display:flex;gap:10px">
+        <button type="submit" name="decision" value="approve" style="flex:1;padding:11px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Подтвердить 2FA и разрешить доступ</button>
+        <button type="submit" name="decision" value="deny" formnovalidate style="padding:11px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;cursor:pointer">Отклонить</button>
+      </div>
+    </form>`;
+  } else {
+    subtitleHtml = `Приложение <strong>${escapeHtml(authParams.client.clientName)}</strong>${authParams.client.isVerifiedClaude ? ' (Verified Claude)' : ''} запрашивает доступ к вашему аккаунту SmartTech PM. Войдите в аккаунт SmartTech PM (или откройте эту ссылку в браузере, где вы уже вошли).`;
+    bodyContentHtml = `
+    <form method="POST" action="/oauth/authorize" autocomplete="off">
+      ${hiddenOAuthFields}
+      <input type="hidden" name="auth_mode" value="credentials">
+      <div style="margin-bottom:12px">
+        <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Email</label>
+        <input type="email" name="email" value="${escapeHtml(effectivePrefillEmail)}" required style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5e1;border-radius:8px">
+      </div>
+      <div style="margin-bottom:12px">
+        <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Пароль / Password / Գաղտնաբառ</label>
+        <input type="password" name="password" required style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5e1;border-radius:8px">
+      </div>
+      <div style="margin-bottom:16px">
+        <label style="display:block;font-size:13px;font-weight:600;margin-bottom:4px">Код 2FA (TOTP) / 2FA Code</label>
+        <input type="text" name="totp_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="8" autocomplete="one-time-code" placeholder="000000" style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #cbd5e1;border-radius:8px;letter-spacing:2px">
+        <small style="display:block;margin-top:4px;color:#64748b;font-size:12px">Если 2FA уже включена — введите текущий 6-значный код (или войдите в SmartTech PM в этом браузере, чтобы подключать без кода). Если 2FA ещё не настроена — оставьте поле пустым, после проверки пароля появится QR-код.</small>
+      </div>
+      ${scopesFieldset}
+      <div style="display:flex;gap:10px">
+        <button type="submit" name="decision" value="approve" style="flex:1;padding:11px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Разрешить доступ</button>
+        <button type="submit" name="decision" value="deny" formnovalidate style="padding:11px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#334155;cursor:pointer">Отклонить</button>
+      </div>
+    </form>`;
+  }
+
+  const html = `<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SmartTech PM — Авторизация MCP / Claude AI</title>
+  <style>.mfa-qr{width:184px;height:184px;display:block;border-radius:6px}</style>
+</head>
+<body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f4f6fa;color:#111827;margin:0;padding:24px">
+  <main style="max-width:480px;margin:24px auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:24px;box-shadow:0 8px 30px rgba(15,23,42,.07)">
+    <h1 style="margin:0 0 8px;font-size:20px">SmartTech PM — Подключение MCP</h1>
+    <p style="margin:0 0 16px;color:#475569;font-size:14px">${subtitleHtml}</p>
+    ${effectiveError ? `<div role="alert" style="background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;padding:10px 12px;border-radius:8px;margin-bottom:14px;font-size:14px">${escapeHtml(effectiveError)}</div>` : ''}
+    ${bodyContentHtml}
+  </main>
+</body>
+</html>`;
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(html);
+}
+
+export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, userAgent) {
+  const authParams = await validateAuthorizeParams(db, cfg, req, body);
+  applyOAuthAuthorizeCsp(res, authParams.redirectUri);
+  const cookies = parseCookiesSimple(req.headers.cookie);
+  const cookieCsrf = cookies[OAUTH_CSRF_COOKIE] || '';
+  const formCsrf = String(body.csrf_token || '');
+  if (!cookieCsrf || !formCsrf || !constantTimeEqual(cookieCsrf, formCsrf)) {
+    throw new HttpError(403, 'Недействительный CSRF-токен формы авторизации', 'INVALID_CSRF');
+  }
+
+  const decision = String(body.decision || 'approve');
+  if (decision === 'deny') {
+    const target = new URL(authParams.redirectUri);
+    target.searchParams.set('error', 'access_denied');
+    if (authParams.state) target.searchParams.set('state', authParams.state);
+    res.writeHead(302, { Location: target.toString(), 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+
+  const rawApprovedInput = Array.isArray(body.approved_scopes)
+    ? body.approved_scopes
+    : (body.approved_scopes ? [body.approved_scopes] : []);
+  const requestedPreCheck = rawApprovedInput
+    .map(s => String(s).trim())
+    .filter(s => MCP_SCOPES.includes(s));
+  const authMode = String(body.auth_mode || 'credentials').trim();
+  const totpCode = String(body.totp_code || '').replace(/\s+/g, '');
+
+  // Mode 1: Active 2FA-verified SmartTech PM browser session (no re-entry of password or TOTP)
+  if (authMode === 'session') {
+    const activeSession = loadActiveBrowserSessionUser(db, cfg, req);
+    if (!activeSession || activeSession.auth.sessionRestricted) {
+      db.appendAuditLog({
+        actorUserId: activeSession?.userRow?.id || null,
+        actorRole: activeSession?.userRow?.access || null,
+        action: 'mcp.oauth_authorize_denied',
+        targetType: 'mcp_oauth_client',
+        targetId: authParams.client.clientId,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { reason: 'session_expired' },
+      });
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        switchAccount: true,
+        selectedScopes: requestedPreCheck,
+        prefillEmail: activeSession?.userRow?.email || '',
+        errorMessage: 'Сессия SmartTech PM истекла. Войдите снова с паролем и кодом 2FA.',
+      });
+    }
+    const { userRow } = activeSession;
+    const accessEval = evaluateEmployeeMcpAccess(db, userRow, authParams.settings, { requireMfa: false });
+    if (!accessEval.allowed) {
+      db.appendAuditLog({
+        actorUserId: userRow.id,
+        actorRole: userRow.access,
+        action: 'mcp.oauth_authorize_denied',
+        targetType: 'mcp_oauth_client',
+        targetId: authParams.client.clientId,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { reason: accessEval.reason, policyMode: accessEval.policyMode, authMode: 'session' },
+      });
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        selectedScopes: requestedPreCheck,
+        errorMessage: denyReasonMessage(accessEval),
+      });
+    }
+    if (!userRow.mfa_enabled || !userRow.mfa_secret_enc) {
+      const inlineMfa = stageInlineMfaSecret(db, cfg, userRow);
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        inlineMfa,
+        selectedScopes: requestedPreCheck,
+        errorMessage: 'Для подключения MCP обязательна двухфакторная аутентификация (2FA). Отсканируйте QR-код ниже и подтвердите настройку кодом.',
+      });
+    }
+    try {
+      decryptField(userRow.mfa_secret_enc, mfaSubkey(cfg), `user:${userRow.id}`);
+    } catch {
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        switchAccount: true,
+        prefillEmail: userRow.email,
+        errorMessage: 'Локальная ошибка расшифровки настроек 2FA. Обратитесь к администратору (проверьте ключ шифрования).',
+      });
+    }
+    return issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApprovedInput, ip, userAgent, res, { authMode: 'session' });
+  }
+
+  // Mode 2: Confirm inline 2FA QR enrollment and immediately issue the OAuth code
+  if (authMode === 'inline_mfa_confirm') {
+    const tokenPayload = verifyInlineMfaToken(cfg, body.mfa_enroll_token, {
+      clientId: authParams.client.clientId,
+      codeChallenge: authParams.codeChallenge,
+    });
+    if (!tokenPayload) {
+      db.appendAuditLog({
+        actorUserId: null,
+        actorRole: null,
+        action: 'mcp.oauth_authorize_denied',
+        targetType: 'mcp_oauth_client',
+        targetId: authParams.client.clientId,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { reason: 'invalid_mfa_enroll_token' },
+      });
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        switchAccount: true,
+        selectedScopes: requestedPreCheck,
+        errorMessage: 'Время настройки 2FA истекло. Введите логин и пароль заново.',
+      });
+    }
+    const userRow = db.get(
+      `SELECT id, name, email, access, active, mfa_enabled, mfa_secret_enc,
+              mfa_pending_secret_enc, mfa_pending_expires_at, mfa_last_used_step,
+              COALESCE(account_status, 'active') AS account_status, deleted_at
+       FROM users WHERE id = ?`,
+      tokenPayload.userId
+    );
+    if (!userRow || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active') {
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        switchAccount: true,
+        errorMessage: 'Учётная запись не найдена или отключена.',
+      });
+    }
+    const accessEval = evaluateEmployeeMcpAccess(db, userRow, authParams.settings, { requireMfa: false });
+    if (!accessEval.allowed) {
+      db.appendAuditLog({
+        actorUserId: userRow.id,
+        actorRole: userRow.access,
+        action: 'mcp.oauth_authorize_denied',
+        targetType: 'mcp_oauth_client',
+        targetId: authParams.client.clientId,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { reason: accessEval.reason, policyMode: accessEval.policyMode, authMode: 'inline_mfa_confirm' },
+      });
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        switchAccount: true,
+        prefillEmail: userRow.email,
+        errorMessage: denyReasonMessage(accessEval),
+      });
+    }
+    // If 2FA was concurrently enabled in another tab, verify against active secret instead of pending
+    if (userRow.mfa_enabled && userRow.mfa_secret_enc) {
+      let activeSecret = '';
+      try {
+        activeSecret = decryptField(userRow.mfa_secret_enc, mfaSubkey(cfg), `user:${userRow.id}`);
+      } catch {
+        return renderOAuthAuthorizePage({
+          db,
+          cfg,
+          req,
+          res,
+          authParams,
+          switchAccount: true,
+          prefillEmail: userRow.email,
+          errorMessage: 'Локальная ошибка расшифровки настроек 2FA. Обратитесь к администратору (проверьте ключ шифрования).',
+        });
+      }
+      const matchedStep = matchTotpStep(activeSecret, totpCode);
+      if (matchedStep === null || (userRow.mfa_last_used_step !== null && matchedStep <= Number(userRow.mfa_last_used_step))) {
+        return renderOAuthAuthorizePage({
+          db,
+          cfg,
+          req,
+          res,
+          authParams,
+          switchAccount: true,
+          prefillEmail: userRow.email,
+          selectedScopes: requestedPreCheck,
+          errorMessage: '2FA уже включена для этого аккаунта. Введите актуальный 6-значный код из приложения-аутентификатора.',
+        });
+      }
+      db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', matchedStep, userRow.id);
+      return issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApprovedInput, ip, userAgent, res, { authMode: 'inline_mfa_already_enabled' });
+    }
+
+    if (!userRow.mfa_pending_secret_enc || Number(userRow.mfa_pending_expires_at || 0) <= Date.now()) {
+      const refreshedMfa = stageInlineMfaSecret(db, cfg, userRow);
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        inlineMfa: refreshedMfa,
+        selectedScopes: requestedPreCheck,
+        errorMessage: 'Время действия предыдущего QR-кода истекло. Отсканируйте новый QR-код ниже и подтвердите настройку кодом.',
+      });
+    }
+    let pendingSecret = '';
+    try {
+      pendingSecret = decryptField(userRow.mfa_pending_secret_enc, mfaSubkey(cfg), `user:${userRow.id}:pending`);
+    } catch {
+      const refreshedMfa = stageInlineMfaSecret(db, cfg, userRow);
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        inlineMfa: refreshedMfa,
+        selectedScopes: requestedPreCheck,
+        errorMessage: 'Не удалось прочитать временный ключ 2FA. Отсканируйте новый QR-код ниже и подтвердите настройку кодом.',
+      });
+    }
+    const matchedStep = matchTotpStep(pendingSecret, totpCode);
+    if (matchedStep === null) {
+      db.appendAuditLog({
+        actorUserId: userRow.id,
+        actorRole: userRow.access,
+        action: 'mcp.oauth_authorize_denied',
+        targetType: 'mcp_oauth_client',
+        targetId: authParams.client.clientId,
+        status: 'denied',
+        ipAddress: ip,
+        userAgent,
+        details: { reason: 'inline_mfa_confirm_failed' },
+      });
+      const sameMfa = stageInlineMfaSecret(db, cfg, userRow);
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        inlineMfa: sameMfa,
+        selectedScopes: requestedPreCheck,
+        errorMessage: 'Неверный 6-значный код подтверждения 2FA. Отсканируйте QR-код ниже и введите текущий код из приложения-аутентификатора.',
+      });
+    }
+
+    db.run(
+      `UPDATE users
+       SET mfa_secret_enc = ?, mfa_enabled = 1, mfa_pending_secret_enc = NULL,
+           mfa_pending_expires_at = NULL, mfa_last_used_step = ?, updated_at = ?
+       WHERE id = ?`,
+      encryptField(pendingSecret, mfaSubkey(cfg), `user:${userRow.id}`),
+      matchedStep,
+      utcNowSql(),
+      userRow.id
+    );
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'auth.mfa_enabled',
+      targetType: 'user',
+      targetId: userRow.id,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { source: 'mcp_oauth_inline' },
+    });
+    return issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApprovedInput, ip, userAgent, res, { authMode: 'inline_mfa_confirm' });
+  }
+
+  // Mode 3: Standard email + password + TOTP credentials (backward-compatible default)
+  const email = String(body.email || '').trim().toLowerCase();
+  const password = String(body.password || '');
+
+  const userRow = db.get(
+    `SELECT id, name, email, password_hash, access, active, mfa_enabled, mfa_secret_enc,
+            mfa_pending_secret_enc, mfa_pending_expires_at, mfa_last_used_step,
+            COALESCE(account_status, 'active') AS account_status, deleted_at
+     FROM users WHERE lower(email) = ?`,
+    email
+  );
+  const passCheck = userRow
+    ? await verifyPassword(password, userRow.password_hash)
+    : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => ({ valid: false }));
+  const passOk = Boolean(passCheck?.valid);
+
+  if (!userRow || !passOk || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active') {
+    db.appendAuditLog({
+      actorUserId: userRow?.id || null,
+      actorRole: userRow?.access || null,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: 'invalid_credentials' },
+    });
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      selectedScopes: requestedPreCheck,
+      errorMessage: 'Неверный email, пароль или учётная запись отключена',
+    });
+  }
+
+  const accessEval = evaluateEmployeeMcpAccess(db, userRow, authParams.settings, { requireMfa: false });
+  if (!accessEval.allowed) {
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: accessEval.reason, policyMode: accessEval.policyMode },
+    });
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      errorMessage: denyReasonMessage(accessEval),
+    });
+  }
+
+  if (!userRow.mfa_enabled || !userRow.mfa_secret_enc) {
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: 'mfa_required' },
+    });
+    const inlineMfa = stageInlineMfaSecret(db, cfg, userRow);
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      inlineMfa,
+      selectedScopes: requestedPreCheck,
+      errorMessage: 'Для подключения MCP обязательна двухфакторная аутентификация (2FA). Отсканируйте QR-код ниже в приложении-аутентификаторе и подтвердите настройку кодом прямо здесь (или откройте Настройки → Безопасность → Включить 2FA).',
+    });
+  }
+
+  let totpSecret = '';
+  try {
+    totpSecret = decryptField(userRow.mfa_secret_enc, mfaSubkey(cfg), `user:${userRow.id}`);
+  } catch {
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      errorMessage: 'Локальная ошибка расшифровки настроек 2FA. Обратитесь к администратору (проверьте ключ шифрования).',
+    });
+  }
+
+  if (!totpCode) {
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: 'missing_totp' },
+    });
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      selectedScopes: requestedPreCheck,
+      errorMessage: 'Для этого аккаунта 2FA уже включена. Введите текущий 6-значный код из приложения-аутентификатора (или войдите в SmartTech PM в этом же браузере, чтобы подключать без кода).',
+    });
+  }
+
+  const matchedStep = matchTotpStep(totpSecret, totpCode);
+  if (matchedStep !== null && userRow.mfa_last_used_step !== null && matchedStep <= Number(userRow.mfa_last_used_step)) {
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: 'replayed_totp' },
+    });
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      selectedScopes: requestedPreCheck,
+      errorMessage: 'Этот код 2FA уже был использован в текущем 30-секундном интервале (например, при входе в SmartTech PM). Подождите 5–25 секунд до появления следующего кода или войдите в SmartTech PM в этом же браузере.',
+    });
+  }
+  if (matchedStep === null) {
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: 'invalid_totp' },
+    });
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      selectedScopes: requestedPreCheck,
+      errorMessage: 'Неверный код 2FA (TOTP). Проверьте время на устройстве и введите актуальный 6-значный код.',
+    });
+  }
+
+  db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', matchedStep, userRow.id);
+  return issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApprovedInput, ip, userAgent, res, { authMode: 'credentials' });
 }
 
 function parseBasicClientCredentials(req) {

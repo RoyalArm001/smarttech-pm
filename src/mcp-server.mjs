@@ -1597,7 +1597,14 @@ export async function handleMcpProtocolHttp({ db, workDb, cfg, req, res, url, ip
   if (p === '/oauth/authorize' && method === 'GET') {
     const params = Object.fromEntries(url.searchParams.entries());
     const authParams = await validateAuthorizeParams(db, cfg, req, params);
-    renderOAuthAuthorizePage({ cfg, res, authParams });
+    renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: params.switch_account === '1',
+    });
     return true;
   }
 

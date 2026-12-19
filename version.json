@@ -1,6 +1,6 @@
 {
-  "version": "2.0.4",
-  "releaseTitle": "v2.0.4 — MCP OAuth Scope Selection (pm.write / chat.read) & Write RBAC Fix",
+  "version": "2.0.5",
+  "releaseTitle": "v2.0.5 — MCP OAuth Session Auto-Detection & Inline 2FA QR Enrollment",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
