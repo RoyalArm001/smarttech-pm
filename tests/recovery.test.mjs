@@ -13,6 +13,7 @@ import {withSnapshot} from '../lib/diagnostics.mjs';
 import {installation,runWorker} from '../lib/deployment.mjs';
 import {openOperations,save} from '../lib/operations.mjs';
 import {pack} from '../lib/release.mjs';
+import {nextPatchVersion} from '../lib/versioning.mjs';
 import {MysqlDatabase, wrapMysqlHelpers} from '../src/mysql-db.mjs';
 import {initializeMysqlSchema} from '../src/mysql-schema.mjs';
 import {createEncryptedBackup} from '../src/backup.mjs';
@@ -92,8 +93,7 @@ test('lost active.json: app.js serves last healthy release, deploy/update restor
   const env=['APP_URL=https://bebest.am','TRUST_PROXY=1','DB_TYPE=mysql','DB_HOST='+mysql.host,'DB_PORT='+mysql.port,'DB_NAME='+mysql.database,'DB_USER='+mysql.user,'DB_PASSWORD='+mysql.password,'SETUP_LOCKED=1','ADMIN_EMAIL=qa@example.invalid','ADMIN_PASSWORD='+key(),'DATA_ENCRYPTION_KEY='+key(),'AUTH_TOKEN_SECRET='+key(),'BACKUP_ENCRYPTION_KEY='+key()].join('\n');
   fs.writeFileSync(envFile,env,{mode:0o600});
   const base=JSON.parse(fs.readFileSync(path.join(root,'version.json'))).version;
-  const [maj,min,pat]=base.split('.').map(Number);
-  const v1=versioned(base),v2=versioned(`${maj}.${min}.${pat+1}`);
+  const v1=versioned(base),v2=versioned(nextPatchVersion(base));
   const byVer=new Map([[v1.release.version,v1],[v2.release.version,v2]]);
   let latest=v1,failNew=false;
   const versionOf=id=>JSON.parse(fs.readFileSync(path.join(ctx.releases,id,'version.json'))).version;

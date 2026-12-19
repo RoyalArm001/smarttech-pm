@@ -21,6 +21,7 @@ import {
   statusOf,
 } from '../lib/operations.mjs';
 import { pack } from '../lib/release.mjs';
+import { nextPatchVersion } from '../lib/versioning.mjs';
 import { createEncryptedBackup, restoreEncryptedBackup } from '../src/backup.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { generateTotpCode, hashPasswordSync } from '../src/crypto.mjs';
@@ -70,8 +71,7 @@ test('cPanel Git update detection, fast-forward sync, ISO timestamps and auto-up
   });
 
   const baseVersion = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).version;
-  const [maj, min, pat] = baseVersion.split('.').map(Number);
-  const nextVersion = `${maj}.${min}.${pat + 1}`;
+  const nextVersion = nextPatchVersion(baseVersion);
 
   // 1. Set up bare remote, upstream authoring repo, and cPanel clone in $HOME/repositories/smarttech-pm
   fs.mkdirSync(reposDir, { recursive: true });

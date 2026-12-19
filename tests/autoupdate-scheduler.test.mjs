@@ -20,6 +20,7 @@ import {
   saveAutoUpdateSettings,
 } from '../lib/operations.mjs';
 import { pack } from '../lib/release.mjs';
+import { nextPatchVersion } from '../lib/versioning.mjs';
 import { createRoutes } from '../src/routes.mjs';
 import { createTestMysqlDb, root } from './helpers.mjs';
 
@@ -107,9 +108,8 @@ test('runAutoUpdateCron installs immediately after recent check, survives Git sy
   });
 
   const baseVersion = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).version;
-  const [maj, min, pat] = baseVersion.split('.').map(Number);
-  const nextVersion = `${maj}.${min}.${pat + 1}`;
-  const thirdVersion = `${maj}.${min}.${pat + 2}`;
+  const nextVersion = nextPatchVersion(baseVersion);
+  const thirdVersion = nextPatchVersion(nextVersion);
 
   fs.mkdirSync(reposDir, { recursive: true });
   execFileSync('git', ['init', '--bare', bareOrigin]);
