@@ -1769,7 +1769,9 @@ test('v2.0.5: OAuth authorize auto-detects active 2FA session, hides QR when 2FA
     assert.match(emptyTotp.text, /2FA уже включена/);
     assert.doesNotMatch(emptyTotp.text, /<svg class="mfa-qr"/);
 
-    // Replayed TOTP (same step as sa's login just performed above) must show clear 30s replay message and NO QR box
+    // Replayed TOTP: pin mfa_last_used_step to the current step and submit step -1 so the test never flakes across :00/:30 boundaries
+    const curStep = Math.floor(Date.now() / 30_000);
+    db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', curStep, saId);
     const csrf4b = extractCsrf(emptyTotp);
     const replayTotp = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: csrf4b.cookie },
@@ -1785,7 +1787,7 @@ test('v2.0.5: OAuth authorize auto-detects active 2FA session, hides QR when 2FA
         auth_mode: 'credentials',
         email: 'sa@bebest.am',
         password: 'StrongPass!2026',
-        totp_code: generateTotpAt(saSecret, 0),
+        totp_code: generateTotpAt(saSecret, -1),
         decision: 'approve',
       }).toString(),
     });
