@@ -454,8 +454,13 @@ export async function validateAuthorizeParams(db, cfg, req, params) {
   if (!resource) {
     throw new HttpError(400, 'Недопустимый параметр resource для MCP сервера', 'INVALID_TARGET');
   }
-  const requested = parseScopesString(params.scope || 'pm.read', settings.allowedScopes);
-  const effectiveRequested = requested.length ? requested : ['pm.read'];
+  const rawScope = String(params.scope || '').trim();
+  const requested = parseScopesString(rawScope || 'pm.read', settings.allowedScopes);
+  const availableScopes = MCP_SCOPES.filter(s => settings.allowedScopes.includes(s));
+  const defaultScope = availableScopes.includes('pm.read')
+    ? ['pm.read']
+    : (availableScopes.length ? [availableScopes[0]] : []);
+  const effectiveRequested = requested.length ? requested : defaultScope;
   const state = String(params.state || '').slice(0, 512);
   return {
     settings,
@@ -465,6 +470,8 @@ export async function validateAuthorizeParams(db, cfg, req, params) {
     codeChallengeMethod: 'S256',
     resource,
     requestedScopes: effectiveRequested,
+    availableScopes,
+    rawScope,
     state,
   };
 }
@@ -481,7 +488,7 @@ function applyOAuthAuthorizeCsp(res, redirectUri) {
   );
 }
 
-export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = '' }) {
+export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = '', selectedScopes = null }) {
   const csrfToken = randomToken(24);
   applyOAuthAuthorizeCsp(res, authParams.redirectUri);
   res.setHeader('Set-Cookie', buildOAuthCsrfCookie(cfg, csrfToken));
@@ -492,8 +499,16 @@ export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = 
     'pm.write': 'Создание и обновление задач, заявок, комментариев и прогресса проектов / Create & update tasks, requests, comments & project progress',
     'chat.read': 'Чтение доступных чатов Nextcloud Talk / Read authorized Nextcloud Talk conversations',
   };
-  const scopeRows = authParams.requestedScopes.map(sc => {
-    const checked = sc === 'pm.read' ? 'checked' : '';
+  const selectableScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
+    ? authParams.availableScopes
+    : authParams.requestedScopes;
+  const preChecked = new Set(
+    Array.isArray(selectedScopes) && selectedScopes.length
+      ? selectedScopes
+      : (selectableScopes.includes('pm.read') ? ['pm.read'] : selectableScopes.slice(0, 1))
+  );
+  const scopeRows = selectableScopes.map(sc => {
+    const checked = preChecked.has(sc) ? 'checked' : '';
     return `<label style="display:flex;gap:10px;align-items:flex-start;padding:10px;border:1px solid #d5dbe5;border-radius:8px;margin-bottom:8px;cursor:pointer">
       <input type="checkbox" name="approved_scopes" value="${escapeHtml(sc)}" ${checked} style="margin-top:3px">
       <span><strong>${escapeHtml(sc)}</strong><br><small style="color:#526075">${escapeHtml(scopeDescs[sc] || sc)}</small></span>
@@ -528,7 +543,7 @@ export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = 
       <input type="hidden" name="code_challenge" value="${escapeHtml(authParams.codeChallenge)}">
       <input type="hidden" name="code_challenge_method" value="S256">
       <input type="hidden" name="resource" value="${escapeHtml(authParams.resource)}">
-      <input type="hidden" name="scope" value="${escapeHtml(authParams.requestedScopes.join(' '))}">
+      <input type="hidden" name="scope" value="${escapeHtml(authParams.rawScope || authParams.requestedScopes.join(' '))}">
       <input type="hidden" name="state" value="${escapeHtml(authParams.state)}">
 
       <div style="margin-bottom:12px">
@@ -545,7 +560,8 @@ export function renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage = 
       </div>
 
       <fieldset style="border:none;padding:0;margin:0 0 16px">
-        <legend style="font-size:13px;font-weight:600;margin-bottom:8px">Разрешения / Scopes (по умолчанию только чтение)</legend>
+        <legend style="font-size:13px;font-weight:600;margin-bottom:4px">Разрешения / Scopes (по умолчанию отмечено только чтение)</legend>
+        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать и редактировать задачи, отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>. Фактический доступ также ограничен политикой вашей роли и индивидуальными правами.</p>
         ${scopeRows}
       </fieldset>
 
@@ -581,6 +597,13 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
     return;
   }
 
+  const rawApprovedInput = Array.isArray(body.approved_scopes)
+    ? body.approved_scopes
+    : (body.approved_scopes ? [body.approved_scopes] : []);
+  const requestedPreCheck = rawApprovedInput
+    .map(s => String(s).trim())
+    .filter(s => MCP_SCOPES.includes(s));
+
   const email = String(body.email || '').trim().toLowerCase();
   const password = String(body.password || '');
   const totpCode = String(body.totp_code || '').replace(/\s+/g, '');
@@ -608,7 +631,7 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
       userAgent,
       details: { reason: 'invalid_credentials' },
     });
-    return renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage: 'Неверный email, пароль или учётная запись отключена' });
+    return renderOAuthAuthorizePage({ cfg, res, authParams, selectedScopes: requestedPreCheck, errorMessage: 'Неверный email, пароль или учётная запись отключена' });
   }
 
   const accessEval = evaluateEmployeeMcpAccess(db, userRow, authParams.settings, { requireMfa: false });
@@ -678,19 +701,20 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
       userAgent,
       details: { reason: 'invalid_totp' },
     });
-    return renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage: 'Неверный или уже использованный код 2FA (TOTP)' });
+    return renderOAuthAuthorizePage({ cfg, res, authParams, selectedScopes: requestedPreCheck, errorMessage: 'Неверный или уже использованный код 2FA (TOTP)' });
   }
 
   db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', matchedStep, userRow.id);
 
-  // Intersect approved scopes with requested, globally allowed, and per-employee allowed scopes; default to pm.read if permitted.
-  const rawApproved = Array.isArray(body.approved_scopes)
-    ? body.approved_scopes
-    : (body.approved_scopes ? [body.approved_scopes] : []);
+  // Intersect approved scopes with globally selectable and per-employee effective scopes; default to pm.read if permitted.
+  // Allows users to explicitly opt into pm.write / chat.read even when the OAuth client omitted them in ?scope=.
+  const selectableScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
+    ? authParams.availableScopes
+    : authParams.requestedScopes;
   const approved = [...new Set(
-    rawApproved
+    rawApprovedInput
       .map(s => String(s).trim())
-      .filter(s => authParams.requestedScopes.includes(s) && accessEval.effectiveScopes.includes(s))
+      .filter(s => selectableScopes.includes(s) && accessEval.effectiveScopes.includes(s))
   )];
   const finalScopes = approved.length
     ? approved
@@ -982,6 +1006,9 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
     const accessExpSql = utcShiftSql(ACCESS_TOKEN_TTL_SEC * 1000);
     const refreshExpSql = utcShiftSql(REFRESH_TOKEN_TTL_DAYS * 86_400_000);
 
+    const nextRefreshScopes = parseScopesString(tok.scopes, refreshAccess.effectiveScopes);
+    const persistedScopes = (nextRefreshScopes.length ? nextRefreshScopes : [refreshAccess.effectiveScopes[0]]).join(' ');
+
     db.tx(() => {
       const rot = db.run(
         'UPDATE mcp_tokens SET rotated_at = ?, last_used_at = ? WHERE id = ? AND rotated_at IS NULL AND revoked_at IS NULL',
@@ -998,7 +1025,7 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
            scopes, resource, expires_at, created_at
          ) VALUES (?, ?, 'access', ?, ?, ?, ?, ?, ?, ?)`,
         tok.connection_id, tok.user_id, sha256Hex(newAccess), newAccess.slice(0, 14), tok.token_family_id,
-        tok.scopes, tok.resource, accessExpSql, nowSql
+        persistedScopes, tok.resource, accessExpSql, nowSql
       );
       db.run(
         `INSERT INTO mcp_tokens (
@@ -1006,11 +1033,11 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
            scopes, resource, expires_at, created_at
          ) VALUES (?, ?, 'refresh', ?, ?, ?, ?, ?, ?, ?)`,
         tok.connection_id, tok.user_id, sha256Hex(newRefresh), newRefresh.slice(0, 14), tok.token_family_id,
-        tok.scopes, tok.resource, refreshExpSql, nowSql
+        persistedScopes, tok.resource, refreshExpSql, nowSql
       );
       db.run(
-        'UPDATE mcp_connections SET expires_at = ?, updated_at = ? WHERE id = ?',
-        refreshExpSql, nowSql, tok.connection_id
+        'UPDATE mcp_connections SET scopes = ?, expires_at = ?, updated_at = ? WHERE id = ?',
+        persistedScopes, refreshExpSql, nowSql, tok.connection_id
       );
     });
 
@@ -1019,7 +1046,7 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
       token_type: 'Bearer',
       expires_in: ACCESS_TOKEN_TTL_SEC,
       refresh_token: newRefresh,
-      scope: tok.scopes,
+      scope: persistedScopes,
     };
   }
 

@@ -1136,3 +1136,324 @@ test('MCP Admin policy_mode (allow/deny/inherit), HR role, per-employee scopes, 
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
+
+test('v2.0.4 OAuth consent exposes pm.write/chat.read when client omits scope or sends claudeai, enforces per-user caps, and fixes MCP write RBAC', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-v204-'));
+  let db = null;
+  let appServer = null;
+  try {
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      SMARTTECH_DATA_DIR: dir,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3307',
+      DB_NAME: 'cfg_only_mcp_v204',
+      DB_USER: 'root',
+      DB_PASSWORD: 'test-config-password',
+      SESSION_SECRET: 's'.repeat(48),
+      DATA_ENCRYPTION_KEY: 'd'.repeat(64),
+    });
+    cfg.integrations.allowLocalInTest = true;
+    db = openDatabase(path.join(dir, 'v204.sqlite'));
+    initSqliteBackupSchema(db.raw);
+
+    const saHash = await hashPassword('SuperPass!2026');
+    const admHash = await hashPassword('AdminPass!2026');
+    const mgrHash = await hashPassword('ManagerPass!2026');
+    const admSecret = generateTotpSecret();
+    const mgrSecret = generateTotpSecret();
+
+    const insertUser = (name, email, role, hash, mfaSecret) => {
+      const r = db.run(
+        `INSERT INTO users (name, email, access, password_hash, active, account_status, mfa_enabled)
+         VALUES (?, ?, ?, ?, 1, 'active', ?)`,
+        name, email, role, hash, mfaSecret ? 1 : 0
+      );
+      const uid = Number(r.lastInsertRowid);
+      if (mfaSecret) {
+        db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(mfaSecret, mfaSubkey(cfg), `user:${uid}`), uid);
+      }
+      return uid;
+    };
+
+    const saId = insertUser('Super', 'sa@bebest.am', 'super_admin', saHash, null);
+    const admId = insertUser('Admin Full', 'adm@bebest.am', 'admin', admHash, admSecret);
+    const mgrId = insertUser('Manager Limited', 'mgr@bebest.am', 'manager', mgrHash, mgrSecret);
+    const projId = Number(db.run(
+      "INSERT INTO projects (name, description, status, priority, owner_id) VALUES ('MCP Alpha', 'Test project', 'active', 'high', ?)",
+      mgrId
+    ).lastInsertRowid);
+
+    saveMcpSettings(db, { id: saId, access: 'super_admin' }, {
+      enabled: true,
+      allowedRoles: ['super_admin', 'admin', 'manager'],
+      allowedScopes: ['pm.read', 'pm.write', 'chat.read'],
+      personalTokensEnabled: true,
+      rateLimitPerMin: 120,
+    });
+
+    const routes = createRoutes(db, cfg);
+    const handler = createRequestHandler({ db, cfg, routes });
+    appServer = http.createServer(handler);
+    await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+    cfg.appOrigin = baseUrl;
+
+    const dcr = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude Web v204',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    assert.equal(dcr.status, 201);
+
+    // 1. Client omits scope completely -> consent page MUST still offer pm.read, pm.write, chat.read (only pm.read pre-checked)
+    const v1 = crypto.randomBytes(32).toString('base64url');
+    const c1 = crypto.createHash('sha256').update(v1, 'ascii').digest('base64url');
+    const agNoScope = await httpReq(
+      baseUrl,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(dcr.json.client_id)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&code_challenge=${c1}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}`
+    );
+    assert.equal(agNoScope.status, 200);
+    assert.match(agNoScope.text, /value="pm\.read"\s+checked/, 'pm.read must stay checked by default');
+    assert.match(agNoScope.text, /value="pm\.write"(?!\s+checked)/, 'pm.write must be visible and unchecked by default');
+    assert.match(agNoScope.text, /value="chat\.read"(?!\s+checked)/, 'chat.read must be visible and unchecked by default');
+
+    // Wrong 2FA preserves checked pm.write + chat.read on re-render
+    const ck1 = (agNoScope.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    const cs1 = /name="csrf_token" value="([^"]+)"/.exec(agNoScope.text)[1];
+    const retryParams = new URLSearchParams({
+      csrf_token: cs1,
+      response_type: 'code',
+      client_id: dcr.json.client_id,
+      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+      code_challenge: c1,
+      code_challenge_method: 'S256',
+      resource: `${baseUrl}/mcp`,
+      scope: '',
+      email: 'adm@bebest.am',
+      password: 'AdminPass!2026',
+      totp_code: '000000',
+      decision: 'approve',
+    });
+    retryParams.append('approved_scopes', 'pm.read');
+    retryParams.append('approved_scopes', 'pm.write');
+    retryParams.append('approved_scopes', 'chat.read');
+    const badTotpRes = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: ck1 },
+      body: retryParams.toString(),
+    });
+    assert.equal(badTotpRes.status, 200);
+    assert.match(badTotpRes.text, /value="pm\.write"\s+checked/, 'Retry page must preserve checked pm.write');
+    assert.match(badTotpRes.text, /value="chat\.read"\s+checked/, 'Retry page must preserve checked chat.read');
+
+    // 2. Client sends only scope=claudeai -> Admin checks pm.read + pm.write + chat.read -> token gets ALL 3 scopes
+    const v2 = crypto.randomBytes(32).toString('base64url');
+    const c2 = crypto.createHash('sha256').update(v2, 'ascii').digest('base64url');
+    const agClaude = await httpReq(
+      baseUrl,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(dcr.json.client_id)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&code_challenge=${c2}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}&scope=claudeai`
+    );
+    assert.equal(agClaude.status, 200);
+    const ck2 = (agClaude.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    const cs2 = /name="csrf_token" value="([^"]+)"/.exec(agClaude.text)[1];
+    const okParams = new URLSearchParams({
+      csrf_token: cs2,
+      response_type: 'code',
+      client_id: dcr.json.client_id,
+      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+      code_challenge: c2,
+      code_challenge_method: 'S256',
+      resource: `${baseUrl}/mcp`,
+      scope: 'claudeai',
+      email: 'adm@bebest.am',
+      password: 'AdminPass!2026',
+      totp_code: generateTotpAt(admSecret, 0),
+      decision: 'approve',
+    });
+    okParams.append('approved_scopes', 'pm.read');
+    okParams.append('approved_scopes', 'pm.write');
+    okParams.append('approved_scopes', 'chat.read');
+    const apOk = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: ck2 },
+      body: okParams.toString(),
+    });
+    assert.equal(apOk.status, 302);
+    const code = new URL(apOk.headers.location).searchParams.get('code');
+    const tokRes = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: dcr.json.client_id,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: v2,
+      }).toString(),
+    });
+    assert.equal(tokRes.status, 200);
+    assert.equal(tokRes.json.scope, 'pm.read pm.write chat.read');
+
+    const rpc = (method, params = {}, id = 1) => httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${tokRes.json.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+
+    const toolsRes = await rpc('tools/list');
+    assert.equal(toolsRes.status, 200);
+    const toolNames = toolsRes.json.result.tools.map(t => t.name);
+    for (const reqTool of ['create_task', 'update_task', 'add_task_comment', 'update_project', 'create_request', 'update_request', 'list_chats']) {
+      assert.ok(toolNames.includes(reqTool), `tools/list must include ${reqTool}`);
+    }
+
+    // Real admin write operations: create_task, update_task, add_task_comment, update_project (previously returned 403!)
+    const created = await rpc('tools/call', { name: 'create_task', arguments: { projectId: projId, title: 'Admin MCP Write Task', priority: 'high', status: 'todo' } }, 2);
+    assert.equal(Boolean(created.json.result?.isError), false, `create_task failed: ${created.text}`);
+    const newTaskId = created.json.result.structuredContent.id;
+    assert.ok(newTaskId > 0);
+
+    const updated = await rpc('tools/call', { name: 'update_task', arguments: { taskId: newTaskId, status: 'progress', title: 'Admin MCP Task Updated' } }, 3);
+    assert.equal(Boolean(updated.json.result?.isError), false, `update_task failed: ${updated.text}`);
+    assert.equal(updated.json.result.structuredContent.status, 'progress');
+
+    const cmt = await rpc('tools/call', { name: 'add_task_comment', arguments: { taskId: newTaskId, body: 'Admin MCP comment ok' } }, 4);
+    assert.equal(Boolean(cmt.json.result?.isError), false, `add_task_comment failed: ${cmt.text}`);
+
+    const projUpd = await rpc('tools/call', { name: 'update_project', arguments: { projectId: projId, description: 'Updated by admin via MCP' } }, 5);
+    assert.equal(Boolean(projUpd.json.result?.isError), false, `update_project failed: ${projUpd.text}`);
+
+    // 3. Per-employee scope restriction (allowedScopes: ['pm.read']) blocks tampered POST approved_scopes=pm.write
+    saveEmployeeMcpPermission(db, { id: saId, access: 'super_admin' }, mgrId, { policyMode: 'allow', allowedScopes: ['pm.read'] });
+    const v3 = crypto.randomBytes(32).toString('base64url');
+    const c3 = crypto.createHash('sha256').update(v3, 'ascii').digest('base64url');
+    const agMgr = await httpReq(
+      baseUrl,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(dcr.json.client_id)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&code_challenge=${c3}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}`
+    );
+    const ck3 = (agMgr.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    const cs3 = /name="csrf_token" value="([^"]+)"/.exec(agMgr.text)[1];
+    const tamperParams = new URLSearchParams({
+      csrf_token: cs3,
+      response_type: 'code',
+      client_id: dcr.json.client_id,
+      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+      code_challenge: c3,
+      code_challenge_method: 'S256',
+      resource: `${baseUrl}/mcp`,
+      scope: '',
+      email: 'mgr@bebest.am',
+      password: 'ManagerPass!2026',
+      totp_code: generateTotpAt(mgrSecret, 0),
+      decision: 'approve',
+    });
+    tamperParams.append('approved_scopes', 'pm.read');
+    tamperParams.append('approved_scopes', 'pm.write');
+    tamperParams.append('approved_scopes', 'chat.read');
+    const apTamper = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: ck3 },
+      body: tamperParams.toString(),
+    });
+    assert.equal(apTamper.status, 302);
+    const mgrCode = new URL(apTamper.headers.location).searchParams.get('code');
+    const mgrTok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: mgrCode,
+        client_id: dcr.json.client_id,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: v3,
+      }).toString(),
+    });
+    assert.equal(mgrTok.status, 200);
+    assert.equal(mgrTok.json.scope, 'pm.read', 'Per-employee allowedScopes must block tampered pm.write/chat.read');
+
+    // 4. Manager with pm.write on their own project/task passes RBAC (verifies camelCase/canEditProject fix)
+    saveEmployeeMcpPermission(db, { id: saId, access: 'super_admin' }, mgrId, { policyMode: 'allow', allowedScopes: ['pm.read', 'pm.write'] });
+    const v4 = crypto.randomBytes(32).toString('base64url');
+    const c4 = crypto.createHash('sha256').update(v4, 'ascii').digest('base64url');
+    const agMgr2 = await httpReq(
+      baseUrl,
+      'GET',
+      `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(dcr.json.client_id)}&redirect_uri=${encodeURIComponent('https://claude.ai/api/mcp/auth_callback')}&code_challenge=${c4}&code_challenge_method=S256&resource=${encodeURIComponent(`${baseUrl}/mcp`)}`
+    );
+    const ck4 = (agMgr2.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+    const cs4 = /name="csrf_token" value="([^"]+)"/.exec(agMgr2.text)[1];
+    const mgrOkParams = new URLSearchParams({
+      csrf_token: cs4,
+      response_type: 'code',
+      client_id: dcr.json.client_id,
+      redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+      code_challenge: c4,
+      code_challenge_method: 'S256',
+      resource: `${baseUrl}/mcp`,
+      scope: '',
+      email: 'mgr@bebest.am',
+      password: 'ManagerPass!2026',
+      totp_code: generateTotpAt(mgrSecret, 1),
+      decision: 'approve',
+    });
+    mgrOkParams.append('approved_scopes', 'pm.read');
+    mgrOkParams.append('approved_scopes', 'pm.write');
+    const apMgr2 = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: ck4 },
+      body: mgrOkParams.toString(),
+    });
+    assert.equal(apMgr2.status, 302);
+    const mgrTok2 = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: new URL(apMgr2.headers.location).searchParams.get('code'),
+        client_id: dcr.json.client_id,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_verifier: v4,
+      }).toString(),
+    });
+    assert.equal(mgrTok2.status, 200);
+    assert.equal(mgrTok2.json.scope, 'pm.read pm.write');
+
+    const mgrRpc = (method, params = {}, id = 1) => httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${mgrTok2.json.access_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    const mgrProjUpd = await mgrRpc('tools/call', { name: 'update_project', arguments: { projectId: projId, description: 'Manager edit ok' } }, 10);
+    assert.equal(Boolean(mgrProjUpd.json.result?.isError), false, `Manager update_project failed: ${mgrProjUpd.text}`);
+    const mgrTaskCreate = await mgrRpc('tools/call', { name: 'create_task', arguments: { projectId: projId, title: 'Manager Task' } }, 11);
+    assert.equal(Boolean(mgrTaskCreate.json.result?.isError), false, `Manager create_task failed: ${mgrTaskCreate.text}`);
+    const mgrTaskId = mgrTaskCreate.json.result.structuredContent.id;
+    const mgrTaskUpd = await mgrRpc('tools/call', { name: 'update_task', arguments: { taskId: mgrTaskId, status: 'review' } }, 12);
+    assert.equal(Boolean(mgrTaskUpd.json.result?.isError), false, `Manager update_task failed: ${mgrTaskUpd.text}`);
+
+    // 5. Refresh token rotation strictly downgrades scopes if admin later revokes pm.write
+    saveMcpSettings(db, { id: saId, access: 'super_admin' }, {
+      enabled: true,
+      allowedRoles: ['super_admin', 'admin', 'manager'],
+      allowedScopes: ['pm.read'],
+      personalTokensEnabled: true,
+      rateLimitPerMin: 120,
+    });
+    const refRes = await httpReq(baseUrl, 'POST', '/oauth/token', {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: mgrTok2.json.refresh_token,
+        client_id: dcr.json.client_id,
+      }).toString(),
+    });
+    assert.equal(refRes.status, 200);
+    assert.equal(refRes.json.scope, 'pm.read', 'Refresh token rotation must monotonically drop revoked scopes');
+
+    assert.ok(admId > 0);
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    await new Promise(r => appServer?.close(r));
+    try { db?.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

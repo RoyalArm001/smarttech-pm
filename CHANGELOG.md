@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.4 — 2026-12-19
+
+**MCP OAuth Scope Selection (`pm.write` / `chat.read`) & Write RBAC Fix**
+
+- **OAuth Consent Scope Selection Fix (`src/mcp-oauth.mjs`):**
+  - Fixed a bug where omitting `?scope=` or sending only `scope=claudeai` / `scope=pm.read` collapsed `requestedScopes` down to `['pm.read']`, hiding the `pm.write` and `chat.read` checkboxes on the OAuth consent page and blocking users from granting write/chat scopes even when globally and individually permitted.
+  - All globally permitted scopes (`settings.allowedScopes`, ordered `pm.read`, `pm.write`, `chat.read`) are now shown on the OAuth consent page while keeping `pm.read` as the safe default checked option, adding clear guidance explaining to check `pm.write` for task creation/editing and `chat.read` for Nextcloud Talk.
+  - Preserved user-checked scopes across password/2FA retry renders, kept mandatory 2FA, global kill switch, `evaluateEmployeeMcpAccess` fail-closed policy checks, and strict intersection of final approved scopes with `accessEval.effectiveScopes`.
+  - Refresh token rotation now monotonically intersects persisted scopes with `refreshAccess.effectiveScopes` so revoked global/individual scopes are dropped immediately on refresh.
+- **MCP Write Tool RBAC Fixes (`src/mcp-server.mjs`):**
+  - Fixed `update_project` calling `canEditProject(workDb, user, projectId)` with the wrong argument signature (previously returning `403 FORBIDDEN` for every user including `admin` and `super_admin`).
+  - Fixed `create_task` / `create_request` calling `canEditProject(workDb, user, projectId)` and non-existent permission key `'tasks_create'` instead of `'tasks_manage'`.
+  - Added `normalizeTaskForRbac()` so `canViewTask` / `canEditTask` in `get_task`, `update_task`, `update_request`, and `add_task_comment` receive `camelCase` fields (`projectId`, `assigneeId`, `createdBy`, `managerId`, `directorId`) plus `coassignees` / `watchers` from `task_members`.
+- **Action Required After Upgrading to `v2.0.4`:**
+  - Disconnect and reconnect SmartTech PM in Claude (Settings → Connectors). On the OAuth consent screen, explicitly check **`pm.write`** (and **`chat.read`** if needed) before confirming with your password and 6-digit 2FA code.
+
 ## 2.0.3 — 2026-12-19
 
 **Google Gemini & Claude AI MCP Support + Interactive Step-by-Step Setup Guides**

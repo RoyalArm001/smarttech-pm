@@ -791,4 +791,15 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - **Implemented Changes (`src/http.mjs`, `src/mcp-oauth.mjs`, `public/integrations.js`, `public/mcp-admin.js`, `public/info.js`, `public/app.css`, `public/i18n.js`, `README.md`):**
   - Added official Google/Gemini CORS origins (`gemini.google.com`, `aistudio.google.com`, `idx.google.com`, `codeassist.google.com`) for cookie-free `/mcp` & discovery endpoints, plus `detectMcpClientFamily` (`claude` / `gemini` / `other`) badges across Personal Integrations and Admin MCP tables.
   - Added interactive 4-tab step-by-step connection guides (**Gemini CLI**, **Antigravity / Code Assist**, **Claude Web / Desktop**, **Gemini Web**) in **Settings → Integrations**, **Admin Panel → Claude AI / MCP → Overview**, and **Help Center**, plus client presets and 1-click ready-made JSON config copy buttons after 2FA personal token creation.
-  - Preserved Codex's OAuth 2FA QR enrollment fixes (`ea14930`, `9c3d9fb`) and verified zero regressions across backend, i18n, Playwright Chromium, and 9/9 GitHub Actions CI.
+  - Preserved Codex's OAuth 2FA QR enrollment fixes (`ea14930`, `9c3d9fb`) and verified zero regressions across backend, i18n, Playwright Chromium, and published as `bb79d0d` (`v2.0.3`, 9/9 GitHub Actions CI runs `50498157143` & `50498157157`).
+
+---
+
+## 41. 2026-12-19 — Antigravity: `v2.0.4` MCP OAuth Scope Selection (`pm.write` / `chat.read`) & Write RBAC Fix
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.4 MCP OAuth Scopes log](worklogs/antigravity-2026-12-19-v204-mcp-oauth-scopes.md) · **Docs:** [MCP-TROUBLESHOOTING.md](../integrations/MCP-TROUBLESHOOTING.md)
+- **Root Causes Confirmed & Fixed:**
+  1. `src/mcp-oauth.mjs` (`validateAuthorizeParams`, `renderOAuthAuthorizePage`, `handleOAuthAuthorizePost`): missing `?scope=` or `scope=claudeai` / `scope=pm.read` collapsed consent checkboxes to `['pm.read']`, preventing authorized `admin` users from granting `pm.write` or `chat.read`. Now exposes all globally allowed scopes (`settings.allowedScopes`) while keeping `pm.read` checked by default, preserves checked boxes on password/2FA retry, strictly intersects approved scopes with `accessEval.effectiveScopes`, and monotonically downgrades scopes on `refresh_token` rotation.
+  2. `src/mcp-server.mjs` (`update_project`, `create_task`, `create_request`): fixed wrong `canEditProject(workDb, user, projectId)` signature (which previously rejected `update_project` with `403` for even `admin` / `super_admin`) and fixed non-existent permission key `'tasks_create'` → `'tasks_manage'`.
+  3. `src/mcp-server.mjs` (`get_task`, `update_task`, `update_request`, `add_task_comment`): added `normalizeTaskForRbac()` mapping `snake_case` columns to `camelCase` plus `task_members` (`coassignee` / `watcher`) so non-admin owners/collaborators work cleanly alongside admins.
+- **Verification:** Extended `tests/mcp-claude-integration.test.mjs` with end-to-end `v2.0.4` test (omitted `scope`, `scope=claudeai`, retry checkbox preservation, real `create_task`/`update_task`/`add_task_comment`/`update_project` for `admin` & `manager`, tampered per-employee scope cap blocking, refresh-token monotonic downgrade); `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.4`.

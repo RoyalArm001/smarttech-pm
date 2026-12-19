@@ -32,3 +32,10 @@
 - **Employee Connections (`#mcp/employees`):** Searchable/filterable table of all employees with avatar, role, policy/effective access status, connection status, 2FA status, granted scopes, last connection/activity, individual policy editor, and revocation controls.
 - **Diagnostics (`#mcp/diagnostics`):** 8 local diagnostic checks (0 outbound Nextcloud requests) integrated with **System Administration → Diagnostics** plus the interactive per-employee troubleshooter.
 - **Activity & Audit Logs (`#mcp/logs`):** Filterable MCP audit log viewer (date range, employee, event type, status, keyword) with automatic secret/token redaction.
+
+## 8. Claude / MCP Connected Only With `pm.read` (Cannot Create or Edit Tasks)
+- **Cause:** Prior to `v2.0.4`, if the OAuth client omitted `?scope=` or sent only `scope=claudeai` / `scope=pm.read`, the consent page hid `pm.write` and `chat.read`. Additionally, `pm.write` is unchecked by default on the consent page for read-only safety.
+- **Resolution (`v2.0.4+`):**
+  1. Ensure **Admin Panel → Claude AI / MCP → Access & Permissions** has `pm.write` (and `chat.read` if needed) enabled globally and no individual `pm.read`-only override restricts your account.
+  2. Disconnect and reconnect the SmartTech PM connector in Claude.
+  3. On the SmartTech PM OAuth consent screen, explicitly check **`pm.write`** (and **`chat.read`** if needed), enter your password and a fresh 6-digit 2FA code, and click **Approve**.

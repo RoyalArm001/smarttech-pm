@@ -112,6 +112,30 @@ function matchesSearch(haystack, search) {
   return String(haystack || '').toLocaleLowerCase().includes(q);
 }
 
+function normalizeTaskForRbac(workDb, task) {
+  if (!task) return null;
+  const taskId = Number(task.id);
+  let coassignees = [];
+  let watchers = [];
+  try {
+    const members = workDb.all('SELECT user_id AS userId, role FROM task_members WHERE task_id = ?', taskId);
+    for (const m of members) {
+      if (m.role === 'coassignee') coassignees.push(Number(m.userId));
+      else if (m.role === 'watcher') watchers.push(Number(m.userId));
+    }
+  } catch { /* table may be absent in minimal fixtures */ }
+  return {
+    id: taskId,
+    projectId: Number(task.projectId ?? task.project_id ?? 0),
+    assigneeId: (task.assigneeId ?? task.assignee_id) ? Number(task.assigneeId ?? task.assignee_id) : null,
+    createdBy: (task.createdBy ?? task.created_by) ? Number(task.createdBy ?? task.created_by) : null,
+    managerId: (task.managerId ?? task.manager_id) ? Number(task.managerId ?? task.manager_id) : null,
+    directorId: (task.directorId ?? task.director_id) ? Number(task.directorId ?? task.director_id) : null,
+    coassignees,
+    watchers,
+  };
+}
+
 function authorizedProjectIds(workDb, user) {
   if (isAdminOrAbove(user)) {
     return workDb.all('SELECT id FROM projects').map(r => Number(r.id));
@@ -757,7 +781,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         taskId
       );
       if (!task) throw new HttpError(404, 'Задача не найдена');
-      if (!canViewTask(workDb, user, task)) {
+      if (!canViewTask(workDb, user, normalizeTaskForRbac(workDb, task))) {
         throw new HttpError(403, 'Нет доступа к указанной задаче', 'FORBIDDEN');
       }
       const comments = workDb.all(
@@ -904,10 +928,12 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
 
       const projectId = Math.trunc(Number(a.projectId));
       if (!Number.isInteger(projectId) || projectId <= 0) throw new HttpError(400, 'Некорректный projectId');
+      const proj = workDb.get('SELECT id, owner_id AS ownerId FROM projects WHERE id = ?', projectId);
+      if (!proj) throw new HttpError(404, 'Проект не найден');
       if (!canAccessProject(workDb, user, projectId)) {
         throw new HttpError(403, 'Нет доступа к указанному проекту', 'FORBIDDEN');
       }
-      if (!isAdminOrAbove(user) && !canEditProject(workDb, user, projectId) && !hasPermission(user, 'tasks_create')) {
+      if (!isAdminOrAbove(user) && !canEditProject(user, { ownerId: Number(proj.ownerId || 0) }) && !hasPermission(user, 'tasks_manage')) {
         throw new HttpError(403, 'Недостаточно прав для создания задач в этом проекте', 'FORBIDDEN');
       }
       const title = str(a.title, 'Название', { required: true, max: MAX_TITLE_LEN });
@@ -997,7 +1023,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
       if (!task) throw new HttpError(404, isReq ? 'Заявка не найдена' : 'Задача не найдена');
       if (isReq && task.workflow_type !== 'request') throw new HttpError(400, 'Указанный ID не является заявкой');
-      if (!canEditTask(workDb, user, task)) {
+      if (!canEditTask(workDb, user, normalizeTaskForRbac(workDb, task))) {
         throw new HttpError(403, 'Недостаточно прав для изменения этой задачи', 'FORBIDDEN');
       }
       if (a.expectedUpdatedAt) {
@@ -1107,7 +1133,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный taskId');
       const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
       if (!task) throw new HttpError(404, 'Задача не найдена');
-      if (!canViewTask(workDb, user, task)) {
+      if (!canViewTask(workDb, user, normalizeTaskForRbac(workDb, task))) {
         throw new HttpError(403, 'Нет доступа к указанной задаче', 'FORBIDDEN');
       }
       const bodyText = str(a.body, 'Комментарий', { required: true, max: MAX_TEXT_LEN });
@@ -1135,11 +1161,11 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
 
       const projectId = Math.trunc(Number(a.projectId));
       if (!Number.isInteger(projectId) || projectId <= 0) throw new HttpError(400, 'Некорректный projectId');
-      if (!canEditProject(workDb, user, projectId)) {
-        throw new HttpError(403, 'Недостаточно прав для изменения проекта', 'FORBIDDEN');
-      }
       const proj = workDb.get('SELECT * FROM projects WHERE id = ?', projectId);
       if (!proj) throw new HttpError(404, 'Проект не найден');
+      if (!canEditProject(user, { ownerId: Number(proj.owner_id || 0) })) {
+        throw new HttpError(403, 'Недостаточно прав для изменения проекта', 'FORBIDDEN');
+      }
       if (a.expectedUpdatedAt) {
         const curIso = toIsoTimestamp(proj.updated_at);
         const expIso = toIsoTimestamp(a.expectedUpdatedAt);
