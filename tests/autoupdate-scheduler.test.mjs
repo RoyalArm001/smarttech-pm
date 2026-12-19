@@ -242,6 +242,7 @@ test('in-app triggerAutoUpdateSweep spawns detached worker with resolved PATH an
   fs.mkdirSync(path.join(fakeAppRoot, 'lib'), { recursive: true });
   fs.mkdirSync(fakeNodeDir, { recursive: true });
   fs.copyFileSync(path.join(root, 'lib', 'operations.mjs'), path.join(fakeAppRoot, 'lib', 'operations.mjs'));
+  fs.copyFileSync(path.join(root, 'lib', 'versioning.mjs'), path.join(fakeAppRoot, 'lib', 'versioning.mjs'));
   fs.copyFileSync(path.join(root, 'version.json'), path.join(fakeAppRoot, 'version.json'));
   fs.writeFileSync(path.join(shared, 'node.path'), path.join(fakeNodeDir, 'node') + '\n');
 
