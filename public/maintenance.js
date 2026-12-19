@@ -242,9 +242,12 @@
     return Number.isFinite(Number(status?.remainingSeconds)) ? Math.max(0, Math.round(Number(status.remainingSeconds))) : 0;
   }
 
+  let lastPollAttemptMs = 0;
+
   function renderGlobalNotice(status) {
     const ls = String(status?.lifecycleState || 'idle');
-    const isAuthenticatedUi = !document.getElementById('app')?.hidden;
+    const appEl = typeof document.getElementById === 'function' ? document.getElementById('app') : null;
+    const isAuthenticatedUi = Boolean(appEl && !appEl.hidden);
     const showableStates = new Set([
       'new_version_available',
       'preparing_update',
@@ -519,15 +522,7 @@
     return isUrgent ? ACTIVE_POLL_MS : IDLE_POLL_MS;
   }
 
-  function scheduleNextPoll(status) {
-    if (pollTimer) clearTimeout(pollTimer);
-    pollTimer = setTimeout(() => {
-      pollTimer = null;
-      check();
-    }, nextPollDelayMs(status));
-  }
-
-  async function applyStatus(status, { fromPeer = false } = {}) {
+  function applyStatus(status, { fromPeer = false } = {}) {
     if (!status || typeof status !== 'object') return;
     lastStatus = status;
     if (status.serverTimeUtc) {
@@ -541,80 +536,100 @@
     const versionChanged = Boolean(targetVersion && initialVersion && targetVersion !== initialVersion);
     const legacyNoMeta = Boolean(!initialBuild && !initialVersion && targetKey && canAutoReload(targetKey));
 
+    const finishBroadcast = () => {
+      if (!fromPeer) {
+        try { bc?.postMessage({ type: 'status', status }); } catch { /* ignore */ }
+        try {
+          localStorage.setItem(POLL_TS_KEY, String(Date.now()));
+          localStorage.setItem(POLL_DATA_KEY, JSON.stringify(status));
+        } catch { /* ignore */ }
+      }
+    };
+
     if (status.active || status.ready === false) {
       show(status.ready === false ? { ...status, phase: 'restarting', lifecycleState: status.lifecycleState || 'restarting_application' } : status);
-    } else if (busy) {
+      finishBroadcast();
+      return;
+    }
+    if (busy) {
       const ls = String(status.lifecycleState || '');
       if (status.state === 'failed' || status.phase === 'failed' || ls === 'update_failed' || ls === 'previous_version_restored') {
         show({ ...status, state: 'failed', phase: 'failed', progress: 100 });
+        finishBroadcast();
         return;
       }
-      const health = await verifyReleaseReady(targetBuild);
-      if (!health) throw new Error('Application not ready');
-      if (buildChanged || versionChanged || legacyNoMeta) {
-        show({ ...status, phase: 'ready', lifecycleState: 'update_completed', progress: 100 });
-        const delayMs = computeReloadJitterMs(800, 3500);
-        await new Promise(r => setTimeout(r, delayMs));
-        const reloaded = await freshPage(targetKey, { force: false });
-        if (!reloaded) closeOverlay();
-      } else {
-        closeOverlay();
-      }
-    } else if (status.state !== 'failed' && status.lifecycleState !== 'update_failed' && status.lifecycleState !== 'previous_version_restored' && (buildChanged || versionChanged || legacyNoMeta)) {
-      const health = await verifyReleaseReady(targetBuild);
-      if (!health) return;
-      if (window.SmartTechPwaUpdate?.notifyAvailable) {
-        window.SmartTechPwaUpdate.notifyAvailable({ build: targetBuild, version: targetVersion });
-      }
-      if (!hasBlockingFallbackInput() && canAutoReload(targetKey)) {
-        scheduleJitteredReload(targetKey, { ...status, completedVersion: targetVersion || status.completedVersion });
-      } else {
-        renderGlobalNotice({ ...status, lifecycleState: 'update_completed', completedVersion: targetVersion || status.completedVersion });
-      }
-    } else {
-      renderGlobalNotice(status);
+      return (async () => {
+        const health = await verifyReleaseReady(targetBuild);
+        if (!health) throw new Error('Application not ready');
+        if (buildChanged || versionChanged || legacyNoMeta) {
+          show({ ...status, phase: 'ready', lifecycleState: 'update_completed', progress: 100 });
+          const delayMs = computeReloadJitterMs(800, 3500);
+          await new Promise(r => setTimeout(r, delayMs));
+          const reloaded = await freshPage(targetKey, { force: false });
+          if (!reloaded) closeOverlay();
+        } else {
+          closeOverlay();
+        }
+        finishBroadcast();
+      })();
     }
-
-    if (!fromPeer) {
-      try { bc?.postMessage({ type: 'status', status }); } catch { /* ignore */ }
-      try {
-        localStorage.setItem(POLL_TS_KEY, String(Date.now()));
-        localStorage.setItem(POLL_DATA_KEY, JSON.stringify(status));
-      } catch { /* ignore */ }
+    if (status.state !== 'failed' && status.lifecycleState !== 'update_failed' && status.lifecycleState !== 'previous_version_restored' && (buildChanged || versionChanged || legacyNoMeta)) {
+      return (async () => {
+        const health = await verifyReleaseReady(targetBuild);
+        if (!health) return;
+        if (window.SmartTechPwaUpdate?.notifyAvailable) {
+          window.SmartTechPwaUpdate.notifyAvailable({ build: targetBuild, version: targetVersion });
+        }
+        if (!hasBlockingFallbackInput() && canAutoReload(targetKey)) {
+          scheduleJitteredReload(targetKey, { ...status, completedVersion: targetVersion || status.completedVersion });
+        } else {
+          renderGlobalNotice({ ...status, lifecycleState: 'update_completed', completedVersion: targetVersion || status.completedVersion });
+        }
+        finishBroadcast();
+      })();
     }
+    renderGlobalNotice(status);
+    finishBroadcast();
   }
 
   async function check({ force = false } = {}) {
     if (inFlight || reloading) return;
     const minGap = Math.max(1500, Math.round(nextPollDelayMs(lastStatus) * 0.7));
     if (!force && !busy) {
+      const dueMs = nextPollDelayMs(lastStatus);
+      if (lastPollAttemptMs && (Date.now() - lastPollAttemptMs) < dueMs) return;
       try {
         const lastTs = Number(localStorage.getItem(POLL_TS_KEY) || 0);
         if (lastTs && (Date.now() - lastTs) < minGap) {
+          lastPollAttemptMs = Date.now();
           const cached = JSON.parse(localStorage.getItem(POLL_DATA_KEY) || 'null');
-          if (cached) await applyStatus(cached, { fromPeer: true });
-          scheduleNextPoll(lastStatus);
+          if (cached) {
+            const p = applyStatus(cached, { fromPeer: true });
+            if (p && typeof p.then === 'function') await p;
+          }
           return;
         }
       } catch { /* ignore */ }
     }
     inFlight = true;
+    lastPollAttemptMs = Date.now();
     try {
       const response = await fetch('/api/v1/maintenance', { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(5000) });
       if (!response.ok) throw new Error('Status unavailable');
       const status = await response.json();
-      await applyStatus(status, { fromPeer: false });
+      const pending = applyStatus(status, { fromPeer: false });
+      if (pending && typeof pending.then === 'function') await pending;
     } catch {
       if (busy) show({ phase: 'reconnecting', lifecycleState: 'restarting_application' });
     } finally {
       inFlight = false;
-      scheduleNextPoll(lastStatus);
     }
   }
 
   function ingestStatus(status) {
     if (!status || typeof status !== 'object') return;
-    applyStatus(status, { fromPeer: false }).catch(() => {});
+    const p = applyStatus(status, { fromPeer: false });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
   }
 
   window.SmartTechMaintenance = {
@@ -633,6 +648,14 @@
   };
 
   try { if (sessionStorage.getItem(pendingKey)) show({ phase: 'reconnecting', lifecycleState: 'restarting_application' }); } catch { /* ignore */ }
+  pollTimer = setInterval(() => {
+    if (document.hidden && !busy) {
+      if (Date.now() - lastPollAttemptMs >= IDLE_POLL_MS * 2) check();
+      return;
+    }
+    check();
+  }, ACTIVE_POLL_MS);
+  if (typeof pollTimer?.unref === 'function') pollTimer.unref();
   window.addEventListener('online', () => check({ force: true }));
   window.addEventListener('focus', () => check());
   window.addEventListener('pageshow', () => check({ force: true }));
