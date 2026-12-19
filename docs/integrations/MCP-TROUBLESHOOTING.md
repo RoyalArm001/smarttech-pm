@@ -5,7 +5,8 @@
 - If a previously connected Claude session returns `401`, check whether the token was revoked in `Settings → Integrations → Claude AI / MCP`, the user's password/2FA was reset, or refresh token reuse detection revoked the token family. Reconnect in Claude.
 
 ## 2. `2FA (TOTP) required` during OAuth consent
-- Enable 2FA in `Settings → Profile & 2FA` before connecting Claude. MCP OAuth strictly requires both password and a fresh 6-digit TOTP code.
+- Enable 2FA for the same SmartTech account in `Settings → Security → Enable 2FA` (`/#settings/security`). Add the displayed account to an authenticator and complete enrollment by confirming its code. Merely scanning the QR code or granting MCP permission in the admin page does not finish enrollment. Then retry Claude authorization with a fresh 6-digit authenticator code; a code already used for sign-in cannot be reused.
+- The enrollment-required message means the account has no enabled, stored MFA configuration; it differs from the invalid/already-used-code message. If Settings shows 2FA enabled, verify that the SmartTech account and server match the OAuth page and ask the administrator to inspect MCP Diagnostics for that account. Never share passwords, QR secrets or recovery codes.
 
 ## 3. `429 Rate Limit` on `/mcp`
 - Default distributed limit is `120 requests/minute` per user (configurable by Super Admin in `Settings → Integrations → MCP Management`). Respect the `Retry-After` response header.

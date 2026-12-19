@@ -1025,6 +1025,8 @@ test('MCP Admin policy_mode (allow/deny/inherit), HR role, per-employee scopes, 
     const deniedNoMfa = await attemptOAuth('nomfa@bebest.am', 'EmpNoMfa!2026', null, 'pm.read');
     assert.notEqual(deniedNoMfa.ap.status, 302, 'Employee without 2FA must remain blocked even with individual allow');
     assert.match(deniedNoMfa.ap.text, /двухфакторн|2FA/i);
+    assert.match(deniedNoMfa.ap.text, /Настройки → Безопасность → Включить 2FA/);
+    assert.match(deniedNoMfa.ap.text, /подтвердите настройку кодом/);
 
     // 6. Verify HR role can be enabled in allowedRoles via Super Admin settings
     const settingsRes = await httpReq(baseUrl, 'PUT', '/api/admin/mcp/settings', {
