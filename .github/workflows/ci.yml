@@ -33,12 +33,25 @@ jobs:
       - run: git fetch --no-tags --depth=1 origin refs/tags/v1.10.2:refs/tags/v1.10.2
       - run: node -e "require('node:sqlite')"
       - run: npm run build
-      - run: npm test
+      - name: Run npm test
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/npm-test.log"
         env:
           TEST_MYSQL_HOST: 127.0.0.1
           TEST_MYSQL_PORT: '3306'
           TEST_MYSQL_USER: root
           TEST_MYSQL_PASSWORD: ${{ github.run_id }}
+      - name: Summarize failing tests
+        if: failure()
+        shell: bash
+        run: |
+          f="$RUNNER_TEMP/npm-test.log"
+          if [ -f "$f" ]; then
+            msg=$(grep -n -A14 -E 'failing tests|^not ok|^# Subtest.*not ok|✖' "$f" | head -c 6000 | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
+            echo "::error title=Failing tests::${msg}"
+          fi
       - run: for script in scripts/*.sh; do bash -n "$script"; done
       - run: npm run release
       - name: Verify release bundle contents
