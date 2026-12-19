@@ -13,6 +13,8 @@ import {
   buildProtectedResourceMetadata,
   createPersonalMcpToken,
   getMcpSettings,
+  employeeMcpAllowed,
+  saveEmployeeMcpPermission,
   handleOAuthAuthorizePost,
   handleOAuthRevoke,
   handleOAuthToken,
@@ -1714,6 +1716,7 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
       endpointUrl: `${resolveMcpOrigin(cfg, req)}/mcp`,
       enabled: settings.enabled,
       roleAllowed: settings.allowedRoles.includes(user.access),
+      employeeAllowed: employeeMcpAllowed(db, user.id),
       allowedScopes: settings.allowedScopes,
       personalTokensEnabled: settings.personalTokensEnabled,
       mfaEnabled: Boolean(user.mfaEnabled),
@@ -1771,6 +1774,7 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
     return {
       endpointUrl: `${resolveMcpOrigin(cfg, req)}/mcp`,
       settings,
+      employees: db.all('SELECT u.id AS userId, u.name, u.access AS role, p.enabled FROM users u LEFT JOIN mcp_employee_permissions p ON p.user_id = u.id WHERE u.deleted_at IS NULL').map(r => ({ ...r, enabled: r.enabled == null || Number(r.enabled) === 1 })),
       connections,
       auditLogs,
     };
@@ -1792,8 +1796,10 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
     return saved;
   });
 
+  route('PUT', '/api/admin/mcp/users/:id/permission', { roles: ['super_admin'], maxBodyBytes: 4096 }, ({ user, params, body, ip, userAgent }) => saveEmployeeMcpPermission(db, user, Number(params.id), body, ip, userAgent));
+
   route('POST', '/api/admin/mcp/users/:id/revoke-all', { roles: ['super_admin'], maxBodyBytes: 4 * 1024 }, ({ user, params, ip, userAgent }) => {
-    const uid = Math.trunc(Number(params.id));
+    const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
     const count = revokeAllUserMcpConnections(db, uid, 'super_admin_revoke_all', user.id, ip, userAgent);
     return { ok: true, userId: uid, revokedCount: count };

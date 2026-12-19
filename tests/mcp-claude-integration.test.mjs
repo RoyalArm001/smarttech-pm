@@ -1,3 +1,5 @@
+import { registerMcpManagementRoutes } from '../src/mcp-server.mjs';
+import { getMcpSettings, saveMcpSettings, employeeMcpAllowed, saveEmployeeMcpPermission } from '../src/mcp-oauth.mjs';
 import './isolated-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -467,6 +469,30 @@ test('MCP OAuth 2.1 + 2FA, all 18 tools, RBAC isolation, concurrency, Nextcloud 
     const rlResp = await mcpCall(pm1Tokens.access_token, 'ping');
     assert.equal(rlResp.status, 429);
     assert.ok(Number(rlResp.headers['retry-after']) >= 1);
+
+    const management = [];
+    registerMcpManagementRoutes((method, path, opts, handler) => management.push({ method, path, opts, handler }), { db, cfg });
+    const settingsRoute = management.find(r => r.path === '/api/admin/mcp/settings');
+    const employeeRoute = management.find(r => r.path === '/api/admin/mcp/users/:id/permission');
+    assert.deepEqual(settingsRoute.opts.roles, ['super_admin']);
+    assert.deepEqual(employeeRoute.opts.roles, ['super_admin']);
+    const overview = management.find(r => r.path === '/api/admin/mcp/overview').handler({ req: { headers: {} }, url: new URL('http://localhost/api/admin/mcp/overview') });
+    assert.ok(overview.employees.some(e => e.userId === pm1Id && e.enabled === true));
+    assert.throws(() => employeeRoute.handler({ user: { id: dirId, access: 'super_admin' }, params: { id: '1.5' }, body: { enabled: false } }), e => e.status === 400);
+    // Backend employee policy revokes already-issued access and refresh credentials.
+    assert.throws(() => saveEmployeeMcpPermission(db, { id: pm1Id, access: 'manager' }, pm1Id, { enabled: false }), e => e.status === 403);
+    assert.throws(() => saveMcpSettings(db, { id: dirId, access: 'super_admin' }, { enabled: 'false' }), e => e.status === 400);
+    saveEmployeeMcpPermission(db, { id: dirId, access: 'super_admin' }, pm1Id, { enabled: false });
+    assert.equal(employeeMcpAllowed(db, pm1Id), false);
+    assert.equal((await mcpCall(pm1Tokens.access_token, 'ping')).status, 401);
+    assert.equal(db.get('SELECT COUNT(*) AS n FROM mcp_tokens WHERE user_id = ? AND revoked_at IS NULL', pm1Id).n, 0);
+    saveEmployeeMcpPermission(db, { id: dirId, access: 'super_admin' }, pm1Id, { enabled: true });
+    assert.equal((await mcpCall(pm1Tokens.access_token, 'ping')).status, 401, 'Re-enabling cannot revive revoked credentials');
+    assert.equal(employeeMcpAllowed({ get() { throw new Error('db down'); } }, pm1Id), false);
+    assert.equal(getMcpSettings({ get() { throw new Error('db down'); } }).enabled, false);
+    saveMcpSettings(db, { id: dirId, access: 'super_admin' }, { allowedRoles: [] });
+    assert.deepEqual(getMcpSettings(db).allowedRoles, []);
+    assert.equal((await mcpCall(pm1Tokens.access_token, 'ping')).status, 401);
 
     // 12. Verify www.bebest.am permanent HTTPS redirect (fixes MISDIRECTED_REQUEST)
     const prodCfg = { ...cfg, isProduction: true, appOrigin: 'https://bebest.am', allowedHosts: new Set(['bebest.am']) };

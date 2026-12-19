@@ -76,9 +76,9 @@ export function resolveMcpResource(cfg, req) {
 
 export function getMcpSettings(db) {
   const defaults = {
-    enabled: true,
-    allowedRoles: [...MCP_ALLOWED_ROLES],
-    allowedScopes: [...MCP_SCOPES],
+    enabled: false,
+    allowedRoles: [],
+    allowedScopes: [],
     personalTokensEnabled: false,
     rateLimitPerMin: 120,
     updatedBy: null,
@@ -87,15 +87,18 @@ export function getMcpSettings(db) {
   try {
     const row = db.get('SELECT * FROM mcp_settings WHERE id = 1');
     if (!row) return defaults;
+    const rawRoles = JSON.parse(row.allowed_roles_json);
+    const rawScopes = JSON.parse(row.allowed_scopes_json);
+    if (!Array.isArray(rawRoles) || !Array.isArray(rawScopes) || rawRoles.some(r => !MCP_ALLOWED_ROLES.includes(r)) || rawScopes.some(v => !MCP_SCOPES.includes(v))) return defaults;
     const roles = parseJsonArray(row.allowed_roles_json, defaults.allowedRoles)
       .filter(r => MCP_ALLOWED_ROLES.includes(r));
     const scopes = parseJsonArray(row.allowed_scopes_json, defaults.allowedScopes)
       .filter(s => MCP_SCOPES.includes(s));
     return {
-      enabled: Boolean(row.enabled),
-      allowedRoles: roles.length ? roles : defaults.allowedRoles,
-      allowedScopes: scopes.length ? scopes : ['pm.read'],
-      personalTokensEnabled: Boolean(row.personal_tokens_enabled),
+      enabled: Number(row.enabled) === 1,
+      allowedRoles: roles,
+      allowedScopes: scopes,
+      personalTokensEnabled: Number(row.personal_tokens_enabled) === 1,
       rateLimitPerMin: Math.min(1200, Math.max(10, Number(row.rate_limit_per_min) || 120)),
       updatedBy: row.updated_by ? Number(row.updated_by) : null,
       updatedAt: row.updated_at || null,
@@ -107,6 +110,11 @@ export function getMcpSettings(db) {
 
 export function saveMcpSettings(db, user, input = {}) {
   rejectUnknownFields(input || {}, ['enabled', 'allowedRoles', 'allowedScopes', 'personalTokensEnabled', 'rateLimitPerMin']);
+  if (user?.access !== 'super_admin') throw new HttpError(403, 'Super Admin required');
+  for (const key of ['enabled', 'personalTokensEnabled']) if (input[key] !== undefined && typeof input[key] !== 'boolean') throw new HttpError(400, 'Expected boolean');
+  for (const [key, allowed] of [['allowedRoles', MCP_ALLOWED_ROLES], ['allowedScopes', MCP_SCOPES]]) {
+    if (input[key] !== undefined && (!Array.isArray(input[key]) || input[key].some(v => !allowed.includes(v)))) throw new HttpError(400, 'Invalid MCP policy');
+  }
   const cur = getMcpSettings(db);
   const nextEnabled = input.enabled !== undefined ? (Boolean(input.enabled) ? 1 : 0) : (cur.enabled ? 1 : 0);
   const nextRoles = input.allowedRoles !== undefined
@@ -122,7 +130,7 @@ export function saveMcpSettings(db, user, input = {}) {
     ? (Boolean(input.personalTokensEnabled) ? 1 : 0)
     : (cur.personalTokensEnabled ? 1 : 0);
   const nextRate = input.rateLimitPerMin !== undefined
-    ? Math.trunc(Number(input.rateLimitPerMin))
+    ? input.rateLimitPerMin
     : cur.rateLimitPerMin;
   if (!Number.isInteger(nextRate) || nextRate < 10 || nextRate > 1200) {
     throw new HttpError(400, 'Лимит запросов MCP должен быть от 10 до 1200 в минуту');
@@ -597,7 +605,7 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
     return renderOAuthAuthorizePage({ cfg, res, authParams, errorMessage: 'Неверный email, пароль или учётная запись отключена' });
   }
 
-  if (!authParams.settings.allowedRoles.includes(userRow.access)) {
+  if (!employeeMcpAllowed(db, userRow.id) || !authParams.settings.allowedRoles.includes(userRow.access)) {
     db.appendAuditLog({
       actorUserId: userRow.id,
       actorRole: userRow.access,
@@ -804,7 +812,7 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
       "SELECT id, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
       codeRow.user_id
     );
-    if (!user || !user.active || user.deleted_at || user.account_status !== 'active' || !settings.allowedRoles.includes(user.access)) {
+    if (!user || !user.active || user.deleted_at || user.account_status !== 'active' || !employeeMcpAllowed(db, user.id) || !settings.allowedRoles.includes(user.access)) {
       throw new HttpError(403, 'Пользователь не имеет права на подключение MCP', 'ACCESS_DENIED');
     }
 
@@ -935,7 +943,7 @@ export async function handleOAuthToken(db, cfg, req, body = {}, ip = '', userAge
       "SELECT id, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?",
       tok.user_id
     );
-    if (!user || !user.active || user.deleted_at || user.account_status !== 'active' || !settings.allowedRoles.includes(user.access)) {
+    if (!user || !user.active || user.deleted_at || user.account_status !== 'active' || !employeeMcpAllowed(db, user.id) || !settings.allowedRoles.includes(user.access)) {
       revokeMcpConnection(db, tok.connection_id, null, 'account_disabled_or_role_denied');
       throw new HttpError(403, 'Доступ MCP для аккаунта отозван', 'ACCESS_DENIED');
     }
@@ -1133,8 +1141,8 @@ export function authenticateMcpBearer(db, cfg, req) {
   if (row.tokenType === 'personal' && !settings.personalTokensEnabled) {
     throw new HttpError(403, 'Персональные API-токены MCP отключены администратором', 'MCP_PERSONAL_TOKENS_DISABLED');
   }
-  if (!row.active || row.deletedAt || row.accountStatus !== 'active') return null;
-  if (!settings.allowedRoles.includes(row.access)) {
+  if (!row.active || !row.mfaEnabled || row.deletedAt || row.accountStatus !== 'active') return null;
+  if (!employeeMcpAllowed(db, row.userId) || !settings.allowedRoles.includes(row.access)) {
     throw new HttpError(403, 'Доступ MCP для вашей роли отключён', 'MCP_ROLE_FORBIDDEN');
   }
 
@@ -1186,7 +1194,7 @@ export function createPersonalMcpToken(db, cfg, req, user, input = {}, ip = '', 
   if (!settings.enabled || !settings.personalTokensEnabled) {
     throw new HttpError(403, 'Персональные API-токены MCP отключены администратором', 'MCP_PERSONAL_TOKENS_DISABLED');
   }
-  if (!settings.allowedRoles.includes(user.access)) {
+  if (!employeeMcpAllowed(db, user.id) || !settings.allowedRoles.includes(user.access)) {
     throw new HttpError(403, 'Вашей роли не разрешено создавать MCP токены');
   }
   const uRow = db.get('SELECT id, mfa_enabled, mfa_secret_enc, mfa_last_used_step FROM users WHERE id = ?', user.id);
@@ -1310,4 +1318,28 @@ export function listMcpConnections(db, { userId = null, includeRevoked = false }
     if (isMissingSchemaError(err)) return [];
     throw err;
   }
+}
+
+export function employeeMcpAllowed(db, userId) {
+  try {
+    const row = db.get('SELECT enabled FROM mcp_employee_permissions WHERE user_id = ?', userId);
+    return !row || Number(row.enabled) === 1;
+  } catch { return false; }
+}
+
+export function saveEmployeeMcpPermission(db, actor, userId, input, ip = '', userAgent = '') {
+  if (actor?.access !== 'super_admin') throw new HttpError(403, 'Super Admin required');
+  rejectUnknownFields(input || {}, ['enabled']);
+  if (!Number.isSafeInteger(userId) || userId <= 0 || typeof input?.enabled !== 'boolean') throw new HttpError(400, 'Invalid employee permission');
+  if (!db.get('SELECT id FROM users WHERE id = ? AND deleted_at IS NULL', userId)) throw new HttpError(404, 'Employee not found');
+  db.tx(() => {
+    db.run('INSERT OR IGNORE INTO mcp_employee_permissions (user_id, enabled) VALUES (?, 0)', userId);
+    db.run('UPDATE mcp_employee_permissions SET enabled = ?, updated_by = ?, updated_at = ? WHERE user_id = ?', input.enabled ? 1 : 0, actor.id, utcNowSql(), userId);
+    if (!input.enabled) {
+      db.run("UPDATE mcp_connections SET revoked_at = ?, revoked_by = ?, revoked_reason = 'employee_permission_revoked', updated_at = ? WHERE user_id = ? AND revoked_at IS NULL", utcNowSql(), actor.id, utcNowSql(), userId);
+      db.run('UPDATE mcp_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', utcNowSql(), userId);
+    }
+    db.appendAuditLog({ actorUserId: actor.id, actorRole: actor.access, action: 'mcp.employee_permission_updated', targetType: 'user', targetId: String(userId), status: 'success', ipAddress: ip, userAgent, details: { enabled: input.enabled } });
+  });
+  return { userId, enabled: input.enabled };
 }
