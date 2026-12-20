@@ -14,7 +14,7 @@ These instructions apply to every AI assistant working in this repository, inclu
 
 Every AI worker must report what actually happened, including audit-only, blocked, partial and unsuccessful tasks. Use Armenian for the user-facing report unless the user requests another language.
 
-For tasks that authorize repository edits, create or append your own log under `docs/audit/worklogs/<worker-id>.md` after each issue and before handing off. Use the template in the shared register. For read-only tasks, report in the conversation without writing files unless explicitly authorized. Only the designated coordinator consolidates the shared register.
+For tasks that authorize repository edits, create or append your own log under `docs/audit/worklogs/<worker>/<worker-id>.md` after each issue and before handing off. Use the template in the shared register. For read-only tasks, report in the conversation without writing files unless explicitly authorized. Only the designated coordinator consolidates the shared register.
 
 Include:
 

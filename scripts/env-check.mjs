@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {parseEnv} from 'node:util';
-import { inspectEnvReadiness, loadConfig } from '../src/config.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
-import { validateDataKeyAgainstEncryptedStore } from '../src/key-validation.mjs';
-import { decryptBackupToBuffer } from '../src/backup.mjs';
+import { inspectEnvReadiness, loadConfig } from '../src/core/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
+import { validateDataKeyAgainstEncryptedStore } from '../src/auth/key-validation.mjs';
+import { decryptBackupToBuffer } from '../src/db/backup.mjs';
 
 try {
   const args = process.argv.slice(2);

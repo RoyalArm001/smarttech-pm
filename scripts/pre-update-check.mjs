@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createEncryptedBackup } from '../src/backup.mjs';
-import { ensurePrivateDir, loadConfig } from '../src/config.mjs';
-import { sha256Hex } from '../src/crypto.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
-import { initializeMysqlSchema } from '../src/mysql-schema.mjs';
+import { createEncryptedBackup } from '../src/db/backup.mjs';
+import { ensurePrivateDir, loadConfig } from '../src/core/config.mjs';
+import { sha256Hex } from '../src/auth/crypto.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
+import { initializeMysqlSchema } from '../src/db/mysql-schema.mjs';
 
 function parseArg(name) {
   const prefix = `--${name}=`;

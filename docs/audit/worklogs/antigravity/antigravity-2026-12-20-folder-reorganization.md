@@ -1,0 +1,31 @@
+# Antigravity Worklog — 2026-12-20 (Full Repository & `src/` Folder Reorganization)
+
+- **Worker:** Antigravity (Google DeepMind agent)
+- **Branch / Base:** `main` at `d39683e` (`v2.0.9`)
+- **Scope:** Full repository file audit and folder reorganization across `src/`, `tests/`, `docs/`, and local `tmp/`, preserving 100% live cPanel/Passenger auto-update compatibility (`v1.7.9+` / `v1.10.2+` / `v2.0.9+`).
+- **Changes:**
+  - `src/` (50 files previously flat) separated cleanly into 9 dedicated domain folders with `git mv`:
+    - `src/core/` (7): `app.mjs`, `http.mjs`, `config.mjs`, `health.mjs`, `validation.mjs`, `i18n-server.mjs`, `countries.mjs`
+    - `src/auth/` (6): `auth.mjs`, `rbac.mjs`, `crypto.mjs`, `audit-integrity.mjs`, `key-validation.mjs`, `user-deletion.mjs`
+    - `src/db/` (10): `db.mjs`, `migrate.mjs`, `backup.mjs`, `sqlite-backup.mjs`, `mysql-db.mjs`, `mysql-wire.mjs`, `mysql-worker.mjs`, `mysql-probe.mjs`, `mysql-schema.mjs`, `mysql-migrate.mjs`
+    - `src/routes/` (10): `routes.mjs`, `setup.mjs`, `settings-routes.mjs`, `system-admin-routes.mjs`, `discussion-routes.mjs`, `support-routes.mjs`, `positions.mjs`, `mentions.mjs`, `task-reminders.mjs`, `presence.mjs`
+    - `src/storage/` (3): `storage.mjs`, `storage-routes.mjs`, `files.mjs`
+    - `src/mail/` (3): `mail.mjs`, `welcome-email.mjs`, `web-push.mjs`
+    - `src/integrations/` (6): `integrations-routes.mjs`, `integrations-nextcloud.mjs`, `integrations-google.mjs`, `integrations-net.mjs`, `integrations-store.mjs`, `nextcloud-control.mjs`
+    - `src/mcp/` (2): `mcp-server.mjs`, `mcp-oauth.mjs`
+    - `src/diagnostics/` (3): `diagnostics.mjs`, `diagnostics-routes.mjs`, `monitoring-and-incidents.mjs`
+  - Updated `lib/release.mjs` (`pack()`) to collect nested `src/<domain>/*.mjs` recursively and emit backwards-compatible flat `src/*.mjs` inside `smarttech-pm.json` (rewriting imports cleanly so `v1.7.9`, `v1.10.2`, `v2.0.9`, and live `bebest.am` auto-updater accept the release bundle without `Invalid release file`). Updated `scripts/build.mjs`, `src/core/config.mjs` (auto-resolving `APP_ROOT` in both nested and flat layouts), `src/mcp/mcp-oauth.mjs`, `app.js`, `scripts/maintenance.mjs`, `scripts/cpanel-install.sh`, and all imports in `server.mjs`, `lib/`, `scripts/`, `tests/`.
+  - `public/` (30 files) organized into clean subfolders while keeping only the 3 standard PWA root entrypoints (`index.html`, `sw.js`, `manifest.webmanifest`) at root:
+    - `public/styles/` (1): `app.css`
+    - `public/js/core/` (6): `app.js`, `i18n.js`, `countries-flags.js`, `maintenance.js`, `matrix.js`, `qr.js`
+    - `public/js/admin/` (4): `system-admin.js`, `mcp-admin.js`, `work-time-admin.js`, `employee-monitoring.js`
+    - `public/js/features/` (4): `integrations.js`, `info.js`, `support.js`, `file-preview.js`
+    - `public/js/vendor/` (2): `pdfjs.js`, `pdfjs-worker.js`
+    - `public/assets/icons/` (5), `public/assets/avatars/` (3), `public/assets/screenshots/` (2)
+  - Updated `src/core/http.mjs` (`resolvePublicAssetPath` in both `serveStaticFile` and `buildHash`), `src/mcp/mcp-oauth.mjs`, `scripts/build.mjs` (flattening `public/` into `dist/public/`), `lib/release.mjs` (`collectPublicFiles`), and all test disk reads.
+  - `tests/` (66 files) separated into 8 folders (`features/`, `security/`, `database/`, `deployment/`, `integrations/`, `browser/`, `ci/`, `helpers/`) with updated `package.json`, `.github/workflows/ci.yml`, `tests/ci/passenger.sh`, `tests/ci/mysql-staging.py`, and all imports.
+  - `docs/` organized (`docs/audit/reports/`, `docs/audit/worklogs/{antigravity,codex,copilot}/`, `docs/vendor/`, removed 5 unused duplicate SVGs in `docs/assets/ai/`, updated links in `WORK-REPORT.md`, `AI-PROMPTS.md`, `AGENTS.md`, `README.md`) and removed stale local `tmp/` logs.
+- **Verification:**
+  - Disk: 146 `.mjs` files syntax-checked, 0 broken imports; 0 broken markdown links.
+  - Release bundle (`dist/smarttech-pm.json`): `inspect()` PASS (142 files), unpacked bundle 82 `.mjs` files 0 broken imports, `scripts/build.mjs` PASS inside unpacked bundle, live ESM imports (`config`, `app`, `routes`, `mcp-oauth`, `mcp-server`, `mysql-db`, `diagnostics`) PASS.
+  - Local regression suite across all 5 test subfolders: **74/74 PASS** (`0` failures). Changes remain local pending user authorization to commit/push.

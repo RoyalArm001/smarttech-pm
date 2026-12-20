@@ -1,7 +1,7 @@
-import { createEncryptedBackup } from '../src/backup.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
-import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema.mjs';
+import { createEncryptedBackup } from '../src/db/backup.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
+import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/db/mysql-schema.mjs';
 
 const args = new Set(process.argv.slice(2));
 const cfg = loadConfig(process.env, { lenientSmtp: true });

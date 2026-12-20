@@ -67,7 +67,7 @@ function verifyReleaseCandidate(root, shared, id, schemaVer, { allowLegacyWithou
     }
 
     const pkgFile = path.join(dir, 'package.json');
-    const appModFile = path.join(dir, 'src', 'app.mjs');
+    const appModFile = fs.existsSync(path.join(dir, 'src', 'core', 'app.mjs')) ? path.join(dir, 'src', 'core', 'app.mjs') : path.join(dir, 'src', 'app.mjs');
     const hasUi = fs.existsSync(path.join(dir, 'dist', 'public', 'index.html')) || fs.existsSync(path.join(dir, 'public', 'index.html'));
     if (!fs.lstatSync(metaFile).isFile() || !fs.lstatSync(pkgFile).isFile() || !fs.existsSync(appModFile) || !hasUi) return null;
     const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));

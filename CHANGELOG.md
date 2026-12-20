@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.0 — 2026-12-20
+
+**Modular Project Architecture (`src/`, `public/`, `tests/`, `docs/`) & Backwards-Compatible Release Bundler**
+
+- **First `0..9` Minor Rollover (`2.0.9 → 2.1.0`):** Follows SmartTech PM's three-digit versioning policy (`2.0.9 → 2.1.0`).
+- **Modular Backend `src/` (50 modules → 9 domain folders, 0 loose root files):**
+  - `src/core/`, `src/auth/`, `src/db/`, `src/routes/`, `src/storage/`, `src/mail/`, `src/integrations/`, `src/mcp/`, `src/diagnostics/`.
+- **Modular Frontend `public/` (30 assets → clean domain folders + 3 standard PWA root entrypoints):**
+  - Root: `index.html`, `sw.js`, `manifest.webmanifest`.
+  - Subfolders: `public/styles/`, `public/js/{core,admin,features,vendor}/`, `public/assets/{icons,avatars,screenshots}/`.
+  - `src/core/http.mjs` resolves all root web URLs (`/app.js`, `/app.css`, `/logo.svg`, etc.) seamlessly from both organized `public/` and flat `dist/public/`, preserving full security traversal guards and PWA Service Worker compatibility.
+- **Modular Test Suite `tests/` (66 files → 8 folders, 0 loose root files):**
+  - `tests/features/`, `tests/security/`, `tests/database/`, `tests/deployment/`, `tests/integrations/`, `tests/browser/`, `tests/ci/`, `tests/helpers/` with synchronized `package.json` and `.github/workflows/ci.yml`.
+- **Organized Documentation `docs/`:**
+  - Moved historical audit/release reports to `docs/audit/reports/`, separated worker logs into `docs/audit/worklogs/{antigravity,codex,copilot}/`, moved PDF.js third-party notices to `docs/vendor/`, removed 5 unused duplicate SVGs in `docs/assets/ai/`, and cleaned stale local `tmp/` logs.
+- **100% Backwards-Compatible Live Auto-Updates (`lib/release.mjs`, `scripts/build.mjs`):**
+  - `pack()` collects nested `src/<domain>/*.mjs` and `public/**/*` recursively and emits canonical flat `src/*.mjs` and `public/*` paths in `smarttech-pm.json` (rewriting imports cleanly), ensuring direct automatic upgrades from `v1.7.9`, `v1.10.2`, and `v2.0.9` on `bebest.am` continue working without interruption.
+- **No database schema changes (remains Schema `026`, all historical `001..026` checksums preserved).**
+
 ## 2.0.9 — 2026-12-20
 
 **Opt-In Task Reminder Emails (Separate From In-App Notifications) & Per-Employee Admin Override (Schema `026`)**

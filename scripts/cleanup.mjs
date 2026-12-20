@@ -1,7 +1,7 @@
-import { ensureWeeklyBackup } from '../src/backup.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
-import { runStorageCleanup, evaluateAndRecordStorageAlerts } from '../src/storage.mjs';
+import { ensureWeeklyBackup } from '../src/db/backup.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
+import { runStorageCleanup, evaluateAndRecordStorageAlerts } from '../src/storage/storage.mjs';
 
 const cfg = loadConfig(process.env);
 const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));

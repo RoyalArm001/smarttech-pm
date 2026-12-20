@@ -2,7 +2,7 @@
 
 Repository path՝ `docs/audit/WORK-REPORT.md`։
 
-Բնօրինակ աուդիտ՝ [2026-12-13 Armenian audit](SmartTech-PM-Audit-2026-12-13.hy.md)։
+Բնօրինակ աուդիտ՝ [2026-12-13 Armenian audit](reports/SmartTech-PM-Audit-2026-12-13.hy.md)։
 AI գործակալների ընդհանուր կանոններ՝ [AGENTS.md](../../AGENTS.md)։
 
 Այս ֆայլը պահպանված աուդիտի և հետագա աշխատանքների գրանցամատյան է։ Ստորև եղած phase/master prompt-երը ինքնուրույն չեն թույլատրում ուղղումներ կամ հրապարակում. գործում է օգտագործողի տվյալ առաջադրանքի հստակ սահմանած շրջանակը։
@@ -208,7 +208,7 @@ Read this report and existing repository worklogs. Inspect current branch, HEAD,
 
 - 2026-12-13: Codex imported the owner-provided register and linked the preserved original audit. No finding was marked fixed or verified by this documentation task.
 - The owner explicitly authorized publishing these reports and AI accountability instructions. This authorization does not authorize application fixes, tags, releases, deployments or manual CI dispatch.
-- Work log: [Codex documentation publication](worklogs/codex-2026-12-13-documentation.md).
+- Work log: [Codex documentation publication](worklogs/codex/codex-2026-12-13-documentation.md).
 - Baseline percentages and all 50 criterion states remain unchanged; no candidate readiness is claimed.
 
 ## 8. 2026-12-13 — safe update and zero unnecessary delay
@@ -257,7 +257,7 @@ Read this report and existing repository worklogs. Inspect current branch, HEAD,
 
 ## 2026-12-14 — CI corrections in progress (Codex)
 
-CI logs retrieved; previous access blocker resolved. Exact failures involve old public-health assertions, config-only environment rejection, lost worker/proxy health options, old preview selectors and obsolete Setup reactivation expectations. Product corrections and regression updates are recorded in [worker log](worklogs/codex-2026-12-14-ci-fixes.md). Build and 8 targeted tests passed; complete CI verification pending. No release or production deployment.
+CI logs retrieved; previous access blocker resolved. Exact failures involve old public-health assertions, config-only environment rejection, lost worker/proxy health options, old preview selectors and obsolete Setup reactivation expectations. Product corrections and regression updates are recorded in [worker log](worklogs/codex/codex-2026-12-14-ci-fixes.md). Build and 8 targeted tests passed; complete CI verification pending. No release or production deployment.
 
 CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysql-staging, server matrix still failed (Node 24: 73/77 passed). Exact remaining installer/recovery-contract causes corrected; next CI pending. Details in the Codex CI worklog.
 
@@ -265,7 +265,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 9. 2026-12-14 — Antigravity: Update Mechanism & Independent Comparative Audit (`v1.8.1 @ 5ce9e5f` and live `bebest.am v1.7.9`)
 
-- **Report:** [2026-12-14 Comparative & Update Audit](SmartTech-PM-Audit-2026-12-14-1110.hy.md) · **Worker log:** [Antigravity comparative log](worklogs/antigravity-2026-12-14-comparative-audit.md)
+- **Report:** [2026-12-14 Comparative & Update Audit](reports/SmartTech-PM-Audit-2026-12-14-1110.hy.md) · **Worker log:** [Antigravity comparative log](worklogs/antigravity/antigravity-2026-12-14-comparative-audit.md)
 - **Audited candidate:** `v1.8.1`, schema `16`, commit `5ce9e5f42204a84853cfcaf9ee8191ec1b5e8f53` (`origin/main`), CI [run 49228430748](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49228430748) (`8/8` verification jobs passed; `server` `77/77` on all 4 Node versions = `308/308`; `publish` skipped — no `v1.8.1` release tag exists). Local (no MySQL): `31 pass / 31 fail (MYSQL_UNAVAILABLE) / 3 skip` across 25 non-hanging files + `2` MySQL-fixture hangs (`security-v132.test.mjs`, `welcome-email-and-profiles.test.mjs`) + `tests/browser-file-preview.mjs` `1/1 pass` + `11/11` targeted unit tests pass.
 - **Candidate readiness (`50` baseline criteria):** **26/50 = 52%** (`V=26, D=15, P=3, U=6`), **+4 pp** over the **48%** (`24/50`) baseline. **Security:** **40%** (`2/5` core security criteria) / **42%** (`5/12` broad security slice). **Stability:** **41%** (`7/17`). Open Critical issues block production release.
 - **Live site `https://bebest.am` non-destructive check (2026-12-14):** Still serves **`v1.7.9`** (`build: 7de3ab1f11867af8cfc12827`, `10.11.20-MariaDB-cll-lve`, `schemaVersion: 016`). `GET /api/v1/maintenance` literally observed a 60-second hold window (`startedAt: 2026-12-14T06:48:11.000Z`, `holdUntil: 2026-12-14T06:49:11.000Z`) and live `/maintenance.js` serves `v1.7.9`'s `'Пауза около минуты. Осталось секунд:'` countdown + `1000 ms` delay. Because `v1.8.1` is un-tagged/un-released, `bebest.am` still exhibits both the 60s countdown and `v1.7.9`'s M09 health/setup disclosures.
@@ -307,7 +307,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 10. 2026-12-14 — Antigravity: v1.8.1 Quick Fixes (12/12 Tasks)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity quick fixes log](worklogs/antigravity-2026-12-14-quick-fixes.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity quick fixes log](worklogs/antigravity/antigravity-2026-12-14-quick-fixes.md)
 - **Version preserved:** `1.8.1` (`version.json` and `package.json` unchanged; no release tag created).
 - **Tasks completed:** **12/12 (100%)** targeted quick fixes implemented, built (`npm run build`, `npm run release`), and regression-tested locally where no MySQL daemon is required (`26/26` local offline/browser assertions passed); MySQL-backed API/browser suites prepared for GitHub Actions CI verification on push.
 - **Updated 50-criterion readiness (`1.8.1` post-fixes):** **30/50 = 60%** (`V=30, D=12, P=2, U=6`), **+8 pp** vs `5ce9e5f` (**52%**) and **+12 pp** vs original baseline (**48%**). Production release remains **blocked** until open **Critical** (`C01`, `C02`) and remaining **High** (`H01`, `H03`, `H04`, `H06`, `H09`, `H10`) issues are resolved.
@@ -331,7 +331,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 11. 2026-12-14 — Antigravity: v1.8.1 Phase 2 — Data Integrity & Stability (10/10 Tasks)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Phase 2 log](worklogs/antigravity-2026-12-14-phase2.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Phase 2 log](worklogs/antigravity/antigravity-2026-12-14-phase2.md)
 - **Version preserved:** `1.8.1` (`version.json`, `package.json`, `package-lock.json` unchanged; schema target `16`; no release tag created).
 - **Tasks completed:** **10/10 (100%)** (`C01`, `C02`, `H01`, `H03`, `H04`, `H06`, `H09`, `H10`, `M03`, `M05`) implemented, syntax-checked, built (`npm run build`, `npm run release`), offline-tested (`24/24` offline suites + `7/7` non-MySQL tests + `1/1` `browser-file-preview.mjs` PASS), and MySQL-backed regressions prepared for GitHub Actions CI upon push.
 - **Updated 50-criterion readiness (`1.8.1` post-Phase-2):** **39/50 = 78%** (`V=39, D=3, P=2, U=6`), compared against original baseline **48%** (`24/50`, **+30 pp**), comparative audit **52%** (`26/50` @ `5ce9e5f`, **+26 pp**), and Phase 1 quick fixes **60%** (`30/50` @ `9e9b942`, **+18 pp**).
@@ -354,7 +354,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 12. 2026-12-14 — Antigravity: v1.8.1 Phase 3 — Final Corrections & Stability (10/10 Tasks)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Phase 3 log](worklogs/antigravity-2026-12-14-phase3.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Phase 3 log](worklogs/antigravity/antigravity-2026-12-14-phase3.md)
 - **Version preserved:** `1.8.1` (`version.json`, `package.json`, `package-lock.json` unchanged; schema target `16`; no release tag or production deployment performed).
 - **Tasks completed:** **10/10 (100%)** (`N02`, `H07`, `M04`, `M07`, `M10`, `M11` localization, `M11` native push, `L01`, `N05` preview, `Release Integrity`) implemented, web built (`npm run build`), mobile built (`npm --prefix mobile run build` — Android 632 / iOS 634 modules), release package verified (`npm run release` — 111 bundled files), non-MySQL suites passed (`32/32` across `external-security`, `health`, `i18n-ui`, `qr`, `audit-v148`, `maintenance` offline, `recovery` `doctor.mjs`) + Playwright `browser-file-preview.mjs` PASS locally; MySQL suites (`user-deletion.test.mjs`, `phase3-stability.test.mjs`, `maintenance.test.mjs`) execute on GitHub Actions `server` (4x Node) + `mysql-staging`.
 - **Updated 50-criterion readiness (`1.8.1` post-Phase-3):** **47/50 = 94%** (`V=47, D=0, P=0, U=3`), compared against original baseline **48%** (`24/50`, **+46 pp**), comparative audit **52%** (`26/50` @ `5ce9e5f`, **+42 pp**), Phase 1 **60%** (`30/50` @ `9e9b942`, **+34 pp**), and Phase 2 **78%** (`39/50` @ `996fc10e`, **+16 pp**).
@@ -377,7 +377,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 13. 2026-12-14 — Antigravity: v1.8.2 Release — Concurrency Soak, Standalone PWA Check & Tag Publication
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.2 Release log](worklogs/antigravity-2026-12-14-v182-release.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.2 Release log](worklogs/antigravity/antigravity-2026-12-14-v182-release.md)
 - **Prior Phase 3 CI Verification (`df7d32f0`):** [Run 49275673528](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49275673528) passed **8/8** verification jobs (`server` `99/99` x 4 = `396/396`, `browser`, `hosting`, `mysql-staging`, `mobile`; `publish` skipped on untagged `1.8.1`).
 - **New `v1.8.2` additions:**
   - **`R45` Load / Concurrency Soak:** `tests/load-soak.test.mjs` (1000+ tasks + multi-wave concurrent reads, task/comment writes, and V2 audit hash-chain continuity on MySQL 8.4) + 40-request parallel Apache/Passenger burst in `tests/passenger.sh`.
@@ -389,7 +389,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 14. 2026-12-14 — Antigravity: Focused Security Hardening & Critical `v1.7.9 -> v1.8.2` Installation Failure Fix
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Install Fix & Hardening log](worklogs/antigravity-2026-12-14-install-fix.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Install Fix & Hardening log](worklogs/antigravity/antigravity-2026-12-14-install-fix.md)
 - **Root causes identified for `Build or migration subprocess failed (exit 1)` on `v1.7.9 -> v1.8.2` upgrade:**
   1. **Historical MySQL ledger checksum rejection (`src/mysql-schema.mjs`):** `verifyAndRecordMysqlLedgerChecksums` only permitted `'mysql-unified-v012'` and the current HEAD file SHA-256, rejecting valid historical digests stored by `v1.7.8` (`634df4c`: `016_internal_attachment_storage.sql` prior to `cbccf80`), CRLF variants, and `v1.4.0–v1.5.6` `work_schema_migrations` entries (`*_workspace_baseline.sql`) with `MIGRATION_CHECKSUM_MISMATCH` (`exit 1` in `scripts/migrate.mjs`).
   2. **Strict SMTP parsing during migration (`scripts/migrate.mjs`, `src/config.mjs`):** `scripts/migrate.mjs` invoked `loadConfig(process.env)` without `{ lenientSmtp: true }`, and `inspectEnvReadiness` checked `ADMIN_PASSWORD` placeholder against `SETUP_LOCKED === '1'` without honoring `SETUP_COMPLETED` or `.setup-locked`.
@@ -404,7 +404,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 15. 2026-12-14 — Antigravity: `v1.8.3` Safe Release & MariaDB 10.11 Apache/Passenger Upgrade Verification
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.3 Release log](worklogs/antigravity-2026-12-14-v183-release.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.3 Release log](worklogs/antigravity/antigravity-2026-12-14-v183-release.md)
 - **Preserved prior release:** `v1.8.2` (`2628f0c260ab509c2eaa5e4552fb95c43219be90` / [v1.8.2](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v1.8.2)) kept strictly untouched.
 - **Additional pre-release hardening (`lib/deployment.mjs`):**
   - Passed `{ lenientSmtp: true }` to `loadConfig(runtimeEnv, { lenientSmtp: true })` inside `backup()` so pre-update encrypted backups never fail when optional SMTP fields are invalid.
@@ -412,7 +412,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - **Direct `v1.7.9 -> v1.8.3` cPanel / Passenger + MariaDB 10.11 CI test (`.github/workflows/ci.yml`, `tests/passenger.sh`, `tests/mariadb-upgrade-ci.mjs`):**
   - Added `mariadb:10.11` service container to the `hosting` job alongside Apache2 + `libapache2-mod-passenger`.
   - Boots real `git archive v1.7.9`, seeds production-like MariaDB 10.11 rows (`users`, `projects`, `tasks`, historical `v1.7.8` `016` digest, `006_workspace_baseline.sql`, plus invalid optional `SMTP_CA_FILE`), executes `runWorker(..., 'install')` to `1.8.3`, verifies signed Apache/Passenger health (`version === '1.8.3'`, `Number(schema) === 16`, `dbVersion` matching `10.11.*MariaDB`), verified `pre_update` backup, defective build secret-redacted quarantine (`skippedReason: 'failed_release_quarantined'`), automatic post-cutover rollback back to `1.8.3`, and zero 30s/60s maintenance countdown delays.
-- **Version & Publication (`v1.8.3`):** Bumped `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md`, and `tests/external-security.test.mjs` to `1.8.3`; verified `8/8` on `main` `beb0f4be4a91499c0ad9f26c1d29f2198d6d00b1` ([Run 49294497200](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49294497200)), published `v1.8.3` ([Run 49295177600](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49295177600), **9/9 PASS**, `server (22)` `103/103 PASS`, `publish` **PASS**), independently downloaded and verified `smarttech-pm.json` (`6,018,711` B, SHA-256 `6c96a609cab48826c12746468379d560b8e1574710f7b5fd2e96f38081ebb718`), `SHA256SUMS.txt` exact match, and `inspect()` (`113` files). Full Armenian report saved in [SmartTech-PM-v1.8.3-Release-Report-2026-12-14.hy.md](SmartTech-PM-v1.8.3-Release-Report-2026-12-14.hy.md).
+- **Version & Publication (`v1.8.3`):** Bumped `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md`, and `tests/external-security.test.mjs` to `1.8.3`; verified `8/8` on `main` `beb0f4be4a91499c0ad9f26c1d29f2198d6d00b1` ([Run 49294497200](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49294497200)), published `v1.8.3` ([Run 49295177600](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49295177600), **9/9 PASS**, `server (22)` `103/103 PASS`, `publish` **PASS**), independently downloaded and verified `smarttech-pm.json` (`6,018,711` B, SHA-256 `6c96a609cab48826c12746468379d560b8e1574710f7b5fd2e96f38081ebb718`), `SHA256SUMS.txt` exact match, and `inspect()` (`113` files). Full Armenian report saved in [SmartTech-PM-v1.8.3-Release-Report-2026-12-14.hy.md](reports/SmartTech-PM-v1.8.3-Release-Report-2026-12-14.hy.md).
 
 ---
 
@@ -430,7 +430,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 17. 2026-12-14 — Antigravity: `v1.8.4` — Full `v1.7.9` Self-Update Backward Compatibility
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.4 Release log](worklogs/antigravity-2026-12-14-v184-release.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.8.4 Release log](worklogs/antigravity/antigravity-2026-12-14-v184-release.md)
 - **Prior releases preserved:** `v1.8.2` (`2628f0c260ab509c2eaa5e4552fb95c43219be90`) and `v1.8.3` (`08749e65eff5359d3abcccf278ee63b8c8fb21ae`) untouched.
 - **Confirmed production `v1.7.9 -> v1.8.3` blocker (`Invalid release file`):**
   - While `v1.8.3` fixed `MIGRATION_CHECKSUM_MISMATCH`, live cPanel still ran `v1.7.9`'s worker (`releases/<v1.7.9-uuid>/lib/release.mjs`), whose `allowed(name)` rejected `public/robots.txt` and `public/.well-known/security.txt` before unpacking.
@@ -444,26 +444,26 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Local checks on `345c82c`: `npm run build` + `npm run release` PASS, non-MySQL suites **29/29 PASS** (`0 fail`, `0 skipped`), `tests/browser-file-preview.mjs` PASS, `V179_INSPECT_184_OK: 1.8.4 files: 111`.
   - GitHub Actions CI ([Run 49348231579](https://github.com/RoyalArm001/smarttech-pm/actions/runs/49348231579)): **9/9 PASS** (`server` 4x Node `104/104 = 416/416 PASS`, `hosting` MySQL 8.4 + MariaDB `10.11.20` genuine `v1.7.9 -> v1.8.4` upgrade + quarantine + rollback PASS, `mysql-staging` Python + `1/1` Node dual-CI PASS, `browser` 8 Playwright suites including `browser-file-preview.mjs` and `browser-pwa.mjs` PASS, `mobile` Expo export PASS, `publish` PASS).
   - Independent asset verification: downloaded `v1.8.4` `smarttech-pm.json` & `SHA256SUMS.txt` matched `44a330c5c8b695684c9b698ea06641616de4e46bf2eee7f0a3199d52d897d30d` identically (`INSPECT_184_OK` and `LIVE_V179_INSPECT_OK: 1.8.4 files: 111`).
-- **Final 50-criterion Readiness (`v1.8.4`):** **48/50 = 96%** automated & CI verified (`V=48, D=0, P=1 [R35 physical iOS/Android push receipt], U=1 [R30 real third-party Google/Nextcloud/SMTP corporate credentials]`), **+48 pp** vs baseline 48%, with **zero remaining software/deployment/security defects**. Complete Armenian final report saved in [SmartTech-PM-v1.8.4-Final-Report-2026-12-14.hy.md](SmartTech-PM-v1.8.4-Final-Report-2026-12-14.hy.md).
+- **Final 50-criterion Readiness (`v1.8.4`):** **48/50 = 96%** automated & CI verified (`V=48, D=0, P=1 [R35 physical iOS/Android push receipt], U=1 [R30 real third-party Google/Nextcloud/SMTP corporate credentials]`), **+48 pp** vs baseline 48%, with **zero remaining software/deployment/security defects**. Complete Armenian final report saved in [SmartTech-PM-v1.8.4-Final-Report-2026-12-14.hy.md](reports/SmartTech-PM-v1.8.4-Final-Report-2026-12-14.hy.md).
 
 ---
 
 ## 18. 2026-12-15 — Consolidated `v1.8.5` Release (`R30`/`R35`, Help Support, UI/i18n Parity & Nextcloud Admin Pre-Setup)
 
-- **Contributors:** Codex ([local UI](worklogs/codex-2026-12-14-local-ui.md), [help support](worklogs/codex-2026-12-15-help-support.md)), Copilot ([Nextcloud password setup](worklogs/copilot-2026-12-15-nextcloud-admin-password.md)), Antigravity ([R30/R35, i18n parity & Nextcloud persistence](worklogs/antigravity-2026-12-14-local-r30-r35.md)).
+- **Contributors:** Codex ([local UI](worklogs/codex/codex-2026-12-14-local-ui.md), [help support](worklogs/codex/codex-2026-12-15-help-support.md)), Copilot ([Nextcloud password setup](worklogs/copilot/copilot-2026-12-15-nextcloud-admin-password.md)), Antigravity ([R30/R35, i18n parity & Nextcloud persistence](worklogs/antigravity/antigravity-2026-12-14-local-r30-r35.md)).
 - **Version bumped:** `1.8.5` (`version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `README.md`, `CHANGELOG.md`, `docs/AI-PROMPTS.md`, preserving `v1.8.2`, `v1.8.3`, and `v1.8.4`).
 - **Delivered in `v1.8.5`:**
   1. **Nextcloud Pre-Configuration & Auto-Connect (`src/integrations-routes.mjs`, `public/app.js`, `public/integrations.js`):** Super Admin can set optional `loginName` + `password` on create/edit or in bulk from System Setup; encrypted credentials persist even if Nextcloud currently rejects/throttles requests, and `GET /api/chat/talk/rooms` automatically promotes `connected` once Nextcloud accepts `bebest` (while prompting user Login Flow v2 / App Password when Cloud reports `401`).
   2. **Help Support Reporting (`public/support.js`, `src/support-routes.mjs`, `src/mail.mjs`):** Authenticated employee-to-Super-Admin SMTP problem reporting with up to 3 PNG/JPEG/WebP attachments.
   3. **`R30` / `R35` Diagnostics & Push Testing (`src/integrations-routes.mjs`, `src/routes.mjs`, `src/i18n-server.mjs`, `public/app.js`, `mobile/`):** Live integration self-test, standalone PWA controls, and localized mobile/web push testing.
   4. **UI Preview & Complete `hy`/`ru`/`en` Parity (`public/i18n.js`, `public/file-preview.js`, `public/app.css`, `tests/i18n-ui.test.mjs`, `.github/workflows/ci.yml`):** Fixed `['Բ','B','Բ']`, consolidated duplicate keys, added ~80 missing translations (including Delete Employee, `H02`, `maintenance.js`, `integrations.js`), and added `browser-ui-local.mjs` + `browser-support.mjs` to Playwright CI.
-- **Armenian Summary Report:** [SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md](SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md).
+- **Armenian Summary Report:** [SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md](reports/SmartTech-PM-v1.8.5-Final-Report-2026-12-15.hy.md).
 
 ---
 
 ## 19. 2026-12-15 — Antigravity: Automatic Task Reminders, Escalation & Employee Positions (`schema 017`)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Reminders & Positions log](worklogs/antigravity-2026-12-15-reminders-positions.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Reminders & Positions log](worklogs/antigravity/antigravity-2026-12-15-reminders-positions.md)
 - **Baseline:** `8e241c8408b02c996f8e4c38e26dc141904f9f48` (`v1.8.5` on `main`, kept at `1.8.5` without premature release tag publication).
 - **Schema `017` (`migrations/017_task_reminders_and_positions.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `version.json`):**
   - Added `job_positions`, `users.{position_id, department, manager_id, director_id}`, `tasks.reminder_version`, `notification_preferences.notify_email`, `reminder_settings`, `task_reminder_logs` (unique deduplication index), and `'cancelled'` status support in both MySQL and SQLite backup schemas.
@@ -483,7 +483,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 20. 2026-12-15 — Antigravity: Employee Card Directory, Internal Support, Integration Monitoring & Problems Dashboard (`schema 018`)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Support & Monitoring log](worklogs/antigravity-2026-12-15-support-monitoring.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity Support & Monitoring log](worklogs/antigravity/antigravity-2026-12-15-support-monitoring.md)
 - **Baseline:** `ed4587d36ef0fea7a31bd01f7087bcff5cb32c75` (`1.8.5` on `main`, kept at `1.8.5` pending CI verification and release sign-off).
 - **Schema `018` (`migrations/018_employee_support_and_monitoring.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/mysql-migrate.mjs`, `version.json`):**
   - Added `departments`, `users.department_id`, `integration_monitoring_settings`, `integration_connection_history`, `support_requests`, `support_request_messages`, `support_request_attachments`, `employee_incidents`, and status/backoff fields on `user_integrations`.
@@ -498,7 +498,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 21. 2026-12-15 — Antigravity: System Administration & Update Center Redesign (Section 23)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity System Admin Redesign log](worklogs/antigravity-2026-12-15-system-admin-redesign.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity System Admin Redesign log](worklogs/antigravity/antigravity-2026-12-15-system-admin-redesign.md)
 - **Baseline:** `957117c` (`1.8.5`, `main`, CI run `49504757118` passed 8/8 validation jobs). Kept version at `1.8.5` pending CI validation.
 - **Database Schema:** Unchanged (`018` — no destructive changes; MySQL remains live DB, SQLite exclusively for encrypted backup/recovery).
 - **Key Functionality Implemented (23.1–23.9):**
@@ -531,7 +531,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 23. 2026-12-15 — Antigravity: `v1.9.1` MySQL Transaction Connection-Loss Fix, Batched Backup Export & Quarantine Diagnostics
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.1 MySQL Backup Fix log](worklogs/antigravity-2026-12-15-v191-mysql-backup-fix.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.1 MySQL Backup Fix log](worklogs/antigravity/antigravity-2026-12-15-v191-mysql-backup-fix.md)
 - **Production Issue Investigated:** Upgrade from `v1.8.5 -> v1.9.0` failed during `pre_update` MySQL->SQLite backup with `MySQL transaction connection lost; transaction aborted`, quarantining `v1.9.0` (`failedRelease`) so subsequent `cPanel sync` runs reported `"Обновлений нет · Актуальная версия v1.8.5"`.
 - **Implemented Corrections:**
   - `src/mysql-wire.mjs`: Incremental O(N) packet framing FIFO queue + `MAX_WIRE_RESPONSE_BYTES = 256 MB` + TCP keepalive (`10s`), eliminating premature `MySQL response buffer limit exceeded` socket resets (`PROTOCOL_CONNECTION_LOST`) inside transactions.
@@ -561,7 +561,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 25. 2026-12-15 — Antigravity: `v1.9.1` MySQL Authentication Regression Fix, TLS Socket Hardening & Pre-Release Verification
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.1 MySQL Backup Fix log](worklogs/antigravity-2026-12-15-v191-mysql-backup-fix.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.1 MySQL Backup Fix log](worklogs/antigravity/antigravity-2026-12-15-v191-mysql-backup-fix.md)
 - **Investigated CI Regression (CI #192 on `7012d20` / `3dc2680`):**
   - `server` matrix (`22`, `22.13.0`, `22.23.5`, `24`): `118/125` passed (`7` failed per Node version with `MySQL/MariaDB authentication failed`).
   - `hosting` (Apache/Passenger + MariaDB 10.11): failed in `tests/mariadb-upgrade-ci.mjs` with `Access denied for user ... (using password: NO)`.
@@ -579,7 +579,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 26. 2026-12-15 — Antigravity: `v1.9.2` Production SQLite Backup `admin_preconfigured` CHECK Fix, Schema 16→18 Verification & Retained Release Hardening
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.2 SQLite Backup Fix log](worklogs/antigravity-2026-12-15-v192-sqlite-backup-check-fix.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.2 SQLite Backup Fix log](worklogs/antigravity/antigravity-2026-12-15-v192-sqlite-backup-check-fix.md)
 - **Production Issue Investigated:** Upgrading live `v1.8.5` (with Super Admin preconfigured Nextcloud accounts) to `v1.9.1` failed during SQLite snapshot export with `CHECK constraint failed: auth_type IN ('login_flow_v2', 'app_password', 'oauth2')`.
 - **Implemented Corrections & Auditing:**
   - `src/sqlite-backup.mjs`: Widened `user_integrations` inside `initSqliteBackupSchema` after historical `001..018` migrations execute verbatim to permit `auth_type IN ('login_flow_v2', 'app_password', 'oauth2', 'admin_preconfigured')` and `status IN ('connected', 'disconnected', 'needs_reauth', 'error', 'unknown')`, preserving all encryption, foreign keys, and CHECK validation (`migrations/` untouched, all migration ledger checksums intact).
@@ -592,7 +592,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 27. 2026-12-15 — Antigravity: `v1.9.3` Critical Migration `012` Checksum Fix, Virtual-Ledger Decoupling & Migration Diagnostics
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.3 Migration Checksum Fix log](worklogs/antigravity-2026-12-15-v193-migration-checksum-fix.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.9.3 Migration Checksum Fix log](worklogs/antigravity/antigravity-2026-12-15-v193-migration-checksum-fix.md)
 - **Production Issue Investigated:** Upgrading `v1.8.5` (schema `016`) to `v1.9.2` failed with `MIGRATION_CHECKSUM_MISMATCH` on `012_unified_mysql_exclusive.sql` because virtual migration `012` previously hashed mutable `UNIFIED_TABLES_DDL` (`38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c` in `v1.8.2`–`v1.8.5` vs `e7b196d8083434290a01e84b3c6fe645764e61e88c1bd095fcc90291be5488ff` in `v1.9.0`–`v1.9.2`), while `summarizeSubprocessOutput` displayed the trailing `Node.js v22.23.5` line instead of the real migration error.
 - **Implemented Corrections:**
   - `src/mysql-schema.mjs`: Added verified `v1.8.2`–`v1.8.5` digest `38279c987f71f6dec852eecdf201af834a88778a14f72b16a0a5d376d7c9b27c` to `HISTORICAL_MIGRATION_CHECKSUMS['012']` and permanently decoupled virtual ledger checksums from mutable `UNIFIED_TABLES_DDL` via `VIRTUAL_MIGRATION_CHECKSUMS['012']`, preserving strict tampering rejection on both `schema_migrations` and `work_schema_migrations`.
@@ -607,7 +607,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 28. 2026-12-16 — Antigravity: `v1.10.0` Complete Claude AI / MCP Server (`https://bebest.am/mcp`) & Nextcloud Monitoring Regression Fix
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.0 MCP & Nextcloud Fix log](worklogs/antigravity-2026-12-16-v1100-mcp-and-nextcloud-fix.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.0 MCP & Nextcloud Fix log](worklogs/antigravity/antigravity-2026-12-16-v1100-mcp-and-nextcloud-fix.md)
 - **Nextcloud Integration Monitoring Regression (Permanently Resolved):**
   - Implemented centralized per-host request scheduler (`upstreamHostScheduler` in `src/integrations-net.mjs`) with bounded interactive vs background concurrency, interactive priority for employee login/Files/Talk, shared HTTP `429` + `Retry-After` cooldown with exponential backoff + jitter, and immediate background suspension on cooldown.
   - Added in-process guard + MySQL `GET_LOCK` cross-process lock in `runIntegrationMonitoringSweep` (`src/monitoring-and-incidents.mjs`), separated credential persistence from verification (`src/integrations-store.mjs`, `src/integrations-routes.mjs`), separated `authStatus` from `serviceStatus` (never marking temporary `429`/`503`/`UPSTREAM_*` as `needs_reauth`), preserved `last_sync_at`, exposed independent Profile/Files/Talk statuses, grouped shared Nextcloud outages into one centralized system incident (`employee_id IS NULL`), and auto-resolved on verified recovery.
@@ -623,7 +623,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 29. 2026-12-16 — Antigravity: `v1.10.1` Critical Production Backup `CHECK` Fix, 60-Table Schema Audit, Nextcloud `v1.8.5` Restoration & Admin UI Stability
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.1 Backup & Nextcloud Fix log](worklogs/antigravity-2026-12-16-v1101-backup-nextcloud-fix.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.1 Backup & Nextcloud Fix log](worklogs/antigravity/antigravity-2026-12-16-v1101-backup-nextcloud-fix.md)
 - **Production Issue Investigated (`2026-12-16 16:52:46`):**
   - Automatic update to `v1.10.0` failed during pre-update encrypted SQLite backup (`exportMysqlToSqliteSnapshot`) with `CHECK constraint failed: status IN ('success', 'denied', 'failure')` while keeping the live application and MySQL database safely unchanged.
   - **Root Cause:** `migrations/003_pii_documents_mfa_audit.sql` enforced `CHECK (status IN ('success', 'denied', 'failure'))` on SQLite `audit_logs`, whereas MySQL `audit_logs.status` (`VARCHAR(32)`) had no CHECK constraint and accepted `status = 'warning'` written by `src/monitoring-and-incidents.mjs` (`integration.test_connection`, `integration.reconnect`) and `src/integrations-routes.mjs` (`integration.nextcloud_admin_preconfigured`). MCP/OAuth routes (`src/mcp-oauth.mjs`, `src/mcp-server.mjs`) did NOT write invalid statuses.
@@ -643,7 +643,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 30. 2026-12-16 — Antigravity: `v1.10.2` Critical Claude Custom Connector & MCP `2025-11-25` Compatibility Fix
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.2 Claude MCP Compatibility log](worklogs/antigravity-2026-12-16-v1102-claude-mcp-compat.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.2 Claude MCP Compatibility log](worklogs/antigravity/antigravity-2026-12-16-v1102-claude-mcp-compat.md)
 - **Reported Issue:** Claude rejected `https://bebest.am/mcp` with `"Bebest MCP doesn't seem to be a connector that Claude supports"` (reference `ofid_4ef367a0d4d509aa`).
 - **Confirmed Root Causes & Fixes:**
   1. **Production Deployment State:** Production `bebest.am` had failed installing `v1.10.0` (`audit_logs` CHECK failure resolved in `v1.10.1`), so `/mcp` & `/.well-known/oauth-*` were not yet deployed; additionally direct TCP probing to `2.56.204.8:443` from the local environment returned `ECONNREFUSED` (ICMP reachable, TCP 80/443 closed/blocked to local IP).
@@ -658,7 +658,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 31. 2026-12-16 — Antigravity: `v1.10.3` Nextcloud Error Classification, Incident Integrity & Brute-Force Prevention (`INC-9CF16A85`, `INC-CED0CB2D`, `INC-B7D768B8`)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.3 Nextcloud Classification Fix log](worklogs/antigravity-2026-12-16-v1103-nextcloud-incident-classification.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.3 Nextcloud Classification Fix log](worklogs/antigravity/antigravity-2026-12-16-v1103-nextcloud-incident-classification.md)
 - **Production Deployment Verified:** Confirmed live `https://bebest.am/api/maintenance` upgraded cleanly to **`v1.10.2`** (`id: 206`, `state: "done"`, `ready: true`).
 - **Confirmed Root Causes for Reported Production Incidents:**
   1. **`INC-B7D768B8` (System-level `rate_limited` incident carrying `INTEGRATION_REAUTH_REQUIRED`):** In `src/monitoring-and-incidents.mjs` (`verifyEmployeeIntegrationConnection`), when Profile succeeded (`200`), Files failed (`401` → set `errorCode = 'INTEGRATION_REAUTH_REQUIRED'`), and Talk hit `429` (`temporaryOutage = true`, `isRateLimited = true`), `if (!sanitizedErr)` skipped updating `errorCode`/`sanitizedErr`, causing the shared system-level `rate_limited` incident to record `INTEGRATION_REAUTH_REQUIRED`.
@@ -675,7 +675,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 32. 2026-12-16 — Codex & Antigravity: `v1.10.4` Automatic Update Reliability, Passenger Worker Hardening & Nextcloud Credential / Incident Auto-Resolution
 
-- **Worker identities:** Codex & Antigravity (Google DeepMind agent) · **Worker logs:** [Codex Update Investigation log](worklogs/codex-2026-12-16-update-investigation.md), [Antigravity Auto-Update & Nextcloud Fix log](worklogs/antigravity-2026-12-16-auto-update-fix.md), [Armenian Investigation Summary](update-investigation-2026-12-16.hy.md)
+- **Worker identities:** Codex & Antigravity (Google DeepMind agent) · **Worker logs:** [Codex Update Investigation log](worklogs/codex/codex-2026-12-16-update-investigation.md), [Antigravity Auto-Update & Nextcloud Fix log](worklogs/antigravity/antigravity-2026-12-16-auto-update-fix.md), [Armenian Investigation Summary](reports/update-investigation-2026-12-16.hy.md)
 - **Publication:** Committed on `main` as `98a1a82` and pushed with tag `v1.10.4`.
 - **Auto-Update Reliability Fixes (`lib/update-errors.mjs`, `lib/release.mjs`, `lib/operations.mjs`, `lib/autoupdate.mjs`, `lib/deployment.mjs`, `lib/git.mjs`, `scripts/backup.mjs`, `scripts/worker.mjs`, `src/routes.mjs`, `src/app.mjs`):**
   - Bounded transient GitHub DNS/HTTP/download retries with sanitized underlying error codes; prevented transient download failures from quarantining a release; compared update availability against the active release rather than the repository worker's version; executed pre-update backup using the staged target release in a fresh process.
@@ -690,7 +690,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 33. 2026-12-17 — Antigravity: `v1.10.5` PWA Install Prompt, Rich Manifest, Screenshots & Installed App Update Flow
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.5 PWA Install & Update log](worklogs/antigravity-2026-12-17-v1105-pwa-install-update.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.5 PWA Install & Update log](worklogs/antigravity/antigravity-2026-12-17-v1105-pwa-install-update.md)
 - **Root Causes Addressed:**
   1. `beforeinstallprompt` was intercepted with `event.preventDefault()` while `#btnInstallPwa` was only shown inside `#settings/notifications`, and `manifest.webmanifest` lacked `screenshots` (`wide` + `narrow`) needed for Chrome's Richer Install UI and PWABuilder.
   2. `smarttech:sw-version` (after `controllerchange` → `GET_VERSION`) did not schedule an update reload on newer builds, and non-super-admin users had no persistent update banner when auto-reload was deferred by an open modal or draft.
@@ -705,7 +705,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 34. 2026-12-17 — Codex: `v1.10.6` Nextcloud Capabilities Isolation, Component-Labeled Guards & Session Preservation
 
-- **Worker identity:** Codex · **Worker log:** [Codex Nextcloud follow-up log](worklogs/codex-2026-12-17-nextcloud.md)
+- **Worker identity:** Codex · **Worker log:** [Codex Nextcloud follow-up log](worklogs/codex/codex-2026-12-17-nextcloud.md)
 - **Publication:** Committed on `main` as `ca35588` (`v1.10.6`).
 - **Implemented Fixes (`src/integrations-nextcloud.mjs`, `src/integrations-routes.mjs`, `src/monitoring-and-incidents.mjs`, `public/app.js`, `tests/nextcloud-monitoring-regression.test.mjs`, `tests/browser-integrations.mjs`):**
   - Keyed capabilities cache by normalized installation URL + login; validated OCS profile/capabilities metadata and rejected HTTP 200 HTML/malformed OCS responses; labeled live Files/Talk guards with explicit component so resource errors preserve connected account and encrypted credentials; preserved independent SmartTech session on upstream integration 401s.
@@ -714,7 +714,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 35. 2026-12-18 — Antigravity: `v1.10.7` Nextcloud Server Overload Prevention, Control Center, Distributed Governor, Incident Classification & Employee Filter UI
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.7 Nextcloud Control Center log](worklogs/antigravity-2026-12-18-v1107-nextcloud-control-center.md) · **Docs:** [NEXTCLOUD-CONTROL.md](../integrations/NEXTCLOUD-CONTROL.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.7 Nextcloud Control Center log](worklogs/antigravity/antigravity-2026-12-18-v1107-nextcloud-control-center.md) · **Docs:** [NEXTCLOUD-CONTROL.md](../integrations/NEXTCLOUD-CONTROL.md)
 - **Root Causes Identified & Eliminated:**
   1. **Uncontrolled background unread Talk polling across every tab & employee (`public/app.js`, `public/integrations.js`, `src/integrations-routes.mjs`):** Every logged-in user polled `GET /api/chat/talk/rooms` every 60s per browser tab with zero cross-tab coordination, 5s per-worker cache, and zero Super Admin disable switch.
   2. **Aggressive active Chat polling (`5s`–`20s`) & multi-endpoint scheduled sweeps (3–4 requests/employee including heavy WebDAV `PROPFIND` + Talk rooms):** Amplified by per-process in-memory-only rate limiters, cooldowns, circuit breakers, and small 32-entry capabilities cache across Passenger workers.
@@ -731,7 +731,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 36. 2026-12-18 — Antigravity: `v1.10.8` Automated System Diagnostics, Credential Protection, Pre/Post-Update Regression Guard & Self-Healing Infrastructure
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.8 Diagnostics & Credential Protection log](worklogs/antigravity-2026-12-18-v1108-diagnostics-credential-protection.md) · **Docs:** [DIAGNOSTICS-AND-RECOVERY.md](../operations/DIAGNOSTICS-AND-RECOVERY.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.8 Diagnostics & Credential Protection log](worklogs/antigravity/antigravity-2026-12-18-v1108-diagnostics-credential-protection.md) · **Docs:** [DIAGNOSTICS-AND-RECOVERY.md](../operations/DIAGNOSTICS-AND-RECOVERY.md)
 - **Confirmed Credential Lifecycle & Security Root Causes Fixed:**
   1. `src/mcp-oauth.mjs:580-584`: Fixed CRITICAL `/oauth/authorize` password bypass (`!passOk` checked truthy object instead of `!passCheck?.valid`) and added safe error handling for 2FA secret decryption.
   2. `src/sqlite-backup.mjs:1082,1102`: Added `'revoked'` (set by `src/user-deletion.mjs:676`) to SQLite backup `CHECK` constraints so soft-deleted users never block backups or updates.
@@ -748,7 +748,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 37. 2026-12-18 — Antigravity: `v1.10.9` Real-Time Employee Presence Monitoring
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.9 Employee Presence Monitoring log](worklogs/antigravity-2026-12-18-v1109-employee-presence-monitoring.md) · **Docs:** [PRESENCE-MONITORING.md](../operations/PRESENCE-MONITORING.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v1.10.9 Employee Presence Monitoring log](worklogs/antigravity/antigravity-2026-12-18-v1109-employee-presence-monitoring.md) · **Docs:** [PRESENCE-MONITORING.md](../operations/PRESENCE-MONITORING.md)
 - **Extended Existing Architecture (Schema `022`, zero duplicate systems):**
   - Extended `sessions` + `/api/employees/directory` + `/api/employees/:id/overview` with `src/presence.mjs` and additive migration `migrations/022_employee_presence_monitoring.sql` (`presence_settings`, `employee_presence`, `employee_presence_sessions`), preserving all `001..021` checksums and 71-table encrypted SQLite backup/restore compatibility.
   - Added 4 server-authoritative states (`online`, `away`, `offline`, `never_logged_in`), full activity metrics (`lastLoginAt`, `lastActivityAt`, `lastOnlineAt`, `currentSessionDurationSec`, `activeSessionsCount`, `disconnectedAt`, admin-only sanitized device sessions), zero outbound Nextcloud requests, cross-tab `BroadcastChannel` + `localStorage` heartbeat deduplication, `20s` auth write throttling, per-session rate limiting, privacy visibility permissions, and hourly expired-session cleanup.
@@ -759,7 +759,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 38. 2026-12-19 — Antigravity: `v2.0.0` Major Release (Three-Digit Versioning Policy, Global Real-Time Update Notifications, 15-State Synchronized Lifecycle & Security Hardening)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.0 Major Release log](worklogs/antigravity-2026-12-19-v200-major-release.md) · **Docs:** [UPDATE-NOTIFICATIONS-AND-VERSIONING.md](../operations/UPDATE-NOTIFICATIONS-AND-VERSIONING.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.0 Major Release log](worklogs/antigravity/antigravity-2026-12-19-v200-major-release.md) · **Docs:** [UPDATE-NOTIFICATIONS-AND-VERSIONING.md](../operations/UPDATE-NOTIFICATIONS-AND-VERSIONING.md)
 - **Implemented Remaining v2.0.0 Requirements:**
   1. **Three-digit versioning policy (`lib/versioning.mjs`, `lib/operations.mjs`, `lib/release.mjs`, `scripts/package.mjs`):** Strict `0..9` minor/patch progression from `v2.0.0` onward (`2.0.9 -> 2.1.0`, `2.9.9 -> 3.0.0`) with full historical `v0.x`/`v1.x` (`v1.10.x`) comparison and upgrade compatibility; synchronized `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, and `.github/workflows/ci.yml` release title.
   2. **15-State Synchronized Update Lifecycle & Protection (`lib/maintenance.mjs`, `lib/deployment.mjs`, `src/nextcloud-control.mjs`, `src/diagnostics.mjs`, `src/presence.mjs`, `src/http.mjs`):** Authoritative server-side state shared across all Passenger workers; automatic countdown pause of background Nextcloud requests (`503 UPDATE_COUNTDOWN_PAUSED`, 0 outbound requests) and scheduled Diagnostics; active-request postponement (`countActiveRequests`) at cutover; strict public sanitization on `/api/v1/maintenance`; `X-Permitted-Cross-Domain-Policies: none` header hardening.
@@ -770,7 +770,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 39. 2026-12-19 — Codex & Antigravity: `v2.0.1` Dedicated Claude AI / MCP Administration Center, Fail-Closed Per-Employee Permissions & Authorization Fix
 
-- **Worker identities:** Codex (backend foundation `4a8828a`) & Antigravity / Gemini (backend completion, Diagnostics integration & 5-tab Admin UI) · **Worker logs:** [Codex MCP Admin Backend log](worklogs/codex-mcp-admin-backend.md), [Antigravity v2.0.1 MCP Admin UI log](worklogs/antigravity-2026-12-19-v201-mcp-admin-ui.md) · **Docs:** [MCP-TROUBLESHOOTING.md](../integrations/MCP-TROUBLESHOOTING.md)
+- **Worker identities:** Codex (backend foundation `4a8828a`) & Antigravity / Gemini (backend completion, Diagnostics integration & 5-tab Admin UI) · **Worker logs:** [Codex MCP Admin Backend log](worklogs/codex/codex-mcp-admin-backend.md), [Antigravity v2.0.1 MCP Admin UI log](worklogs/antigravity/antigravity-2026-12-19-v201-mcp-admin-ui.md) · **Docs:** [MCP-TROUBLESHOOTING.md](../integrations/MCP-TROUBLESHOOTING.md)
 - **Root Causes of `Для вашей роли подключение MCP отключено администратором` Resolved:**
   1. `hr` role was missing from `MCP_ALLOWED_ROLES` (`src/mcp-oauth.mjs`), permanently blocking HR accounts.
   2. Role check previously blocked any employee whose role was excluded from `settings.allowedRoles`, even when an administrator wanted to authorize that single employee without escalating their role or exposing MCP to the whole role.
@@ -797,7 +797,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 41. 2026-12-19 — Antigravity: `v2.0.4` MCP OAuth Scope Selection (`pm.write` / `chat.read`) & Write RBAC Fix
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.4 MCP OAuth Scopes log](worklogs/antigravity-2026-12-19-v204-mcp-oauth-scopes.md) · **Docs:** [MCP-TROUBLESHOOTING.md](../integrations/MCP-TROUBLESHOOTING.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.4 MCP OAuth Scopes log](worklogs/antigravity/antigravity-2026-12-19-v204-mcp-oauth-scopes.md) · **Docs:** [MCP-TROUBLESHOOTING.md](../integrations/MCP-TROUBLESHOOTING.md)
 - **Root Causes Confirmed & Fixed:**
   1. `src/mcp-oauth.mjs` (`validateAuthorizeParams`, `renderOAuthAuthorizePage`, `handleOAuthAuthorizePost`): missing `?scope=` or `scope=claudeai` / `scope=pm.read` collapsed consent checkboxes to `['pm.read']`, preventing authorized `admin` users from granting `pm.write` or `chat.read`. Now exposes all globally allowed scopes (`settings.allowedScopes`) while keeping `pm.read` checked by default, preserves checked boxes on password/2FA retry, strictly intersects approved scopes with `accessEval.effectiveScopes`, and monotonically downgrades scopes on `refresh_token` rotation.
   2. `src/mcp-server.mjs` (`update_project`, `create_task`, `create_request`): fixed wrong `canEditProject(workDb, user, projectId)` signature (which previously rejected `update_project` with `403` for even `admin` / `super_admin`) and fixed non-existent permission key `'tasks_create'` → `'tasks_manage'`.
@@ -808,7 +808,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 42. 2026-12-19 — Antigravity: `v2.0.5` MCP OAuth Smart Session Auto-Detection & Inline 2FA QR Enrollment
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.5 OAuth Session & Inline QR log](worklogs/antigravity-2026-12-19-v205-oauth-session-inline-qr.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.5 OAuth Session & Inline QR log](worklogs/antigravity/antigravity-2026-12-19-v205-oauth-session-inline-qr.md)
 - **Root Causes Confirmed & Fixed:**
   1. `src/mcp-oauth.mjs` (`renderOAuthAuthorizePage`, `handleOAuthAuthorizePost`): `/oauth/authorize` unconditionally displayed the blue `"Настроить 2FA / получить новый QR-код"` banner even for accounts with 2FA enabled, ignored existing authenticated SmartTech PM browser sessions (`sid` cookie), and gave a generic error when `matchTotpStep` rejected a replayed same-30s code used moments earlier for SmartTech PM login.
   2. Added `loadActiveBrowserSessionUser` (`authenticateRequest` cookie fast-path for non-restricted `mfa_enabled = 1` sessions with decryptable `mfa_secret_enc`), `?switch_account=1` link, immediate blocked-role banner without QR/approve button, and extracted shared `issueOAuthAuthorizationCode`.
@@ -820,7 +820,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 43. 2026-12-19 — Antigravity: `v2.0.6` Full MCP CRUD + Talk Write, Per-Department AI Access Control (Schema `024`) & Conditional User AI Visibility
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.6 MCP CRUD & Departments log](worklogs/antigravity-2026-12-19-v206-mcp-crud-departments.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.6 MCP CRUD & Departments log](worklogs/antigravity/antigravity-2026-12-19-v206-mcp-crud-departments.md)
 - **Root Causes Confirmed & Resolved:**
   1. MCP previously lacked `create_project`, all delete tools (`delete_project`, `delete_task`, `delete_request`, `delete_task_comment`), and Nextcloud Talk write tools (`send_chat_message`, `create_chat_room`). Added all 7 tools (25 total) plus `chat.write` scope while strictly preserving SmartTech PM RBAC parity, idempotency, concurrency safety, and audit logging.
   2. Added additive Schema `024` (`migrations/024_mcp_department_permissions.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`) + `PUT /api/admin/mcp/departments/:id/permission` so Super Admin can independently enable/disable/scope AI access per department (`individual > department > role`) with immediate token revocation when denied.
@@ -832,7 +832,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 44. 2026-12-19 — Antigravity: `v2.0.7` Complete MCP Write Toolset (Move Tasks, Approvals, Files, Time Logs, Notifications & Employees)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.7 Complete MCP Write Tools log](worklogs/antigravity-2026-12-19-v207-mcp-complete-write-tools.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.7 Complete MCP Write Tools log](worklogs/antigravity/antigravity-2026-12-19-v207-mcp-complete-write-tools.md)
 - **Implemented Additions (`src/mcp-server.mjs`, `src/mcp-oauth.mjs`, `public/mcp-admin.js`, `public/i18n.js` — 32 MCP tools total, Schema `024` unchanged):**
   - Moving tasks/requests between projects (`projectId` on `update_task`/`update_request`).
   - Reviewer (`managerId`), approver (`directorId`), `coassignees`, `watchers`, `workflowType`, `approvalNote` on tasks/requests, plus **`update_task_approval`** (`submit_manager`, `manager_approve`, `director_approve`, `reject`, `reopen`) matching `POST /api/tasks/:id/approval`.
@@ -846,7 +846,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 45. 2026-12-19 — Antigravity: `v2.0.8` Super Admin Platform Work-Time Tracking (Schema `025`) & AI System Mode (`system.read`)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.8 Work-Time & AI System Mode log](worklogs/antigravity-2026-12-19-v208-worktime-and-ai-system-mode.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.8 Work-Time & AI System Mode log](worklogs/antigravity/antigravity-2026-12-19-v208-worktime-and-ai-system-mode.md)
 - **Implemented Features:**
   1. **Automatic Platform Work-Time Tracking (Schema `025`, `super_admin` ONLY):** additive `employee_work_time_daily` table (`migrations/025_employee_work_time_tracking.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`), bounded delta accrual inside `src/presence.mjs` (`accrueWorkTimeDelta`, zero double-counting across tabs/devices, zero overnight sleep inflation, zero extra polling), `GET /api/admin/work-time` & `/:userId` (`roles: ['super_admin']`), and dedicated `#worktime` Admin Panel view (`public/work-time-admin.js`, wired into `public/index.html`, `public/sw.js`, `src/http.mjs`, `lib/release.mjs`, `public/app.js`, `public/i18n.js`).
   2. **AI System Mode (`system.read` scope, 39 MCP tools total):** added `system.read` to `MCP_SCOPES` (`src/mcp-oauth.mjs`), 7 sanitized System Mode tools in `src/mcp-server.mjs` (`get_system_status_and_updates`, `list_system_problems_and_bugs`, `update_system_problem`, `get_system_diagnostics`, `list_system_users_and_activity`, `get_employee_work_time_report`, `list_system_audit_logs`), strict `admin`/`super_admin` enforcement (`get_employee_work_time_report` and work-time fields strictly `super_admin` ONLY), and `system.read` UI controls in `public/mcp-admin.js` / `public/integrations.js`.
@@ -856,10 +856,23 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 ## 46. 2026-12-20 — Antigravity: `v2.0.9` Opt-In Task Reminder Emails (Separate From In-App Notifications) & Per-Employee Admin Override (Schema `026`)
 
-- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.9 Opt-In Task Reminder Emails log](worklogs/antigravity-2026-12-20-v209-optin-task-reminder-emails.md)
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.0.9 Opt-In Task Reminder Emails log](worklogs/antigravity/antigravity-2026-12-20-v209-optin-task-reminder-emails.md)
 - **Root Cause & Changes (`migrations/026_admin_task_reminder_email_control.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/task-reminders.mjs`, `src/routes.mjs`, `public/app.js`, `public/i18n.js` — Schema `026`):**
   1. Switched `notification_preferences.notify_email` from automatic default `1` (`true`) to **strict user opt-in (`DEFAULT 0` / `false`)**, with a one-time Schema `026` upgrade reset (`UPDATE notification_preferences SET notify_email = 0`) guarded by `schema_migrations` version `'026'` so existing employees stop receiving unsolicited deadline emails while future opt-in choices persist across restarts and updates.
   2. Updated `runTaskRemindersSweep` (`src/task-reminders.mjs`) so reminder emails are delivered ONLY when `Boolean(recipient.notifyEmail)` is explicitly enabled by the employee AND permitted by admin (`task_reminder_email_allowed`), keeping in-app and push notifications (`in_app`, `push`) completely separate and uninterrupted.
   3. Updated employee **Settings → Notifications** (`#settings/notifications`) with a clear **«Email-напоминания о задачах»** / **«Առաջադրանքների Email հիշեցումներ»** / **«Task reminder emails»** switch (`Boolean(n.notifyEmail)`, OFF by default), plus admin per-employee override controls (`GET/PUT /api/admin/reminders/email-preferences`).
   4. Fixed `ensureSystemSettingsRow` (`src/mysql-schema.mjs`) to use `INSERT OR IGNORE` on SQLite and `INSERT IGNORE` on MySQL.
 - **Verification:** `tests/task-reminders-and-positions.test.mjs` (4/4 PASS), `tests/migration-007-to-011.test.mjs` (1/1 PASS, Schema `026`), `tests/i18n-ui.test.mjs` (2/2 PASS), `tests/diagnostics-and-recovery.test.mjs` (7/7 PASS), `npm run build`, `npm run release`, and 9/9 GitHub Actions CI required for `v2.0.9`.
+
+---
+
+## 47. 2026-12-20 — Antigravity: `v2.1.0` Modular Project Architecture (`src/`, `public/`, `tests/`, `docs/`) & Backwards-Compatible Release Bundler
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.1.0 Folder Reorganization log](worklogs/antigravity/antigravity-2026-12-20-folder-reorganization.md)
+- **Changes (Schema `026` unchanged; first `0..9` minor rollover `2.0.9 → 2.1.0`):**
+  1. Organized all 50 backend modules in `src/` into 9 domain folders (`core`, `auth`, `db`, `routes`, `storage`, `mail`, `integrations`, `mcp`, `diagnostics`), leaving 0 loose root files.
+  2. Organized all 30 frontend assets in `public/` into `styles/`, `js/{core,admin,features,vendor}/`, and `assets/{icons,avatars,screenshots}/` alongside the 3 PWA root entrypoints (`index.html`, `sw.js`, `manifest.webmanifest`), with seamless root URL resolution in `src/core/http.mjs`.
+  3. Organized all 66 test files in `tests/` into 8 folders (`features`, `security`, `database`, `deployment`, `integrations`, `browser`, `ci`, `helpers`) and updated `package.json`, `.github/workflows/ci.yml`, `tests/ci/passenger.sh`, `tests/ci/mysql-staging.py`, and all relative imports.
+  4. Organized `docs/` (`audit/reports/`, `audit/worklogs/{antigravity,codex,copilot}/`, `vendor/`), removed 5 unused duplicate SVGs in `docs/assets/ai/`, updated all internal markdown links, and cleaned stale local `tmp/` logs.
+  5. Updated `lib/release.mjs` (`pack()`) and `scripts/build.mjs` so `dist/smarttech-pm.json` and `dist/public/` remain 100% compatible with legacy `v1.7.9`, `v1.10.2`, and `v2.0.9` cPanel auto-updaters.
+- **Verification:** 146/146 `.mjs` files syntax-checked with 0 broken imports on disk; 0 broken markdown links; `dist/smarttech-pm.json` `inspect()` PASS (142 files, `v2.1.0`), unpacked bundle 82/82 `.mjs` files 0 broken imports + live ESM imports OK; 31/31 HTTP static URLs 200 OK from both `public/` and `dist/public/`; 74/74 local regression tests PASS; 9/9 GitHub Actions CI required for `v2.1.0`.

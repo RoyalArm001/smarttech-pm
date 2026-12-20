@@ -1,7 +1,7 @@
 // Run BEFORE switching the code back to an older release by hand. The MySQL database stays as it is;
 // only restricted 2FA-enrolment sessions that older code would misinterpret are revoked cleanly.
-import { loadConfig } from '../src/config.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
 
 const cfg = loadConfig(process.env);
 const db = wrapMysqlHelpers(new MysqlDatabase(cfg.mysqlConfig));

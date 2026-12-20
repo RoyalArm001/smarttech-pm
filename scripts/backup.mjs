@@ -1,6 +1,6 @@
-import { applyRetentionPolicy, createEncryptedBackup } from '../src/backup.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { applyRetentionPolicy, createEncryptedBackup } from '../src/db/backup.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
 
 const kindArg = process.argv.find(a => a.startsWith('--kind='));
 const rawKind = kindArg ? kindArg.split('=')[1] : 'weekly';

@@ -1,12 +1,12 @@
-import { loadConfig } from '../src/config.mjs';
+import { loadConfig } from '../src/core/config.mjs';
 import {
   attachBackupToBaseline,
   capturePreUpdateBaseline,
   getDiagnosticSettings,
   markBaselineRolledBack,
   verifyPostUpdateBaseline,
-} from '../src/diagnostics.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+} from '../src/diagnostics/diagnostics.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
 
 function argVal(name, fallback = '') {
   const prefix = `--${name}=`;

@@ -7,8 +7,8 @@ This document records development requirements and implementation results suppor
 All AI assistants must follow [AGENTS.md](../AGENTS.md): report actual changes, modified files, tests and their results, incomplete/unverified work, blockers and publication status. Maintain a per-worker log when edits are authorized; read-only work must remain read-only. User-facing reports are in Armenian unless otherwise requested. Existing AI credits and historical records below remain preserved.
 
 - [Shared audit and remediation register](audit/WORK-REPORT.md): issue IDs, original 50 criteria, coordination rules and reporting templates. Phase prompts do not authorize work outside the user's current request.
-- [Original v1.7.9 audit, 2026-12-13](audit/SmartTech-PM-Audit-2026-12-13.hy.md): preserved findings and verification limits for commit `f9df20467afd997c154e278ea896881df7b09776`.
-- [Update mechanism & comparative audit, 2026-12-14](audit/SmartTech-PM-Audit-2026-12-14-1110.hy.md): independent comparison against `5ce9e5f42204a84853cfcaf9ee8191ec1b5e8f53` (`1.8.1`) and live `bebest.am` (`v1.7.9`).
+- [Original v1.7.9 audit, 2026-12-13](audit/reports/SmartTech-PM-Audit-2026-12-13.hy.md): preserved findings and verification limits for commit `f9df20467afd997c154e278ea896881df7b09776`.
+- [Update mechanism & comparative audit, 2026-12-14](audit/reports/SmartTech-PM-Audit-2026-12-14-1110.hy.md): independent comparison against `5ce9e5f42204a84853cfcaf9ee8191ec1b5e8f53` (`1.8.1`) and live `bebest.am` (`v1.7.9`).
 - [Worker logs](audit/worklogs/): actual work and evidence. The release-status table below is an earlier historical snapshot; consult the dated audit and current source before making current-status claims.
 
 ## Status legend

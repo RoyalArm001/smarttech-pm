@@ -1,6 +1,6 @@
-import { listBackupFiles, verifyEncryptedBackup } from '../src/backup.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { listBackupFiles, verifyEncryptedBackup } from '../src/db/backup.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
 
 const cfg = loadConfig(process.env, { allowSetupMode: true });
 const args = process.argv.slice(2);

@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig } from '../src/config.mjs';
-import { utcNowSql } from '../src/db.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
-import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/mysql-schema.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { utcNowSql } from '../src/db/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
+import { initializeMysqlSchema, MYSQL_SCHEMA_VERSION } from '../src/db/mysql-schema.mjs';
 
 const updateIdArg = process.argv.find(a => a.startsWith('--update-id='));
 const cfg = loadConfig(process.env);

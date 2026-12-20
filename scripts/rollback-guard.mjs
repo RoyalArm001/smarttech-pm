@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig } from '../src/config.mjs';
-import { utcNowSql } from '../src/db.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { utcNowSql } from '../src/db/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
 
 // Code rollback safety guard:
 // Ensures rolling back application files NEVER destroys newer employee records in the live MySQL database.

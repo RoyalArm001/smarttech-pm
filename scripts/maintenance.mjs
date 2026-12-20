@@ -22,7 +22,8 @@ const current = pointer.current;
 const release = path.join(root, 'releases', current);
 const env = loadSharedEnv(ctx);
 Object.assign(env, {APP_ROOT: root, RELEASE_INSTANCE: current});
-const {inspectEnvReadiness, loadConfig} = await import(pathToFileURL(path.join(release, 'src', 'config.mjs')));
+const cfgFile = fs.existsSync(path.join(release, 'src', 'core', 'config.mjs')) ? path.join(release, 'src', 'core', 'config.mjs') : path.join(release, 'src', 'config.mjs');
+  const {inspectEnvReadiness, loadConfig} = await import(pathToFileURL(cfgFile));
 const readiness = inspectEnvReadiness(env, shared);
 if (readiness.needsSetup) throw new Error('MySQL configuration incomplete in shared/.env; complete /setup first');
 loadConfig(env); // Validate before the child opens MySQL.

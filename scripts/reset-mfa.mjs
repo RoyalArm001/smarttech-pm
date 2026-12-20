@@ -7,9 +7,9 @@
 //
 // Run with the production environment loaded (see docs/deployment/CPANEL_INSTALLATION.md, "Database Migration and Backup"):
 // set -a; source shared/.env; set +a. In production the user must enrol 2FA again at the next sign-in.
-import { loadConfig } from '../src/config.mjs';
-import { resetUserMfa } from '../src/auth.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { resetUserMfa } from '../src/auth/auth.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
 
 const args = process.argv.slice(2);
 const email = String(args.find(a => a.startsWith('--email='))?.slice(8) || '').trim().toLowerCase();

@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.9">
-    <img alt="Release" src="https://img.shields.io/badge/release-v2.0.9-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.1.0">
+    <img alt="Release" src="https://img.shields.io/badge/release-v2.1.0-2f81f7?style=for-the-badge">
   </a>
-  <img alt="Source Version" src="https://img.shields.io/badge/source-2.0.9-1f6feb?style=for-the-badge">
+  <img alt="Source Version" src="https://img.shields.io/badge/source-2.1.0-1f6feb?style=for-the-badge">
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
   </a>
@@ -56,15 +56,15 @@
 
 | Параметр | Значение |
 |---|---|
-| Application version | **2.0.9** (`main`) |
-| Release | [v2.0.9](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.0.9) (9/9 CI verified) |
+| Application version | **2.1.0** (`main`) |
+| Release | [v2.1.0](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.1.0) (9/9 CI verified) |
 | Versioning policy | Three-digit `0..9` minor/patch (`2.0.0 → 2.0.1 → … → 2.0.9 → 2.1.0 → … → 3.0.0`) |
 | Database schema | **026** (74 tables, additive migrations, encrypted SQLite backup compatible) |
 | API | `v1` + MCP `2025-11-25` (OAuth 2.1 + PKCE + 2FA) |
 | Live database | **MySQL / MariaDB only** |
 | Recovery snapshot | SQLite, encrypted AES-256-GCM |
 | Server runtime | Node.js **22.13+** |
-| Web / PWA version | **2.0.9** (`manifest.webmanifest` + stamped `sw.js`) |
+| Web / PWA version | **2.1.0** (`manifest.webmanifest` + stamped `sw.js`) |
 | Mobile client | Expo, Android / iOS, mobile version **1.2.0** |
 | Production domain | [https://bebest.am](https://bebest.am) |
 
@@ -296,14 +296,44 @@ Deployment docs:
 ```text
 app.js              — Passenger / cPanel bootstrap
 server.mjs          — Node.js entry point
-src/                — HTTP, routes, auth, RBAC, MySQL, backup, mail, integrations
+src/                — modular server backend:
+  ├─ core/          — app, HTTP server, config, health, validation, i18n, countries
+  ├─ auth/          — auth, RBAC, crypto, audit integrity, key validation, user deletion
+  ├─ db/            — MySQL wire/worker/pool/schema/migrate, SQLite backup snapshots
+  ├─ routes/        — core routes, setup, settings, system admin, discussions, support, presence, reminders
+  ├─ storage/       — encrypted file storage, quotas, sharing and documents
+  ├─ mail/          — SMTP mail, welcome emails and Web/Expo push
+  ├─ integrations/  — Nextcloud Files/Talk, Google Drive and Nextcloud Control Center
+  ├─ mcp/           — Claude/Gemini MCP server and OAuth 2.1 + 2FA
+  └─ diagnostics/   — diagnostics engine, self-healing and incident monitoring
 lib/                — release verification, deployment, rollback and operations
-migrations/         — additive SQL migration files
-public/             — web SPA, PWA, translations and assets
+migrations/         — additive SQL migration files (001..026)
+deploy/             — cPanel Apache security rules (.htaccess)
+public/             — web SPA, PWA, translations and static assets:
+  ├─ index.html, sw.js, manifest.webmanifest (PWA root entrypoints)
+  ├─ styles/        — app.css
+  ├─ js/            — core/, admin/, features/, vendor/
+  └─ assets/        — icons/, avatars/, screenshots/
 mobile/             — Expo Android/iOS client
 scripts/            — build, backup, migration, cPanel and recovery commands
-docs/               — deployment, security, QA and AI development history
-tests/              — server, browser and staging tests
+docs/               — structured documentation:
+  ├─ audit/         — WORK-REPORT.md, reports/ and worklogs/{antigravity,codex,copilot}/
+  ├─ deployment/    — cPanel, backup, storage and recovery guides
+  ├─ integrations/  — Claude MCP, Google Gemini and Nextcloud Control docs
+  ├─ operations/    — diagnostics, presence and update notification docs
+  ├─ security/      — API security, security contract and audit docs
+  ├─ qa/            — QA prompts
+  ├─ vendor/        — third-party PDF.js license & vendor notice
+  └─ assets/ai/     — AI brand icons
+tests/              — structured test suites:
+  ├─ features/      — core app, UI, i18n, presence, reminders, support tests
+  ├─ security/      — auth, RBAC, permissions, deletion, external security tests
+  ├─ database/      — MySQL, backup/restore, migrations, setup, storage, soak tests
+  ├─ deployment/    — autoupdate, recovery, health, diagnostics, maintenance tests
+  ├─ integrations/  — MCP, Nextcloud and Google Drive integration tests
+  ├─ browser/       — Playwright E2E browser UI tests
+  ├─ ci/            — cPanel/Passenger & MySQL/MariaDB staging harnesses
+  └─ helpers/       — shared test helpers, fixtures and benchmarks
 ```
 
 ## Документация

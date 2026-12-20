@@ -1,5 +1,5 @@
 // Smart Tech PM — Hardened Entrypoint (Node.js 22.13+ / 24+, MySQL/MariaDB live DB, Argon2id/scrypt2, AES-256-GCM)
-import { createApp } from './src/app.mjs';
+import { createApp } from './src/core/app.mjs';
 
 const [NODE_MAJOR, NODE_MINOR] = process.versions.node.split('.').map(Number);
 if (NODE_MAJOR < 22 || (NODE_MAJOR === 22 && NODE_MINOR < 13)) {

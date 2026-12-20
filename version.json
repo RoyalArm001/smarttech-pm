@@ -1,6 +1,6 @@
 {
-  "version": "2.0.9",
-  "releaseTitle": "v2.0.9 — Opt-In Task Reminder Emails (Separate From In-App Notifications) & Admin Override (Schema 026)",
+  "version": "2.1.0",
+  "releaseTitle": "v2.1.0 — Modular Project Architecture (src/, public/, tests/, docs/) & Backwards-Compatible Release Bundler",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

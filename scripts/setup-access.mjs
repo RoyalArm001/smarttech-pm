@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseEnv } from 'node:util';
-import { inspectEnvReadiness, loadConfig } from '../src/config.mjs';
-import { hashPassword } from '../src/crypto.mjs';
-import { utcNowSql } from '../src/db.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
-import { createPreDbSetupHandle } from '../src/setup.mjs';
+import { inspectEnvReadiness, loadConfig } from '../src/core/config.mjs';
+import { hashPassword } from '../src/auth/crypto.mjs';
+import { utcNowSql } from '../src/db/db.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
+import { createPreDbSetupHandle } from '../src/routes/setup.mjs';
 
 function parseArgs(argv) {
   let root = process.env.SMARTTECH_ROOT || (process.env.HOME ? path.join(process.env.HOME, 'employees-app') : '');

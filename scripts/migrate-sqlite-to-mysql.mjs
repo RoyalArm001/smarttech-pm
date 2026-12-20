@@ -1,8 +1,8 @@
 import fs from 'node:fs';
-import { loadConfig } from '../src/config.mjs';
-import { createEncryptedBackup } from '../src/backup.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
-import { migrateSqliteToMysql } from '../src/mysql-migrate.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { createEncryptedBackup } from '../src/db/backup.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
+import { migrateSqliteToMysql } from '../src/db/mysql-migrate.mjs';
 
 function parseArgs(argv) {
   let sqlitePath = '';

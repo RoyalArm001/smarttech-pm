@@ -1,7 +1,7 @@
-import { restoreEncryptedBackup } from '../src/backup.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { initializeMysqlSchema } from '../src/mysql-schema.mjs';
-import { MysqlDatabase, wrapMysqlHelpers } from '../src/mysql-db.mjs';
+import { restoreEncryptedBackup } from '../src/db/backup.mjs';
+import { loadConfig } from '../src/core/config.mjs';
+import { initializeMysqlSchema } from '../src/db/mysql-schema.mjs';
+import { MysqlDatabase, wrapMysqlHelpers } from '../src/db/mysql-db.mjs';
 
 const args = process.argv.slice(2);
 const backupPath = args.find(a => !a.startsWith('--'));
