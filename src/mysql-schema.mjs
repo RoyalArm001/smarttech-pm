@@ -1776,8 +1776,10 @@ export function upgradeMysqlSchema(db) {
     if (ensureColumn(db, 'tasks', col, def)) changed = true;
   }
   ensureIndex(db, 'tasks', 'idx_tasks_approval_stage', 'approval_stage, manager_id, director_id');
-  const has026 = mysqlTableExists(db, 'schema_migrations')
-    && Boolean(db.get("SELECT 1 FROM schema_migrations WHERE version = '026'"));
+  const has026 = Boolean(currentMain) || (
+    mysqlTableExists(db, 'schema_migrations')
+    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '026'))
+  );
   if (ensureColumn(db, 'notification_preferences', 'notify_email', 'TINYINT NOT NULL DEFAULT 0')) changed = true;
   if (ensureColumn(db, 'notification_preferences', 'task_reminder_email_allowed', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
   if (!has026 && mysqlTableExists(db, 'notification_preferences')) {
