@@ -518,8 +518,8 @@ export const TABLE_SPECS = [
     autoInc: false,
     uniqueKeys: [],
     datetimeCols: new Set(['updated_at']),
-    cols: ['user_id', 'enabled', 'notify_assigned', 'notify_updated', 'notify_email', 'mobile_push_token', 'mobile_platform', 'updated_at'],
-    defaults: { enabled: 1, notify_assigned: 1, notify_updated: 1, notify_email: 1, mobile_push_token: null, mobile_platform: null },
+    cols: ['user_id', 'enabled', 'notify_assigned', 'notify_updated', 'notify_email', 'task_reminder_email_allowed', 'mobile_push_token', 'mobile_platform', 'updated_at'],
+    defaults: { enabled: 1, notify_assigned: 1, notify_updated: 1, notify_email: 0, task_reminder_email_allowed: 1, mobile_push_token: null, mobile_platform: null },
   },
   {
     table: 'notifications',

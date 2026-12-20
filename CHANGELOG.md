@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.9 — 2026-12-20
+
+**Opt-In Task Reminder Emails (Separate From In-App Notifications) & Per-Employee Admin Override (Schema `026`)**
+
+- **Task Reminder Emails Strictly Opt-In (`OFF` by default — `migrations/026_admin_task_reminder_email_control.sql`, `src/mysql-schema.mjs`, `src/sqlite-backup.mjs`, `src/task-reminders.mjs`, `src/routes.mjs`, `public/app.js`, `public/i18n.js` — Schema `026`):**
+  - Previously, `notification_preferences.notify_email` defaulted to `1` (`true`), causing every employee to automatically receive task deadline reminder emails (`48h`, `24h`, `due_today`, daily `overdue`) even without asking for them.
+  - Changed `notify_email` to **strictly opt-in (`DEFAULT 0` / `false`)** and performed a one-time Schema `026` upgrade reset so existing accounts do not continue receiving unwanted reminder emails unless they explicitly enable them.
+  - Kept in-app and push notifications (`enabled`, `notifyAssigned`, `notifyUpdated`) completely independent: employees keep receiving in-app/PWA/mobile task notifications even while email reminders remain OFF, and toggling in-app/push notifications never turns email reminders on.
+  - Updated **Settings → Notifications** (`#settings/notifications`) with a clear **«Email-напоминания о задачах»** / **«Առաջադրանքների Email հիշեցումներ»** / **«Task reminder emails»** toggle (OFF by default) so each employee chooses individually whether they want deadline reminders by email.
+- **Per-Employee Admin Email Override (`task_reminder_email_allowed`, `GET/PUT /api/admin/reminders/email-preferences`):**
+  - Preserved and extended administrator per-employee email reminder permission controls in Settings → Notifications (showing each employee's own opt-in state alongside admin allow/deny control without ever turning a user's `notify_email` on).
+- **SQLite compatibility fix:** `ensureSystemSettingsRow` now uses `INSERT OR IGNORE` on SQLite and `INSERT IGNORE` on MySQL, removing spurious `near "IGNORE": syntax error` log lines in SQLite unit tests.
+- **All historical `001..025` migration checksums preserved.**
+
 ## 2.0.8 — 2026-12-19
 
 **Super Admin Platform Work-Time Tracking (Schema `025`) & AI System Mode (`system.read`)**

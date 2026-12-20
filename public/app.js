@@ -8356,11 +8356,16 @@ async function renderSettings(section) {
           ? `<div class="hdr-actions"><button type="button" class="btn sm" id="btnTestWebPush">${tr('Проверить push')}</button><button type="button" class="btn sm" id="btnDisableWebPush">${tr('Отключить устройство')}</button></div>`
           : `<button type="button" class="btn sm primary" id="btnEnableWebPush">${tr('Подключить push')}</button>`)
         : '';
+      const emailAllowedByAdmin = n.taskReminderEmailAllowed !== false;
+      const emailHint = emailAllowedByAdmin
+        ? 'Отдельно от уведомлений в приложении: по умолчанию выключено. Включите, если хотите получать напоминания о сроках на почту'
+        : 'Отключено администратором для вашего аккаунта';
+      const emailControl = `<label class="switch"><input type="checkbox" data-pref="notif.notifyEmail" ${Boolean(n.notifyEmail) && emailAllowedByAdmin ? 'checked' : ''} ${emailAllowedByAdmin ? '' : 'disabled'} aria-label="${tr('Email-напоминания о задачах')}"><span></span></label>`;
       shell(`<section class="panel"><h2>${tr('Уведомления')}</h2>
         ${setRow('Уведомления о задачах', 'В приложении и на телефоне', switchControl('notif.enabled', n.enabled, 'Уведомления о задачах'))}
         ${setRow('Новые назначения', 'Когда мне назначают задачу', switchControl('notif.notifyAssigned', n.notifyAssigned, 'Новые назначения'))}
         ${setRow('Изменения в моих задачах', 'Статус, сроки и комментарии', switchControl('notif.notifyUpdated', n.notifyUpdated, 'Изменения в моих задачах'))}
-        ${setRow('Уведомления на Email', 'Напоминания о сроках и эскалация на почту', switchControl('notif.notifyEmail', n.notifyEmail !== false, 'Уведомления на Email'))}
+        ${setRow('Email-напоминания о задачах', emailHint, emailControl)}
         ${setRow('Уведомления браузера', perm === 'granted' ? 'Разрешены' : perm === 'denied' ? 'Заблокированы в настройках браузера' : perm === 'unsupported' ? 'Браузер не поддерживает' : 'Не запрошены',
           perm === 'default' ? `<button type="button" class="btn sm" id="btnAskNotifPerm">${tr('Разрешить')}</button>` : '')}
         ${setRow('Push-уведомления на устройстве (PWA)', pushHint, pushControl)}
@@ -8382,9 +8387,10 @@ async function renderSettings(section) {
           const host = $('#reminderAdminBody');
           if (!host) return;
           try {
-            const [rSet, rHist] = await Promise.all([
+            const [rSet, rHist, rEmailPrefs] = await Promise.all([
               api('GET', '/api/admin/reminders/settings'),
               api('GET', '/api/admin/reminders/history?limit=20'),
+              api('GET', '/api/admin/reminders/email-preferences'),
             ]);
             if (!isCurrent() || !$('#reminderAdminBody')) return;
             const escIds = new Set((rSet.escalationUserIds || []).map(Number));
@@ -8417,6 +8423,13 @@ async function renderSettings(section) {
                     ${activeStaff.map(u => `<label class="chk"><input type="checkbox" value="${u.id}" ${escIds.has(Number(u.id)) ? 'checked' : ''}><span>${esc(u.name)}${u.title ? ` · ${esc(u.title)}` : ''}</span></label>`).join('')}
                   </div>
                 </div>
+                <div class="mt-8">
+                  <div class="field-label">${tr('Разрешение на email-напоминания о задачах')}</div>
+                  <div class="sub mt-4">${tr('Если отключить, сотрудник не сможет получать эти письма, даже если включит Email в своих настройках')}</div>
+                  <div class="multi mt-4" id="remEmailUsers">
+                    ${(rEmailPrefs?.items || []).map(u => `<label class="chk"><input type="checkbox" data-user-id="${u.userId}" ${u.taskReminderEmailAllowed ? 'checked' : ''}><span>${esc(u.name)}${u.email ? ` · ${esc(u.email)}` : ''} · <span class="sub">${tr(u.notifyEmail ? 'Email: включён пользователем' : 'Email: выключен')}</span></span></label>`).join('')}
+                  </div>
+                </div>
                 <div class="actions mt-12"><button type="submit" class="btn sm primary">${tr('Сохранить настройки напоминаний')}</button></div>
               </form>
               <div class="mt-12">
@@ -8438,6 +8451,10 @@ async function renderSettings(section) {
               try {
                 const intervalsHours = $('#remIntervals').value.split(/[,;\s]+/).map(Number).filter(n => Number.isFinite(n) && n >= 1 && n <= 720);
                 const escalationUserIds = [...document.querySelectorAll('#remEscUsers input:checked')].map(c => Number(c.value)).filter(Boolean);
+                const emailPreferences = [...document.querySelectorAll('#remEmailUsers input')].map(c => ({
+                  userId: Number(c.dataset.userId),
+                  taskReminderEmailAllowed: c.checked,
+                })).filter(p => p.userId > 0);
                 await api('PUT', '/api/admin/reminders/settings', {
                   enabled: $('#remEnabled').checked,
                   timezone: $('#remTz').value.trim() || 'Asia/Yerevan',
@@ -8452,6 +8469,9 @@ async function renderSettings(section) {
                   channelEmail: $('#remChEmail').checked,
                   escalationUserIds,
                 });
+                await Promise.all(emailPreferences.map(pref =>
+                  api('PUT', '/api/admin/reminders/email-preferences', pref)
+                ));
                 toast('Настройки напоминаний сохранены');
               } catch (err) { toast(err.message, true); }
             };

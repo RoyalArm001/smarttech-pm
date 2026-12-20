@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from './config.mjs';
 import { sha256Hex } from './crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '025';
+export const MYSQL_SCHEMA_VERSION = '026';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -640,7 +640,8 @@ export const UNIFIED_TABLES_DDL = [
     enabled TINYINT NOT NULL DEFAULT 1,
     notify_assigned TINYINT NOT NULL DEFAULT 1,
     notify_updated TINYINT NOT NULL DEFAULT 1,
-    notify_email TINYINT NOT NULL DEFAULT 1,
+    notify_email TINYINT NOT NULL DEFAULT 0,
+    task_reminder_email_allowed TINYINT NOT NULL DEFAULT 1,
     mobile_push_token VARCHAR(255) NULL DEFAULT NULL,
     mobile_platform VARCHAR(16) NULL DEFAULT NULL,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1391,6 +1392,7 @@ const SCHEMA_LEDGER = [
   ['023', '023_mcp_employee_permissions.sql'],
   ['024', '024_mcp_department_permissions.sql'],
   ['025', '025_employee_work_time_tracking.sql'],
+  ['026', '026_admin_task_reminder_email_control.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1774,7 +1776,19 @@ export function upgradeMysqlSchema(db) {
     if (ensureColumn(db, 'tasks', col, def)) changed = true;
   }
   ensureIndex(db, 'tasks', 'idx_tasks_approval_stage', 'approval_stage, manager_id, director_id');
-  if (ensureColumn(db, 'notification_preferences', 'notify_email', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
+  const has026 = mysqlTableExists(db, 'schema_migrations')
+    && Boolean(db.get("SELECT 1 FROM schema_migrations WHERE version = '026'"));
+  if (ensureColumn(db, 'notification_preferences', 'notify_email', 'TINYINT NOT NULL DEFAULT 0')) changed = true;
+  if (ensureColumn(db, 'notification_preferences', 'task_reminder_email_allowed', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
+  if (!has026 && mysqlTableExists(db, 'notification_preferences')) {
+    try {
+      db.raw.query('ALTER TABLE `notification_preferences` MODIFY COLUMN `notify_email` TINYINT NOT NULL DEFAULT 0');
+    } catch { /* non-fatal if column definition already matches */ }
+    try {
+      db.run('UPDATE notification_preferences SET notify_email = 0');
+    } catch { /* non-fatal on pre-017 tables */ }
+    changed = true;
+  }
 
   ensureColumn(db, 'backup_history', 'format', "VARCHAR(32) NOT NULL DEFAULT 'sqlite_enc_v1'");
   ensureColumn(db, 'backup_history', 'notes', "VARCHAR(500) NOT NULL DEFAULT ''");
@@ -1885,8 +1899,9 @@ export function ensureSystemSettingsRow(db, nowSql = null) {
   const existing = db.get('SELECT id FROM system_settings WHERE id = 1');
   if (existing) return false;
   const ts = nowSql || new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const insertOp = db.engine === 'mysql' ? 'INSERT IGNORE' : 'INSERT OR IGNORE';
   db.run(
-    `INSERT IGNORE INTO system_settings (
+    `${insertOp} INTO system_settings (
        id, db_mode, mysql_host, mysql_port, mysql_database, mysql_user,
        mysql_password_enc, mysql_ssl_ca, mysql_server_version, mysql_initialized_at,
        mysql_schema_version, last_migrated_at, last_migration_summary,

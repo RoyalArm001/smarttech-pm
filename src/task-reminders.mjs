@@ -331,7 +331,8 @@ export async function runTaskRemindersSweep(db, cfg, {
               COALESCE(u.preferred_language, '') AS preferredLanguage,
               COALESCE(u.nationality, '') AS nationality,
               u.manager_id AS managerId, u.director_id AS directorId,
-              np.enabled AS notifEnabled, np.notify_email AS notifyEmail
+              np.enabled AS notifEnabled, np.notify_email AS notifyEmail,
+              np.task_reminder_email_allowed AS taskReminderEmailAllowed
        FROM users u
        LEFT JOIN notification_preferences np ON np.user_id = u.id
        WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'`
@@ -469,7 +470,11 @@ export async function runTaskRemindersSweep(db, cfg, {
       const channels = [];
       if (settings.channelInApp) channels.push('in_app');
       if (settings.channelPush) channels.push('push');
-      const wantsEmail = canSendEmail && recipient.email && (recipient.notifyEmail === null || recipient.notifyEmail === undefined || Boolean(recipient.notifyEmail));
+      const emailAllowedByAdmin = recipient.taskReminderEmailAllowed === null
+        || recipient.taskReminderEmailAllowed === undefined
+        || Boolean(recipient.taskReminderEmailAllowed);
+      // Task deadline emails are strictly opt-in per user (separate from in-app/push notifications).
+      const wantsEmail = canSendEmail && emailAllowedByAdmin && Boolean(recipient.email) && Boolean(recipient.notifyEmail);
       if (wantsEmail) channels.push('email');
       if (!channels.length) continue;
 

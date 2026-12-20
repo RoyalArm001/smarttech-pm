@@ -2385,19 +2385,31 @@ export function createRoutes(db, cfg, opts = {}) {
       try {
         r = workDb.get(
           `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
-                  COALESCE(notify_email, 1) AS notifyEmail,
+                  COALESCE(notify_email, 0) AS notifyEmail,
+                  COALESCE(task_reminder_email_allowed, 1) AS taskReminderEmailAllowed,
                   mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
            FROM notification_preferences WHERE user_id = ?`,
           userId
         );
       } catch (err) {
         if (!isMissingSchemaError(err)) throw err;
-        r = workDb.get(
-          `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
-                  mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
-           FROM notification_preferences WHERE user_id = ?`,
-          userId
-        );
+        try {
+          r = workDb.get(
+            `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
+                    COALESCE(notify_email, 0) AS notifyEmail,
+                    mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
+             FROM notification_preferences WHERE user_id = ?`,
+            userId
+          );
+        } catch (err2) {
+          if (!isMissingSchemaError(err2)) throw err2;
+          r = workDb.get(
+            `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
+                    mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
+             FROM notification_preferences WHERE user_id = ?`,
+            userId
+          );
+        }
       }
       if (!r) {
         return {
@@ -2405,7 +2417,8 @@ export function createRoutes(db, cfg, opts = {}) {
           enabled: true,
           notifyAssigned: true,
           notifyUpdated: true,
-          notifyEmail: true,
+          notifyEmail: false,
+          taskReminderEmailAllowed: true,
           mobilePushToken: null,
           mobilePlatform: null,
           updatedAt: null,
@@ -2416,13 +2429,26 @@ export function createRoutes(db, cfg, opts = {}) {
         enabled: Boolean(r.enabled),
         notifyAssigned: Boolean(r.notifyAssigned),
         notifyUpdated: Boolean(r.notifyUpdated),
-        notifyEmail: r.notifyEmail === undefined ? true : Boolean(r.notifyEmail),
+        notifyEmail: Boolean(r.notifyEmail),
+        taskReminderEmailAllowed: r.taskReminderEmailAllowed === undefined || r.taskReminderEmailAllowed === null
+          ? true
+          : Boolean(r.taskReminderEmailAllowed),
         mobilePushToken: r.mobilePushToken || null,
         mobilePlatform: r.mobilePlatform || null,
         updatedAt: r.updatedAt || null,
       };
     } catch {
-      return { userId, enabled: true, notifyAssigned: true, notifyUpdated: true, notifyEmail: true, mobilePushToken: null, mobilePlatform: null, updatedAt: null };
+      return {
+        userId,
+        enabled: true,
+        notifyAssigned: true,
+        notifyUpdated: true,
+        notifyEmail: false,
+        taskReminderEmailAllowed: true,
+        mobilePushToken: null,
+        mobilePlatform: null,
+        updatedAt: null,
+      };
     }
   }
 
@@ -4865,7 +4891,8 @@ export function createRoutes(db, cfg, opts = {}) {
       notifEnabled: Boolean(prefs.enabled),
       notifyAssigned: Boolean(prefs.notifyAssigned),
       notifyUpdated: Boolean(prefs.notifyUpdated),
-      notifyEmail: prefs.notifyEmail !== undefined ? Boolean(prefs.notifyEmail) : true,
+      notifyEmail: Boolean(prefs.notifyEmail),
+      taskReminderEmailAllowed: prefs.taskReminderEmailAllowed !== false,
     };
   });
 
@@ -7086,6 +7113,84 @@ export function createRoutes(db, cfg, opts = {}) {
 
   route('GET', '/api/admin/reminders/settings', { roles: ['super_admin', 'admin'] }, () => {
     return getReminderSettings(workDb);
+  });
+
+  route('GET', '/api/admin/reminders/email-preferences', { roles: ['super_admin', 'admin'] }, () => {
+    try {
+      const rows = workDb.all(
+        `SELECT u.id, u.name, u.email, u.title,
+                COALESCE(np.notify_email, 0) AS notifyEmail,
+                COALESCE(np.task_reminder_email_allowed, 1) AS taskReminderEmailAllowed
+         FROM users u
+         LEFT JOIN notification_preferences np ON np.user_id = u.id
+         WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
+         ORDER BY u.name, u.id`
+      );
+      return {
+        items: rows.map(r => ({
+          userId: Number(r.id),
+          name: r.name || '',
+          email: r.email || '',
+          title: r.title || '',
+          notifyEmail: Boolean(r.notifyEmail),
+          taskReminderEmailAllowed: Boolean(r.taskReminderEmailAllowed),
+        })),
+      };
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      const rows = workDb.all(
+        `SELECT id, name, email, title
+         FROM users
+         WHERE active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'
+         ORDER BY name, id`
+      );
+      return {
+        items: rows.map(r => ({
+          userId: Number(r.id),
+          name: r.name || '',
+          email: r.email || '',
+          title: r.title || '',
+          notifyEmail: false,
+          taskReminderEmailAllowed: true,
+        })),
+      };
+    }
+  });
+
+  route('PUT', '/api/admin/reminders/email-preferences', { roles: ['super_admin', 'admin'] }, ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['userId', 'taskReminderEmailAllowed']);
+    const userId = Number(body?.userId);
+    if (!Number.isInteger(userId) || userId <= 0) throw new HttpError(400, 'Укажите корректный userId');
+    if (typeof body?.taskReminderEmailAllowed !== 'boolean') throw new HttpError(400, 'taskReminderEmailAllowed должен быть boolean');
+    const target = workDb.get(
+      `SELECT id FROM users
+       WHERE id = ? AND active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'`,
+      userId
+    );
+    if (!target) throw new HttpError(404, 'Активный сотрудник не найден');
+    const nowSql = utcNowSql();
+    workDb.run(
+      `INSERT INTO notification_preferences (user_id, notify_email, task_reminder_email_allowed, updated_at)
+       VALUES (?, 0, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         task_reminder_email_allowed = excluded.task_reminder_email_allowed,
+         updated_at = excluded.updated_at`,
+      userId,
+      body.taskReminderEmailAllowed ? 1 : 0,
+      nowSql
+    );
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'reminder.email_permission_updated',
+      targetType: 'notification_preferences',
+      targetId: userId,
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { taskReminderEmailAllowed: body.taskReminderEmailAllowed },
+    });
+    return { ok: true, userId, taskReminderEmailAllowed: body.taskReminderEmailAllowed };
   });
 
   route('PUT', '/api/admin/reminders/settings', { roles: ['super_admin', 'admin'] }, ({ user, body, ip, userAgent }) => {

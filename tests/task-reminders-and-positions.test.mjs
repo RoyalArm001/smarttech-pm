@@ -106,6 +106,13 @@ test('Deadline monitor follows 48h -> 24h -> due_today (+manager) -> overdue (+d
   const { db, cfg } = fx;
   const routes = createRoutes(db, cfg);
   const ids = seedHierarchyFixture(db);
+  // Explicitly opt in test hierarchy users to email reminders (email reminders are strictly opt-in / OFF by default since v2.0.9).
+  for (const uid of [ids.directorId, ids.managerId, ids.empId, ids.coId, ids.creatorId]) {
+    db.run(
+      'INSERT OR REPLACE INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, notify_email, task_reminder_email_allowed) VALUES (?, 1, 1, 1, 1, 1)',
+      uid
+    );
+  }
 
   // Due date 2026-12-20 in Asia/Yerevan (UTC+4).
   const dueDate = '2026-12-20';
@@ -276,6 +283,126 @@ test('Deadline or assignee changes recalculate reminder cycle, and channel toggl
   });
   const r3 = await runTaskRemindersSweep(db, cfg, { nowMs: Date.parse('2026-12-27T08:00:00Z'), sendNotification: routes.sendTaskNotifications, sendEmail: async () => {} });
   assert.equal(r3.checked, 0);
+});
+
+test('Task reminder emails are strictly opt-in (default OFF, separate from in-app notifications) and respect admin override', async t => {
+  const fx = mkTempFixture();
+  t.after(fx.cleanup);
+  const { db, cfg } = fx;
+  const routes = createRoutes(db, cfg);
+  const ids = seedHierarchyFixture(db);
+  const adminUser = db.get('SELECT * FROM users WHERE id = ?', ids.creatorId);
+  const employeeUser = db.get('SELECT * FROM users WHERE id = ?', ids.empId);
+  const taskId = Number(db.run(
+    `INSERT INTO tasks (project_id, title, status, priority, assignee_id, due_date, created_by)
+     VALUES (?, 'Selected Employee Email Test', 'todo', 'medium', ?, '2026-12-25', ?)`,
+    ids.projectId, ids.empId, ids.creatorId
+  ).lastInsertRowid);
+
+  // 1. Default preferences: in-app notifications ON, task reminder emails OFF (opt-in)
+  const initialNotifs = await invokeRoute(routes, 'GET', '/api/notifications', { user: employeeUser });
+  assert.equal(initialNotifs.preferences.enabled, true);
+  assert.equal(initialNotifs.preferences.notifyEmail, false, 'task reminder emails MUST default to OFF');
+  assert.equal(initialNotifs.preferences.taskReminderEmailAllowed, true);
+  const initialPushStatus = await invokeRoute(routes, 'GET', '/api/push/status', { user: employeeUser });
+  assert.equal(initialPushStatus.notifyEmail, false);
+
+  // Enabling/updating in-app notifications MUST NOT enable email reminders
+  const inAppOnly = await invokeRoute(routes, 'PUT', '/api/notifications/preferences', {
+    user: employeeUser,
+    body: { enabled: true, notifyAssigned: true, notifyUpdated: true },
+  });
+  assert.equal(inAppOnly.preferences.notifyEmail, false, 'toggling in-app notifications must keep email reminders OFF');
+
+  // 2. Default sweep sends in-app notification, ZERO emails!
+  const sentEmailsDefault = [];
+  const t48 = Date.parse('2026-12-23T08:00:00Z');
+  const defaultSweep = await runTaskRemindersSweep(db, cfg, {
+    nowMs: t48,
+    sendNotification: routes.sendTaskNotifications,
+    sendEmail: async (_cfg, msg) => { sentEmailsDefault.push(msg); },
+  });
+  assert.equal(defaultSweep.sent, 1, 'in-app reminder still fires when email is OFF');
+  assert.equal(defaultSweep.emailsSent, 0, 'ZERO reminder emails sent when user has not opted in');
+  assert.equal(sentEmailsDefault.length, 0);
+
+  // Admin toggling permission on an opted-out user MUST NOT turn their notify_email ON
+  await invokeRoute(routes, 'PUT', '/api/admin/reminders/email-preferences', {
+    user: { ...adminUser, hasCustomPermissions: false },
+    body: { userId: ids.coId, taskReminderEmailAllowed: true },
+  });
+  const coPrefs = await invokeRoute(routes, 'GET', '/api/notifications', {
+    user: db.get('SELECT * FROM users WHERE id = ?', ids.coId),
+  });
+  assert.equal(coPrefs.preferences.notifyEmail, false, 'admin permission toggle must never auto-opt-in user email');
+
+  // 3. Employee opts in via their own Settings, but admin disables permission -> blocked; admin re-enables -> email delivered
+  updateReminderSettings(db, {
+    intervalsHours: [24],
+    channelInApp: false,
+    channelPush: false,
+    channelEmail: true,
+  }, ids.creatorId);
+
+  const disabled = await invokeRoute(routes, 'PUT', '/api/admin/reminders/email-preferences', {
+    user: { ...adminUser, hasCustomPermissions: false },
+    body: { userId: ids.empId, taskReminderEmailAllowed: false },
+  });
+  assert.equal(disabled.taskReminderEmailAllowed, false);
+  const adminEmailPrefs = await invokeRoute(routes, 'GET', '/api/admin/reminders/email-preferences', {
+    user: { ...adminUser, hasCustomPermissions: false },
+  });
+  const empAdminRow = adminEmailPrefs.items.find(item => item.userId === ids.empId);
+  assert.equal(empAdminRow.taskReminderEmailAllowed, false);
+  assert.equal(empAdminRow.notifyEmail, false);
+
+  const employeeEmailPref = await invokeRoute(routes, 'PUT', '/api/notifications/preferences', {
+    user: employeeUser,
+    body: { notifyEmail: true },
+  });
+  assert.equal(employeeEmailPref.preferences.notifyEmail, true, 'employee can opt in to email reminders in their own settings');
+  assert.equal(employeeEmailPref.preferences.taskReminderEmailAllowed, false);
+
+  const sentEmails = [];
+  const nowMs = Date.parse('2026-12-24T08:00:00Z');
+  const disabledSweep = await runTaskRemindersSweep(db, cfg, {
+    nowMs,
+    sendEmail: async (_cfg, msg) => { sentEmails.push(msg); },
+  });
+  assert.equal(disabledSweep.emailsSent, 0);
+  assert.equal(sentEmails.length, 0);
+
+  const enabled = await invokeRoute(routes, 'PUT', '/api/admin/reminders/email-preferences', {
+    user: { ...adminUser, hasCustomPermissions: false },
+    body: { userId: ids.empId, taskReminderEmailAllowed: true },
+  });
+  assert.equal(enabled.taskReminderEmailAllowed, true);
+
+  const enabledSweep = await runTaskRemindersSweep(db, cfg, {
+    nowMs,
+    sendEmail: async (_cfg, msg) => { sentEmails.push(msg); },
+  });
+  assert.equal(enabledSweep.emailsSent, 1);
+  assert.equal(sentEmails.length, 1);
+  assert.equal(db.get('SELECT notify_email AS notifyEmail FROM notification_preferences WHERE user_id = ?', ids.empId).notifyEmail, 1);
+
+  // 4. Employee opts back OUT -> future reminders send ZERO emails again while keeping in-app active
+  const optedOut = await invokeRoute(routes, 'PUT', '/api/notifications/preferences', {
+    user: employeeUser,
+    body: { notifyEmail: false },
+  });
+  assert.equal(optedOut.preferences.notifyEmail, false);
+  assert.equal(optedOut.preferences.enabled, true, 'opting out of email reminders preserves in-app notifications');
+  updateReminderSettings(db, { channelInApp: true, channelPush: false, channelEmail: true }, ids.creatorId);
+  const dueDaySweep = await runTaskRemindersSweep(db, cfg, {
+    nowMs: Date.parse('2026-12-25T08:00:00Z'),
+    sendNotification: routes.sendTaskNotifications,
+    sendEmail: async (_cfg, msg) => { sentEmails.push(msg); },
+  });
+  assert.ok(dueDaySweep.sent >= 1, 'in-app reminder still fires after opting out of email');
+  assert.equal(dueDaySweep.emailsSent, 0, 'zero emails after user opted back out');
+  assert.equal(sentEmails.length, 1);
+  assert.ok(taskId > 0);
 });
 
 test('Job positions directory CRUD, RBAC isolation, circular hierarchy rejection, and historical preservation on delete', async t => {

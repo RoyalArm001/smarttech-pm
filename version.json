@@ -1,6 +1,6 @@
 {
-  "version": "2.0.8",
-  "releaseTitle": "v2.0.8 — Super Admin Platform Work-Time Tracking & AI System Mode (system.read)",
+  "version": "2.0.9",
+  "releaseTitle": "v2.0.9 — Opt-In Task Reminder Emails (Separate From In-App Notifications) & Admin Override (Schema 026)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
@@ -8,11 +8,11 @@
   },
   "api": 1,
   "schema": {
-    "target": 25,
+    "target": 26,
     "min": 11,
-    "max": 25,
-    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25],
-    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    "max": 26,
+    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26],
+    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
   },
   "mobile": {
     "android": {
