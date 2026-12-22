@@ -334,7 +334,7 @@ test('MCP OAuth 2.1 + 2FA, all 18 tools, RBAC isolation, concurrency, Nextcloud 
     assert.equal(initRes.json.result.protocolVersion, '2025-03-26');
 
     const dirTools = await mcpCall(dirTokens.access_token, 'tools/list');
-    assert.equal(dirTools.json.result.tools.length, 30, 'All 30 pm.read/pm.write/chat.read MCP tools must be exposed');
+    assert.equal(dirTools.json.result.tools.length, 39, 'All 39 pm.read/pm.write/chat.read MCP tools must be exposed');
 
     const pm2Tools = await mcpCall(pm2Tokens.access_token, 'tools/list');
     assert.equal(pm2Tools.json.result.tools.every(t => t.annotations.readOnlyHint === true), true, 'pm.read token must only list read-only tools');
@@ -2296,7 +2296,7 @@ test('v2.0.7: Move task, reviewer/approver workflow, file upload, time tracking,
       headers: { Authorization: `Bearer ${admTok}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     });
-    assert.equal(listAll.json.result.tools.length, 32);
+    assert.equal(listAll.json.result.tools.length, 41);
 
     // 1. Create task with reviewer (managerId), approver (directorId), coassignees, watchers
     const ct = await callTool(admTok, 'create_task', {
@@ -2585,7 +2585,7 @@ test('v2.0.8: Super Admin-only platform work-time accrual (schema 025) & AI Syst
       headers: { Authorization: `Bearer ${saTok}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     });
-    assert.equal(saList.json.result.tools.length, 39);
+    assert.equal(saList.json.result.tools.length, 48);
 
     const admList = await httpReq(baseUrl, 'POST', '/mcp', {
       headers: { Authorization: `Bearer ${admTok}`, 'Content-Type': 'application/json' },
@@ -2600,7 +2600,7 @@ test('v2.0.8: Super Admin-only platform work-time accrual (schema 025) & AI Syst
     // Admin reads updates, problems, diagnostics, users (WITHOUT workTimeToday), audit logs — and is blocked from work-time report
     const stRes = await callTool(admTok, 'get_system_status_and_updates');
     assert.equal(Boolean(stRes.json.result?.isError), false, stRes.text);
-    assert.equal(stRes.json.result.structuredContent.schemaVersion, '026');
+    assert.equal(stRes.json.result.structuredContent.schemaVersion, '027');
 
     const probRes = await callTool(admTok, 'list_system_problems_and_bugs', { includeSupportRequests: true });
     assert.equal(Boolean(probRes.json.result?.isError), false, probRes.text);
@@ -2638,6 +2638,277 @@ test('v2.0.8: Super Admin-only platform work-time accrual (schema 025) & AI Syst
     const updOk = await callTool(saTok, 'update_system_problem', { targetType: 'incident', id: incId, status: 'resolved', resolutionNotes: 'Fixed via governor' });
     assert.equal(Boolean(updOk.json.result?.isError), false, updOk.text);
     assert.equal(updOk.json.result.structuredContent.status, 'resolved');
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    await new Promise(r => appServer?.close(r));
+    try { db?.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('v2.1.1: MCP task checklists CRUD/toggle + recurring tasks (monthly/weekly/daily/yearly, calendar clamping, dedup sweep & REST)', async () => {
+  const { computeNextRunDate, runRecurringTasksSweep, shiftYmdDays } = await import('../../src/routes/recurring-tasks.mjs');
+
+  // 1. Pure calendar clamping tests (monthly day 31 across short months & leap year, weekly, daily, yearly)
+  assert.equal(computeNextRunDate({ frequency: 'monthly', intervalValue: 1, dayOfMonth: 31, startDate: '2026-01-31' }, '2026-01-31'), '2026-02-28');
+  assert.equal(computeNextRunDate({ frequency: 'monthly', intervalValue: 1, dayOfMonth: 31, startDate: '2026-01-31' }, '2026-02-28'), '2026-03-31');
+  assert.equal(computeNextRunDate({ frequency: 'monthly', intervalValue: 1, dayOfMonth: 31, startDate: '2026-01-31' }, '2026-03-31'), '2026-04-30');
+  assert.equal(computeNextRunDate({ frequency: 'monthly', intervalValue: 1, dayOfMonth: 31, startDate: '2028-01-31' }, '2028-01-31'), '2028-02-29');
+  assert.equal(computeNextRunDate({ frequency: 'weekly', intervalValue: 2, dayOfWeek: 1, startDate: '2026-12-07' }, '2026-12-07'), '2026-12-21');
+  assert.equal(computeNextRunDate({ frequency: 'daily', intervalValue: 3, startDate: '2026-12-01' }, '2026-12-01'), '2026-12-04');
+  assert.equal(computeNextRunDate({ frequency: 'yearly', intervalValue: 1, monthOfYear: 2, dayOfMonth: 29, startDate: '2024-02-29' }, '2024-02-29'), '2025-02-28');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mcp-v211-'));
+  let db, appServer;
+  try {
+    const dbPath = path.join(dir, 'test.sqlite');
+    db = openDatabase(dbPath);
+    initSqliteBackupSchema(db.raw);
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      SMARTTECH_DATA_DIR: dir,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3307',
+      DB_NAME: 'cfg_only_v211',
+      DB_USER: 'root',
+      DB_PASSWORD: 'test-config-password',
+      DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+      BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      APP_URL: 'http://127.0.0.1',
+    });
+    const routes = createRoutes(db, cfg);
+    appServer = http.createServer(createRequestHandler({ db, cfg, routes }));
+    await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+    const baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+    cfg.appUrl = baseUrl;
+    cfg.appOrigin = baseUrl;
+
+    const hash = await hashPassword('StrongPass!2026');
+    const makeUser = (name, email, role) => {
+      const secret = generateTotpSecret();
+      const uid = Number(db.run(
+        "INSERT INTO users (name, title, email, password_hash, access, active, mfa_enabled, mfa_secret_enc, department, account_status) VALUES (?, 'Staff', ?, ?, ?, 1, 1, '', 'Ops', 'active')",
+        name, email, hash, role
+      ).lastInsertRowid);
+      db.run('UPDATE users SET mfa_secret_enc = ? WHERE id = ?', encryptField(secret, mfaSubkey(cfg), `user:${uid}`), uid);
+      return { uid, secret };
+    };
+    const adm = makeUser('Ops Admin', 'adm211@bebest.am', 'admin');
+    const emp = makeUser('Regular Staff', 'emp211@bebest.am', 'employee');
+    const projId = Number(db.run(
+      "INSERT INTO projects (name, status, priority, owner_id) VALUES ('Monthly Ops', 'active', 'high', ?)",
+      adm.uid
+    ).lastInsertRowid);
+    db.run("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", projId, adm.uid);
+
+    saveMcpSettings(db, { id: adm.uid, access: 'super_admin' }, {
+      enabled: true,
+      allowedRoles: ['super_admin', 'admin', 'employee'],
+      allowedScopes: ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read'],
+      personalTokensEnabled: true,
+      rateLimitPerMin: 200,
+    });
+
+    const loginCookies = async (email, secret) => {
+      const r = await httpReq(baseUrl, 'POST', '/api/v1/login', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: 'StrongPass!2026' }),
+      });
+      const mfa = await httpReq(baseUrl, 'POST', '/api/v1/auth/mfa/verify', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: r.json.challengeId, code: generateTotpAt(secret, 0) }),
+      });
+      assert.equal(mfa.status, 200);
+      return {
+        cookies: (mfa.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; '),
+        csrf: mfa.json.csrfToken || '',
+      };
+    };
+    const admAuth = await loginCookies('adm211@bebest.am', adm.secret);
+    const empAuth = await loginCookies('emp211@bebest.am', emp.secret);
+
+    const dcr = await httpReq(baseUrl, 'POST', '/oauth/register', {
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Claude v211',
+        redirect_uris: ['https://claude.ai/api/mcp/auth_callback'],
+        token_endpoint_auth_method: 'none',
+      }),
+    });
+    const clientId = dcr.json.client_id;
+    const oauthTok = async (cookies, scopes) => {
+      const v = crypto.randomBytes(32).toString('base64url');
+      const c = crypto.createHash('sha256').update(v).digest('base64url');
+      const qs = new URLSearchParams({
+        response_type: 'code', client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: c, code_challenge_method: 'S256', resource: `${baseUrl}/mcp`, state: 'v211',
+      });
+      const g = await httpReq(baseUrl, 'GET', `/oauth/authorize?${qs}`, { headers: { Cookie: cookies } });
+      const csrfCookie = (g.headers['set-cookie'] || []).find(x => x.startsWith('stpm_mcp_oauth_csrf=')).split(';')[0];
+      const csrfVal = /name="csrf_token"\s+value="([^"]+)"/.exec(g.text)[1];
+      const form = new URLSearchParams({
+        csrf_token: csrfVal, response_type: 'code', client_id: clientId,
+        redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+        code_challenge: c, code_challenge_method: 'S256',
+        resource: `${baseUrl}/mcp`, state: 'v211', auth_mode: 'session', decision: 'approve',
+      });
+      for (const sc of scopes) form.append('approved_scopes', sc);
+      const p = await httpReq(baseUrl, 'POST', '/oauth/authorize', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: `${cookies}; ${csrfCookie}` },
+        body: form.toString(),
+      });
+      const tok = await httpReq(baseUrl, 'POST', '/oauth/token', {
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          code: new URL(p.headers.location).searchParams.get('code'),
+          client_id: clientId, redirect_uri: 'https://claude.ai/api/mcp/auth_callback', code_verifier: v,
+        }).toString(),
+      });
+      return tok.json.access_token;
+    };
+
+    const admTok = await oauthTok(admAuth.cookies, ['pm.read', 'pm.write']);
+    const admReadOnlyTok = await oauthTok(admAuth.cookies, ['pm.read']);
+    const empTok = await oauthTok(empAuth.cookies, ['pm.read', 'pm.write']);
+
+    const callTool = (tok, name, args = {}, id = 1) => httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+    });
+
+    // 2. MCP Checklists: create task with initial checklist, read, add single & batch, update/toggle, delete, RBAC
+    const createdTask = await callTool(admTok, 'create_task', {
+      projectId: projId,
+      title: 'Monthly Closing',
+      assigneeId: adm.uid,
+      checklist: ['Collect bank statements', 'Reconcile payroll'],
+    });
+    assert.equal(Boolean(createdTask.json.result?.isError), false, createdTask.text);
+    const taskId = createdTask.json.result.structuredContent.id;
+    assert.equal(createdTask.json.result.structuredContent.checklistTotal, 2);
+    assert.equal(createdTask.json.result.structuredContent.checklist.length, 2);
+
+    const getTaskRes = await callTool(admTok, 'get_task', { taskId });
+    assert.equal(getTaskRes.json.result.structuredContent.checklist.length, 2);
+
+    const addBatch = await callTool(admTok, 'add_task_checklist_item', {
+      taskId,
+      titles: ['Verify tax filings', 'Send report to director'],
+      idempotencyKey: 'cl-batch-1',
+    });
+    assert.equal(Boolean(addBatch.json.result?.isError), false, addBatch.text);
+    assert.equal(addBatch.json.result.structuredContent.checklistTotal, 4);
+    assert.equal(addBatch.json.result.structuredContent.addedItems.length, 2);
+
+    const firstItemId = addBatch.json.result.structuredContent.items[0].id;
+    const secondItemId = addBatch.json.result.structuredContent.items[1].id;
+
+    // Rename + mark done + reorder
+    const updItem = await callTool(admTok, 'update_task_checklist_item', {
+      taskId,
+      itemId: firstItemId,
+      title: 'Collect all bank statements (USD/AMD)',
+      done: true,
+      position: 1,
+    });
+    assert.equal(Boolean(updItem.json.result?.isError), false, updItem.text);
+    assert.equal(updItem.json.result.structuredContent.checklistDone, 1);
+    assert.equal(updItem.json.result.structuredContent.item.done, true);
+    assert.equal(updItem.json.result.structuredContent.item.checkedBy, adm.uid);
+    assert.ok(updItem.json.result.structuredContent.item.checkedAt);
+
+    // Uncheck item -> checklistDone drops back to 0
+    const uncheckItem = await callTool(admTok, 'update_task_checklist_item', { taskId, itemId: firstItemId, done: false });
+    assert.equal(uncheckItem.json.result.structuredContent.checklistDone, 0);
+    assert.equal(uncheckItem.json.result.structuredContent.item.checkedBy, null);
+
+    // Delete item -> checklistTotal drops to 3
+    const delItem = await callTool(admTok, 'delete_task_checklist_item', { taskId, itemId: secondItemId });
+    assert.equal(Boolean(delItem.json.result?.isError), false, delItem.text);
+    assert.equal(delItem.json.result.structuredContent.checklistTotal, 3);
+    assert.equal(delItem.json.result.structuredContent.deletedItemId, secondItemId);
+
+    const listCl = await callTool(admReadOnlyTok, 'list_task_checklist', { taskId });
+    assert.equal(listCl.json.result.structuredContent.items.length, 3);
+
+    // Scope & RBAC enforcement: pm.read cannot mutate; unrelated employee cannot read/edit checklist
+    const roAdd = await callTool(admReadOnlyTok, 'add_task_checklist_item', { taskId, title: 'Blocked' });
+    assert.equal(roAdd.json.result?.isError, true);
+    const empRead = await callTool(empTok, 'list_task_checklist', { taskId });
+    assert.equal(empRead.json.result?.isError, true);
+
+    // 3. MCP Recurring Tasks: monthly schedule with checklist template + createFirstNow + run_now dedup + sweep + update + delete
+    const recCreate = await callTool(admTok, 'create_recurring_task', {
+      projectId: projId,
+      title: 'Ежемесячный отчёт по серверу',
+      description: 'Автоматическая ежемесячная проверка',
+      priority: 'high',
+      assigneeId: adm.uid,
+      frequency: 'monthly',
+      intervalValue: 1,
+      dayOfMonth: 15,
+      startDate: '2026-01-15',
+      dueOffsetDays: 2,
+      checklist: ['Проверить бэкапы', 'Проверить свободное место', 'Отправить сводку'],
+      createFirstNow: true,
+    });
+    assert.equal(Boolean(recCreate.json.result?.isError), false, recCreate.text);
+    const rec = recCreate.json.result.structuredContent.recurringTask;
+    const firstSpawned = recCreate.json.result.structuredContent.spawnedTask;
+    assert.equal(rec.frequency, 'monthly');
+    assert.equal(rec.dayOfMonth, 15);
+    assert.equal(rec.occurrencesCreated, 1);
+    const expectedNext1 = computeNextRunDate({ frequency: 'monthly', intervalValue: 1, dayOfMonth: 15, startDate: '2026-01-15' }, firstSpawned.occurrenceDate);
+    assert.equal(rec.nextRunDate, expectedNext1);
+    assert.ok(firstSpawned.id > 0);
+    assert.equal(firstSpawned.dueDate, shiftYmdDays(firstSpawned.occurrenceDate, 2));
+    assert.equal(firstSpawned.checklistTotal, 3);
+
+    // Verify checklist items were actually copied onto spawned task
+    const spawnedCl = await callTool(admTok, 'list_task_checklist', { taskId: firstSpawned.id });
+    assert.equal(spawnedCl.json.result.structuredContent.items.length, 3);
+
+    // Duplicate manual run for the SAME occurrenceDate MUST be skipped cleanly (zero duplicates!)
+    const dupRun = await callTool(admTok, 'run_recurring_task_now', { recurringTaskId: rec.id, occurrenceDate: firstSpawned.occurrenceDate });
+    assert.equal(Boolean(dupRun.json.result?.isError), false, dupRun.text);
+    assert.equal(dupRun.json.result.structuredContent.created, false);
+    assert.equal(dupRun.json.result.structuredContent.skipped, true);
+
+    // Automatic sweep on expectedNext1 spawns the next monthly occurrence and advances nextRunDate cleanly!
+    const sweepNext = await runRecurringTasksSweep(db, cfg, { nowMs: Date.parse(`${expectedNext1}T08:00:00Z`) });
+    assert.equal(sweepNext.created, 1, `sweepNext=${JSON.stringify(sweepNext)} expectedNext1=${expectedNext1}`);
+    const sweepNextAgain = await runRecurringTasksSweep(db, cfg, { nowMs: Date.parse(`${expectedNext1}T09:00:00Z`) });
+    assert.equal(sweepNextAgain.created, 0, 'second sweep same day must produce zero duplicates');
+
+    const expectedNext2 = computeNextRunDate({ frequency: 'monthly', intervalValue: 1, dayOfMonth: 15, startDate: '2026-01-15' }, expectedNext1);
+    const recList = await callTool(admTok, 'list_recurring_tasks', { projectId: projId });
+    assert.equal(recList.json.result.structuredContent.items.length, 1);
+    assert.equal(recList.json.result.structuredContent.items[0].nextRunDate, expectedNext2);
+    assert.equal(recList.json.result.structuredContent.items[0].occurrencesCreated, 2);
+
+    // Pause via update_recurring_task -> sweep on expectedNext2 does NOT create task
+    const paused = await callTool(admTok, 'update_recurring_task', { recurringTaskId: rec.id, active: false });
+    assert.equal(paused.json.result.structuredContent.recurringTask.active, false);
+    const sweepPaused = await runRecurringTasksSweep(db, cfg, { nowMs: Date.parse(`${expectedNext2}T08:00:00Z`) });
+    assert.equal(sweepPaused.created, 0);
+
+    // REST API check + RBAC check (employee without project access cannot see/delete admin's recurring task)
+    const restListAdm = await httpReq(baseUrl, 'GET', '/api/recurring-tasks', { headers: { Cookie: admAuth.cookies } });
+    assert.equal(restListAdm.status, 200);
+    assert.equal(restListAdm.json.items.length, 1);
+    const restListEmp = await httpReq(baseUrl, 'GET', '/api/recurring-tasks', { headers: { Cookie: empAuth.cookies } });
+    assert.equal(restListEmp.status, 200);
+    assert.equal(restListEmp.json.items.length, 0);
+
+    // Delete recurring task schedule -> previously spawned tasks remain intact!
+    const delRec = await callTool(admTok, 'delete_recurring_task', { recurringTaskId: rec.id });
+    assert.equal(Boolean(delRec.json.result?.isError), false, delRec.text);
+    assert.equal(delRec.json.result.structuredContent.deletedId, rec.id);
+    const preservedTask = await callTool(admTok, 'get_task', { taskId: firstSpawned.id });
+    assert.equal(preservedTask.json.result.structuredContent.id, firstSpawned.id);
   } finally {
     try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
     await new Promise(r => appServer?.close(r));

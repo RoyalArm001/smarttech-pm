@@ -15,6 +15,7 @@ import { registerIntegrationRoutes } from '../integrations/integrations-routes.m
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from '../integrations/nextcloud-control.mjs';
 import { registerDiagnosticsRoutes } from '../diagnostics/diagnostics-routes.mjs';
 import { buildPresenceSummary, getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
+import { registerRecurringTaskRoutes } from './recurring-tasks.mjs';
 import { clearUpdatePauseCache, readMaintenance } from '../../lib/maintenance.mjs';
 import { registerMcpManagementRoutes } from '../mcp/mcp-server.mjs';
 import { revokeAllUserMcpConnections } from '../mcp/mcp-oauth.mjs';
@@ -7284,6 +7285,7 @@ export function createRoutes(db, cfg, opts = {}) {
   };
   registerDiagnosticsRoutes(route, { db, cfg, audit: auditFn });
   registerPresenceRoutes(route, { db, cfg, audit: auditFn });
+  registerRecurringTaskRoutes(route, { db, workDb, audit: auditFn, sendTaskNotifications });
 
   routes.sendTaskNotifications = sendTaskNotifications;
   routes.runIntegrationMonitoringSweep = () => runIntegrationMonitoringSweep(workDb, cfg, { notify: sendTaskNotifications });

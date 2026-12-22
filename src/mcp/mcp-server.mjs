@@ -25,6 +25,17 @@ import {
 import { MYSQL_SCHEMA_VERSION } from '../db/mysql-schema.mjs';
 import { buildEmployeeWorkTimeReport, buildPresenceSummary } from '../routes/presence.mjs';
 import {
+  canManageRecurringTask,
+  createRecurringTaskRule,
+  deleteRecurringTaskRule,
+  formatRecurringTaskRow,
+  listRecurringTasksForUser,
+  parseYmd,
+  spawnRecurringTaskOccurrence,
+  updateRecurringTaskRule,
+} from '../routes/recurring-tasks.mjs';
+import { getZonedParts } from '../routes/task-reminders.mjs';
+import {
   MCP_ALLOWED_ROLES,
   MCP_SCOPES,
   authenticateMcpBearer,
@@ -300,7 +311,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
   {
     name: 'get_task',
     scope: 'pm.read',
-    description: 'Get full authorized task details, assignees, checklist summary, comments, and activity history.',
+    description: 'Get full authorized task details, assignees, checklist items & summary, comments, and activity history.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -407,6 +418,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
         directorId: { type: 'integer', minimum: 1, description: 'Approver / director user ID.' },
         coassignees: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 50 },
         watchers: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 50 },
+        checklist: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 500 }, maxItems: 50, description: 'Optional initial checklist item titles.' },
         dueDate: { type: 'string', maxLength: 32 },
         estimate: { type: 'number', minimum: 0, maximum: 10000 },
         idempotencyKey: { type: 'string', maxLength: 128 },
@@ -476,6 +488,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
         assigneeId: { type: 'integer', minimum: 1 },
         managerId: { type: 'integer', minimum: 1 },
         directorId: { type: 'integer', minimum: 1 },
+        checklist: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 500 }, maxItems: 50, description: 'Optional initial checklist item titles.' },
         dueDate: { type: 'string', maxLength: 32 },
         idempotencyKey: { type: 'string', maxLength: 128 },
       },
@@ -961,6 +974,200 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
       additionalProperties: false,
     },
   },
+
+  // Task Checklists (v2.1.1)
+  {
+    name: 'list_task_checklist',
+    scope: 'pm.read',
+    description: 'List all checklist items (with IDs, completion state, positions) for an authorized task.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['taskId'],
+      properties: {
+        taskId: { type: 'integer', minimum: 1 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'add_task_checklist_item',
+    scope: 'pm.write',
+    description: 'Add one (title) or multiple (titles[]) checklist items to an authorized task (max 100 items per task).',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['taskId'],
+      properties: {
+        taskId: { type: 'integer', minimum: 1 },
+        title: { type: 'string', minLength: 1, maxLength: 500 },
+        titles: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 500 }, minItems: 1, maxItems: 50 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'update_task_checklist_item',
+    scope: 'pm.write',
+    description: 'Update a task checklist item: rename title, mark completed/uncompleted (done: true/false), or change position.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['taskId', 'itemId'],
+      properties: {
+        taskId: { type: 'integer', minimum: 1 },
+        itemId: { type: 'integer', minimum: 1 },
+        title: { type: 'string', minLength: 1, maxLength: 500 },
+        done: { type: 'boolean' },
+        position: { type: 'integer', minimum: 0, maximum: 1000 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_task_checklist_item',
+    scope: 'pm.write',
+    description: 'Delete a checklist item from an authorized task.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['taskId', 'itemId'],
+      properties: {
+        taskId: { type: 'integer', minimum: 1 },
+        itemId: { type: 'integer', minimum: 1 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // Recurring Tasks (v2.1.1)
+  {
+    name: 'list_recurring_tasks',
+    scope: 'pm.read',
+    description: 'List recurring task schedules (daily, weekly, monthly, yearly) accessible to the connected user.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'integer', minimum: 1 },
+        activeOnly: { type: 'boolean' },
+        frequency: { type: 'string', enum: ['daily', 'weekly', 'monthly', 'yearly'] },
+        search: { type: 'string', maxLength: 200 },
+        cursor: { type: 'string', maxLength: 128 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'create_recurring_task',
+    scope: 'pm.write',
+    description: 'Create a recurring task schedule (e.g., monthly on day 1, weekly on Monday, daily, or yearly) with optional checklist template copied to every generated task.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['projectId', 'title', 'frequency'],
+      properties: {
+        projectId: { type: 'integer', minimum: 1 },
+        title: { type: 'string', minLength: 1, maxLength: 240 },
+        description: { type: 'string', maxLength: 8000 },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+        workflowType: { type: 'string', enum: ['task', 'request'] },
+        assigneeId: { type: ['integer', 'null'], minimum: 1 },
+        managerId: { type: ['integer', 'null'], minimum: 1 },
+        directorId: { type: ['integer', 'null'], minimum: 1 },
+        coassignees: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 50 },
+        watchers: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 50 },
+        checklist: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 500 }, maxItems: 50, description: 'Checklist item titles copied to every generated task.' },
+        estimate: { type: ['number', 'null'], minimum: 0, maximum: 10000 },
+        frequency: { type: 'string', enum: ['daily', 'weekly', 'monthly', 'yearly'] },
+        intervalValue: { type: 'integer', minimum: 1, maximum: 365, description: 'Repeat every N days/weeks/months/years (default 1).' },
+        dayOfMonth: { type: ['integer', 'null'], minimum: 1, maximum: 31, description: 'Day of month for monthly/yearly tasks (safely clamped for short months).' },
+        dayOfWeek: { type: ['integer', 'null'], minimum: 0, maximum: 6, description: 'Weekday for weekly tasks: 0=Sun, 1=Mon, ..., 6=Sat.' },
+        monthOfYear: { type: ['integer', 'null'], minimum: 1, maximum: 12, description: 'Month for yearly tasks (1..12).' },
+        timezone: { type: 'string', maxLength: 64, description: 'IANA timezone (default Asia/Yerevan).' },
+        dueOffsetDays: { type: 'integer', minimum: 0, maximum: 365, description: 'Days after occurrence date to set task due_date (default 0).' },
+        startDate: { type: 'string', maxLength: 10, description: 'Schedule start date YYYY-MM-DD (default today).' },
+        endDate: { type: ['string', 'null'], maxLength: 10, description: 'Optional stop date YYYY-MM-DD.' },
+        active: { type: 'boolean' },
+        createFirstNow: { type: 'boolean', description: 'If true, immediately generate the first task occurrence now.' },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'update_recurring_task',
+    scope: 'pm.write',
+    description: 'Update an existing recurring task schedule (pause/resume via active, change frequency/day, assignee, project, or checklist template).',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['recurringTaskId'],
+      properties: {
+        recurringTaskId: { type: 'integer', minimum: 1 },
+        projectId: { type: 'integer', minimum: 1 },
+        title: { type: 'string', minLength: 1, maxLength: 240 },
+        description: { type: 'string', maxLength: 8000 },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+        workflowType: { type: 'string', enum: ['task', 'request'] },
+        assigneeId: { type: ['integer', 'null'], minimum: 1 },
+        managerId: { type: ['integer', 'null'], minimum: 1 },
+        directorId: { type: ['integer', 'null'], minimum: 1 },
+        coassignees: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 50 },
+        watchers: { type: 'array', items: { type: 'integer', minimum: 1 }, maxItems: 50 },
+        checklist: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 500 }, maxItems: 50 },
+        estimate: { type: ['number', 'null'], minimum: 0, maximum: 10000 },
+        frequency: { type: 'string', enum: ['daily', 'weekly', 'monthly', 'yearly'] },
+        intervalValue: { type: 'integer', minimum: 1, maximum: 365 },
+        dayOfMonth: { type: ['integer', 'null'], minimum: 1, maximum: 31 },
+        dayOfWeek: { type: ['integer', 'null'], minimum: 0, maximum: 6 },
+        monthOfYear: { type: ['integer', 'null'], minimum: 1, maximum: 12 },
+        timezone: { type: 'string', maxLength: 64 },
+        dueOffsetDays: { type: 'integer', minimum: 0, maximum: 365 },
+        startDate: { type: 'string', maxLength: 10 },
+        endDate: { type: ['string', 'null'], maxLength: 10 },
+        nextRunDate: { type: 'string', maxLength: 10 },
+        active: { type: 'boolean' },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_recurring_task',
+    scope: 'pm.write',
+    description: 'Delete a recurring task schedule (previously generated tasks are preserved).',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['recurringTaskId'],
+      properties: {
+        recurringTaskId: { type: 'integer', minimum: 1 },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'run_recurring_task_now',
+    scope: 'pm.write',
+    description: 'Immediately generate the next occurrence of a recurring task (with its checklist template) and advance nextRunDate.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['recurringTaskId'],
+      properties: {
+        recurringTaskId: { type: 'integer', minimum: 1 },
+        occurrenceDate: { type: 'string', maxLength: 10, description: 'Optional YYYY-MM-DD occurrence date (defaults to nextRunDate).' },
+        idempotencyKey: { type: 'string', maxLength: 128 },
+      },
+      additionalProperties: false,
+    },
+  },
 ]);
 
 const TOOL_MAP = new Map(MCP_TOOL_DEFINITIONS.map(t => [t.name, t]));
@@ -982,6 +1189,61 @@ function replaceTaskMembersByRole(workDb, taskId, role, userIds) {
     }
   } catch (err) {
     if (!isMissingSchemaError(err)) throw err;
+  }
+}
+
+function listMcpTaskChecklist(workDb, taskId) {
+  try {
+    return workDb.all(
+      `SELECT id, task_id AS taskId, position, title, done,
+              checked_by AS checkedBy, checked_at AS checkedAt,
+              created_by AS createdBy, created_at AS createdAt
+       FROM task_checklist_items
+       WHERE task_id = ?
+       ORDER BY position ASC, id ASC`,
+      taskId
+    ).map(r => ({
+      id: Number(r.id),
+      taskId: Number(r.taskId),
+      position: Number(r.position || 0),
+      title: r.title || '',
+      done: Boolean(r.done),
+      checkedBy: r.checkedBy ? Number(r.checkedBy) : null,
+      checkedAt: r.checkedAt ? toIsoTimestamp(r.checkedAt) : null,
+      createdBy: r.createdBy ? Number(r.createdBy) : null,
+      createdAt: r.createdAt ? toIsoTimestamp(r.createdAt) : null,
+    }));
+  } catch (err) {
+    if (isMissingSchemaError(err)) return [];
+    throw err;
+  }
+}
+
+function syncMcpTaskChecklistSummary(workDb, taskId) {
+  const row = workDb.get(
+    'SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS completed FROM task_checklist_items WHERE task_id = ?',
+    taskId
+  ) || { total: 0, completed: 0 };
+  const total = Number(row.total || 0);
+  const completed = Number(row.completed || 0);
+  workDb.run(
+    'UPDATE tasks SET checklist_total = ?, checklist_done = ?, updated_at = ? WHERE id = ?',
+    total,
+    completed,
+    utcNowSql(),
+    taskId
+  );
+  return { checklistTotal: total, checklistDone: completed };
+}
+
+function assertChecklistEditable(workDb, user, task) {
+  const normalized = normalizeTaskForRbac(workDb, task);
+  if (!canEditTask(workDb, user, normalized)) {
+    throw new HttpError(403, 'Недостаточно прав для изменения чек-листа этой задачи', 'FORBIDDEN');
+  }
+  const stage = task.approval_stage || 'none';
+  if (['director_review', 'approved'].includes(stage) && !['super_admin', 'admin', 'manager'].includes(user.access) && Number(user.id) !== Number(task.manager_id || 0)) {
+    throw new HttpError(403, 'Чек-лист зафиксирован на этапе утверждения', 'FORBIDDEN');
   }
 }
 
@@ -1257,6 +1519,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         approvalStage: task.approval_stage || 'none',
         checklistTotal: Number(task.checklist_total || 0),
         checklistDone: Number(task.checklist_done || 0),
+        checklist: listMcpTaskChecklist(workDb, taskId),
         createdSource: task.created_source || 'web',
         createdAt: toIsoTimestamp(task.created_at),
         updatedAt: toIsoTimestamp(task.updated_at),
@@ -1399,14 +1662,24 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         : (['task', 'ticket', 'request'].includes(a.workflowType) ? a.workflowType : 'task');
       const coassignees = Array.isArray(a.coassignees) ? a.coassignees.map(v => assertActiveUserId(workDb, v, 'Соисполнитель')) : [];
       const watchers = Array.isArray(a.watchers) ? a.watchers.map(v => assertActiveUserId(workDb, v, 'Наблюдатель')) : [];
+      let initialChecklist = [];
+      if (a.checklist !== undefined) {
+        if (!Array.isArray(a.checklist) || a.checklist.length > 50) {
+          throw new HttpError(400, 'Чек-лист может содержать не более 50 пунктов');
+        }
+        initialChecklist = a.checklist
+          .map(v => str(v, 'Пункт чек-листа', { required: false, max: 500 }))
+          .filter(Boolean);
+      }
       const nowSql = utcNowSql();
 
       const res = workDb.run(
         `INSERT INTO tasks (
            project_id, title, description, status, priority, assignee_id, due_date, estimate,
            created_by, workflow_type, approval_stage, manager_id, director_id,
+           checklist_total, checklist_done,
            created_source, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
         projectId,
         title,
         description,
@@ -1420,6 +1693,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         isReq ? 'pending_manager' : 'none',
         managerId,
         directorId,
+        initialChecklist.length,
         auth.sourceLabel,
         nowSql,
         nowSql
@@ -1427,6 +1701,18 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       const newId = Number(res.lastInsertRowid);
       if (coassignees.length) replaceTaskMembersByRole(workDb, newId, 'coassignee', coassignees);
       if (watchers.length) replaceTaskMembersByRole(workDb, newId, 'watcher', watchers);
+      if (initialChecklist.length) {
+        for (let i = 0; i < initialChecklist.length; i++) {
+          workDb.run(
+            'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+            newId,
+            i + 1,
+            initialChecklist[i],
+            user.id,
+            nowSql
+          );
+        }
+      }
       try {
         workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', nowSql, projectId);
       } catch { /* non-fatal */ }
@@ -1455,6 +1741,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         dueDate,
         workflowType,
         approvalStage: isReq ? 'pending_manager' : 'none',
+        checklistTotal: initialChecklist.length,
+        checklistDone: 0,
+        ...(initialChecklist.length ? { checklist: listMcpTaskChecklist(workDb, newId) } : {}),
         createdSource: auth.sourceLabel,
         updatedAt: toIsoTimestamp(nowSql),
       };
@@ -3020,6 +3309,205 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         };
       }).filter(it => !a.search || matchesSearch(`${it.userName} ${it.userEmail} ${it.action} ${it.status} ${JSON.stringify(it.details)}`, a.search));
       return sanitizeReportObject({ count: items.length, items });
+    }
+
+    /* ============ Task Checklists (v2.1.1) ============ */
+    case 'list_task_checklist': {
+      const taskId = Math.trunc(Number(a.taskId));
+      if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный taskId');
+      const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
+      if (!task) throw new HttpError(404, 'Задача не найдена');
+      if (!canViewTask(workDb, user, normalizeTaskForRbac(workDb, task))) {
+        throw new HttpError(403, 'Нет доступа к чек-листу этой задачи', 'FORBIDDEN');
+      }
+      const items = listMcpTaskChecklist(workDb, taskId);
+      return {
+        taskId,
+        items,
+        checklistTotal: Number(task.checklist_total || items.length),
+        checklistDone: Number(task.checklist_done || items.filter(i => i.done).length),
+        approvalStage: task.approval_stage || 'none',
+      };
+    }
+
+    case 'add_task_checklist_item': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      const taskId = Math.trunc(Number(a.taskId));
+      if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный taskId');
+      const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
+      if (!task) throw new HttpError(404, 'Задача не найдена');
+      assertChecklistEditable(workDb, user, task);
+
+      const rawTitles = Array.isArray(a.titles) ? a.titles : (a.title !== undefined ? [a.title] : []);
+      if (!rawTitles.length) throw new HttpError(400, 'Укажите title или titles[] для добавления пунктов чек-листа');
+      if (rawTitles.length > 50) throw new HttpError(400, 'Можно добавить не более 50 пунктов за один запрос');
+      const titles = rawTitles.map(v => str(v, 'Пункт чек-листа', { required: true, max: 500 }));
+
+      const countRow = workDb.get('SELECT COUNT(*) AS n, COALESCE(MAX(position), 0) AS maxPos FROM task_checklist_items WHERE task_id = ?', taskId);
+      const curCount = Number(countRow?.n || 0);
+      if (curCount + titles.length > 100) {
+        throw new HttpError(400, 'Максимум 100 пунктов чек-листа на одну задачу');
+      }
+
+      const nowSql = utcNowSql();
+      const addedIds = [];
+      const summary = workDb.tx(() => {
+        let pos = Number(countRow?.maxPos || 0);
+        for (const title of titles) {
+          pos += 1;
+          const ins = workDb.run(
+            'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+            taskId, pos, title, user.id, nowSql
+          );
+          addedIds.push(Number(ins.lastInsertRowid));
+        }
+        return syncMcpTaskChecklistSummary(workDb, taskId);
+      });
+
+      const items = listMcpTaskChecklist(workDb, taskId);
+      const addedItems = items.filter(i => addedIds.includes(i.id));
+      const out = { taskId, addedItems, items, ...summary };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'update_task_checklist_item': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      const taskId = Math.trunc(Number(a.taskId));
+      const itemId = Math.trunc(Number(a.itemId));
+      if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный taskId');
+      if (!Number.isInteger(itemId) || itemId <= 0) throw new HttpError(400, 'Некорректный itemId');
+      const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
+      if (!task) throw new HttpError(404, 'Задача не найдена');
+      assertChecklistEditable(workDb, user, task);
+
+      const item = workDb.get('SELECT * FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, taskId);
+      if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
+      if (a.title === undefined && a.done === undefined && a.position === undefined) {
+        throw new HttpError(400, 'Укажите хотя бы одно поле для изменения (title, done или position)');
+      }
+
+      const nextTitle = a.title !== undefined ? str(a.title, 'Пункт чек-листа', { required: true, max: 500 }) : item.title;
+      const nextDone = a.done !== undefined ? Boolean(a.done) : Boolean(item.done);
+      const nextPos = a.position !== undefined ? Math.max(0, Math.min(1000, Math.round(Number(a.position) || 0))) : Number(item.position || 0);
+      const checkedBy = nextDone ? (item.done ? item.checked_by : user.id) : null;
+      const checkedAt = nextDone ? (item.done ? item.checked_at : utcNowSql()) : null;
+
+      const summary = workDb.tx(() => {
+        workDb.run(
+          'UPDATE task_checklist_items SET title = ?, done = ?, position = ?, checked_by = ?, checked_at = ? WHERE id = ? AND task_id = ?',
+          nextTitle, nextDone ? 1 : 0, nextPos, checkedBy, checkedAt, itemId, taskId
+        );
+        return syncMcpTaskChecklistSummary(workDb, taskId);
+      });
+
+      const items = listMcpTaskChecklist(workDb, taskId);
+      const updatedItem = items.find(i => i.id === itemId) || null;
+      const out = { taskId, item: updatedItem, items, ...summary };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'delete_task_checklist_item': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+
+      const taskId = Math.trunc(Number(a.taskId));
+      const itemId = Math.trunc(Number(a.itemId));
+      if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный taskId');
+      if (!Number.isInteger(itemId) || itemId <= 0) throw new HttpError(400, 'Некорректный itemId');
+      const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
+      if (!task) throw new HttpError(404, 'Задача не найдена');
+      assertChecklistEditable(workDb, user, task);
+
+      const item = workDb.get('SELECT id, title FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, taskId);
+      if (!item) throw new HttpError(404, 'Пункт чек-листа не найден');
+
+      const summary = workDb.tx(() => {
+        workDb.run('DELETE FROM task_checklist_items WHERE id = ? AND task_id = ?', itemId, taskId);
+        return syncMcpTaskChecklistSummary(workDb, taskId);
+      });
+
+      const items = listMcpTaskChecklist(workDb, taskId);
+      const out = { ok: true, taskId, deletedItemId: itemId, deletedTitle: item.title, items, ...summary };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    /* ============ Recurring Tasks (v2.1.1) ============ */
+    case 'list_recurring_tasks': {
+      const items = listRecurringTasksForUser(workDb, user, {
+        projectId: a.projectId ? Math.trunc(Number(a.projectId)) : null,
+        activeOnly: Boolean(a.activeOnly),
+        frequency: a.frequency || '',
+        search: a.search || '',
+      });
+      return paginateArray(items, a.cursor, a.limit);
+    }
+
+    case 'create_recurring_task': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+      const { idempotencyKey: _ik, ...payload } = a;
+      const { recurringTask, spawnedTask } = createRecurringTaskRule(workDb, user, payload, {
+        source: auth.sourceLabel,
+        notify,
+      });
+      const out = { ok: true, recurringTask, spawnedTask };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'update_recurring_task': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+      const { recurringTaskId, idempotencyKey: _ik, ...payload } = a;
+      const recurringTask = updateRecurringTaskRule(workDb, user, recurringTaskId, payload);
+      const out = { ok: true, recurringTask };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'delete_recurring_task': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+      const out = deleteRecurringTaskRule(workDb, user, a.recurringTaskId);
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
+    }
+
+    case 'run_recurring_task_now': {
+      const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
+      if (idem?.hit) return { ...idem.response, idempotentReplay: true };
+      const rid = Math.trunc(Number(a.recurringTaskId));
+      if (!Number.isInteger(rid) || rid <= 0) throw new HttpError(400, 'Некорректный recurringTaskId');
+      const rule = workDb.get('SELECT * FROM recurring_tasks WHERE id = ?', rid);
+      if (!rule) throw new HttpError(404, 'Повторяющаяся задача не найдена');
+      if (!canManageRecurringTask(workDb, user, rule)) {
+        throw new HttpError(403, 'Запускать повторяющуюся задачу могут её автор, руководитель проекта или администратор', 'FORBIDDEN');
+      }
+      const occDate = a.occurrenceDate ? String(a.occurrenceDate).trim() : (rule.next_run_date || getZonedParts(Date.now(), rule.timezone).ymd);
+      if (!parseYmd(occDate)) throw new HttpError(400, 'Некорректная дата occurrenceDate (YYYY-MM-DD)');
+      const res = spawnRecurringTaskOccurrence(workDb, rule, occDate, {
+        actorUserId: user.id,
+        notify,
+        source: auth.sourceLabel,
+      });
+      const updated = workDb.get(
+        `SELECT r.*, p.name AS projectName, u.name AS assigneeName
+         FROM recurring_tasks r
+         LEFT JOIN projects p ON p.id = r.project_id
+         LEFT JOIN users u ON u.id = r.assignee_id
+         WHERE r.id = ?`,
+        rid
+      );
+      const out = { ok: true, ...res, recurringTask: formatRecurringTaskRow(updated) };
+      saveIdempotency(db, user.id, toolName, idem, out);
+      return out;
     }
 
     default:

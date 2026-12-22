@@ -4224,7 +4224,8 @@ function taskCard(t) {
 }
 
 function renderBoard() {
-  setHeader('Доска задач', hasPerm('tasks_manage') ? `<div class="hdr-actions">${btnNewTask}</div>` : '');
+  const recBtn = `<button type="button" class="btn" data-act="open-recurring">${esc(AppI18n.translate('Повторяющиеся задачи'))}</button>`;
+  setHeader('Доска задач', `<div class="hdr-actions">${recBtn}${hasPerm('tasks_manage') ? btnNewTask : ''}</div>`);
   const q = boardFilter.q.toLowerCase();
   const scopedAll = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
     && (!boardFilter.assignee || isParticipant(t, Number(boardFilter.assignee)))
@@ -8602,6 +8603,195 @@ function bindSettingsControls(sec) {
   root.querySelectorAll('select[data-pref]').forEach(s => s.onchange = () => save(s.dataset.pref, s.dataset.pref === 'workspace.worklogHours' ? Number(s.value) : s.value));
 }
 
+/* ---------- Повторяющиеся задачи (v2.1.1) ---------- */
+async function openRecurringTasksModal() {
+  const FREQ_LABELS = {
+    daily: 'Ежедневно',
+    weekly: 'Еженедельно',
+    monthly: 'Ежемесячно',
+    yearly: 'Ежегодно',
+  };
+  const WEEKDAY_OPTIONS = [
+    [1, 'Понедельник'], [2, 'Вторник'], [3, 'Среда'], [4, 'Четверг'],
+    [5, 'Пятница'], [6, 'Суббота'], [0, 'Воскресенье'],
+  ];
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const activeUsers = (S.users || []).filter(u => u.active);
+  const canCreate = isAdmin() || hasPerm('board') || hasPerm('projects');
+
+  const renderModalBody = async () => {
+    const res = await api('GET', '/api/recurring-tasks');
+    const items = res?.items || [];
+    const listHtml = items.length
+      ? items.map(r => {
+        const freqTxt = AppI18n.translate(FREQ_LABELS[r.frequency] || r.frequency);
+        const detailTxt = r.frequency === 'monthly' && r.dayOfMonth
+          ? `${freqTxt} (${r.dayOfMonth})`
+          : (r.intervalValue > 1 ? `${freqTxt} ×${r.intervalValue}` : freqTxt);
+        return `<div class="comment" data-rec-row="${r.id}">
+          <div class="h">
+            <b>${esc(r.title)}</b>
+            <span class="badge ${r.active ? 'b-ok' : 'b-mute'}">${esc(AppI18n.translate(r.active ? 'Активно' : 'На паузе'))}</span>
+            <span class="sub">${esc(r.projectName || project(r.projectId)?.name || '')} · ${esc(detailTxt)}</span>
+          </div>
+          <div class="sub mt-4">
+            ${esc(AppI18n.translate('Следующий запуск'))}: <b>${esc(r.nextRunDate || '—')}</b>
+            ${r.assigneeName ? ` · ${esc(r.assigneeName)}` : ''}
+            ${r.checklist?.length ? ` · ☑ ${r.checklist.length}` : ''}
+            · ${esc(AppI18n.translate('Создано задач'))}: ${Number(r.occurrencesCreated || 0)}
+          </div>
+          <div class="hdr-actions mt-8">
+            <button type="button" class="btn sm" data-rec-run="${r.id}">${esc(AppI18n.translate('Запустить сейчас'))}</button>
+            <button type="button" class="btn sm" data-rec-toggle="${r.id}" data-rec-active="${r.active ? '1' : '0'}">${esc(AppI18n.translate(r.active ? 'Приостановить' : 'Возобновить'))}</button>
+            <button type="button" class="btn sm danger-ghost" data-rec-del="${r.id}">${esc(AppI18n.translate('Удалить'))}</button>
+          </div>
+        </div>`;
+      }).join('')
+      : `<div class="empty">${esc(AppI18n.translate('Повторяющихся задач пока нет'))}</div>`;
+
+    const createFormHtml = canCreate && (S.projects || []).length ? `
+      <details class="panel mt-12" ${items.length ? '' : 'open'}>
+        <summary><b>${esc(AppI18n.translate('+ Новая повторяющаяся задача'))}</b></summary>
+        <form id="recCreateForm" class="mt-8">
+          <div class="grid2">
+            <label>${esc(AppI18n.translate('Проект'))}
+              <select name="projectId" required>${(S.projects || []).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
+            </label>
+            <label>${esc(AppI18n.translate('Название'))}
+              <input name="title" required maxlength="240" placeholder="${esc(AppI18n.translate('Например: Ежемесячная сверка актов'))}">
+            </label>
+            <label>${esc(AppI18n.translate('Периодичность'))}
+              <select name="frequency" id="recFreqSel">
+                <option value="monthly" selected>${esc(AppI18n.translate('Ежемесячно'))}</option>
+                <option value="weekly">${esc(AppI18n.translate('Еженедельно'))}</option>
+                <option value="daily">${esc(AppI18n.translate('Ежедневно'))}</option>
+                <option value="yearly">${esc(AppI18n.translate('Ежегодно'))}</option>
+              </select>
+            </label>
+            <label>${esc(AppI18n.translate('Интервал повторения'))}
+              <input type="number" name="intervalValue" min="1" max="365" value="1">
+            </label>
+            <label id="recDomWrap">${esc(AppI18n.translate('День месяца (1–31)'))}
+              <input type="number" name="dayOfMonth" min="1" max="31" value="${new Date().getDate()}">
+            </label>
+            <label id="recDowWrap" hidden>${esc(AppI18n.translate('День недели'))}
+              <select name="dayOfWeek">${WEEKDAY_OPTIONS.map(([d, l]) => `<option value="${d}">${esc(AppI18n.translate(l))}</option>`).join('')}</select>
+            </label>
+            <label>${esc(AppI18n.translate('Исполнитель'))}
+              <select name="assigneeId"><option value="">${esc(AppI18n.translate('Не назначен'))}</option>${activeUsers.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select>
+            </label>
+            <label>${esc(AppI18n.translate('Приоритет'))}
+              <select name="priority">${Object.entries(PRIO).map(([k, v]) => `<option value="${k}" ${k === 'medium' ? 'selected' : ''}>${esc(AppI18n.translate(v))}</option>`).join('')}</select>
+            </label>
+            <label>${esc(AppI18n.translate('Дата начала'))}
+              <input type="date" name="startDate" value="${todayIso}">
+            </label>
+            <label>${esc(AppI18n.translate('Смещение срока (дней)'))}
+              <input type="number" name="dueOffsetDays" min="0" max="365" value="0">
+            </label>
+          </div>
+          <label class="mt-8">${esc(AppI18n.translate('Описание'))}
+            <textarea name="description" rows="2"></textarea>
+          </label>
+          <label class="mt-8">${esc(AppI18n.translate('Чек-лист шаблона (по одному пункту на строку)'))}
+            <textarea name="checklistText" rows="3" placeholder="${esc(AppI18n.translate('Проверить счета\nСогласовать с директором'))}"></textarea>
+          </label>
+          <label class="chk mt-8"><input type="checkbox" name="createFirstNow"><span>${esc(AppI18n.translate('Создать первую задачу сразу сейчас'))}</span></label>
+          <div class="actions mt-12"><button type="submit" class="btn sm primary">${esc(AppI18n.translate('Создать расписание'))}</button></div>
+        </form>
+      </details>` : '';
+
+    openModal(AppI18n.translate('Повторяющиеся задачи'), `<div id="recListWrap">${listHtml}</div>${createFormHtml}`, '');
+
+    const freqSel = $('#recFreqSel');
+    if (freqSel) {
+      const syncFreqFields = () => {
+        const f = freqSel.value;
+        if ($('#recDomWrap')) $('#recDomWrap').hidden = !(f === 'monthly' || f === 'yearly');
+        if ($('#recDowWrap')) $('#recDowWrap').hidden = f !== 'weekly';
+      };
+      freqSel.onchange = syncFreqFields;
+      syncFreqFields();
+    }
+
+    document.querySelectorAll('[data-rec-run]').forEach(btn => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const r = await api('POST', `/api/recurring-tasks/${Number(btn.dataset.recRun)}/run-now`, {});
+          toast(r.created ? 'Задача создана по расписанию' : 'Задача на эту дату уже создана');
+          await refresh();
+          await renderModalBody();
+        } catch (err) { toast(err.message, true); btn.disabled = false; }
+      };
+    });
+
+    document.querySelectorAll('[data-rec-toggle]').forEach(btn => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const nextActive = btn.dataset.recActive !== '1';
+          await api('PUT', `/api/recurring-tasks/${Number(btn.dataset.recToggle)}`, { active: nextActive });
+          toast('Расписание обновлено');
+          await renderModalBody();
+        } catch (err) { toast(err.message, true); btn.disabled = false; }
+      };
+    });
+
+    document.querySelectorAll('[data-rec-del]').forEach(btn => {
+      btn.onclick = async () => {
+        if (!confirm(AppI18n.translate('Удалить расписание повторяющейся задачи? Уже созданные задачи сохранятся.'))) return;
+        btn.disabled = true;
+        try {
+          await api('DELETE', `/api/recurring-tasks/${Number(btn.dataset.recDel)}`);
+          toast('Расписание удалено');
+          await renderModalBody();
+        } catch (err) { toast(err.message, true); btn.disabled = false; }
+      };
+    });
+
+    const form = $('#recCreateForm');
+    if (form) {
+      form.onsubmit = async ev => {
+        ev.preventDefault();
+        const fd = new FormData(form);
+        const freq = String(fd.get('frequency') || 'monthly');
+        const checklist = String(fd.get('checklistText') || '')
+          .split(/\r?\n/)
+          .map(s => s.trim())
+          .filter(Boolean);
+        const payload = {
+          projectId: Number(fd.get('projectId')),
+          title: String(fd.get('title') || '').trim(),
+          description: String(fd.get('description') || '').trim(),
+          priority: String(fd.get('priority') || 'medium'),
+          assigneeId: fd.get('assigneeId') ? Number(fd.get('assigneeId')) : null,
+          frequency: freq,
+          intervalValue: Number(fd.get('intervalValue') || 1),
+          dayOfMonth: (freq === 'monthly' || freq === 'yearly') ? Number(fd.get('dayOfMonth') || 1) : null,
+          dayOfWeek: freq === 'weekly' ? Number(fd.get('dayOfWeek') || 1) : null,
+          startDate: String(fd.get('startDate') || todayIso),
+          dueOffsetDays: Number(fd.get('dueOffsetDays') || 0),
+          checklist,
+          createFirstNow: Boolean(form.querySelector('[name=createFirstNow]')?.checked),
+        };
+        try {
+          await api('POST', '/api/recurring-tasks', payload);
+          toast('Повторяющаяся задача создана');
+          if (payload.createFirstNow) await refresh();
+          await renderModalBody();
+        } catch (err) { toast(err.message, true); }
+      };
+    }
+  };
+
+  try {
+    await renderModalBody();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 /* ---------- Обработка кликов ---------- */
 document.addEventListener('click', async e => {
   const mentionTag = e.target.closest('.mention-tag[data-mention-uid]');
@@ -8667,6 +8857,7 @@ document.addEventListener('click', async e => {
       break;
     case 'new-task': editTask(undefined, {projectId: el.dataset.project}); break;
     case 'new-ticket': editTask(undefined, {projectId: el.dataset.project, workflowType: 'ticket'}); break;
+    case 'open-recurring': openRecurringTasksModal(); break;
     case 'board-approval': boardFilter.approval = el.dataset.stage || ''; renderBoard(); break;
     case 'open-project': go('project/' + id); break;
     case 'mine-role': mineFilter.role = el.dataset.role; renderMine(); break;

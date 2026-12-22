@@ -1,4 +1,4 @@
-# SmartTech PM — MCP Tools Reference (`18 Tools`)
+# SmartTech PM — MCP Tools Reference (`48 Tools`)
 
 ## Phase 1 — Read-Only Tools (`scope: pm.read`, `readOnlyHint: true`)
 | Tool | Description |
@@ -29,3 +29,17 @@
 | `list_chats` | `chat.read` | List connected employee's Nextcloud Talk rooms via centralized rate-limit-aware scheduler. |
 | `get_chat_messages` | `chat.read` | Read recent messages from an authorized Nextcloud Talk room (marked as untrusted user data). |
 | `search_files` | `pm.read` | Search authorized SmartTech PM project files and optionally the connected employee's own Nextcloud Files. |
+
+
+## Phase 4 — Task Checklists & Recurring Tasks (`v2.1.1`)
+| Tool | Scope | Description |
+|---|---|---|
+| `list_task_checklist` | `pm.read` | List all checklist items (IDs, titles, `done`, positions, `checkedBy`/`checkedAt`) for an authorized task. |
+| `add_task_checklist_item` | `pm.write` | Add one (`title`) or batch (`titles[]`) checklist items to an authorized task (max 100 items/task). |
+| `update_task_checklist_item` | `pm.write` | Rename `title`, toggle `done: true/false`, or reorder `position` of a checklist item. |
+| `delete_task_checklist_item` | `pm.write` | Remove a checklist item from an authorized task and resync task counters. |
+| `list_recurring_tasks` | `pm.read` | List recurring task schedules (`daily`, `weekly`, `monthly`, `yearly`) accessible to the user. |
+| `create_recurring_task` | `pm.write` | Create a recurring task schedule (with optional checklist template & `createFirstNow`). |
+| `update_recurring_task` | `pm.write` | Edit schedule, checklist template, assignee, or pause/resume (`active: true/false`). |
+| `delete_recurring_task` | `pm.write` | Delete a recurring schedule (previously generated tasks are preserved). |
+| `run_recurring_task_now` | `pm.write` | Manually spawn the next occurrence (atomic deduplication prevents duplicates) and advance `nextRunDate`. |

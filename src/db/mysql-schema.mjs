@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '026';
+export const MYSQL_SCHEMA_VERSION = '027';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1364,6 +1364,50 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS employee_work_time_daily (
  PRIMARY KEY (user_id, work_date),
  KEY idx_emp_work_time_date (work_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS recurring_tasks (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ project_id BIGINT NOT NULL,
+ title VARCHAR(240) NOT NULL,
+ description MEDIUMTEXT NULL,
+ priority VARCHAR(16) NOT NULL DEFAULT 'medium',
+ workflow_type VARCHAR(16) NOT NULL DEFAULT 'task',
+ assignee_id BIGINT NULL DEFAULT NULL,
+ manager_id BIGINT NULL DEFAULT NULL,
+ director_id BIGINT NULL DEFAULT NULL,
+ coassignees_json TEXT NULL,
+ watchers_json TEXT NULL,
+ checklist_json MEDIUMTEXT NULL,
+ estimate DOUBLE NULL DEFAULT NULL,
+ frequency VARCHAR(16) NOT NULL DEFAULT 'monthly',
+ interval_value INT NOT NULL DEFAULT 1,
+ day_of_month INT NULL DEFAULT NULL,
+ day_of_week INT NULL DEFAULT NULL,
+ month_of_year INT NULL DEFAULT NULL,
+ timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Yerevan',
+ due_offset_days INT NOT NULL DEFAULT 0,
+ start_date VARCHAR(10) NOT NULL,
+ end_date VARCHAR(10) NULL DEFAULT NULL,
+ next_run_date VARCHAR(10) NOT NULL,
+ last_run_date VARCHAR(10) NULL DEFAULT NULL,
+ last_task_id BIGINT NULL DEFAULT NULL,
+ occurrences_created INT NOT NULL DEFAULT 0,
+ active TINYINT NOT NULL DEFAULT 1,
+ created_by BIGINT NULL DEFAULT NULL,
+ created_source VARCHAR(32) NOT NULL DEFAULT 'web',
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_recurring_tasks_due (active, next_run_date),
+ KEY idx_recurring_tasks_project (project_id, active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS recurring_task_runs (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ recurring_task_id BIGINT NOT NULL,
+ occurrence_date VARCHAR(10) NOT NULL,
+ task_id BIGINT NULL DEFAULT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_recurring_run_occ (recurring_task_id, occurrence_date),
+ KEY idx_recurring_runs_rule (recurring_task_id, occurrence_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
 const SCHEMA_LEDGER = [
@@ -1393,6 +1437,7 @@ const SCHEMA_LEDGER = [
   ['024', '024_mcp_department_permissions.sql'],
   ['025', '025_employee_work_time_tracking.sql'],
   ['026', '026_admin_task_reminder_email_control.sql'],
+  ['027', '027_recurring_tasks.sql'],
 ];
 
 function mysqlTableExists(db, table) {

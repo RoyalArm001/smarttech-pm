@@ -17,6 +17,7 @@ import { createRoutes } from '../routes/routes.mjs';
 import { createPreDbSetupHandle, ensureSetupToken } from '../routes/setup.mjs';
 import { runStorageCleanup } from '../storage/storage.mjs';
 import { runTaskRemindersSweep } from '../routes/task-reminders.mjs';
+import { runRecurringTasksSweep } from '../routes/recurring-tasks.mjs';
 
 export function bootstrapInitialData(db, cfg) {
   if (!Number(db.get('SELECT COUNT(*) AS n FROM users')?.n || 0)) {
@@ -267,6 +268,9 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
 
     const triggerReminders = () => {
       if (cfg.setupMode || !currentDb.isConnected()) return;
+      runRecurringTasksSweep(dbProxy, cfg, {
+        sendNotification: routes.sendTaskNotifications,
+      }).catch(() => { /* non-fatal periodic sweep when DB temporarily down */ });
       runTaskRemindersSweep(dbProxy, cfg, {
         sendNotification: routes.sendTaskNotifications,
       }).catch(() => { /* non-fatal periodic sweep when DB temporarily down */ });

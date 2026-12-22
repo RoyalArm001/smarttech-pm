@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.1.1 — 2026-12-22
+
+**MCP Task Checklists (Full CRUD + Toggle) & Recurring Tasks Engine (Schema `027`)**
+
+- **MCP Task Checklists (`src/mcp/mcp-server.mjs` — 4 new tools + `get_task`/`create_task` parity):**
+  - Added `list_task_checklist` (`pm.read`), `add_task_checklist_item` (`pm.write`, supports single `title` or batch `titles[]`), `update_task_checklist_item` (`pm.write`, rename `title`, toggle `done: true/false` with `checkedBy`/`checkedAt`, reorder `position`), and `delete_task_checklist_item` (`pm.write`).
+  - Extended `get_task` to include full `checklist[]` items alongside `checklistTotal`/`checklistDone`, and extended `create_task` / `create_request` to accept an optional initial `checklist: string[]` array.
+  - Enforces full SmartTech PM RBAC parity, 100-item per-task cap, approval-stage lock (`director_review`/`approved`), idempotency, and audit logging.
+- **Recurring Tasks Engine — Full Stack + MCP (Schema `027`, `migrations/027_recurring_tasks.sql`, `src/routes/recurring-tasks.mjs`, `src/core/app.mjs`, `src/mcp/mcp-server.mjs`, `public/js/core/app.js`):**
+  - Additive tables `recurring_tasks` and `recurring_task_runs` (`UNIQUE(recurring_task_id, occurrence_date)`) with full MySQL schema and encrypted SQLite backup/restore parity (`src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`).
+  - Supports `daily`, `weekly` (`dayOfWeek`), `monthly` (`dayOfMonth` safely clamped on short months & leap years), and `yearly` (`monthOfYear` + `dayOfMonth`) schedules, custom `intervalValue`, `dueOffsetDays`, `startDate`/`endDate`, `Asia/Yerevan` timezone, and template `checklist[]` automatically copied onto every spawned occurrence.
+  - Automatic multi-worker-safe server sweep (`runRecurringTasksSweep`, zero Nextcloud requests, pauses during maintenance windows) + REST API (`GET/POST /api/recurring-tasks`, `PUT/DELETE /api/recurring-tasks/:id`, `POST /api/recurring-tasks/:id/run-now`).
+  - Added 5 MCP tools (`list_recurring_tasks`, `create_recurring_task`, `update_recurring_task`, `delete_recurring_task`, `run_recurring_task_now` — **48 MCP tools total**).
+  - Added **«Повторяющиеся задачи» / «Կրկնվող առաջադրանքներ» / «Recurring tasks»** management modal on the Tasks Board header (`#board`) in HY/RU/EN.
+- **All historical `001..026` migration checksums preserved.**
+
 ## 2.1.0 — 2026-12-20
 
 **Modular Project Architecture (`src/`, `public/`, `tests/`, `docs/`) & Backwards-Compatible Release Bundler**

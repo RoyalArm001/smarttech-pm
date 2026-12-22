@@ -876,3 +876,13 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   4. Organized `docs/` (`audit/reports/`, `audit/worklogs/{antigravity,codex,copilot}/`, `vendor/`), removed 5 unused duplicate SVGs in `docs/assets/ai/`, updated all internal markdown links, and cleaned stale local `tmp/` logs.
   5. Updated `lib/release.mjs` (`pack()`) and `scripts/build.mjs` so `dist/smarttech-pm.json` and `dist/public/` remain 100% compatible with legacy `v1.7.9`, `v1.10.2`, and `v2.0.9` cPanel auto-updaters.
 - **Verification:** 146/146 `.mjs` files syntax-checked with 0 broken imports on disk; 0 broken markdown links; `dist/smarttech-pm.json` `inspect()` PASS (142 files, `v2.1.0`), unpacked bundle 82/82 `.mjs` files 0 broken imports + live ESM imports OK; 31/31 HTTP static URLs 200 OK from both `public/` and `dist/public/`; 74/74 local regression tests PASS; 9/9 GitHub Actions CI required for `v2.1.0`.
+
+---
+
+## 48. 2026-12-22 — Antigravity: `v2.1.1` MCP Task Checklists & Recurring Tasks Engine (Schema `027`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.1.1 MCP Checklists & Recurring Tasks log](worklogs/antigravity/antigravity-2026-12-22-v211-mcp-checklists-and-recurring-tasks.md)
+- **Changes:**
+  1. **MCP Task Checklists (`src/mcp/mcp-server.mjs`):** Added `list_task_checklist`, `add_task_checklist_item` (single/batch), `update_task_checklist_item` (title/done/position), `delete_task_checklist_item`, plus `get_task.checklist[]` and `create_task`/`create_request` `checklist[]` support with full RBAC & approval-lock parity.
+  2. **Recurring Tasks Engine (`migrations/027_recurring_tasks.sql`, `src/routes/recurring-tasks.mjs`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`, `src/core/app.mjs`, `public/js/core/app.js`, `public/js/core/i18n.js` — Schema `027`):** Added `recurring_tasks` + `recurring_task_runs` (atomic deduplication), `daily`/`weekly`/`monthly`/`yearly` calendar math with short-month & leap-year clamping, automatic checklist template cloning, background sweep, REST `/api/recurring-tasks*`, Web UI modal (HY/RU/EN), and 5 MCP tools (`list_recurring_tasks`, `create_recurring_task`, `update_recurring_task`, `delete_recurring_task`, `run_recurring_task_now` — **48 MCP tools total**).
+- **Verification:** `tests/integrations/mcp-claude-integration.test.mjs` (9/9 PASS), `tests/database/migration-007-to-011.test.mjs` (PASS, Schema `027`), `tests/features/i18n-ui.test.mjs` (2/2 PASS), `npm run build`, `npm run release` (`v2.1.1`), and full unpacked-bundle verification.
