@@ -2600,7 +2600,7 @@ test('v2.0.8: Super Admin-only platform work-time accrual (schema 025) & AI Syst
     // Admin reads updates, problems, diagnostics, users (WITHOUT workTimeToday), audit logs — and is blocked from work-time report
     const stRes = await callTool(admTok, 'get_system_status_and_updates');
     assert.equal(Boolean(stRes.json.result?.isError), false, stRes.text);
-    assert.equal(stRes.json.result.structuredContent.schemaVersion, '030');
+    assert.equal(stRes.json.result.structuredContent.schemaVersion, '031');
 
     const probRes = await callTool(admTok, 'list_system_problems_and_bugs', { includeSupportRequests: true });
     assert.equal(Boolean(probRes.json.result?.isError), false, probRes.text);

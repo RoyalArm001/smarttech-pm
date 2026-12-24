@@ -1279,8 +1279,8 @@ export const TABLE_SPECS = [
     autoInc: false,
     uniqueKeys: [],
     datetimeCols: new Set(['updated_at']),
-    cols: ['user_id', 'mime', 'data_b64', 'width', 'height', 'size_bytes', 'version', 'updated_at'],
-    defaults: { width: 0, height: 0, size_bytes: 0, version: 1 },
+    cols: ['user_id', 'mime', 'data_b64', 'storage_key', 'width', 'height', 'size_bytes', 'version', 'updated_at'],
+    defaults: { data_b64: '', storage_key: null, width: 0, height: 0, size_bytes: 0, version: 1 },
   },
   {
     table: 'user_onboarding_state',

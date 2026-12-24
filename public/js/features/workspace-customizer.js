@@ -1,8 +1,23 @@
 'use strict';
 
 (() => {
+  const SCENIC_BG_IDS = [
+    'ararat-dawn',
+    'yerevan-horizon',
+    'alpine-waves',
+    'aurora-ribbons',
+    'geometric-glass',
+    'nordic-forest',
+  ];
+
   const BUILTIN_BG_LABELS = {
     default: 'По умолчанию',
+    'ararat-dawn': 'Рассвет над Араратом',
+    'yerevan-horizon': 'Горизонт Еревана',
+    'alpine-waves': 'Альпийские волны',
+    'aurora-ribbons': 'Ленты сияния',
+    'geometric-glass': 'Геометрическое стекло',
+    'nordic-forest': 'Северный лес',
     aurora: 'Северное сияние',
     'slate-grid': 'Графитовая сетка',
     'ocean-mist': 'Океанский туман',
@@ -11,6 +26,20 @@
     'yerevan-dusk': 'Ереванский закат',
     'arctic-glass': 'Арктическое стекло',
   };
+
+  const BG_FIT_OPTIONS = [
+    ['cover', 'Заполнение'],
+    ['contain', 'Вписать'],
+    ['tile', 'Плитка'],
+  ];
+
+  const BG_POS_OPTIONS = [
+    ['center', 'Центр'],
+    ['top', 'Верх'],
+    ['bottom', 'Низ'],
+    ['left', 'Слева'],
+    ['right', 'Справа'],
+  ];
 
   const GRADIENT_LABELS = {
     'indigo-sky': 'Индиго и небо',
@@ -82,7 +111,7 @@
     fontSize: 'normal',
     sidebarMode: 'expanded',
     template: 'standard',
-    background: { type: 'default', value: 'default', brightness: 100, blur: 0, opacity: 100, version: 0 },
+    background: { type: 'default', value: 'default', brightness: 100, blur: 0, opacity: 100, fit: 'cover', position: 'center', version: 0 },
     navigation: {
       order: Object.keys(NAV_LABELS),
       hidden: [],
@@ -120,6 +149,8 @@
         brightness: Math.max(60, Math.min(140, Number(src.background.brightness ?? 100))),
         blur: Math.max(0, Math.min(16, Number(src.background.blur ?? 0))),
         opacity: Math.max(10, Math.min(100, Number(src.background.opacity ?? 100))),
+        fit: ['cover', 'contain', 'tile'].includes(src.background.fit) ? src.background.fit : 'cover',
+        position: ['center', 'top', 'bottom', 'left', 'right'].includes(src.background.position) ? src.background.position : 'center',
         version: Number(bgVersion || src.background.version || 0),
       };
     }
@@ -179,9 +210,16 @@
     } else {
       root.style.removeProperty('--ws-bg-image');
     }
+    const bgSize = bg.fit === 'contain' ? 'contain' : (bg.fit === 'tile' ? 'auto' : 'cover');
+    const bgRepeat = bg.fit === 'tile' ? 'repeat' : 'no-repeat';
+    const isDark = root.dataset.theme === 'dark';
+    root.style.setProperty('--ws-bg-size', bgSize);
+    root.style.setProperty('--ws-bg-repeat', bgRepeat);
+    root.style.setProperty('--ws-bg-pos', bg.position || 'center');
     root.style.setProperty('--ws-bg-brightness', `${bg.brightness}%`);
     root.style.setProperty('--ws-bg-blur', `${bg.blur}px`);
     root.style.setProperty('--ws-bg-opacity', String((bg.opacity / 100).toFixed(2)));
+    root.style.setProperty('--ws-bg-scrim', isDark ? '0.44' : '0.36');
 
     // Keep persistent background layer div right inside body
     let bgLayer = document.getElementById('wsBgLayer');
@@ -590,9 +628,340 @@
     });
   }
 
-  /* ==================== Workspace Customization Studio (Settings) ==================== */
+  /* ==================== Live Mini Workspace Preview (CSP-safe CSSOM) ==================== */
+  function bgSummaryLabel(bg) {
+    if (!bg || bg.type === 'default') return tr('По умолчанию');
+    if (bg.type === 'solid') return `${tr('Сплошной цвет')} (${String(bg.value || '').toUpperCase()})`;
+    if (bg.type === 'gradient') return tr(GRADIENT_LABELS[bg.value] || bg.value);
+    if (bg.type === 'builtin') return tr(BUILTIN_BG_LABELS[bg.value] || bg.value);
+    if (bg.type === 'custom') return tr('Своё изображение');
+    return tr('По умолчанию');
+  }
+
+  function applyPreviewElement(el, rawBg, { bgVersion = 0 } = {}) {
+    if (!el) return;
+    const bg = rawBg || DEFAULT_WS_CONFIG.background;
+    const ver = Number(bgVersion || bg.version || 0);
+    const activeType = (bg.type === 'custom' && ver <= 0) ? 'default' : (bg.type || 'default');
+    el.dataset.lpType = activeType;
+    if (activeType === 'builtin' || activeType === 'gradient') {
+      el.dataset.lpPreset = bg.value || 'default';
+    } else {
+      delete el.dataset.lpPreset;
+    }
+    if (activeType === 'solid' && /^#[0-9a-f]{6}$/i.test(bg.value)) {
+      el.style.setProperty('--ws-lp-solid', bg.value);
+    } else {
+      el.style.removeProperty('--ws-lp-solid');
+    }
+    if (activeType === 'custom' && ver > 0) {
+      el.style.setProperty('--ws-lp-image', `url("/api/me/background?v=${ver}")`);
+    } else {
+      el.style.removeProperty('--ws-lp-image');
+    }
+    const fit = bg.fit || 'cover';
+    el.style.setProperty('--ws-lp-size', fit === 'contain' ? 'contain' : (fit === 'tile' ? 'auto' : 'cover'));
+    el.style.setProperty('--ws-lp-repeat', fit === 'tile' ? 'repeat' : 'no-repeat');
+    el.style.setProperty('--ws-lp-pos', bg.position || 'center');
+    el.style.setProperty('--ws-lp-bright', `${Math.max(60, Math.min(140, Number(bg.brightness ?? 100)))}%`);
+    el.style.setProperty('--ws-lp-blur', `${Math.max(0, Math.min(16, Number(bg.blur ?? 0)))}px`);
+    el.style.setProperty('--ws-lp-opacity', String((Math.max(10, Math.min(100, Number(bg.opacity ?? 100))) / 100).toFixed(2)));
+  }
+
+  function renderMiniWorkspacePreview(wsCfg, { compact = false, userName = '' } = {}) {
+    const cfg = normalizeClientConfig(wsCfg, wsCfg?.background?.version || 0);
+    const activeType = (cfg.background.type === 'custom' && Number(cfg.background.version || 0) <= 0) ? 'default' : cfg.background.type;
+    const presetAttr = (activeType === 'builtin' || activeType === 'gradient') ? ` data-lp-preset="${esc(cfg.background.value)}"` : '';
+    const sampleNav = ['dashboard', 'mine', 'board', 'projects'].slice(0, compact ? 3 : 4);
+    return `<div class="ws-live-preview${compact ? ' is-compact' : ''}" data-lp-type="${esc(activeType)}"${presetAttr} aria-label="${esc(tr('Предпросмотр рабочего пространства'))}">
+      <div class="ws-lp-bg" aria-hidden="true"></div>
+      <div class="ws-lp-shell">
+        <div class="ws-lp-side">
+          <div class="ws-lp-brand">SmartTech</div>
+          ${sampleNav.map((k, i) => `<div class="ws-lp-nav-it${i === 0 ? ' is-active' : ''}">${esc(tr(NAV_LABELS[k] || k))}</div>`).join('')}
+        </div>
+        <div class="ws-lp-main">
+          <div class="ws-lp-top">
+            <b>${esc(userName || tr('Обзор'))}</b>
+            <span class="ws-lp-badge">${esc(tr('Предпросмотр'))}</span>
+          </div>
+          <div class="ws-lp-cards">
+            <div class="ws-lp-card"><b>12</b><span>${esc(tr('Открытых задач'))}</span></div>
+            <div class="ws-lp-card"><b>4</b><span>${esc(tr('Проекты'))}</span></div>
+            <div class="ws-lp-card"><b>92%</b><span>${esc(tr('Задач выполнено'))}</span></div>
+          </div>
+          <div class="ws-lp-list">
+            <div class="ws-lp-row"><span>${esc(tr('Мои задачи'))}</span><i>14:00</i></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  /* ==================== Reusable Background Studio (Profile → Appearance) ==================== */
+  async function renderBackgroundStudio(container, host) {
+    const { S, api, toast, applyAllPrefs } = host;
+    container.innerHTML = `<div class="panel empty" aria-busy="true">${esc(tr('Загрузка…'))}</div>`;
+    let data;
+    try {
+      data = await api('GET', '/api/me/workspace-config');
+    } catch (err) {
+      container.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+      return;
+    }
+
+    let savedBg = clone(normalizeClientConfig(data.workspaceConfig, data.backgroundVersion).background);
+    let draftBg = clone(savedBg);
+    let bgVersion = Number(data.backgroundVersion || 0);
+    let savedWs = clone(normalizeClientConfig(data.workspaceConfig, bgVersion));
+    let previewOn = true;
+    let dirty = false;
+
+    const applyToApp = useDraft => {
+      const targetBg = useDraft ? draftBg : savedBg;
+      const merged = { ...clone(savedWs), background: { ...targetBg, version: bgVersion } };
+      applyWorkspacePrefs(merged, bgVersion);
+    };
+
+    const paint = () => {
+      const allowedBuiltin = Array.isArray(data.builtinBackgrounds) && data.builtinBackgrounds.length
+        ? data.builtinBackgrounds
+        : Object.keys(BUILTIN_BG_LABELS);
+      const scenicList = SCENIC_BG_IDS.filter(id => allowedBuiltin.includes(id));
+      const softList = allowedBuiltin.filter(id => id !== 'default' && !SCENIC_BG_IDS.includes(id));
+      const hasImageScale = draftBg.type === 'custom' || (draftBg.type === 'builtin' && SCENIC_BG_IDS.includes(draftBg.value));
+
+      container.innerHTML = `
+        <section class="panel" id="wsBgStudio">
+          <div class="ws-bg-studio-head">
+            <div>
+              <h2>${esc(tr('Настройка фона'))}</h2>
+              <div class="sub">${esc(tr('Фон применяется ко всему рабочему пространству и синхронизируется между устройствами.'))}</div>
+            </div>
+            <div class="hdr-actions">
+              <button type="button" class="btn sm ws-preview-pill" id="wsBgPreviewBtn" aria-pressed="${previewOn}">${previewOn ? '👁 ' : ''}${esc(tr('Предпросмотр'))}</button>
+              <button type="button" class="btn sm" id="wsBgResetBtn">${esc(tr('Сбросить фон'))}</button>
+              <button type="button" class="btn sm" id="wsBgCancelBtn" ${dirty ? '' : 'disabled'}>${esc(tr('Отмена'))}</button>
+              <button type="button" class="btn sm primary" id="wsBgSaveBtn" ${dirty ? '' : 'disabled'}>${esc(tr('Сохранить'))}</button>
+            </div>
+          </div>
+
+          <div id="wsBgPreviewSlot" class="mb-12">
+            ${renderMiniWorkspacePreview({ ...savedWs, background: { ...draftBg, version: bgVersion } }, { userName: S?.me?.name || '' })}
+          </div>
+
+          <div class="seg ws-bg-tabs" role="group">
+            ${[['default', 'По умолчанию'], ['solid', 'Сплошной цвет'], ['gradient', 'Градиенты'], ['builtin', 'Галерея фонов'], ['custom', 'Своё изображение']].map(([k, lbl]) =>
+              `<button type="button" data-ws-bg-tab="${k}" aria-pressed="${draftBg.type === k}">${esc(tr(lbl))}</button>`
+            ).join('')}
+          </div>
+
+          <div class="ws-bg-options mt-8">
+            ${draftBg.type === 'solid' ? `<div class="ws-bg-swatches">
+              ${(data.solidPresets || SOLID_PRESETS).map(hex => `<button type="button" class="ws-solid-dot ${draftBg.value === hex ? 'is-active' : ''}" data-ws-solid="${hex}" title="${hex}">${hex.toUpperCase()}</button>`).join('')}
+              <input type="color" id="wsBgSolidInp" value="${/^#[0-9a-f]{6}$/i.test(draftBg.value) ? draftBg.value : '#f4f6fa'}" aria-label="${esc(tr('Свой цвет'))}">
+            </div>` : ''}
+            ${draftBg.type === 'gradient' ? `<div class="ws-bg-grid">
+              ${(data.gradientPresets || Object.keys(GRADIENT_LABELS)).map(g => `<button type="button" class="ws-bg-tile ws-grad-${g} ${draftBg.value === g ? 'is-active' : ''}" data-ws-grad="${g}"><span>${esc(tr(GRADIENT_LABELS[g] || g))}</span></button>`).join('')}
+            </div>` : ''}
+            ${draftBg.type === 'builtin' ? `
+              ${scenicList.length ? `<div class="ws-bg-grid mb-8">
+                ${scenicList.map(b => `<button type="button" class="ws-bg-tile ws-builtin-${b} ${draftBg.value === b ? 'is-active' : ''}" data-ws-builtin="${b}"><span>${esc(tr(BUILTIN_BG_LABELS[b] || b))}</span></button>`).join('')}
+              </div>` : ''}
+              ${softList.length ? `<div class="ws-bg-grid">
+                ${softList.map(b => `<button type="button" class="ws-bg-tile ws-builtin-${b} ${draftBg.value === b ? 'is-active' : ''}" data-ws-builtin="${b}"><span>${esc(tr(BUILTIN_BG_LABELS[b] || b))}</span></button>`).join('')}
+              </div>` : ''}
+            ` : ''}
+            ${draftBg.type === 'custom' ? `<div class="hdr-actions">
+              <label class="btn sm primary" for="wsBgFileInp">${esc(tr(bgVersion ? 'Заменить изображение' : 'Загрузить изображение'))}</label>
+              <input type="file" id="wsBgFileInp" accept="image/png,image/jpeg,image/webp" hidden>
+              ${bgVersion ? `<button type="button" class="btn sm danger-ghost" id="wsBgRemoveBtn">${esc(tr('Удалить фон'))}</button>` : ''}
+              <span class="sub">${esc(tr('PNG, JPEG или WebP · автооптимизация до 1600 px · зашифрованное хранение'))}</span>
+            </div>` : ''}
+          </div>
+
+          <div class="ws-bg-controls-grid mt-12">
+            <label>${esc(tr('Масштабирование'))}
+              <select id="wsBgFitSel" ${hasImageScale ? '' : ''}>
+                ${BG_FIT_OPTIONS.map(([k, l]) => `<option value="${k}" ${(draftBg.fit || 'cover') === k ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}
+              </select>
+            </label>
+            <label>${esc(tr('Позиция изображения'))}
+              <select id="wsBgPosSel">
+                ${BG_POS_OPTIONS.map(([k, l]) => `<option value="${k}" ${(draftBg.position || 'center') === k ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+
+          <div class="ws-bg-sliders mt-12">
+            <label>${esc(tr('Яркость'))}: <b>${draftBg.brightness}%</b>
+              <input type="range" id="wsBgBright" min="60" max="140" value="${draftBg.brightness}">
+            </label>
+            <label>${esc(tr('Размытие'))}: <b>${draftBg.blur}px</b>
+              <input type="range" id="wsBgBlur" min="0" max="16" value="${draftBg.blur}">
+            </label>
+            <label>${esc(tr('Непрозрачность наложения'))}: <b>${draftBg.opacity}%</b>
+              <input type="range" id="wsBgOpacity" min="10" max="100" value="${draftBg.opacity}">
+            </label>
+          </div>
+        </section>`;
+
+      const syncPreview = () => {
+        applyPreviewElement(container.querySelector('.ws-live-preview'), draftBg, { bgVersion });
+        applyToApp(previewOn);
+      };
+      syncPreview();
+
+      container.querySelector('#wsBgPreviewBtn')?.addEventListener('click', () => {
+        previewOn = !previewOn;
+        paint();
+      });
+      container.querySelector('#wsBgCancelBtn')?.addEventListener('click', () => {
+        draftBg = clone(savedBg);
+        dirty = false;
+        previewOn = true;
+        applyToApp(false);
+        paint();
+      });
+      container.querySelector('#wsBgResetBtn')?.addEventListener('click', async () => {
+        try {
+          if (bgVersion > 0) {
+            await api('DELETE', '/api/me/background');
+            bgVersion = 0;
+          }
+          const nextBg = { type: 'default', value: 'default', brightness: 100, blur: 0, opacity: 100, fit: 'cover', position: 'center' };
+          const r = await api('PUT', '/api/me/workspace-config', { background: nextBg });
+          savedWs = clone(r.workspaceConfig);
+          savedBg = clone(r.workspaceConfig.background);
+          draftBg = clone(savedBg);
+          dirty = false;
+          if (S?.me) { S.me.workspaceConfig = r.workspaceConfig; S.me.backgroundVersion = 0; }
+          applyAllPrefs?.(null, r.workspaceConfig, 0);
+          toast(tr('Фон сброшен по умолчанию'));
+          paint();
+        } catch (err) { toast(err.message, true); }
+      });
+      container.querySelector('#wsBgSaveBtn')?.addEventListener('click', async () => {
+        try {
+          const r = await api('PUT', '/api/me/workspace-config', {
+            background: {
+              type: draftBg.type,
+              value: draftBg.value,
+              brightness: draftBg.brightness,
+              blur: draftBg.blur,
+              opacity: draftBg.opacity,
+              fit: draftBg.fit || 'cover',
+              position: draftBg.position || 'center',
+            },
+          });
+          savedWs = clone(r.workspaceConfig);
+          savedBg = clone(r.workspaceConfig.background);
+          draftBg = clone(savedBg);
+          dirty = false;
+          if (S?.me) { S.me.workspaceConfig = r.workspaceConfig; S.me.preferencesStored = true; }
+          applyAllPrefs?.(r.preferences, r.workspaceConfig, bgVersion);
+          toast(tr('Фон сохранён'));
+          paint();
+        } catch (err) { toast(err.message, true); }
+      });
+
+      container.querySelectorAll('[data-ws-bg-tab]').forEach(b => b.onclick = () => {
+        const t = b.dataset.wsBgTab;
+        draftBg.type = t;
+        if (t === 'default') draftBg.value = 'default';
+        else if (t === 'solid' && !/^#[0-9a-f]{6}$/i.test(draftBg.value)) draftBg.value = SOLID_PRESETS[0];
+        else if (t === 'gradient' && !(draftBg.value in GRADIENT_LABELS)) draftBg.value = 'indigo-sky';
+        else if (t === 'builtin' && !(draftBg.value in BUILTIN_BG_LABELS)) draftBg.value = SCENIC_BG_IDS[0];
+        else if (t === 'custom') draftBg.value = 'custom';
+        dirty = true;
+        previewOn = true;
+        paint();
+      });
+      container.querySelectorAll('[data-ws-solid]').forEach(b => b.onclick = () => {
+        draftBg.value = b.dataset.wsSolid; dirty = true; previewOn = true; paint();
+      });
+      container.querySelector('#wsBgSolidInp')?.addEventListener('input', e => {
+        draftBg.value = e.target.value; dirty = true;
+        const sv = container.querySelector('#wsBgSaveBtn'), cn = container.querySelector('#wsBgCancelBtn');
+        if (sv) sv.disabled = false;
+        if (cn) cn.disabled = false;
+        syncPreview();
+      });
+      container.querySelectorAll('[data-ws-grad]').forEach(b => b.onclick = () => {
+        draftBg.value = b.dataset.wsGrad; dirty = true; previewOn = true; paint();
+      });
+      container.querySelectorAll('[data-ws-builtin]').forEach(b => b.onclick = () => {
+        draftBg.value = b.dataset.wsBuiltin; dirty = true; previewOn = true; paint();
+      });
+      container.querySelector('#wsBgFileInp')?.addEventListener('change', async e => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (!f) return;
+        try {
+          const payload = await prepareBackgroundImage(f);
+          const res = await api('PUT', '/api/me/background', payload);
+          bgVersion = Number(res.backgroundVersion || 1);
+          savedBg = clone({ ...res.background, version: bgVersion });
+          draftBg = clone(savedBg);
+          savedWs.background = clone(savedBg);
+          dirty = false;
+          if (S?.me) { S.me.backgroundVersion = bgVersion; S.me.workspaceConfig = clone(savedWs); }
+          applyAllPrefs?.(null, savedWs, bgVersion);
+          toast(tr('Фон обновлён'));
+          paint();
+        } catch (err) { toast(err.message, true); }
+      });
+      container.querySelector('#wsBgRemoveBtn')?.addEventListener('click', async () => {
+        try {
+          const res = await api('DELETE', '/api/me/background');
+          bgVersion = 0;
+          savedBg = clone({ ...res.background, version: 0 });
+          draftBg = clone(savedBg);
+          savedWs.background = clone(savedBg);
+          dirty = false;
+          if (S?.me) { S.me.backgroundVersion = 0; S.me.workspaceConfig = clone(savedWs); }
+          applyAllPrefs?.(null, savedWs, 0);
+          toast(tr('Фон удалён'));
+          paint();
+        } catch (err) { toast(err.message, true); }
+      });
+      container.querySelector('#wsBgFitSel')?.addEventListener('change', e => {
+        draftBg.fit = e.target.value; dirty = true;
+        const sv = container.querySelector('#wsBgSaveBtn'), cn = container.querySelector('#wsBgCancelBtn');
+        if (sv) sv.disabled = false;
+        if (cn) cn.disabled = false;
+        syncPreview();
+      });
+      container.querySelector('#wsBgPosSel')?.addEventListener('change', e => {
+        draftBg.position = e.target.value; dirty = true;
+        const sv = container.querySelector('#wsBgSaveBtn'), cn = container.querySelector('#wsBgCancelBtn');
+        if (sv) sv.disabled = false;
+        if (cn) cn.disabled = false;
+        syncPreview();
+      });
+      ['wsBgBright', 'wsBgBlur', 'wsBgOpacity'].forEach(id => {
+        const el = container.querySelector(`#${id}`);
+        if (!el) return;
+        el.addEventListener('input', () => {
+          const key = id === 'wsBgBright' ? 'brightness' : (id === 'wsBgBlur' ? 'blur' : 'opacity');
+          draftBg[key] = Number(el.value);
+          dirty = true;
+          const b = el.closest('label')?.querySelector('b');
+          if (b) b.textContent = id === 'wsBgBlur' ? `${el.value}px` : `${el.value}%`;
+          const sv = container.querySelector('#wsBgSaveBtn'), cn = container.querySelector('#wsBgCancelBtn');
+          if (sv) sv.disabled = false;
+          if (cn) cn.disabled = false;
+          syncPreview();
+        });
+      });
+    };
+
+    paint();
+  }
+
+  /* ==================== Workspace Customization Studio (Settings → Workspace) ==================== */
   async function renderCustomizerStudio(container, host) {
-    const { S, api, toast, applyAllPrefs, canOpenView, onRestartOnboarding } = host;
+    const { S, api, toast, applyAllPrefs, canOpenView, onRestartOnboarding, onOpenAppearance } = host;
     container.innerHTML = `<div class="panel empty" aria-busy="true">${esc(tr('Загрузка…'))}</div>`;
     let data;
     try {
@@ -603,12 +972,13 @@
     }
 
     const originalPrefs = clone(data.preferences);
-    const originalWs = clone(data.workspaceConfig);
+    const originalWs = clone(normalizeClientConfig(data.workspaceConfig, data.backgroundVersion));
     let draftPrefs = clone(data.preferences);
-    let draftWs = clone(data.workspaceConfig);
+    let draftWs = clone(originalWs);
     let bgVersion = Number(data.backgroundVersion || 0);
     let history = [];
     let dirty = false;
+    let previewOn = true;
 
     const pushUndo = () => {
       history.push({ prefs: clone(draftPrefs), ws: clone(draftWs) });
@@ -616,15 +986,27 @@
       dirty = true;
     };
 
-    const previewLive = () => {
-      applyWorkspacePrefs(draftWs, bgVersion);
+    const previewLive = (useDraft = previewOn) => {
+      const pTarget = useDraft ? draftPrefs : originalPrefs;
+      const wTarget = useDraft ? draftWs : originalWs;
+      applyWorkspacePrefs(wTarget, bgVersion);
       if (window.AppI18n) {
-        if (window.AppI18n.themeChoice !== draftPrefs.theme) window.AppI18n.setTheme(draftPrefs.theme);
-        window.AppI18n.setLayout('accent', draftPrefs.accent);
-        window.AppI18n.setLayout('density', draftPrefs.density);
-        window.AppI18n.setLayout('width', draftPrefs.contentWidth);
+        if (window.AppI18n.themeChoice !== pTarget.theme) window.AppI18n.setTheme(pTarget.theme);
+        window.AppI18n.setLayout('accent', pTarget.accent);
+        window.AppI18n.setLayout('density', pTarget.density);
+        window.AppI18n.setLayout('width', pTarget.contentWidth);
       }
-      applySidebarNav(draftWs, { canOpenView, onShortcut: host.onShortcut });
+      applySidebarNav(wTarget, { canOpenView, onShortcut: host.onShortcut });
+    };
+
+    const moveInOrder = (arr, fromId, toId) => {
+      if (!fromId || !toId || fromId === toId) return false;
+      const fi = arr.indexOf(fromId);
+      const ti = arr.indexOf(toId);
+      if (fi < 0 || ti < 0) return false;
+      const [moved] = arr.splice(fi, 1);
+      arr.splice(ti, 0, moved);
+      return true;
     };
 
     const paint = () => {
@@ -639,15 +1021,29 @@
           <div class="ws-studio-sticky">
             <div>
               <h2>${esc(tr('Настройка рабочего пространства'))}</h2>
-              <div class="sub">${esc(tr('Все изменения видны сразу и применяются только к вашему аккаунту.'))}</div>
+              <div class="sub">${esc(tr('Перетаскивайте разделы меню и виджеты, чтобы настроить личный интерфейс.'))}</div>
             </div>
             <div class="hdr-actions">
+              <button type="button" class="btn sm ws-preview-pill" id="wsPreviewBtn" aria-pressed="${previewOn}">${previewOn ? '👁 ' : ''}${esc(tr('Предпросмотр'))}</button>
               <button type="button" class="btn sm" id="wsUndoBtn" ${history.length ? '' : 'disabled'}>↩ ${esc(tr('Отменить шаг'))}</button>
               <button type="button" class="btn sm" id="wsResetBtn">${esc(tr('Сбросить по умолчанию'))}</button>
               <button type="button" class="btn sm" id="wsCancelBtn" ${dirty ? '' : 'disabled'}>${esc(tr('Отмена'))}</button>
               <button type="button" class="btn sm primary" id="wsSaveBtn" ${dirty ? '' : 'disabled'}>${esc(tr('Сохранить'))}</button>
             </div>
           </div>
+
+          <section class="panel">
+            <div class="ws-bg-summary-row">
+              <div class="ws-bg-summary-meta">
+                <h3>${esc(tr('Фон и предпросмотр'))}</h3>
+                <div class="sub">${esc(tr('Текущий фон'))}: <b>${esc(bgSummaryLabel(draftWs.background))}</b></div>
+                <div class="hdr-actions mt-4">
+                  <button type="button" class="btn sm" id="wsOpenAppearanceBtn">🎨 ${esc(tr('Изменить фон в «Оформлении»'))}</button>
+                </div>
+              </div>
+              ${renderMiniWorkspacePreview({ ...draftWs, background: { ...draftWs.background, version: bgVersion } }, { compact: true, userName: S?.me?.name || '' })}
+            </div>
+          </section>
 
           <section class="panel">
             <div class="cl-head"><h3>${esc(tr('Шаблоны рабочего пространства'))}</h3>
@@ -711,54 +1107,16 @@
           </section>
 
           <section class="panel">
-            <h3>${esc(tr('Фон приложения'))}</h3>
-            <div class="seg ws-bg-tabs" role="group">
-              ${[['default', 'По умолчанию'], ['solid', 'Сплошной цвет'], ['gradient', 'Градиенты'], ['builtin', 'Встроенные фоны'], ['custom', 'Своё изображение']].map(([k, lbl]) =>
-                `<button type="button" data-ws-bg-tab="${k}" aria-pressed="${draftWs.background.type === k}">${esc(tr(lbl))}</button>`
-              ).join('')}
-            </div>
-            <div class="ws-bg-options mt-8">
-              ${draftWs.background.type === 'solid' ? `<div class="ws-bg-swatches">
-                ${(data.solidPresets || SOLID_PRESETS).map(hex => `<button type="button" class="ws-solid-dot ${draftWs.background.value === hex ? 'is-active' : ''}" data-ws-solid="${hex}" title="${hex}">${hex.toUpperCase()}</button>`).join('')}
-                <input type="color" id="wsSolidInp" value="${/^#[0-9a-f]{6}$/i.test(draftWs.background.value) ? draftWs.background.value : '#f4f6fa'}" aria-label="${esc(tr('Свой цвет'))}">
-              </div>` : ''}
-              ${draftWs.background.type === 'gradient' ? `<div class="ws-bg-grid">
-                ${(data.gradientPresets || Object.keys(GRADIENT_LABELS)).map(g => `<button type="button" class="ws-bg-tile ws-grad-${g} ${draftWs.background.value === g ? 'is-active' : ''}" data-ws-grad="${g}"><span>${esc(tr(GRADIENT_LABELS[g] || g))}</span></button>`).join('')}
-              </div>` : ''}
-              ${draftWs.background.type === 'builtin' ? `<div class="ws-bg-grid">
-                ${(data.builtinBackgrounds || Object.keys(BUILTIN_BG_LABELS)).map(b => `<button type="button" class="ws-bg-tile ws-builtin-${b} ${draftWs.background.value === b ? 'is-active' : ''}" data-ws-builtin="${b}"><span>${esc(tr(BUILTIN_BG_LABELS[b] || b))}</span></button>`).join('')}
-              </div>` : ''}
-              ${draftWs.background.type === 'custom' ? `<div class="hdr-actions">
-                <label class="btn sm primary" for="wsBgFileInp">${esc(tr(bgVersion ? 'Заменить изображение' : 'Загрузить изображение'))}</label>
-                <input type="file" id="wsBgFileInp" accept="image/png,image/jpeg,image/webp" hidden>
-                ${bgVersion ? `<button type="button" class="btn sm danger-ghost" id="wsBgRemoveBtn">${esc(tr('Удалить фон'))}</button>` : ''}
-                <span class="sub">${esc(tr('PNG, JPEG или WebP · автооптимизация до 1600 px · макс. 1.5 МБ'))}</span>
-              </div>` : ''}
-            </div>
-            <div class="ws-bg-sliders mt-12">
-              <label>${esc(tr('Яркость'))}: <b>${draftWs.background.brightness}%</b>
-                <input type="range" id="wsBgBright" min="60" max="140" value="${draftWs.background.brightness}">
-              </label>
-              <label>${esc(tr('Размытие'))}: <b>${draftWs.background.blur}px</b>
-                <input type="range" id="wsBgBlur" min="0" max="16" value="${draftWs.background.blur}">
-              </label>
-              <label>${esc(tr('Прозрачность'))}: <b>${draftWs.background.opacity}%</b>
-                <input type="range" id="wsBgOpacity" min="10" max="100" value="${draftWs.background.opacity}">
-              </label>
-            </div>
-          </section>
-
-          <section class="panel">
             <h3>${esc(tr('Управление навигацией'))}</h3>
-            <div class="sub mb-8">${esc(tr('Скрытые разделы всегда остаются доступны здесь. Настройки, Справка и системные уведомления скрыть нельзя.'))}</div>
+            <div class="sub mb-8">${esc(tr('Перетащите разделы, чтобы изменить порядок или скрыть. Настройки, Справка и системные уведомления скрыть нельзя.'))}</div>
             <div class="ws-nav-mgr">
               <div>
                 <h4>${esc(tr('Видимые разделы'))} (${visibleNav.length})</h4>
-                <div class="ws-nav-list">
+                <div class="ws-nav-list" id="wsVisibleNavList">
                   ${visibleNav.map((id, idx) => {
                     const isPin = draftWs.navigation.pinned.includes(id);
-                    return `<div class="ws-nav-row">
-                      <span>${isPin ? '📌 ' : ''}<b>${esc(tr(NAV_LABELS[id] || id))}</b></span>
+                    return `<div class="ws-nav-row ws-dnd-row" draggable="true" data-ws-ndrag="${id}">
+                      <span class="ws-dnd-lead"><span class="ws-dnd-handle" aria-hidden="true" title="${esc(tr('Перетащите для изменения порядка'))}">⋮⋮</span><span>${isPin ? '📌 ' : ''}<b>${esc(tr(NAV_LABELS[id] || id))}</b></span></span>
                       <div class="hdr-actions">
                         <button type="button" class="btn sm" data-ws-npin="${id}" aria-pressed="${isPin}" title="${esc(tr('Закрепить'))}">📌</button>
                         <button type="button" class="btn sm" data-ws-nmove="up" data-nid="${id}" ${idx === 0 ? 'disabled' : ''}>↑</button>
@@ -771,9 +1129,9 @@
               </div>
               <div>
                 <h4>${esc(tr('Скрытые разделы'))} (${hiddenNav.length})</h4>
-                <div class="ws-nav-list">
-                  ${hiddenNav.length ? hiddenNav.map(id => `<div class="ws-nav-row is-hidden">
-                    <span>${esc(tr(NAV_LABELS[id] || id))}</span>
+                <div class="ws-nav-list" id="wsHiddenNavList">
+                  ${hiddenNav.length ? hiddenNav.map(id => `<div class="ws-nav-row ws-dnd-row is-hidden" draggable="true" data-ws-ndrag="${id}">
+                    <span class="ws-dnd-lead"><span class="ws-dnd-handle" aria-hidden="true">⋮⋮</span><span>${esc(tr(NAV_LABELS[id] || id))}</span></span>
                     <button type="button" class="btn sm primary" data-ws-nshow="${id}">${esc(tr('Показать'))}</button>
                   </div>`).join('') : `<div class="sub">${esc(tr('Скрытых разделов нет'))}</div>`}
                 </div>
@@ -783,9 +1141,13 @@
 
           <section class="panel">
             <h3>${esc(tr('Виджеты обзора'))}</h3>
-            <div class="ws-nav-list">
-              ${draftWs.dashboardLayout.widgets.filter(w => allowedWidgets.includes(w.id)).map((w, idx, arr) => `<div class="ws-nav-row ${w.visible ? '' : 'is-hidden'}">
-                <label class="ws-w-toggle"><input type="checkbox" data-ws-wtog="${w.id}" ${w.visible ? 'checked' : ''}><span><b>${WIDGET_META[w.id]?.icon || ''} ${esc(tr(WIDGET_META[w.id]?.label || w.id))}</b><div class="sub">${esc(tr(WIDGET_META[w.id]?.desc || ''))}</div></span></label>
+            <div class="sub mb-8">${esc(tr('Перетащите виджеты или используйте стрелки для изменения порядка на главной странице.'))}</div>
+            <div class="ws-nav-list" id="wsWidgetDndList">
+              ${draftWs.dashboardLayout.widgets.filter(w => allowedWidgets.includes(w.id)).map((w, idx, arr) => `<div class="ws-nav-row ws-dnd-row ${w.visible ? '' : 'is-hidden'}" draggable="true" data-ws-wdrag="${w.id}">
+                <div class="ws-dnd-lead">
+                  <span class="ws-dnd-handle" aria-hidden="true" title="${esc(tr('Перетащите для изменения порядка'))}">⋮⋮</span>
+                  <label class="ws-w-toggle"><input type="checkbox" data-ws-wtog="${w.id}" ${w.visible ? 'checked' : ''}><span><b>${WIDGET_META[w.id]?.icon || ''} ${esc(tr(WIDGET_META[w.id]?.label || w.id))}</b><div class="sub">${esc(tr(WIDGET_META[w.id]?.desc || ''))}</div></span></label>
+                </div>
                 <div class="hdr-actions">
                   <select data-ws-wsz="${w.id}" aria-label="${esc(tr('Размер'))}">
                     ${[['sm', 'S'], ['md', 'M'], ['lg', 'L'], ['full', 'Full']].map(([k, l]) => `<option value="${k}" ${w.size === k ? 'selected' : ''}>${l}</option>`).join('')}
@@ -820,7 +1182,16 @@
           </section>
         </div>`;
 
+      // Paint compact live workspace preview
+      applyPreviewElement(container.querySelector('.ws-live-preview'), draftWs.background, { bgVersion });
+
       // Bind top controls
+      container.querySelector('#wsPreviewBtn')?.addEventListener('click', () => {
+        previewOn = !previewOn;
+        previewLive(previewOn);
+        paint();
+      });
+      container.querySelector('#wsOpenAppearanceBtn')?.addEventListener('click', () => onOpenAppearance?.());
       container.querySelector('#wsUndoBtn')?.addEventListener('click', () => {
         const prev = history.pop();
         if (!prev) return;
@@ -835,7 +1206,8 @@
         draftWs = clone(originalWs);
         history = [];
         dirty = false;
-        previewLive();
+        previewOn = true;
+        previewLive(false);
         paint();
       });
       container.querySelector('#wsResetBtn')?.addEventListener('click', async () => {
@@ -869,6 +1241,8 @@
               brightness: draftWs.background.brightness,
               blur: draftWs.background.blur,
               opacity: draftWs.background.opacity,
+              fit: draftWs.background.fit || 'cover',
+              position: draftWs.background.position || 'center',
             },
             navigation: draftWs.navigation,
             dashboardLayout: draftWs.dashboardLayout,
@@ -923,65 +1297,88 @@
       container.querySelector('#wsStartSel')?.addEventListener('change', e => { pushUndo(); draftPrefs.startView = e.target.value; previewLive(); paint(); });
       container.querySelectorAll('[data-ws-accent]').forEach(b => b.onclick = () => { pushUndo(); draftPrefs.accent = b.dataset.wsAccent; previewLive(); paint(); });
 
-      // Background controls
-      container.querySelectorAll('[data-ws-bg-tab]').forEach(b => b.onclick = () => {
-        pushUndo();
-        const t = b.dataset.wsBgTab;
-        draftWs.background.type = t;
-        if (t === 'default') draftWs.background.value = 'default';
-        else if (t === 'solid' && !/^#[0-9a-f]{6}$/i.test(draftWs.background.value)) draftWs.background.value = SOLID_PRESETS[0];
-        else if (t === 'gradient' && !(draftWs.background.value in GRADIENT_LABELS)) draftWs.background.value = 'indigo-sky';
-        else if (t === 'builtin' && !(draftWs.background.value in BUILTIN_BG_LABELS)) draftWs.background.value = 'aurora';
-        else if (t === 'custom') draftWs.background.value = 'custom';
-        previewLive();
-        paint();
-      });
-      container.querySelectorAll('[data-ws-solid]').forEach(b => b.onclick = () => { pushUndo(); draftWs.background.value = b.dataset.wsSolid; previewLive(); paint(); });
-      container.querySelector('#wsSolidInp')?.addEventListener('input', e => { pushUndo(); draftWs.background.value = e.target.value; previewLive(); });
-      container.querySelectorAll('[data-ws-grad]').forEach(b => b.onclick = () => { pushUndo(); draftWs.background.value = b.dataset.wsGrad; previewLive(); paint(); });
-      container.querySelectorAll('[data-ws-builtin]').forEach(b => b.onclick = () => { pushUndo(); draftWs.background.value = b.dataset.wsBuiltin; previewLive(); paint(); });
-      container.querySelector('#wsBgFileInp')?.addEventListener('change', async e => {
-        const f = e.target.files?.[0];
-        e.target.value = '';
-        if (!f) return;
-        try {
-          const payload = await prepareBackgroundImage(f);
-          const res = await api('PUT', '/api/me/background', payload);
-          bgVersion = Number(res.backgroundVersion || 1);
-          draftWs.background = { ...res.background, version: bgVersion };
-          if (S.me) { S.me.backgroundVersion = bgVersion; S.me.workspaceConfig = clone(draftWs); }
+      // Nav drag-and-drop (reorder visible AND drag between visible / hidden!)
+      let navDragId = null;
+      const visListEl = container.querySelector('#wsVisibleNavList');
+      const hidListEl = container.querySelector('#wsHiddenNavList');
+      container.querySelectorAll('[data-ws-ndrag]').forEach(row => {
+        row.addEventListener('dragstart', e => {
+          navDragId = row.dataset.wsNdrag;
+          row.classList.add('is-dragging');
+          e.dataTransfer?.setData('text/plain', `nav:${navDragId}`);
+        });
+        row.addEventListener('dragend', () => {
+          row.classList.remove('is-dragging');
+          visListEl?.classList.remove('is-drop-zone');
+          hidListEl?.classList.remove('is-drop-zone');
+        });
+        row.addEventListener('dragover', e => {
+          if (!navDragId) return;
+          e.preventDefault();
+          row.classList.add('is-drop-target');
+        });
+        row.addEventListener('dragleave', () => row.classList.remove('is-drop-target'));
+        row.addEventListener('drop', e => {
+          if (!navDragId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          row.classList.remove('is-drop-target');
+          const toId = row.dataset.wsNdrag;
+          const rawData = e.dataTransfer?.getData('text/plain') || '';
+          const fromId = navDragId || (rawData.startsWith('nav:') ? rawData.slice(4) : '');
+          navDragId = null;
+          if (!fromId || fromId === toId) return;
+          pushUndo();
+          const targetHidden = draftWs.navigation.hidden.includes(toId);
+          if (targetHidden) {
+            if (!draftWs.navigation.hidden.includes(fromId)) draftWs.navigation.hidden.push(fromId);
+            draftWs.navigation.pinned = draftWs.navigation.pinned.filter(x => x !== fromId);
+          } else {
+            draftWs.navigation.hidden = draftWs.navigation.hidden.filter(x => x !== fromId);
+          }
+          moveInOrder(draftWs.navigation.order, fromId, toId);
+          draftWs.template = 'custom';
           previewLive();
-          toast(tr('Фон обновлён'));
           paint();
-        } catch (err) { toast(err.message, true); }
-      });
-      container.querySelector('#wsBgRemoveBtn')?.addEventListener('click', async () => {
-        try {
-          const res = await api('DELETE', '/api/me/background');
-          bgVersion = 0;
-          draftWs.background = { ...res.background, version: 0 };
-          if (S.me) { S.me.backgroundVersion = 0; S.me.workspaceConfig = clone(draftWs); }
-          previewLive();
-          toast(tr('Фон удалён'));
-          paint();
-        } catch (err) { toast(err.message, true); }
-      });
-      ['wsBgBright', 'wsBgBlur', 'wsBgOpacity'].forEach(id => {
-        const el = container.querySelector(`#${id}`);
-        if (!el) return;
-        el.addEventListener('input', () => {
-          const key = id === 'wsBgBright' ? 'brightness' : (id === 'wsBgBlur' ? 'blur' : 'opacity');
-          draftWs.background[key] = Number(el.value);
-          dirty = true;
-          const b = el.closest('label')?.querySelector('b');
-          if (b) b.textContent = id === 'wsBgBlur' ? `${el.value}px` : `${el.value}%`;
-          container.querySelector('#wsSaveBtn').disabled = false;
-          container.querySelector('#wsCancelBtn').disabled = false;
-          previewLive();
         });
       });
+      if (hidListEl) {
+        hidListEl.addEventListener('dragover', e => { if (navDragId) { e.preventDefault(); hidListEl.classList.add('is-drop-zone'); } });
+        hidListEl.addEventListener('dragleave', () => hidListEl.classList.remove('is-drop-zone'));
+        hidListEl.addEventListener('drop', e => {
+          if (!navDragId) return;
+          e.preventDefault();
+          hidListEl.classList.remove('is-drop-zone');
+          const fromId = navDragId;
+          navDragId = null;
+          if (draftWs.navigation.hidden.includes(fromId)) return;
+          pushUndo();
+          draftWs.navigation.hidden.push(fromId);
+          draftWs.navigation.pinned = draftWs.navigation.pinned.filter(x => x !== fromId);
+          draftWs.template = 'custom';
+          previewLive();
+          paint();
+        });
+      }
+      if (visListEl) {
+        visListEl.addEventListener('dragover', e => { if (navDragId) { e.preventDefault(); visListEl.classList.add('is-drop-zone'); } });
+        visListEl.addEventListener('dragleave', () => visListEl.classList.remove('is-drop-zone'));
+        visListEl.addEventListener('drop', e => {
+          if (!navDragId) return;
+          e.preventDefault();
+          visListEl.classList.remove('is-drop-zone');
+          const fromId = navDragId;
+          navDragId = null;
+          if (!draftWs.navigation.hidden.includes(fromId)) return;
+          pushUndo();
+          draftWs.navigation.hidden = draftWs.navigation.hidden.filter(x => x !== fromId);
+          draftWs.template = 'custom';
+          previewLive();
+          paint();
+        });
+      }
 
-      // Nav manager
+      // Nav buttons
       container.querySelectorAll('[data-ws-npin]').forEach(b => b.onclick = () => {
         pushUndo();
         const id = b.dataset.wsNpin;
@@ -1020,7 +1417,42 @@
         previewLive(); paint();
       });
 
-      // Widget manager
+      // Widget drag-and-drop
+      let widgetDragId = null;
+      container.querySelectorAll('[data-ws-wdrag]').forEach(row => {
+        row.addEventListener('dragstart', e => {
+          widgetDragId = row.dataset.wsWdrag;
+          row.classList.add('is-dragging');
+          e.dataTransfer?.setData('text/plain', `wid:${widgetDragId}`);
+        });
+        row.addEventListener('dragend', () => row.classList.remove('is-dragging'));
+        row.addEventListener('dragover', e => {
+          if (!widgetDragId) return;
+          e.preventDefault();
+          row.classList.add('is-drop-target');
+        });
+        row.addEventListener('dragleave', () => row.classList.remove('is-drop-target'));
+        row.addEventListener('drop', e => {
+          if (!widgetDragId) return;
+          e.preventDefault();
+          row.classList.remove('is-drop-target');
+          const toId = row.dataset.wsWdrag;
+          const fromId = widgetDragId;
+          widgetDragId = null;
+          if (!fromId || fromId === toId) return;
+          const list = draftWs.dashboardLayout.widgets;
+          const fi = list.findIndex(w => w.id === fromId);
+          const ti = list.findIndex(w => w.id === toId);
+          if (fi < 0 || ti < 0) return;
+          pushUndo();
+          const [moved] = list.splice(fi, 1);
+          list.splice(ti, 0, moved);
+          draftWs.template = 'custom';
+          paint();
+        });
+      });
+
+      // Widget controls
       container.querySelectorAll('[data-ws-wtog]').forEach(cb => cb.onchange = () => {
         pushUndo();
         const item = draftWs.dashboardLayout.widgets.find(w => w.id === cb.dataset.wsWtog);
@@ -1072,18 +1504,24 @@
   }
 
   window.SmartTechWorkspace = {
+    SCENIC_BG_IDS,
     BUILTIN_BG_LABELS,
     GRADIENT_LABELS,
     SOLID_PRESETS,
+    BG_FIT_OPTIONS,
+    BG_POS_OPTIONS,
     NAV_LABELS,
     WIDGET_META,
     TEMPLATE_META,
     DEFAULT_WS_CONFIG,
     normalizeClientConfig,
     applyWorkspacePrefs,
+    applyPreviewElement,
+    renderMiniWorkspacePreview,
     applySidebarNav,
     prepareBackgroundImage,
     renderCustomDashboard,
+    renderBackgroundStudio,
     renderCustomizerStudio,
   };
 })();

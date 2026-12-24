@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.1.9 — 2026-12-24
+
+**Complete Workspace Drag-and-Drop, Appearance Background Studio, Scenic Image Gallery & Encrypted Disk Background Storage (Schema `031`)**
+
+- **Additive Schema `031` & Encrypted Disk Storage (`migrations/031_background_file_storage.sql`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`, `src/db/backup.mjs`, `src/routes/settings-routes.mjs`, `src/routes/workspace-customization.mjs`, `src/routes/routes.mjs`):**
+  - Added nullable `storage_key` column to `user_workspace_backgrounds` (`001..030` checksums untouched).
+  - Stored uploaded personal background images (PNG/JPEG/WebP, magic-byte validated, SVG refused, max 2 MB) AES-256-GCM encrypted (`SWB1` header, `0600` permissions) in `cfg.uploadsDir/workspace-backgrounds/<uuid>.enc` instead of bloating MariaDB `LONGTEXT` (`data_b64` left empty for new uploads, legacy `data_b64` rows remain readable for seamless upgrades).
+  - Cleaned up replaced/deleted `.enc` files automatically and included `workspace-backgrounds/*.enc` inside self-contained encrypted backups (`src/db/backup.mjs`).
+  - Added validated `background.fit` (`cover`/`contain`/`tile`) and `background.position` (`center`/`top`/`bottom`/`left`/`right`) customization fields.
+- **Scenic Built-in Background Image Gallery (`public/assets/backgrounds/bg-*.svg`, `src/core/http.mjs`, `public/sw.js`):**
+  - Added 6 crisp lightweight SVG backgrounds (`ararat-dawn`, `yerevan-horizon`, `alpine-waves`, `aurora-ribbons`, `geometric-glass`, `nordic-forest`) served from `/bg-*.svg` (flattened cleanly in release bundle `dist/smarttech-pm.json`) and cached by Service Worker.
+- **Background Studio in `Profile → Appearance` (`public/js/core/app.js`, `public/js/features/workspace-customizer.js`, `public/styles/app.css`):**
+  - Embedded dedicated `renderBackgroundStudio` directly inside `settings/appearance` with Default, Solid colors (+ custom hex), 6 Gradients, Scenic Gallery, Personal Upload/Replace/Remove, Brightness, Blur, Overlay Opacity, Scaling (`fit`), Position (`position`), explicit Preview/Save/Cancel/Reset controls, and a CSP-safe live mini workspace preview.
+  - Fixed stacking context (`.ws-bg-layer` `z-index: 0`, `#app` `position: relative; z-index: 1; background: transparent`) and high-contrast `.area-context` pill badge so chosen backgrounds appear cleanly across the entire main working environment (`#dashboard`, `#board`, `#projects`, mobile), not only inside Settings.
+- **Workspace Page HTML5 Drag-and-Drop (`settings/workspace`):**
+  - Added true HTML5 drag-and-drop (`draggable="true"`, visual drop zones/targets, single-line aligned controls, accessible `↑`/`↓` fallback) for BOTH **Sidebar Navigation Sections** (reorder & drag between visible/hidden) and **Dashboard Widgets** (reorder, resize `S/M/L/Full`, toggle visibility).
+  - Replaced duplicated background form in `settings/workspace` with compact live mini workspace preview + direct link to `Profile → Appearance`, plus explicit `Preview` / `Undo` / `Cancel` / `Reset` / `Save` controls.
+- **New Employee Onboarding Wizard Step 2 (`public/js/features/onboarding-tour.js`):**
+  - Integrated scenic background gallery, personal image upload/replace/remove, scaling/position controls, brightness/blur/overlay sliders, symmetrical 2×2 settings grid, and live mini workspace preview directly into Step 2 (`appearance`).
+- **Translations & Tests (`public/js/core/i18n.js`, `tests/features/workspace-onboarding.test.mjs`, schema `031` assertions):**
+  - Added 30 new HY/RU/EN translation keys (0 missing, 0 duplicate keys).
+  - Expanded `workspace-onboarding.test.mjs` to assert encrypted disk storage, empty DB `data_b64`, replacement cleanup, backup archiving, legacy `data_b64` fallback, `fit`/`position` validation, and strict 2-employee isolation.
+  - Updated schema version assertions (`030` → `031`) across 6 test files; verified locally with `i18n-ui`, `migration-007-to-011`, `verify-everything.mjs`, and 34/34 Playwright E2E checks (0 post-login browser errors, 0 external Nextcloud requests, `GET /api/state` SQL queries constant at `8`, full server restart persistence, 0px mobile overflow).
+
 ## 2.1.8 — 2026-12-24
 
 **Singleton Seed Parity for `workspace_admin_defaults` in Backup & Migration (Schema `030`)**

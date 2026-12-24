@@ -8,6 +8,7 @@ import zlib from 'node:zlib';
 import { createTestMysqlDb, setTestUserPassword } from '../helpers/helpers.mjs';
 import { createApp } from '../../src/core/app.mjs';
 import { diagnoseWorkspaceCustomizationLocal } from '../../src/diagnostics/diagnostics.mjs';
+import { createEncryptedBackup } from '../../src/db/backup.mjs';
 
 function makePng() {
   const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -114,6 +115,8 @@ test('Personal workspace customization v2.1.7: isolation, validation, background
     { background: { type: 'solid', value: 'url(javascript:alert(1))' } },
     { background: { type: 'builtin', value: '../etc/passwd' } },
     { background: { type: 'default', blur: 999 } },
+    { background: { type: 'default', fit: 'stretch' } },
+    { background: { type: 'default', position: 'diagonal' } },
     { shortcuts: [{ id: 'x', label: 'Bad', target: 'javascript:alert(1)' }] },
     { navigation: { order: ['admin'] } },
   ]) {
@@ -121,20 +124,26 @@ test('Personal workspace customization v2.1.7: isolation, validation, background
     assert.equal(r.status, 400, `must reject ${JSON.stringify(bad)}`);
   }
 
-  // Save personal workspace config for emp1 only
+  // Scenic built-in backgrounds are available by default
+  assert.ok(empCfg.json.builtinBackgrounds.includes('ararat-dawn'), 'scenic SVG background ararat-dawn must be listed');
+  assert.ok(empCfg.json.builtinBackgrounds.includes('nordic-forest'), 'scenic SVG background nordic-forest must be listed');
+
+  // Save personal workspace config for emp1 only (including fit & position)
   const save1 = await reqJson(base, 'PUT', '/api/me/workspace-config', {
     bearer: emp1.token,
     body: {
       fontSize: 'large',
       sidebarMode: 'compact',
       template: 'custom',
-      background: { type: 'gradient', value: 'emerald-teal', brightness: 95, blur: 4, opacity: 85 },
+      background: { type: 'gradient', value: 'emerald-teal', brightness: 95, blur: 4, opacity: 85, fit: 'contain', position: 'top' },
       navigation: { order: ['mine', 'board', 'files'], hidden: ['archive'], pinned: ['mine', 'board'] },
       shortcuts: [{ id: 'sc1', label: 'My Tasks', target: 'mine' }],
       preferences: { theme: 'dark', accent: 'teal', language: 'am', startView: 'mine' },
     },
   });
   assert.equal(save1.status, 200, JSON.stringify(save1.json));
+  assert.equal(save1.json.workspaceConfig.background.fit, 'contain');
+  assert.equal(save1.json.workspaceConfig.background.position, 'top');
 
   // Verify isolation: emp2 still sees defaults!
   const emp2St = await reqJson(base, 'GET', '/api/state', { bearer: emp2.token });
@@ -163,12 +172,48 @@ test('Personal workspace customization v2.1.7: isolation, validation, background
   });
   assert.equal(upBg.status, 200);
   assert.equal(upBg.json.backgroundVersion, 1);
+  assert.equal(upBg.json.storedOnDisk, true, 'background must be stored encrypted on disk, not bloated in MariaDB');
 
-  const gotBg1 = await reqJson(base, 'GET', '/api/me/background?v=1', { bearer: emp1.token });
+  // Verify encrypted disk storage & empty data_b64 in DB
+  const bgRow1 = app.db.get('SELECT storage_key, data_b64 FROM user_workspace_backgrounds WHERE user_id = ?', emp1.id);
+  assert.match(String(bgRow1.storage_key || ''), /^[0-9a-f-]{36}\.enc$/i);
+  assert.equal(String(bgRow1.data_b64 || ''), '', 'MariaDB must not hold large base64 background blobs');
+  const bgFile1 = path.join(app.cfg.uploadsDir, 'workspace-backgrounds', bgRow1.storage_key);
+  assert.ok(fs.existsSync(bgFile1), 'encrypted background file must exist on disk');
+  assert.equal(fs.readFileSync(bgFile1).subarray(0, 4).toString('ascii'), 'SWB1');
+
+  // Encrypted backup includes the background file
+  const bk = createEncryptedBackup(app.db, app.cfg, { kind: 'manual', verifyAfter: true, includeStorage: true });
+  assert.ok(bk.attachmentsCount >= 1, 'backup must archive encrypted workspace background file');
+
+  // Replacing deletes the old encrypted file cleanly
+  const upBg2 = await reqJson(base, 'PUT', '/api/me/background', {
+    bearer: emp1.token,
+    body: { image: `data:image/png;base64,${pngBuf.toString('base64')}`, width: 2, height: 2 },
+  });
+  assert.equal(upBg2.status, 200);
+  assert.equal(upBg2.json.backgroundVersion, 2);
+  const bgRow2 = app.db.get('SELECT storage_key FROM user_workspace_backgrounds WHERE user_id = ?', emp1.id);
+  assert.notEqual(bgRow2.storage_key, bgRow1.storage_key);
+  assert.equal(fs.existsSync(bgFile1), false, 'replaced encrypted background file must be removed');
+  const bgFile2 = path.join(app.cfg.uploadsDir, 'workspace-backgrounds', bgRow2.storage_key);
+  assert.ok(fs.existsSync(bgFile2));
+
+  const gotBg1 = await reqJson(base, 'GET', '/api/me/background?v=2', { bearer: emp1.token });
   assert.equal(gotBg1.status, 200);
   assert.equal(gotBg1.headers.get('content-type'), 'image/png');
   assert.match(gotBg1.headers.get('content-security-policy'), /sandbox/);
-  assert.equal((await reqJson(base, 'GET', '/api/me/background?v=1', { bearer: emp2.token })).status, 404, 'another employee must not see emp1 background');
+  assert.equal((await reqJson(base, 'GET', '/api/me/background?v=2', { bearer: emp2.token })).status, 404, 'another employee must not see emp1 background');
+
+  // Legacy data_b64 row fallback still works seamlessly (v2.1.7/v2.1.8 upgrade compatibility)
+  app.db.run(
+    'INSERT INTO user_workspace_backgrounds (user_id, mime, data_b64, storage_key, width, height, size_bytes, version, updated_at) VALUES (?, ?, ?, NULL, 2, 2, ?, 1, ?)',
+    emp2.id, 'image/png', pngBuf.toString('base64'), pngBuf.length, '2026-01-01 00:00:00'
+  );
+  const legacyBg = await reqJson(base, 'GET', '/api/me/background?v=1', { bearer: emp2.token });
+  assert.equal(legacyBg.status, 200);
+  assert.equal(legacyBg.headers.get('content-type'), 'image/png');
+  assert.equal((await reqJson(base, 'DELETE', '/api/me/background', { bearer: emp2.token })).status, 200);
 
   // Onboarding lifecycle: in_progress -> skipped -> restart -> completed
   assert.equal((await reqJson(base, 'PUT', '/api/me/onboarding', { bearer: emp1.token, body: { status: 'in_progress', currentStep: 3, completedSteps: ['welcome', 'appearance'] } })).status, 200);

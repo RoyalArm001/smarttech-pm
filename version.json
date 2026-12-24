@@ -1,6 +1,6 @@
 {
-  "version": "2.1.8",
-  "releaseTitle": "v2.1.8 — Personal Workspace Customization, Drag-and-Drop Dashboard & Interactive Onboarding (Schema 030)",
+  "version": "2.1.9",
+  "releaseTitle": "v2.1.9 — Complete Workspace Drag-and-Drop, Appearance Background Studio, Scenic Gallery & Encrypted Disk Storage (Schema 031)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
@@ -8,11 +8,11 @@
   },
   "api": 1,
   "schema": {
-    "target": 30,
+    "target": 31,
     "min": 11,
-    "max": 30,
-    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
-    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    "max": 31,
+    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
+    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
   },
   "mobile": {
     "android": {

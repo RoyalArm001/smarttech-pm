@@ -1895,7 +1895,7 @@ export function createRoutes(db, cfg, opts = {}) {
 
   /* ==================== Scoped State ==================== */
   // Personal settings and profile photos (own account only); see settings-routes.mjs.
-  const settings = registerSettingsRoutes(route, workDb, db);
+  const settings = registerSettingsRoutes(route, workDb, db, cfg);
   const wsCustom = registerWorkspaceCustomizationRoutes(route, { db, workDb, settings });
 
   route('GET', '/api/state', { allowDuringSetup: true }, ({ auth, user }) => {

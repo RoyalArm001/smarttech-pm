@@ -120,6 +120,15 @@ function collectStorageAttachments(db, cfg) {
       tryAdd('file_blob', row.storedName, { sha256: row.sha256 });
     }
   }
+  if (dbHasTable(db, 'user_workspace_backgrounds')) {
+    try {
+      for (const row of db.all('SELECT user_id AS userId, storage_key AS storageKey FROM user_workspace_backgrounds WHERE storage_key IS NOT NULL AND storage_key <> \'\' ORDER BY user_id ASC')) {
+        if (/^[0-9a-f-]{36}\.enc$/i.test(String(row.storageKey))) {
+          tryAdd('workspace_background', `workspace-backgrounds/${row.storageKey}`, { userId: row.userId });
+        }
+      }
+    } catch { /* pre-031 backup compatibility */ }
+  }
 
   entries.sort((a, b) => a.relPath.localeCompare(b.relPath));
   const frames = [];

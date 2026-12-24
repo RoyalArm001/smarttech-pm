@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '030';
+export const MYSQL_SCHEMA_VERSION = '031';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1504,7 +1504,8 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS task_workflow_events (
 UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_workspace_backgrounds (
  user_id BIGINT NOT NULL PRIMARY KEY,
  mime VARCHAR(32) NOT NULL,
- data_b64 LONGTEXT NOT NULL,
+ data_b64 LONGTEXT NULL,
+ storage_key VARCHAR(128) NULL DEFAULT NULL,
  width INT NOT NULL DEFAULT 0,
  height INT NOT NULL DEFAULT 0,
  size_bytes INT NOT NULL DEFAULT 0,
@@ -1573,6 +1574,7 @@ const SCHEMA_LEDGER = [
   ['028', '028_task_completion_tracking.sql'],
   ['029', '029_intelligent_task_workflow.sql'],
   ['030', '030_workspace_customization_and_onboarding.sql'],
+  ['031', '031_background_file_storage.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -2050,6 +2052,7 @@ export function upgradeMysqlSchema(db) {
   try {
     db.run('INSERT IGNORE INTO workspace_admin_defaults (id) VALUES (1)');
   } catch { /* non-fatal if table newly initialized */ }
+  if (ensureColumn(db, 'user_workspace_backgrounds', 'storage_key', 'VARCHAR(128) NULL DEFAULT NULL')) changed = true;
   const has030 = Boolean(currentMain) || (
     mysqlTableExists(db, 'schema_migrations')
     && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '030'))

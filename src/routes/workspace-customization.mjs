@@ -316,7 +316,7 @@ export function registerWorkspaceCustomizationRoutes(route, { db, workDb, settin
       dashboard: { stats: true, projects: true, deadlines: true, team: true, mineOnly: false },
       workspace: { boardAssignee: 'all', projectsStatus: '', worklogHours: 1 },
     });
-    workDb.run('DELETE FROM user_workspace_backgrounds WHERE user_id = ?', user.id);
+    settings.deleteUserBackground(user.id);
     const nextWs = normalizeWorkspaceConfig({ ...nextPrefs, workspaceConfig: roleDef.workspaceConfig }, { bgVersion: 0 });
     settings.saveUserPrefsDocument(user.id, { ...nextPrefs, workspaceConfig: nextWs });
     db.appendAuditLog({
@@ -632,7 +632,7 @@ export function registerWorkspaceCustomizationRoutes(route, { db, workDb, settin
       dashboard: { stats: true, projects: true, deadlines: true, team: true, mineOnly: false },
       workspace: { boardAssignee: 'all', projectsStatus: '', worklogHours: 1 },
     });
-    workDb.run('DELETE FROM user_workspace_backgrounds WHERE user_id = ?', targetId);
+    settings.deleteUserBackground(targetId);
     const nextWs = normalizeWorkspaceConfig({ ...nextPrefs, workspaceConfig: roleDef.workspaceConfig }, { bgVersion: 0 });
     settings.saveUserPrefsDocument(targetId, { ...nextPrefs, workspaceConfig: nextWs });
     db.appendAuditLog({

@@ -32,7 +32,7 @@ const CRITICAL_SHELL_ASSETS = [
   '/manifest.webmanifest',
   '/logo.svg',
 ];
-const SHELL_ASSET_RE = /^\/(support\.js|task-workspace\.js|workspace-customizer\.js|onboarding-tour\.js|onboarding-admin\.js|employee-monitoring\.js|system-admin\.js|mcp-admin\.js|work-time-admin\.js|file-preview\.js|pdfjs\.js|pdfjs-worker\.js|index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png|screenshot-wide\.png|screenshot-narrow\.png)$/;
+const SHELL_ASSET_RE = /^\/(support\.js|task-workspace\.js|workspace-customizer\.js|onboarding-tour\.js|onboarding-admin\.js|employee-monitoring\.js|system-admin\.js|mcp-admin\.js|work-time-admin\.js|file-preview\.js|pdfjs\.js|pdfjs-worker\.js|index\.html|app\.js|integrations\.js|info\.js|countries-flags\.js|app\.css|i18n\.js|maintenance\.js|matrix\.js|qr\.js|manifest\.webmanifest|logo\.svg|avatar-male\.svg|avatar-female\.svg|avatar-neutral\.svg|bg-[a-z0-9-]+\.svg|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png|screenshot-wide\.png|screenshot-narrow\.png)$/;
 
 function isAppCacheName(name) {
   return /^(smarttech|smart-tech|workbox|pwa-shell)/i.test(String(name || ''));

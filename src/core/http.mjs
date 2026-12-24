@@ -293,6 +293,7 @@ const PUBLIC_ASSET_SUBDIRS = Object.freeze([
   'js/vendor',
   'assets/icons',
   'assets/avatars',
+  'assets/backgrounds',
   'assets/screenshots',
 ]);
 
@@ -709,6 +710,7 @@ export function createRequestHandler({ db, cfg, routes }) {
           '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/countries-flags.js', '/matrix.js',
           '/qr.js', '/integrations.js', '/info.js', '/support.js', '/task-workspace.js', '/workspace-customizer.js', '/onboarding-tour.js', '/onboarding-admin.js', '/employee-monitoring.js', '/system-admin.js', '/mcp-admin.js', '/work-time-admin.js', '/maintenance.js', '/sw.js', '/logo.svg',
           '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
+          '/bg-ararat-dawn.svg', '/bg-yerevan-horizon.svg', '/bg-alpine-waves.svg', '/bg-aurora-ribbons.svg', '/bg-geometric-glass.svg', '/bg-nordic-forest.svg',
           '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
           '/manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',
         ]);

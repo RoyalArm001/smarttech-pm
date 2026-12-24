@@ -1,4 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { RAW_RESPONSE } from '../core/http.mjs';
+import { ensurePrivateDir, hardenFilePermissions } from '../core/config.mjs';
+import { decryptBuffer, deriveSubkey, encryptBuffer, randomUuid } from '../auth/crypto.mjs';
 import { utcNowSql } from '../db/db.mjs';
 import { HttpError, rejectUnknownFields } from '../core/validation.mjs';
 
@@ -37,14 +41,18 @@ const WORKSPACE_ENUMS = { boardAssignee: ['all', 'me'], projectsStatus: ['', 'pl
 const WORKSPACE_NUMS = { worklogHours: [0.5, 1, 2, 4, 8] };
 
 export const AVATAR_MAX_BYTES = 256 * 1024;
-export const BACKGROUND_MAX_BYTES = 1536 * 1024; // 1.5 MB compressed raster background max
+export const BACKGROUND_MAX_BYTES = 2 * 1024 * 1024; // 2 MB compressed raster background max
 
 export const FONT_SIZES = Object.freeze(['small', 'normal', 'large']);
 export const SIDEBAR_MODES = Object.freeze(['expanded', 'compact']);
 export const TEMPLATE_IDS = Object.freeze(['standard', 'employee', 'project_management', 'management', 'minimal', 'custom']);
 export const BACKGROUND_TYPES = Object.freeze(['default', 'solid', 'gradient', 'builtin', 'custom']);
+export const BACKGROUND_FITS = Object.freeze(['cover', 'contain', 'tile']);
+export const BACKGROUND_POSITIONS = Object.freeze(['center', 'top', 'bottom', 'left', 'right']);
 export const BUILTIN_BACKGROUNDS = Object.freeze([
-  'default', 'aurora', 'slate-grid', 'ocean-mist', 'warm-sand', 'forest-soft', 'yerevan-dusk', 'arctic-glass',
+  'default',
+  'ararat-dawn', 'yerevan-horizon', 'alpine-waves', 'aurora-ribbons', 'geometric-glass', 'nordic-forest',
+  'aurora', 'slate-grid', 'ocean-mist', 'warm-sand', 'forest-soft', 'yerevan-dusk', 'arctic-glass',
 ]);
 export const GRADIENT_PRESETS = Object.freeze([
   'indigo-sky', 'emerald-teal', 'sunset-amber', 'midnight-slate', 'berry-dawn', 'steel-blue',
@@ -205,6 +213,8 @@ export const WORKSPACE_CONFIG_DEFAULTS = Object.freeze({
     brightness: 100,
     blur: 0,
     opacity: 100,
+    fit: 'cover',
+    position: 'center',
     version: 0,
   }),
   navigation: Object.freeze({
@@ -288,6 +298,8 @@ export function normalizeWorkspaceConfig(stored, { bgVersion = 0 } = {}) {
     brightness: clampInt(bgRaw.brightness, 60, 140, 100),
     blur: clampInt(bgRaw.blur, 0, 16, 0),
     opacity: clampInt(bgRaw.opacity, 10, 100, 100),
+    fit: BACKGROUND_FITS.includes(bgRaw.fit) ? bgRaw.fit : 'cover',
+    position: BACKGROUND_POSITIONS.includes(bgRaw.position) ? bgRaw.position : 'center',
     version: Number(bgVersion || 0),
   };
 
@@ -395,9 +407,11 @@ export function validateWorkspaceConfigPatch(body) {
   if (body.background !== undefined) {
     const b = body.background;
     if (!b || typeof b !== 'object' || Array.isArray(b)) throw new HttpError(400, 'Недопустимые настройки фона');
-    rejectUnknownFields(b, ['type', 'value', 'brightness', 'blur', 'opacity']);
+    rejectUnknownFields(b, ['type', 'value', 'brightness', 'blur', 'opacity', 'fit', 'position']);
     const bgPatch = {};
     if (b.type !== undefined) bgPatch.type = pick(b.type, BACKGROUND_TYPES, 'background.type');
+    if (b.fit !== undefined) bgPatch.fit = pick(b.fit, BACKGROUND_FITS, 'background.fit');
+    if (b.position !== undefined) bgPatch.position = pick(b.position, BACKGROUND_POSITIONS, 'background.position');
     if (b.value !== undefined) {
       if (typeof b.value !== 'string') throw new HttpError(400, 'Недопустимое значение фона');
       const v = b.value.trim();
@@ -521,7 +535,63 @@ export function detectAvatarMime(buf) {
   return null;
 }
 
-export function registerSettingsRoutes(route, workDb, db) {
+export function registerSettingsRoutes(route, workDb, db, cfg = null) {
+  const bgSubdir = () => {
+    const base = cfg?.uploadsDir || (cfg?.dataRoot ? path.join(cfg.dataRoot, 'uploads') : null);
+    if (!base) return null;
+    const dir = path.join(base, 'workspace-backgrounds');
+    ensurePrivateDir(dir);
+    return dir;
+  };
+  const bgSubkey = () => (cfg?.dataKey ? deriveSubkey(cfg.dataKey, 'workspace-bg-encryption-v1') : null);
+  const safeBgPath = (storageKey) => {
+    const dir = bgSubdir();
+    if (!dir || !storageKey || !/^[0-9a-f-]{36}\.enc$/i.test(String(storageKey))) return null;
+    const resolved = path.resolve(dir, String(storageKey));
+    return resolved.startsWith(path.resolve(dir) + path.sep) ? resolved : null;
+  };
+  const deleteBackgroundStorageFile = (storageKey) => {
+    try {
+      const p = safeBgPath(storageKey);
+      if (p && fs.existsSync(p)) fs.unlinkSync(p);
+    } catch { /* non-fatal cleanup */ }
+  };
+  const deleteUserBackground = (userId) => {
+    try {
+      const cur = workDb.get('SELECT storage_key FROM user_workspace_backgrounds WHERE user_id = ?', userId);
+      if (cur?.storage_key) deleteBackgroundStorageFile(cur.storage_key);
+      workDb.run('DELETE FROM user_workspace_backgrounds WHERE user_id = ?', userId);
+    } catch {
+      try { workDb.run('DELETE FROM user_workspace_backgrounds WHERE user_id = ?', userId); } catch { /* ignore */ }
+    }
+  };
+  const writeEncryptedBackground = (buf) => {
+    const dir = bgSubdir();
+    const key = bgSubkey();
+    if (!dir || !key) return null;
+    const uuid = randomUuid();
+    const storageKey = `${uuid}.enc`;
+    const target = path.resolve(dir, storageKey);
+    const { iv, tag, encrypted } = encryptBuffer(buf, key, uuid);
+    const packed = Buffer.concat([Buffer.from('SWB1', 'ascii'), iv, tag, encrypted]);
+    const tmp = `${target}.tmp`;
+    fs.writeFileSync(tmp, packed, { mode: 0o600 });
+    fs.renameSync(tmp, target);
+    hardenFilePermissions(target);
+    return storageKey;
+  };
+  const readEncryptedBackground = (storageKey) => {
+    const target = safeBgPath(storageKey);
+    const key = bgSubkey();
+    if (!target || !key || !fs.existsSync(target)) return null;
+    const packed = fs.readFileSync(target);
+    if (packed.length < 32 || packed.subarray(0, 4).toString('ascii') !== 'SWB1') return null;
+    const uuid = String(storageKey).replace(/\.enc$/i, '');
+    const iv = packed.subarray(4, 16);
+    const tag = packed.subarray(16, 32);
+    const encrypted = packed.subarray(32);
+    return decryptBuffer(encrypted, iv, tag, key, uuid);
+  };
   function readRawPrefsJson(userId) {
     let row;
     try { row = workDb.get('SELECT prefs_json FROM user_preferences WHERE user_id = ?', userId); } catch { row = null; }
@@ -642,35 +712,39 @@ export function registerSettingsRoutes(route, workDb, db) {
   });
 
   // Personal workspace background image (strictly private to `user.id`, raster only, SVG refused).
-  route('PUT', '/api/me/background', { maxBodyBytes: 2400 * 1024 }, ({ user, body, ip, userAgent }) => {
+  // Stored AES-256-GCM encrypted inside `cfg.uploadsDir/workspace-backgrounds/` (never bloated in MariaDB).
+  route('PUT', '/api/me/background', { maxBodyBytes: 3200 * 1024 }, ({ user, body, ip, userAgent }) => {
     rejectUnknownFields(body, ['image', 'width', 'height']);
     const raw = typeof body.image === 'string' ? body.image.replace(/^data:image\/(png|jpeg|webp);base64,/, '') : '';
     if (!raw || !/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new HttpError(400, 'Загрузите изображение PNG, JPEG или WebP');
     const buf = Buffer.from(raw, 'base64');
-    if (!buf.length || buf.length > BACKGROUND_MAX_BYTES) throw new HttpError(413, 'Изображение слишком большое: максимум 1.5 МБ');
+    if (!buf.length || buf.length > BACKGROUND_MAX_BYTES) throw new HttpError(413, 'Изображение слишком большое: максимум 2 МБ');
     const mime = detectAvatarMime(buf);
     if (!mime) throw new HttpError(400, 'Поддерживаются только изображения PNG, JPEG или WebP');
     const width = clampInt(body.width, 0, 3840, 0);
     const height = clampInt(body.height, 0, 2160, 0);
-    const data = buf.toString('base64');
+    const storageKey = writeEncryptedBackground(buf);
+    const fallbackData = storageKey ? '' : buf.toString('base64');
     const nowSql = utcNowSql();
     let version = 1;
+    let prevStorageKey = null;
     workDb.tx(() => {
-      const cur = workDb.get('SELECT version FROM user_workspace_backgrounds WHERE user_id = ?', user.id);
+      const cur = workDb.get('SELECT version, storage_key FROM user_workspace_backgrounds WHERE user_id = ?', user.id);
       if (cur) {
         version = Number(cur.version || 0) + 1;
+        prevStorageKey = cur.storage_key || null;
         workDb.run(
-          'UPDATE user_workspace_backgrounds SET mime = ?, data_b64 = ?, width = ?, height = ?, size_bytes = ?, version = ?, updated_at = ? WHERE user_id = ?',
-          mime, data, width, height, buf.length, version, nowSql, user.id
+          'UPDATE user_workspace_backgrounds SET mime = ?, data_b64 = ?, storage_key = ?, width = ?, height = ?, size_bytes = ?, version = ?, updated_at = ? WHERE user_id = ?',
+          mime, fallbackData, storageKey, width, height, buf.length, version, nowSql, user.id
         );
       } else {
         workDb.run(
-          'INSERT INTO user_workspace_backgrounds (user_id, mime, data_b64, width, height, size_bytes, version, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-          user.id, mime, data, width, height, buf.length, version, nowSql
+          'INSERT INTO user_workspace_backgrounds (user_id, mime, data_b64, storage_key, width, height, size_bytes, version, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          user.id, mime, fallbackData, storageKey, width, height, buf.length, version, nowSql
         );
       }
     });
-    // Also activate custom background in workspaceConfig seamlessly
+    if (prevStorageKey && prevStorageKey !== storageKey) deleteBackgroundStorageFile(prevStorageKey);
     const { parsed } = readRawPrefsJson(user.id);
     const nextPrefs = normalizePreferences(parsed);
     const nextWs = normalizeWorkspaceConfig(parsed, { bgVersion: version });
@@ -678,13 +752,13 @@ export function registerSettingsRoutes(route, workDb, db) {
     saveUserPrefsDocument(user.id, { ...nextPrefs, workspaceConfig: nextWs });
     db.appendAuditLog({
       actorUserId: user.id, actorRole: user.access, action: 'workspace.background_upload', targetType: 'user', targetId: user.id,
-      status: 'success', ipAddress: ip, userAgent, details: { bytes: buf.length, mime, width, height },
+      status: 'success', ipAddress: ip, userAgent, details: { bytes: buf.length, mime, width, height, storedOnDisk: Boolean(storageKey) },
     });
-    return { backgroundVersion: version, background: nextWs.background };
+    return { backgroundVersion: version, background: nextWs.background, storedOnDisk: Boolean(storageKey) };
   });
 
   route('DELETE', '/api/me/background', {}, ({ user, ip, userAgent }) => {
-    workDb.run('DELETE FROM user_workspace_backgrounds WHERE user_id = ?', user.id);
+    deleteUserBackground(user.id);
     const { parsed } = readRawPrefsJson(user.id);
     const nextPrefs = normalizePreferences(parsed);
     const nextWs = normalizeWorkspaceConfig(parsed, { bgVersion: 0 });
@@ -698,9 +772,21 @@ export function registerSettingsRoutes(route, workDb, db) {
   });
 
   route('GET', '/api/me/background', {}, ({ res, user }) => {
-    const row = workDb.get('SELECT mime, data_b64, version FROM user_workspace_backgrounds WHERE user_id = ?', user.id);
+    let row = null;
+    try {
+      row = workDb.get('SELECT mime, data_b64, storage_key, version FROM user_workspace_backgrounds WHERE user_id = ?', user.id);
+    } catch {
+      row = workDb.get('SELECT mime, data_b64, version FROM user_workspace_backgrounds WHERE user_id = ?', user.id);
+    }
     if (!row) throw new HttpError(404, 'Фон не найден');
-    const buf = Buffer.from(row.data_b64, 'base64');
+    let buf = null;
+    if (row.storage_key) {
+      buf = readEncryptedBackground(row.storage_key);
+    }
+    if (!buf && row.data_b64) {
+      buf = Buffer.from(row.data_b64, 'base64');
+    }
+    if (!buf || !buf.length) throw new HttpError(404, 'Фон не найден');
     const mime = detectAvatarMime(buf);
     if (!mime) throw new HttpError(404, 'Фон не найден');
     res.writeHead(200, {
@@ -740,6 +826,7 @@ export function registerSettingsRoutes(route, workDb, db) {
     readRawPrefsJson,
     saveUserPrefsDocument,
     backgroundVersion,
+    deleteUserBackground,
     prefsFromRow,
   };
 }

@@ -948,3 +948,17 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - On `v2.1.7` (`6b5632f`), `browser`, `hosting`, `mobile`, and `mysql-staging` passed, plus 109/111 server tests across Node `22.13.0`, `22.23.5`, `22`, and `24`.
 - Sole root cause for the 2 DB tests (`dual-db.test.mjs:471`, `setup-wizard.test.mjs:543`): `workspace_admin_defaults` wasn't added to the singleton list alongside `presence_settings`.
 - Fixed `src/db/sqlite-backup.mjs`, `src/db/mysql-migrate.mjs`, and `src/db/mysql-schema.mjs`; bumped cleanly to **`v2.1.8`** (Schema unchanged at **`030`**; never force-moved pushed tag `v2.1.7`).
+
+---
+
+## 52. 2026-12-24 — Antigravity: `v2.1.9` Complete Workspace Drag-and-Drop, Appearance Background Studio & Encrypted Disk Storage (Schema `031`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.1.9 Complete Workspace & Background Customization log](worklogs/antigravity/antigravity-2026-12-24-v219-workspace-and-background-studio.md)
+- **Base / Version:** `460207d` (`v2.1.8`) → **`v2.1.9`** (Schema **`031`**)
+- **Root causes identified & fixed:**
+  1. `Profile → Appearance` (`settings/appearance`) lacked a Background Customization section; now mounts reusable `renderBackgroundStudio` (Default, Solid + custom hex, 6 Gradients, 6 scenic SVG gallery backgrounds + soft presets, personal upload/replace/remove, Brightness, Blur, Overlay Opacity, Scaling `fit`, Position `position`, live mini workspace preview, explicit Preview/Save/Cancel/Reset).
+  2. `settings/workspace` lacked HTML5 drag-and-drop for sidebar navigation and widget lists; now supports full drag-and-drop (including visible ↔ hidden nav dragging) plus accessible `↑`/`↓` fallbacks, compact single-line rows, compact mini preview linking to Appearance (zero duplication), and explicit Preview/Undo/Cancel/Reset/Save.
+  3. `.ws-bg-layer` previously sat at `z-index: -1` behind opaque `body`; moved to `z-index: 0` beneath `#app` (`position: relative; z-index: 1; background: transparent`) with high-contrast `.area-context` pill badge so chosen backgrounds render visibly across the entire workspace (`#dashboard`, `#board`, `#projects`, mobile).
+  4. Personal uploaded background images previously lived in MariaDB `LONGTEXT` (`data_b64`); additive migration `031` adds `storage_key`, encrypts uploaded images AES-256-GCM (`SWB1`, `0600`) inside `cfg.uploadsDir/workspace-backgrounds/<uuid>.enc`, leaves `data_b64` empty for new uploads, preserves legacy `data_b64` fallback reads, cleans up replaced/deleted files, and archives `.enc` files inside self-contained encrypted backups.
+  5. Onboarding Wizard Step 2 upgraded with scenic gallery, upload/replace/remove, scaling/position/sliders, symmetrical 2×2 settings grid, and live mini workspace preview.
+- **Verification (local):** `i18n-ui.test.mjs` (0 duplicates, 0 missing keys across 30 new HY/RU/EN strings), `migration-007-to-011.test.mjs` (23 migrations `008..031`, integrity ok), `verify-everything.mjs` (`151` `.mjs` files, `160` bundled files, `inspect()` OK), **34/34 Playwright E2E checks** (`GET /api/state` SQL queries constant `small=8, big=8`, all 6 scenic SVGs HTTP 200, encrypted disk storage & backup count >= 1, real HTML5 DnD on both sidebar nav & widgets, persistence after logout/login & full server restart, 2-employee isolation, 0 post-login browser errors, 0 external Nextcloud requests, 0px mobile overflow). Full CI 9/9 verified on GitHub Actions upon push.

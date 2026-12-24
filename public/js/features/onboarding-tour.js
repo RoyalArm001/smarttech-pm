@@ -218,6 +218,8 @@
           brightness: draftWs.background.brightness,
           blur: draftWs.background.blur,
           opacity: draftWs.background.opacity,
+          fit: draftWs.background.fit || 'cover',
+          position: draftWs.background.position || 'center',
         },
         navigation: draftWs.navigation,
         dashboardLayout: draftWs.dashboardLayout,
@@ -235,6 +237,7 @@
         S.me.preferences = r.preferences;
         S.me.workspaceConfig = r.workspaceConfig;
         S.me.preferencesStored = true;
+        S.me.backgroundVersion = Number(data.backgroundVersion || 0);
       }
       applyAllPrefs(r.preferences, r.workspaceConfig, Number(data.backgroundVersion || 0));
     };
@@ -277,7 +280,12 @@
           </div>
         </div>`;
       } else if (stepKey === 'appearance') {
-        const bgs = (data.builtinBackgrounds || ['default', 'aurora', 'ocean-mist', 'slate-grid']).slice(0, 6);
+        const scenicIds = (wsUtil?.SCENIC_BG_IDS || ['ararat-dawn', 'yerevan-horizon', 'alpine-waves', 'aurora-ribbons', 'geometric-glass', 'nordic-forest'])
+          .filter(id => (data.builtinBackgrounds || []).includes(id));
+        const allBgs = ['default', ...scenicIds, ...(data.builtinBackgrounds || []).filter(id => id !== 'default' && !scenicIds.includes(id)).slice(0, 4)];
+        const bgVer = Number(data.backgroundVersion || 0);
+        const fits = wsUtil?.BG_FIT_OPTIONS || [['cover', 'Заполнение'], ['contain', 'Вписать'], ['tile', 'Плитка']];
+        const poss = wsUtil?.BG_POS_OPTIONS || [['center', 'Центр'], ['top', 'Верх'], ['bottom', 'Низ'], ['left', 'Слева'], ['right', 'Справа']];
         bodyHtml = `<div class="ob-step-stack">
           <h3>${esc(tr('Язык и оформление'))}</h3>
           <div class="ws-studio-grid">
@@ -309,9 +317,38 @@
               </select>
             </label>
           </div>
-          <div class="sub mt-8">${esc(tr('Фон приложения'))}</div>
+          ${wsUtil?.renderMiniWorkspacePreview ? wsUtil.renderMiniWorkspacePreview(draftWs, { bgVersion: bgVer, userName: S.me.name }) : ''}
+          <div class="hdr-actions mt-4">
+            <span class="sub"><b>${esc(tr('Фон приложения'))}</b></span>
+            <label class="btn sm" for="obBgFileInp">${esc(tr(bgVer ? 'Заменить изображение' : 'Загрузить изображение'))}</label>
+            <input type="file" id="obBgFileInp" accept="image/png,image/jpeg,image/webp" hidden>
+            ${bgVer ? `<button type="button" class="btn sm danger-ghost" id="obBgRemoveBtn">${esc(tr('Удалить фон'))}</button>` : ''}
+          </div>
           <div class="ws-bg-grid">
-            ${bgs.map(b => `<button type="button" class="ws-bg-tile ws-builtin-${b} ${(draftWs.background.type === 'builtin' && draftWs.background.value === b) || (b === 'default' && draftWs.background.type === 'default') ? 'is-active' : ''}" data-ob-bg="${b}"><span>${esc(tr(wsUtil?.BUILTIN_BG_LABELS[b] || b))}</span></button>`).join('')}
+            ${allBgs.map(b => `<button type="button" class="ws-bg-tile ws-builtin-${b} ${(draftWs.background.type === 'builtin' && draftWs.background.value === b) || (b === 'default' && draftWs.background.type === 'default') ? 'is-active' : ''}" data-ob-bg="${b}"><span>${esc(tr(wsUtil?.BUILTIN_BG_LABELS[b] || b))}</span></button>`).join('')}
+          </div>
+          <div class="ws-bg-controls-grid">
+            <label>${esc(tr('Масштабирование'))}
+              <select id="obBgFitSel">
+                ${fits.map(([k, l]) => `<option value="${k}" ${(draftWs.background.fit || 'cover') === k ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}
+              </select>
+            </label>
+            <label>${esc(tr('Позиция изображения'))}
+              <select id="obBgPosSel">
+                ${poss.map(([k, l]) => `<option value="${k}" ${(draftWs.background.position || 'center') === k ? 'selected' : ''}>${esc(tr(l))}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+          <div class="ws-bg-sliders">
+            <label>${esc(tr('Яркость'))}: <b>${draftWs.background.brightness}%</b>
+              <input type="range" id="obBgBright" min="60" max="140" value="${draftWs.background.brightness}">
+            </label>
+            <label>${esc(tr('Размытие'))}: <b>${draftWs.background.blur}px</b>
+              <input type="range" id="obBgBlur" min="0" max="16" value="${draftWs.background.blur}">
+            </label>
+            <label>${esc(tr('Непрозрачность наложения'))}: <b>${draftWs.background.opacity}%</b>
+              <input type="range" id="obBgOpacity" min="10" max="100" value="${draftWs.background.opacity}">
+            </label>
           </div>
         </div>`;
       } else if (stepKey === 'template') {
@@ -394,6 +431,13 @@
       if (barFill) { barFill.removeAttribute('style'); barFill.style.width = `${pct}%`; }
 
       // Bind step inputs
+      const syncObPreview = () => {
+        wsUtil?.applyWorkspacePrefs(draftWs, Number(data.backgroundVersion || 0));
+        const pvEl = dlg.querySelector('.ws-live-preview');
+        if (pvEl) wsUtil?.applyPreviewElement?.(pvEl, draftWs.background, { bgVersion: Number(data.backgroundVersion || 0) });
+      };
+      syncObPreview();
+
       dlg.querySelector('#obLangSel')?.addEventListener('change', e => {
         draftPrefs.language = e.target.value;
         window.AppI18n?.setLanguage(e.target.value);
@@ -402,6 +446,7 @@
       dlg.querySelector('#obThemeSel')?.addEventListener('change', e => {
         draftPrefs.theme = e.target.value;
         window.AppI18n?.setTheme(e.target.value);
+        syncObPreview();
       });
       dlg.querySelector('#obDensSel')?.addEventListener('change', e => {
         draftPrefs.density = e.target.value;
@@ -409,14 +454,57 @@
       });
       dlg.querySelector('#obFontSel')?.addEventListener('change', e => {
         draftWs.fontSize = e.target.value;
-        wsUtil?.applyWorkspacePrefs(draftWs, Number(data.backgroundVersion || 0));
+        syncObPreview();
       });
       dlg.querySelectorAll('[data-ob-bg]').forEach(b => b.onclick = () => {
         const bg = b.dataset.obBg;
         draftWs.background.type = bg === 'default' ? 'default' : 'builtin';
         draftWs.background.value = bg;
-        wsUtil?.applyWorkspacePrefs(draftWs, Number(data.backgroundVersion || 0));
+        syncObPreview();
         renderStep();
+      });
+      dlg.querySelector('#obBgFileInp')?.addEventListener('change', async e => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (!f || !wsUtil?.prepareBackgroundImage) return;
+        try {
+          const payload = await wsUtil.prepareBackgroundImage(f);
+          const res = await api('PUT', '/api/me/background', payload);
+          data.backgroundVersion = Number(res.backgroundVersion || 1);
+          draftWs.background = { ...draftWs.background, ...res.background, version: data.backgroundVersion };
+          if (S.me) { S.me.backgroundVersion = data.backgroundVersion; S.me.workspaceConfig = JSON.parse(JSON.stringify(draftWs)); }
+          toast(tr('Фон обновлён'));
+          renderStep();
+        } catch (err) { toast(err.message, true); }
+      });
+      dlg.querySelector('#obBgRemoveBtn')?.addEventListener('click', async () => {
+        try {
+          const res = await api('DELETE', '/api/me/background');
+          data.backgroundVersion = 0;
+          draftWs.background = { ...draftWs.background, ...res.background, version: 0 };
+          if (S.me) { S.me.backgroundVersion = 0; S.me.workspaceConfig = JSON.parse(JSON.stringify(draftWs)); }
+          toast(tr('Фон удалён'));
+          renderStep();
+        } catch (err) { toast(err.message, true); }
+      });
+      dlg.querySelector('#obBgFitSel')?.addEventListener('change', e => {
+        draftWs.background.fit = e.target.value;
+        syncObPreview();
+      });
+      dlg.querySelector('#obBgPosSel')?.addEventListener('change', e => {
+        draftWs.background.position = e.target.value;
+        syncObPreview();
+      });
+      ['obBgBright', 'obBgBlur', 'obBgOpacity'].forEach(id => {
+        const el = dlg.querySelector(`#${id}`);
+        if (!el) return;
+        el.addEventListener('input', () => {
+          const key = id === 'obBgBright' ? 'brightness' : (id === 'obBgBlur' ? 'blur' : 'opacity');
+          draftWs.background[key] = Number(el.value);
+          const b = el.closest('label')?.querySelector('b');
+          if (b) b.textContent = id === 'obBgBlur' ? `${el.value}px` : `${el.value}%`;
+          syncObPreview();
+        });
       });
       dlg.querySelectorAll('[data-ob-tpl]').forEach(b => b.onclick = () => {
         const tpl = (data.templates || []).find(x => x.id === b.dataset.obTpl);

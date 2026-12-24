@@ -8977,7 +8977,18 @@ async function renderSettings(section) {
         ${setRow('Акцентный цвет', 'Кнопки, ссылки и выделение в рабочем пространстве', `<div class="swatches" role="group">${accents.map(([k, label]) =>
           `<button type="button" class="swatch" data-pref="accent" data-value="${k}" aria-pressed="${String(p.accent === k)}" title="${tr(label)}" aria-label="${tr(label)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></button>`).join('')}</div>`)}
         ${setRow('Плотность', 'Компактная показывает больше строк на экране', segControl('density', [['comfortable', 'Обычная'], ['compact', 'Компактная']], p.density))}
-        </section>`);
+        </section><div id="wsBgStudioHost"></div>`);
+      bindSettingsControls(sec);
+      if (window.SmartTechWorkspace?.renderBackgroundStudio && $('#wsBgStudioHost')) {
+        await window.SmartTechWorkspace.renderBackgroundStudio($('#wsBgStudioHost'), {
+          S, api, toast,
+          applyAllPrefs: (np, nws, bgv) => {
+            if (np) applyPreferences(np);
+            window.SmartTechWorkspace.applyWorkspacePrefs(nws, bgv);
+          },
+        });
+      }
+      return;
     } else if (sec === 'interface') {
       const starts = Object.keys(VIEW_LABELS).filter(canOpenView).map(v => [v, VIEW_LABELS[v]]);
       shell(`<section class="panel"><h2>${tr('Язык и макет')}</h2>
@@ -9252,6 +9263,7 @@ async function renderSettings(section) {
             window.SmartTechWorkspace.applyWorkspacePrefs(nws, bgv);
             syncNavigation();
           },
+          onOpenAppearance: () => go('settings/appearance'),
           onShortcut: target => {
             if (target === 'action:new-task') editTask(null);
             else if (target === 'action:new-ticket') editTask(null, { workflowType: 'ticket' });
