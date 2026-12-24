@@ -1,6 +1,6 @@
 {
-  "version": "2.2.0",
-  "releaseTitle": "v2.2.0 — Complete Workspace Drag-and-Drop, Appearance Background Studio & CI Stability (Schema 031)",
+  "version": "2.2.1",
+  "releaseTitle": "v2.2.1 — Modernized Sidebar SVGs, Pinned Pushpin Indicator & Clickable Brand Logo (Schema 031)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

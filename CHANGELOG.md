@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.1 — 2026-12-24
+
+**Modernized Sidebar SVG Icon Set, Pinned Pushpin Indicator & Clickable Home Logo (Schema `031`)**
+
+- **Replaced misleading pinned dot (`public/styles/app.css`, `public/js/features/workspace-customizer.js`):** Removed `#nav button.is-pinned .nav-lbl::after` (which looked like a green/teal unread task or notification indicator under teal accent) and replaced it with a subtle flush-right monochrome pushpin SVG (`.nav-pin-ico`, `title="Pinned section"`, hidden automatically in collapsed rail mode and whenever a real unread badge is displayed). Replaced `★` Unicode shortcut icon with a crisp mini SVG star.
+- **Clickable Smart Tech Brand Logo (`public/index.html`, `public/js/core/app.js`, `public/styles/app.css`):** Converted `#sidebarBrandBtn` (and `#topBarBrand`) to accessible `data-act="go-home"` buttons that navigate to the home page (`dashboard` or permitted fallback) in both expanded sidebar and collapsed icon-rail modes, with subtle hover lift/glow and focus ring.
+- **Unified Modern SVG Icon System (`public/index.html`, `public/js/core/app.js`):** Upgraded workspace, admin, area-switcher, rail toggle, and footer icons to a cohesive `stroke-width="1.75"` rounded Lucide-style set (clearly differentiating `Chat` speech bubble with dots vs `Support` headset, 3-column Kanban `Board`, rounded check-square `Mine`, shield-check `Admin`, etc.) and added 3 HY/RU/EN i18n keys (`0` duplicates).
+
 ## 2.2.0 — 2026-12-24
 
 **Deterministic Top-Bar Scroll Reset in `browser-regressions.mjs` (Schema `031`)**

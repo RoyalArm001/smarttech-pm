@@ -260,7 +260,32 @@
       wrap.appendChild(btn);
       const allowed = typeof canOpenView === 'function' ? canOpenView(k) : true;
       btn.hidden = !allowed || hidden.has(k);
-      btn.classList.toggle('is-pinned', pinned.has(k));
+      const isPin = pinned.has(k);
+      btn.classList.toggle('is-pinned', isPin);
+      // Use a subtle monochrome pushpin SVG instead of a colored dot so pinned items never look like unread notifications.
+      let pinEl = btn.querySelector('.nav-pin-ico');
+      if (isPin) {
+        if (!pinEl) {
+          pinEl = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          pinEl.setAttribute('class', 'ui-ico nav-pin-ico');
+          pinEl.setAttribute('viewBox', '0 0 24 24');
+          pinEl.setAttribute('fill', 'none');
+          pinEl.setAttribute('stroke', 'currentColor');
+          pinEl.setAttribute('stroke-width', '1.8');
+          pinEl.setAttribute('stroke-linecap', 'round');
+          pinEl.setAttribute('stroke-linejoin', 'round');
+          pinEl.setAttribute('aria-hidden', 'true');
+          pinEl.innerHTML = '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z"/>';
+          const badgeEl = btn.querySelector('.nav-badge');
+          if (badgeEl) btn.insertBefore(pinEl, badgeEl);
+          else btn.appendChild(pinEl);
+        }
+        const lbl = btn.querySelector('.nav-lbl')?.textContent?.trim() || '';
+        btn.title = lbl ? `${lbl} · ${tr('Закреплённый раздел')}` : tr('Закреплённый раздел');
+      } else if (pinEl) {
+        pinEl.remove();
+        btn.removeAttribute('title');
+      }
     }
 
     // Personal shortcuts strip right under workspaceNav
@@ -280,7 +305,7 @@
         wrap.insertAdjacentElement('afterend', scWrap);
       }
       scWrap.innerHTML = `<div class="ws-side-sc-head">${esc(tr('Быстрый доступ'))}</div>` +
-        shortcuts.map(sc => `<button type="button" class="ws-side-sc-btn" data-ws-sc="${esc(sc.target)}" title="${esc(sc.label)}"><span aria-hidden="true">★</span><span class="nav-lbl">${esc(sc.label)}</span></button>`).join('');
+        shortcuts.map(sc => `<button type="button" class="ws-side-sc-btn" data-ws-sc="${esc(sc.target)}" title="${esc(sc.label)}"><svg class="ui-ico ws-side-sc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.8-5.4 2.8 1-6-4.4-4.3 6.1-.9L12 3.2z"/></svg><span class="nav-lbl">${esc(sc.label)}</span></button>`).join('');
       scWrap.querySelectorAll('[data-ws-sc]').forEach(b => {
         b.onclick = () => onShortcut?.(b.dataset.wsSc);
       });

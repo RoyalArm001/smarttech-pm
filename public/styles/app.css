@@ -90,6 +90,25 @@ aside{
   gap:8px;
 }
 .brand-main{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
+.brand-home-btn{
+  all:unset;
+  display:flex;
+  align-items:center;
+  gap:11px;
+  min-width:0;
+  flex:1;
+  padding:3px 5px 3px 3px;
+  margin:-3px 0 -3px -3px;
+  border-radius:11px;
+  cursor:pointer;
+  color:inherit;
+  transition:background .16s ease,transform .14s ease;
+}
+.brand-home-btn:hover{background:color-mix(in srgb,var(--accent) 9%,transparent)}
+.brand-home-btn:hover .brand-logo-sm{transform:translateY(-1px) scale(1.04);box-shadow:0 6px 16px rgba(37,99,235,.32)}
+.brand-home-btn:active{transform:scale(.98)}
+.brand-home-btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.brand-logo-sm{width:34px;height:34px;border-radius:10px;flex-shrink:0;box-shadow:0 4px 12px rgba(37,99,235,.22);transition:transform .18s cubic-bezier(.22,1,.36,1),box-shadow .18s ease}
 .brand-text{min-width:0;overflow:hidden;transition:opacity .18s ease,width .22s cubic-bezier(.22,1,.36,1)}
 .brand-text span{display:block;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .brand-text small{display:block;font-weight:400;color:var(--muted);font-size:11.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -112,8 +131,8 @@ aside{
 .side-toggle:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .side-toggle-ico{width:15px;height:15px;transition:transform .24s cubic-bezier(.22,1,.36,1)}
 .nav-ico{width:18px;height:18px;flex-shrink:0;opacity:.86;transition:opacity .15s ease,transform .15s ease}
-#nav button:hover .nav-ico,#nav button.active .nav-ico{opacity:1}
-.nav-lbl,.area-lbl{min-width:0;transition:opacity .16s ease}
+#nav button:hover .nav-ico,#nav button.active .nav-ico{opacity:1;transform:scale(1.05)}
+.nav-lbl,.area-lbl{min-width:0;flex:1 1 auto;transition:opacity .16s ease}
 .nav-badge{
   margin-left:auto;
   flex-shrink:0;
@@ -131,7 +150,6 @@ aside{
 }
 .side-btn{display:flex;align-items:center;gap:9px;padding:8px 11px;line-height:1.35}
 .side-btn .nav-ico{width:16px;height:16px}
-.brand-logo-sm{width:34px;height:34px;border-radius:10px;flex-shrink:0;box-shadow:0 4px 12px rgba(37,99,235,.22)}
 
 #nav{display:flex;flex-direction:column;gap:3px}
 #nav button{
@@ -1786,7 +1804,8 @@ header.top h1{min-width:min(100%,180px);overflow-wrap:break-word;word-break:norm
     padding:2px 0 14px;
     gap:10px;
   }
-  #app[data-sidebar="collapsed"] .brand-main{justify-content:center;gap:0;flex:0 0 auto}
+  #app[data-sidebar="collapsed"] .brand-main{justify-content:center;gap:0;flex:0 0 auto;padding:2px;margin:0}
+  #app[data-sidebar="collapsed"] .nav-pin-ico{display:none}
   #app[data-sidebar="collapsed"] .brand-text,
   #app[data-sidebar="collapsed"] .nav-lbl,
   #app[data-sidebar="collapsed"] .area-lbl,
@@ -3957,7 +3976,19 @@ dialog.tw-meta-dlg form.tw-meta-shell{
 /* Compact sidebar mode & personal shortcuts */
 body.ws-sidebar-compact aside#sidebar{width:214px;padding:14px 10px}
 body.ws-sidebar-compact #nav button{padding:7px 9px;font-size:13px}
-#nav button.is-pinned .nav-lbl::after{content:'';display:inline-block;width:5px;height:5px;margin-left:6px;border-radius:50%;background:var(--accent);vertical-align:middle}
+.nav-pin-ico{
+  width:13px;
+  height:13px;
+  margin-left:auto;
+  flex-shrink:0;
+  color:var(--muted);
+  opacity:.46;
+  transition:opacity .15s ease,color .15s ease;
+  pointer-events:none;
+}
+#nav button:hover .nav-pin-ico,#nav button.active .nav-pin-ico{opacity:.8;color:var(--accent)}
+#nav button:has(.nav-badge:not([hidden])) .nav-pin-ico{display:none}
+.ws-side-sc-ico{width:13px;height:13px;flex-shrink:0;color:var(--accent);opacity:.85}
 .ws-side-shortcuts{margin:10px 0 4px;padding:8px 0 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:3px}
 .ws-side-sc-head{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:0 10px 4px}
 .ws-side-sc-btn{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;color:var(--text);padding:6px 10px;border-radius:8px;font-size:12.5px;cursor:pointer;text-align:left}

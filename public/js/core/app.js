@@ -2080,14 +2080,14 @@ function dockSvg(inner) {
 const DOCK_ICONS = {
   dashboard: '<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V19a2 2 0 0 0 2 2h3.5v-6h3v6H17a2 2 0 0 0 2-2V9.5"/>',
   projects: '<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M3 10.5h18"/>',
-  board: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="M15 4v16"/><path d="M5.5 8.5h1"/><path d="M11.5 11.5h1"/>',
-  mine: '<circle cx="12" cy="12" r="9"/><path d="M8.5 12.2l2.3 2.4 4.8-5.1"/>',
-  archive: '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>',
-  worklogs: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3.2 2"/>',
-  files: '<path d="M14 2.5H7a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7.5L14 2.5z"/><path d="M14 2.5v5h5"/><path d="M8.5 13h7"/><path d="M8.5 16.5h4.5"/>',
-  chat: '<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>',
-  team: '<path d="M16.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H7.2a3.7 3.7 0 0 0-3.7 3.7v1.8"/><circle cx="10" cy="7.5" r="3.5"/><path d="M20.5 20.5v-1.7a3.3 3.3 0 0 0-2.5-3.2"/><path d="M15.2 4.3a3.3 3.3 0 0 1 0 6.4"/>',
-  admin: '<path d="M12 2.5l7.5 3.2v5.8c0 4.9-3.2 8.7-7.5 10-4.3-1.3-7.5-5.1-7.5-10V5.7L12 2.5z"/><path d="M9.2 12.2l2 2 3.8-4"/>',
+  board: '<rect x="3" y="3.5" width="5" height="16.5" rx="1.7"/><rect x="9.5" y="3.5" width="5" height="11.5" rx="1.7"/><rect x="16" y="3.5" width="5" height="14" rx="1.7"/>',
+  mine: '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/><path d="M8.5 12.2l2.5 2.5 4.7-5.1"/>',
+  archive: '<rect x="3" y="4" width="18" height="4.5" rx="1.8"/><path d="M4.5 8.5v9.5a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5V8.5"/><path d="M10 13h4"/>',
+  worklogs: '<circle cx="12" cy="12" r="8.8"/><path d="M12 7.5v4.8l3.2 2"/>',
+  files: '<path d="M14 3H7.2A2.2 2.2 0 0 0 5 5.2v13.6A2.2 2.2 0 0 0 7.2 21h9.6a2.2 2.2 0 0 0 2.2-2.2V8L14 3z"/><path d="M14 3v4.5a1 1 0 0 0 1 1h4"/><path d="M8.8 13.2h6.4"/><path d="M8.8 16.7h4.2"/>',
+  chat: '<path d="M20.5 11.8c0 4.3-3.8 7.7-8.5 7.7-1.4 0-2.7-.3-3.9-.8L3.5 20l1.2-3.9a7.2 7.2 0 0 1-1.2-4.3c0-4.3 3.8-7.8 8.5-7.8s8.5 3.5 8.5 7.8z"/><circle cx="8.8" cy="11.8" r=".8" fill="currentColor" stroke="none"/><circle cx="12" cy="11.8" r=".8" fill="currentColor" stroke="none"/><circle cx="15.2" cy="11.8" r=".8" fill="currentColor" stroke="none"/>',
+  team: '<circle cx="9.2" cy="7.8" r="3.4"/><path d="M3.2 19.6v-1.2a4.2 4.2 0 0 1 4.2-4.2h3.6a4.2 4.2 0 0 1 4.2 4.2v1.2"/><path d="M16.2 6.1a2.9 2.9 0 0 1 0 5.5"/><path d="M18.3 14.4a3.7 3.7 0 0 1 2.5 3.5v1.7"/>',
+  admin: '<path d="M12 2.8l7.4 3.1v5.6c0 4.8-3.1 8.5-7.4 9.7-4.3-1.2-7.4-4.9-7.4-9.7V5.9L12 2.8z"/><path d="M9 12.1l2.1 2.1 4-4.1"/>',
   users: '<path d="M15.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H6.7A3.7 3.7 0 0 0 3 18.7v1.8"/><circle cx="9.2" cy="7.5" r="3.5"/><path d="M19 8v6"/><path d="M16 11h6"/>',
   worktime: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>',
   storage: '<ellipse cx="12" cy="5.5" rx="8.5" ry="3"/><path d="M3.5 5.5v13c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3v-13"/><path d="M3.5 12c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3"/>',
@@ -2095,7 +2095,7 @@ const DOCK_ICONS = {
   mcp: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
   setup: '<path d="M4 20v-6"/><path d="M4 10V4"/><path d="M12 20v-8"/><path d="M12 8V4"/><path d="M20 20v-4"/><path d="M20 12V4"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/>',
   system: '<path d="M20.5 4.5v5h-5"/><path d="M3.5 19.5v-5h5"/><path d="M19.8 14a8 8 0 0 1-14 2.5L3.5 14.5"/><path d="M4.2 10a8 8 0 0 1 14-2.5l2.3 2"/>',
-  support: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  support: '<path d="M4.5 13v-1.5a7.5 7.5 0 0 1 15 0V13"/><rect x="3" y="13" width="3.5" height="6" rx="1.6"/><rect x="17.5" y="13" width="3.5" height="6" rx="1.6"/><path d="M19.2 19a3 3 0 0 1-3 2.2H13.5"/>',
   problems: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   notifications: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
@@ -9582,6 +9582,9 @@ document.addEventListener('click', async e => {
       break;
     case 'toggle-sidebar':
       applySidebarState($('#app')?.dataset.sidebar !== 'collapsed', { persist: true });
+      break;
+    case 'go-home':
+      go(canOpenView('dashboard') ? 'dashboard' : navigationFallback());
       break;
     case 'nav': go(el.dataset.view); break;
     case 'switch-area':

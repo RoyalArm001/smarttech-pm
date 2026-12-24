@@ -3142,6 +3142,9 @@
     ['Слева', 'Left', 'Ձախ'],
     ['Справа', 'Right', 'Աջ'],
     ['Галерея фонов', 'Background gallery', 'Ֆոների պատկերասրահ'],
+    ['На главную', 'Go to Home', 'Գլխավոր էջ'],
+    ['Smart Tech — На главную', 'Smart Tech — Go to Home', 'Smart Tech — Գլխավոր էջ'],
+    ['Закреплённый раздел', 'Pinned section', 'Ամրացված բաժին'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };

@@ -968,3 +968,10 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - On both `v2.1.8` (`51621443263`) and `v2.1.9` (`51624479357`) tag CI runs, `Step 9: Run node tests/browser/browser-regressions.mjs` timed out after `40–41s` (vs `13–15s` when passing).
 - Reproduced locally (`repro-breg.mjs`): `locator.click: Timeout 30000ms exceeded` on `#languageSwitcher .flag-btn.active` because Playwright scrolled during the `#users` edit dialog in `QA-14`, keeping `#preferences.top-bar.is-scroll-collapsed` active with `#topProfileBtn` intercepting pointer events.
 - Fixed `tests/browser/browser-regressions.mjs` to scroll back to `y = 0` and wait for `!is-scroll-collapsed` (+ transition settle) before cycling languages. Bumped cleanly to **`v2.2.0`** per `three-digit-0-9` policy (Schema unchanged at **`031`**; never force-moved pushed tag `v2.1.9`).
+
+### 52.2 v2.2.1 — Modernized Sidebar SVGs, Pinned Pushpin Indicator & Clickable Home Logo (2026-12-24)
+
+- Replaced `#nav button.is-pinned .nav-lbl::after` colored dot (mistaken for unread tasks/notifications under teal accent) with a subtle monochrome flush-right pushpin SVG (`.nav-pin-ico`, hidden in collapsed rail and when unread badges are shown).
+- Converted the sidebar top logo (`#sidebarBrandBtn`) and `#topBarBrand` into accessible `data-act="go-home"` buttons navigating to `dashboard` (or permitted fallback) with hover/focus feedback in both expanded and collapsed rail modes.
+- Upgraded sidebar, area-switcher, footer, and matching mobile dock `DOCK_ICONS` SVGs to a cohesive rounded `stroke-width="1.75"` system (including distinct `Chat` dots bubble vs `Support` headset, Kanban `Board`, rounded `Mine` check-square, shield-check `Admin`). Added 3 HY/RU/EN keys (`0` duplicates).
+- Verified locally with `i18n-ui.test.mjs` (`2/2 PASS`) and Playwright Chrome (`verify-sidebar-v221.mjs`: dark teal expanded + collapsed rail + clickable logo navigation from `#projects` and `#board` + 0 errors + 3 inspected screenshots). Schema unchanged at **`031`**.
