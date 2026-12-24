@@ -1,6 +1,6 @@
 import { utcNowSql } from '../db/db.mjs';
 import { canAccessProject, hasPermission, isAdminOrAbove, isMissingSchemaError } from '../auth/rbac.mjs';
-import { HttpError, dateStr, oneOf, pickAllowed, rejectUnknownFields, str } from '../core/validation.mjs';
+import { HttpError, dueDateTimeStr, oneOf, pickAllowed, rejectUnknownFields, str } from '../core/validation.mjs';
 import { resolveExplicitAndTextMentions } from './mentions.mjs';
 
 /*
@@ -465,7 +465,7 @@ export function registerDiscussionRoutes(route, { db, workDb, notify }) {
     const clean = pickAllowed(body, allowed);
     const title = str(clean.title ?? d.title, 'Название задачи', { required: true, max: 255 });
     const priority = oneOf(clean.priority, ['low', 'medium', 'high', 'critical'], 'medium', 'Приоритет');
-    const due = clean.due ? dateStr(clean.due, 'Срок') : null;
+    const due = clean.due ? dueDateTimeStr(clean.due, 'Срок') : null;
     let assigneeId = null;
     if (clean.assigneeId !== undefined && clean.assigneeId !== null && clean.assigneeId !== '') {
       assigneeId = Number(clean.assigneeId);

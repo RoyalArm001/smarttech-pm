@@ -694,7 +694,6 @@
           <div class="iem-head-right">
             <span class="emp-acct-pill is-${acctTone}"><span class="emp-acct-dot"></span>${esc(tr(u.active ? 'Активен' : 'Отключён'))}</span>
             ${canEditGeneral && S.me?.id !== userId ? `<button type="button" class="btn sm" id="ecOpenEditBtn">${esc(tr('Редактировать профиль'))}</button>` : ''}
-            <button type="button" class="btn sm" id="ecCloseBtn" aria-label="${esc(tr('Закрыть'))}">✕</button>
           </div>
         </div>
         <div class="filters tabs mt-8" role="tablist">
@@ -703,7 +702,6 @@
         <div id="ecBody">${bodyHtml}</div>
       </div>`;
 
-      dlg.querySelector('#ecCloseBtn').onclick = () => dlg.close();
       dlg.querySelector('#ecOpenEditBtn')?.addEventListener('click', () => { dlg.close(); editUser(userId); });
       dlg.querySelectorAll('[data-ec-tab]').forEach(b => {
         b.onclick = () => { state.tab = b.dataset.ecTab; loadTabData(); };

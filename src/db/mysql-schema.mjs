@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '027';
+export const MYSQL_SCHEMA_VERSION = '028';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -411,6 +411,8 @@ export const UNIFIED_TABLES_DDL = [
     checklist_done INT NOT NULL DEFAULT 0,
     reminder_version INT NOT NULL DEFAULT 1,
     created_source VARCHAR(32) NOT NULL DEFAULT 'web',
+    completed_at DATETIME NULL DEFAULT NULL,
+    completed_by BIGINT NULL DEFAULT NULL,
     KEY idx_tasks_project (project_id),
     KEY idx_tasks_assignee (assignee_id),
     KEY idx_tasks_approval_stage (approval_stage, manager_id, director_id),
@@ -1438,6 +1440,7 @@ const SCHEMA_LEDGER = [
   ['025', '025_employee_work_time_tracking.sql'],
   ['026', '026_admin_task_reminder_email_control.sql'],
   ['027', '027_recurring_tasks.sql'],
+  ['028', '028_task_completion_tracking.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1816,6 +1819,8 @@ export function upgradeMysqlSchema(db) {
     ['checklist_done', 'INT NOT NULL DEFAULT 0'],
     ['reminder_version', 'INT NOT NULL DEFAULT 1'],
     ['created_source', "VARCHAR(32) NOT NULL DEFAULT 'web'"],
+    ['completed_at', 'DATETIME NULL DEFAULT NULL'],
+    ['completed_by', 'BIGINT NULL DEFAULT NULL'],
   ];
   for (const [col, def] of taskAdditions) {
     if (ensureColumn(db, 'tasks', col, def)) changed = true;

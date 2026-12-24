@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.1.2 — 2026-12-24
+
+**Task Management UX/UI Improvements, Universal Dialog Close (X), 24-Hour Deadlines & Completion Tracking (Schema `028`)**
+
+- **Task Completion Button & Explicit Tracking (Schema `028`, `migrations/028_task_completion_tracking.sql`, `POST /api/tasks/:id/complete`):**
+  - Added a prominent, high-contrast **`✓ Завершить задачу` / `✓ Ավարտել առաջադրանքը` / `✓ Complete task`** button at the top of the Task Details window (`#btnCompleteTaskNow`) and a quick **`✓ Завершить`** action on **"Мои задачи"**, respecting permissions and active approval workflows (`manager_review` / `director_review` return `409 APPROVAL_STAGE_ACTIVE` instead of bypassing review).
+  - Added additive nullable columns `tasks.completed_at` and `tasks.completed_by` (MySQL + SQLite + encrypted backup specs), updating immediately without a full page reload, displaying exact completion date/time/employee in the green completion banner, preventing duplicate completion notifications/audit logs (idempotent endpoint), and clearing completion fields on reopen.
+- **Universal Upper-Right `×` Close Button, Unsaved Changes Guard & Crash Fixes (`window.SmartTechDialog`):**
+  - Auto-mounted a consistent sticky upper-right **`×`** close button (`.dlg-x-close`) across every application `<dialog>` (Task details, New task, Projects, Employees, Notifications, Recurring tasks, Info, Mention cards, Invite email, Positions, Monitoring, MCP Admin, Work Time, File Preview, Support, and Cloud pickers) while excluding the system `#maintenanceOverlay`.
+  - Preserved `Escape` key closing, added drag-safe backdrop closing (checking `pointerdown` directly on `<dialog>`), and enforced unsaved-changes confirmation prompts across form modals (`openForm`, `openDiscussionForm`) covering fields, draft checklists, draft files, and unsent comments.
+  - Fixed two confirmed runtime bugs discovered during the modal audit: `openRecurringTasksModal()` calling undefined `openModal(...)` and employee delete confirmation calling undefined `openSafeDialog(...)` instead of `window.SmartTechIntegrations.openSafeDialog(...)`.
+- **24-Hour Deadline Date + Time Picker & Calendar View (`dueDateTimeStr`, `Asia/Yerevan`):**
+  - Paired date selection with a guaranteed 24-hour time input (`HH:mm`, auto-formatting `1430` → `14:30`) plus a visual all-hours `00..23` / `00..55` popover picker with quick presets (`09:00`, `12:00`, `14:00`, `16:00`, `18:00`, `20:00`, `23:59`), Clear Time & Clear Deadline actions, and timezone hint (`Asia/Yerevan` / configured reminder timezone).
+  - Relaxed legacy SQLite `due_date GLOB` CHECK in additive migration `028` while preserving all existing `YYYY-MM-DD` deadlines (MySQL `VARCHAR(20)` already accommodates `YYYY-MM-DDTHH:mm`).
+  - Updated `evaluateDeadlineWindow`, `task-reminders.mjs`, `i18n-server.mjs`, `mcp-server.mjs`, and all frontend views (Board cards, Task Details, My Tasks, Dashboard, Projects, Archive) to compute and display exact date + 24-hour time and human-readable hours/minutes overdue (`2 ч 15 мин` / `2 ժ 15 ր` / `2h 15m`).
+  - Added a lightweight **`Доска` / `Календарь` (`Board` / `Calendar`)** month-grid toggle inside `#board` (zero extra API or Nextcloud calls).
+- **Task Form Layout & i18n Polish:**
+  - Reorganized `editTask` field order (full-width `Срок (дата и время)`, balanced side-by-side `Соисполнители` / `Наблюдатели`), added tooltips on action buttons, and added complete HY/RU/EN translations with zero duplicate keys.
+- **All historical `001..027` migration checksums preserved; zero additional Nextcloud requests.**
+
 ## 2.1.1 — 2026-12-22
 
 **MCP Task Checklists (Full CRUD + Toggle) & Recurring Tasks Engine (Schema `027`)**

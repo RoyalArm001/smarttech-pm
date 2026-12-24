@@ -65,6 +65,7 @@
     };
     const close = () => { if (dialog.open) dialog.close(); cleanup(); };
     currentClose = close;
+    dialog._requestClose = close;
     dialog.addEventListener('close', cleanup, {once:true});
     dialog.showModal();
     status.textContent = tr('Загрузка…');

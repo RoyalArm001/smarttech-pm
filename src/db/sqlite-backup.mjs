@@ -333,19 +333,21 @@ export const TABLE_SPECS = [
     pk: ['id'],
     autoInc: true,
     uniqueKeys: [],
-    datetimeCols: new Set(['created_at', 'updated_at', 'manager_approved_at', 'director_approved_at']),
+    datetimeCols: new Set(['created_at', 'updated_at', 'manager_approved_at', 'director_approved_at', 'completed_at']),
     cols: [
       'id', 'project_id', 'title', 'description', 'status', 'priority',
       'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at',
       'workflow_type', 'approval_stage', 'manager_id', 'director_id',
       'manager_approved_by', 'manager_approved_at', 'director_approved_by', 'director_approved_at',
       'approval_note', 'checklist_total', 'checklist_done', 'reminder_version', 'created_source',
+      'completed_at', 'completed_by',
     ],
     defaults: {
       description: '', status: 'todo', priority: 'medium', assignee_id: null, due_date: null,
       estimate: null, created_by: null, workflow_type: 'task', approval_stage: 'none', created_source: 'web',
       manager_id: null, director_id: null, manager_approved_by: null, manager_approved_at: null,
       director_approved_by: null, director_approved_at: null, approval_note: '', checklist_total: 0, checklist_done: 0, reminder_version: 1,
+      completed_at: null, completed_by: null,
     },
   },
   {

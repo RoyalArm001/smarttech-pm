@@ -481,3 +481,99 @@ test('Job positions directory CRUD, RBAC isolation, circular hierarchy rejection
     }
   }
 });
+
+test('v2.1.2: 24h deadline date+time validation, Asia/Yerevan overdue math, POST /complete idempotency & approval guard', async () => {
+  const { dueDateTimeStr } = await import('../../src/core/validation.mjs');
+  const { db, cfg, cleanup } = mkTempFixture();
+  try {
+    // 1. Validate 24h date+time normalization & legacy compatibility
+    assert.equal(dueDateTimeStr('', 'Срок'), null);
+    assert.equal(dueDateTimeStr('2026-12-25', 'Срок'), '2026-12-25');
+    assert.equal(dueDateTimeStr('2026-12-25 16:30', 'Срок'), '2026-12-25T16:30');
+    assert.equal(dueDateTimeStr('2026-12-25T00:05', 'Срок'), '2026-12-25T00:05');
+    assert.equal(dueDateTimeStr('2026-12-25T23:59', 'Срок'), '2026-12-25T23:59');
+    assert.throws(() => dueDateTimeStr('2026-12-25T24:00', 'Срок'));
+    assert.throws(() => dueDateTimeStr('2026-12-25T12:60', 'Срок'));
+    assert.throws(() => dueDateTimeStr('2026-02-30T10:00', 'Срок'));
+
+    // 2. Timezone-aware (Asia/Yerevan UTC+4) minute-level deadline evaluation
+    const noonYerevanMs = Date.parse('2026-12-24T08:00:00Z'); // 12:00 Asia/Yerevan
+    const dueLaterToday = evaluateDeadlineWindow('2026-12-24T16:30', noonYerevanMs, 'Asia/Yerevan');
+    assert.equal(dueLaterToday.state, 'due_today');
+    assert.equal(dueLaterToday.hasTime, true);
+    assert.equal(Math.round(dueLaterToday.hoursLeft * 10), 45);
+
+    const dueTwoHoursAgo = evaluateDeadlineWindow('2026-12-24T09:45', noonYerevanMs, 'Asia/Yerevan');
+    assert.equal(dueTwoHoursAgo.state, 'overdue');
+    assert.equal(dueTwoHoursAgo.overdueDays, 0);
+    assert.equal(dueTwoHoursAgo.overdueMinutes, 135);
+
+    // 3. Reminder email/notification includes 24h time & human-readable hours/minutes overdue
+    const ovNotif = renderServerNotification('ru', 'task_reminder_overdue_employee', {
+      title: 'Check invoices',
+      projectName: 'Ops',
+      dueDate: '2026-12-24 09:45',
+      overdueDays: 0,
+      overdueMinutes: 135,
+    });
+    assert.match(ovNotif.title, /2 ч 15 мин/);
+    assert.match(ovNotif.body, /2026-12-24 09:45/);
+
+    // 4. Dedicated POST /api/tasks/:id/complete: tracks completed_at & completed_by, idempotent, respects RBAC & approval workflow
+    const ids = seedHierarchyFixture(db);
+    db.run("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'lead')", ids.projectId, ids.managerId);
+    db.run("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')", ids.projectId, ids.empId);
+    const routes = createRoutes(db, cfg);
+    const empUser = { id: ids.empId, name: 'Emp', access: 'employee', active: true, mfaEnabled: false, hasCustomPermissions: false, permissions: { board: true, projects: true, tasks_manage: true } };
+    const watchUser = { id: ids.coId, name: 'Watcher', access: 'employee', active: true, mfaEnabled: false, hasCustomPermissions: false, permissions: { board: true, projects: true, tasks_manage: true } };
+
+    const created = await invokeRoute(routes, 'POST', '/api/tasks', {
+      user: empUser,
+      body: { projectId: ids.projectId, title: 'Send Report', assigneeId: ids.empId, watchers: [ids.coId], due: '2026-12-24 18:00' },
+    });
+    assert.equal(created.due, '2026-12-24T18:00');
+
+    // Watcher forbidden
+    assert.throws(
+      () => invokeRoute(routes, 'POST', `/api/tasks/${created.id}/complete`, { user: watchUser, body: {} }),
+      err => err.status === 403
+    );
+
+    // Active approval stage blocks bypass via quick-complete
+    db.run("UPDATE tasks SET approval_stage = 'manager_review' WHERE id = ?", created.id);
+    assert.throws(
+      () => invokeRoute(routes, 'POST', `/api/tasks/${created.id}/complete`, { user: empUser, body: {} }),
+      err => err.status === 409 && err.code === 'APPROVAL_STAGE_ACTIVE'
+    );
+    db.run("UPDATE tasks SET approval_stage = 'none' WHERE id = ?", created.id);
+
+    // First complete succeeds & records completed_at + completed_by
+    const c1 = await invokeRoute(routes, 'POST', `/api/tasks/${created.id}/complete`, { user: empUser, body: {} });
+    assert.equal(c1.ok, true);
+    assert.equal(c1.alreadyCompleted, false);
+    assert.equal(c1.task.status, 'done');
+    assert.ok(c1.task.completedAt);
+    assert.equal(Number(c1.task.completedBy), ids.empId);
+    const notifCount1 = db.get("SELECT COUNT(*) AS n FROM notifications WHERE task_id = ? AND type = 'task_updated'", created.id).n;
+    assert.ok(notifCount1 >= 1);
+
+    // Duplicate click is idempotent: zero duplicate notifications/audit entries
+    const c2 = await invokeRoute(routes, 'POST', `/api/tasks/${created.id}/complete`, { user: empUser, body: {} });
+    assert.equal(c2.ok, true);
+    assert.equal(c2.alreadyCompleted, true);
+    assert.equal(c2.task.completedAt, c1.task.completedAt);
+    const notifCount2 = db.get("SELECT COUNT(*) AS n FROM notifications WHERE task_id = ? AND type = 'task_updated'", created.id).n;
+    assert.equal(notifCount2, notifCount1);
+
+    // Reopen clears completed_at & completed_by
+    const reopened = await invokeRoute(routes, 'POST', `/api/tasks/${created.id}/reopen`, {
+      user: { id: ids.managerId, name: 'Mgr', access: 'manager', active: true, mfaEnabled: false, hasCustomPermissions: false, permissions: { board: true, projects: true, tasks_manage: true } },
+      body: { status: 'progress', note: 'Need extra chart' },
+    });
+    assert.equal(reopened.status, 'progress');
+    assert.equal(reopened.completedAt, null);
+    assert.equal(reopened.completedBy, null);
+  } finally {
+    cleanup();
+  }
+});

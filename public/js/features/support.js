@@ -55,6 +55,7 @@
     form.addEventListener('input',()=>{dirty=true;});
     const canClose=()=>!busy&&!reading&&(!dirty||complete||window.confirm(tr('discard')));
     close.onclick=()=>{if(canClose())dialog.close();};
+    dialog._requestClose=()=>{if(canClose())dialog.close();};
     dialog.addEventListener('cancel',e=>{if(!canClose())e.preventDefault();});
     dialog.addEventListener('close',()=>{dialog.remove();if(current===dialog)current=null;},{once:true});
     const redraw=()=>{

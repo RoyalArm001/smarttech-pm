@@ -64,21 +64,75 @@ function ymdToEpochDay(ymd) {
   return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / 86_400_000);
 }
 
+export function parseDeadlineParts(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const dtMatch = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/.exec(s);
+  if (dtMatch) {
+    const day = ymdToEpochDay(dtMatch[1]);
+    const hour = Number(dtMatch[2]);
+    const minute = Number(dtMatch[3]);
+    if (day === null || hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+    return { ymd: dtMatch[1], hour, minute, hasTime: true, timeText: `${dtMatch[2]}:${dtMatch[3]}` };
+  }
+  const dMatch = /^(\d{4}-\d{2}-\d{2})$/.exec(s);
+  if (dMatch && ymdToEpochDay(dMatch[1]) !== null) {
+    return { ymd: dMatch[1], hour: 23, minute: 59, hasTime: false, timeText: '' };
+  }
+  return null;
+}
+
+export function formatDeadlineDisplay(raw) {
+  const p = parseDeadlineParts(raw);
+  if (!p) return String(raw || '').trim();
+  return p.hasTime ? `${p.ymd} ${p.timeText}` : p.ymd;
+}
+
 /**
- * Evaluates a task's deadline window in the configured timezone.
- * End-of-day on `due_date` in the zoned clock is treated as deadline expiration.
+ * Evaluates a task's deadline window in the configured timezone (default Asia/Yerevan).
+ * - Legacy date-only deadlines (`YYYY-MM-DD`): end-of-day behavior preserved.
+ * - Date + 24h time deadlines (`YYYY-MM-DDTHH:mm`): exact minute-level overdue & hours-left calculation.
  */
 export function evaluateDeadlineWindow(dueDate, nowMs = Date.now(), timezone = DEFAULT_REMINDER_TIMEZONE) {
-  const dueDay = ymdToEpochDay(dueDate);
-  if (dueDay === null) return { state: 'none', overdueDays: 0, hoursLeft: null, todayYmd: '' };
+  const due = parseDeadlineParts(dueDate);
+  if (!due) return { state: 'none', overdueDays: 0, overdueMinutes: 0, hoursLeft: null, todayYmd: '', hasTime: false };
+  const dueDay = ymdToEpochDay(due.ymd);
   const parts = getZonedParts(nowMs, timezone);
   const todayDay = ymdToEpochDay(parts.ymd);
   const diffDays = dueDay - todayDay;
+  if (due.hasTime) {
+    const nowTotalMin = todayDay * 1440 + parts.hour * 60 + parts.minute;
+    const dueTotalMin = dueDay * 1440 + due.hour * 60 + due.minute;
+    const diffMinutes = dueTotalMin - nowTotalMin;
+    if (diffMinutes < 0) {
+      const overdueMinutes = Math.abs(diffMinutes);
+      return {
+        state: 'overdue',
+        overdueDays: Math.floor(overdueMinutes / 1440),
+        overdueMinutes,
+        hoursLeft: diffMinutes / 60,
+        todayYmd: parts.ymd,
+        hasTime: true,
+      };
+    }
+    const hoursLeft = diffMinutes / 60;
+    if (diffDays === 0) {
+      return { state: 'due_today', overdueDays: 0, overdueMinutes: 0, hoursLeft, todayYmd: parts.ymd, hasTime: true };
+    }
+    return {
+      state: hoursLeft <= 48 ? 'approaching' : 'normal',
+      overdueDays: 0,
+      overdueMinutes: 0,
+      hoursLeft,
+      todayYmd: parts.ymd,
+      hasTime: true,
+    };
+  }
   if (diffDays < 0) {
-    return { state: 'overdue', overdueDays: Math.abs(diffDays), hoursLeft: diffDays * 24, todayYmd: parts.ymd };
+    return { state: 'overdue', overdueDays: Math.abs(diffDays), overdueMinutes: Math.abs(diffDays) * 1440, hoursLeft: diffDays * 24, todayYmd: parts.ymd, hasTime: false };
   }
   if (diffDays === 0) {
-    return { state: 'due_today', overdueDays: 0, hoursLeft: 0, todayYmd: parts.ymd };
+    return { state: 'due_today', overdueDays: 0, overdueMinutes: 0, hoursLeft: 0, todayYmd: parts.ymd, hasTime: false };
   }
   // Exact remaining hours to the start of due_date (00:00 in configured timezone):
   // 2 days ahead -> 24..48h left (`48h` window); 1 day ahead -> 0..24h left (`24h` window).
@@ -86,8 +140,10 @@ export function evaluateDeadlineWindow(dueDate, nowMs = Date.now(), timezone = D
   return {
     state: diffDays <= 2 ? 'approaching' : 'normal',
     overdueDays: 0,
+    overdueMinutes: 0,
     hoursLeft,
     todayYmd: parts.ymd,
+    hasTime: false,
   };
 }
 
@@ -241,7 +297,7 @@ export function summarizeTaskReminderStatus(db, tasks, { nowMs = Date.now(), tim
     const tid = Number(t.id);
     const doneOrCancelled = t.status === 'done' || t.status === 'cancelled' || t.approvalStage === 'approved';
     const win = doneOrCancelled || !t.due
-      ? { state: 'none', overdueDays: 0 }
+      ? { state: 'none', overdueDays: 0, overdueMinutes: 0 }
       : evaluateDeadlineWindow(t.due, nowMs, timezone);
     const curVer = Number(t.reminderVersion || 1);
     const logs = (byTask.get(tid) || []).filter(r => String(r.dueDate || '') === String(t.due || '') && Number(r.reminderVersion || 1) === curVer);
@@ -250,6 +306,7 @@ export function summarizeTaskReminderStatus(db, tasks, { nowMs = Date.now(), tim
     out.set(tid, {
       deadlineState: win.state,
       overdueDays: win.overdueDays,
+      overdueMinutes: win.overdueMinutes || 0,
       managerNotified,
       directorNotified,
     });
@@ -494,6 +551,7 @@ export async function runTaskRemindersSweep(db, cfg, {
       }
 
       if ((settings.channelInApp || settings.channelPush) && typeof sendNotification === 'function') {
+        const displayDue = formatDeadlineDisplay(t.dueDate);
         sendNotification({
           recipientIds: [d.recipientUserId],
           type: win.state === 'overdue' ? 'task_overdue' : 'task_reminder',
@@ -503,8 +561,9 @@ export async function runTaskRemindersSweep(db, cfg, {
               title: t.title,
               projectName: t.projectName || '',
               responsibleNames,
-              dueDate: t.dueDate,
+              dueDate: displayDue,
               overdueDays: win.overdueDays,
+              overdueMinutes: win.overdueMinutes || 0,
               hoursBefore: d.hoursBefore,
             },
           },
@@ -526,7 +585,7 @@ export async function runTaskRemindersSweep(db, cfg, {
             title: t.title,
             projectName: t.projectName || '',
             responsibleNames,
-            dueDate: t.dueDate,
+            dueDate: formatDeadlineDisplay(t.dueDate),
             overdueDays: win.overdueDays,
             hoursBefore: d.hoursBefore,
             taskUrl,

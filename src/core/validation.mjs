@@ -68,6 +68,33 @@ export function dateStr(v, field) {
   return v;
 }
 
+/**
+ * Validates a task deadline as either date-only (`YYYY-MM-DD`) or 24-hour date+time
+ * (`YYYY-MM-DDTHH:mm` or `YYYY-MM-DD HH:mm`), normalized to `YYYY-MM-DDTHH:mm` (16 chars).
+ */
+export function dueDateTimeStr(v, field) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string') {
+    throw new HttpError(400, `Поле «${field}»: неверный формат срока`);
+  }
+  const clean = v.trim();
+  if (!clean) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    return dateStr(clean, field);
+  }
+  const m = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::\d{2})?$/.exec(clean);
+  if (!m) {
+    throw new HttpError(400, `Поле «${field}»: используйте дату YYYY-MM-DD или дату и время YYYY-MM-DD HH:mm (24 ч)`);
+  }
+  const ymd = dateStr(m[1], field);
+  const hh = Number(m[2]);
+  const mm = Number(m[3]);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+    throw new HttpError(400, `Поле «${field}»: неверное время (00:00–23:59)`);
+  }
+  return `${ymd}T${m[2]}:${m[3]}`;
+}
+
 export function num(v, field, { min = 0, max = 1e12 } = {}) {
   if (v === undefined || v === null || v === '') return null;
   const n = Number(v);

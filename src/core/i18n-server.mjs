@@ -154,6 +154,15 @@ export function renderServerNotification(lang = 'ru', key, p = {}) {
       };
       return { title: titles[l] || titles.ru, body: `${p.actorName || ''}: ${p.note || ''}`.slice(0, 240) };
     }
+    case 'task_completed': {
+      const titles = {
+        hy: `Առաջադրանքն ավարտված է՝ ${p.title || ''}`,
+        en: `Task completed: ${p.title || ''}`,
+        ru: `Задача завершена: ${p.title || ''}`,
+      };
+      const parts = [p.projectName || '', p.actorName || '', p.note || ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
     case 'task_reopened': {
       const titles = {
         hy: `Առաջադրանքը վերաբացվել է՝ ${p.title || ''}`,
@@ -308,12 +317,24 @@ export function renderServerNotification(lang = 'ru', key, p = {}) {
       return { title: titles[l] || titles.ru, body: parts.join(' · ') };
     }
     case 'task_reminder_overdue_employee': {
-      const days = Math.max(1, Number(p.overdueDays || 1));
-      const ovText = ({ hy: `Ուշացում՝ ${days} օր`, en: `Overdue: ${days}d`, ru: `Просрочено: ${days} дн.` })[l];
+      const ovMin = Number(p.overdueMinutes || 0);
+      const days = Math.floor(Number(p.overdueDays || 0));
+      const ovDur = days >= 1
+        ? ({ hy: `${days} օր`, en: `${days}d`, ru: `${days} дн.` })[l]
+        : (ovMin > 0
+          ? (() => {
+              const h = Math.floor(ovMin / 60);
+              const m = ovMin % 60;
+              if (h > 0 && m > 0) return ({ hy: `${h} ժ ${m} ր`, en: `${h}h ${m}m`, ru: `${h} ч ${m} мин` })[l];
+              if (h > 0) return ({ hy: `${h} ժ`, en: `${h}h`, ru: `${h} ч` })[l];
+              return ({ hy: `${m} ր`, en: `${m}m`, ru: `${m} мин` })[l];
+            })()
+          : ({ hy: '1 օր', en: '1d', ru: '1 дн.' })[l]);
+      const ovText = ({ hy: `Ուշացում՝ ${ovDur}`, en: `Overdue: ${ovDur}`, ru: `Просрочено: ${ovDur}` })[l];
       const titles = {
-        hy: `Ժամկետանց առաջադրանք (${days} օր)՝ ${p.title || ''}`,
-        en: `Overdue task (${days}d): ${p.title || ''}`,
-        ru: `Просроченная задача (${days} дн.): ${p.title || ''}`,
+        hy: `Ժամկետանց առաջադրանք (${ovDur})՝ ${p.title || ''}`,
+        en: `Overdue task (${ovDur}): ${p.title || ''}`,
+        ru: `Просроченная задача (${ovDur}): ${p.title || ''}`,
       };
       const dueLbl = ({ hy: 'Վերջնաժամկետ', en: 'Deadline', ru: 'Срок' })[l];
       const respLbl = ({ hy: 'Պատասխանատու', en: 'Assignee', ru: 'Ответственный' })[l];

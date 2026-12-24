@@ -1,6 +1,6 @@
 {
-  "version": "2.1.1",
-  "releaseTitle": "v2.1.1 — MCP Task Checklists & Recurring Tasks Engine (Schema 027)",
+  "version": "2.1.2",
+  "releaseTitle": "v2.1.2 — Task Management UX/UI Improvements, 24h Deadlines & Universal Dialog Close (Schema 028)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
@@ -8,11 +8,11 @@
   },
   "api": 1,
   "schema": {
-    "target": 27,
+    "target": 28,
     "min": 11,
-    "max": 27,
-    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
-    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
+    "max": 28,
+    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
   },
   "mobile": {
     "android": {

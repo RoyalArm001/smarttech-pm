@@ -34,8 +34,36 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad = n => String(n).padStart(2, '0');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
-const fmtDate = s => s ? new Date(s + 'T00:00').toLocaleDateString(AppI18n.locale, {day:'2-digit', month:'short', year:'numeric'}) : '—';
-const fmtDateTime = s => s ? new Date(String(s).includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleString(AppI18n.locale, {day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit'}) : '';
+const parseDue = s => {
+  const raw = String(s || '').trim();
+  if (!raw) return null;
+  const dt = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})/.exec(raw);
+  if (dt) return { date: dt[1], time: `${dt[2]}:${dt[3]}`, hasTime: true };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return { date: raw, time: '', hasTime: false };
+  return null;
+};
+const fmtDate = s => {
+  const p = parseDue(s);
+  if (!p) return '—';
+  const dStr = new Date(`${p.date}T00:00`).toLocaleDateString(AppI18n.locale, {day:'2-digit', month:'short', year:'numeric'});
+  return p.hasTime ? `${dStr}, ${p.time}` : dStr;
+};
+const fmtDeadline = fmtDate;
+const fmtDateTime = s => s ? new Date(String(s).includes('T') ? s : s.replace(' ', 'T') + 'Z').toLocaleString(AppI18n.locale, {day:'2-digit', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23'}) : '';
+const getReminderTz = () => S.reminderTimezone || 'Asia/Yerevan';
+function nowPartsInTz(tz = getReminderTz()) {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const m = {};
+    for (const part of fmt.formatToParts(new Date())) m[part.type] = part.value;
+    return { date: `${m.year}-${m.month}-${m.day}`, time: `${m.hour}:${m.minute}` };
+  } catch {
+    const d = new Date();
+    return { date: today(), time: `${pad(d.getHours())}:${pad(d.getMinutes())}` };
+  }
+}
 const initials = n => String(n || '?').split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 function fmtBytes(b) {
   const n = Number(b || 0);
@@ -126,7 +154,7 @@ let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
 const adminViews = new Set(['admin', 'users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
-const boardFilter = {project:'', assignee:'', approval:'', q:''};
+const boardFilter = {project:'', assignee:'', approval:'', q:'', viewMode:'kanban', calMonth:''};
 const projFilter = {status:'', priority:'', q:''};
 const archiveFilter = {q:'', employeeId:'', projectId:'', department:'', dateFrom:'', dateTo:'', page:1};
 
@@ -468,26 +496,56 @@ function allowedRolesForMe() {
 
 const user = id => S.users.find(x => x.id === id);
 const project = id => S.projects.find(x => x.id === id);
-const isOverdue = t => Boolean(t && t.due && t.status !== 'done' && t.status !== 'cancelled' && t.due < today());
+const isOverdue = t => {
+  if (!t || !t.due || t.status === 'done' || t.status === 'cancelled' || t.approvalStage === 'approved') return false;
+  if (t.deadlineState === 'overdue') return true;
+  const p = parseDue(t.due);
+  if (!p) return false;
+  const now = nowPartsInTz();
+  if (p.date < now.date) return true;
+  if (p.hasTime && p.date === now.date && p.time < now.time) return true;
+  return false;
+};
+function formatOverdueDuration(overdueDays, overdueMinutes) {
+  const days = Math.floor(Number(overdueDays || 0));
+  if (days >= 1) return `${days} ${AppI18n.translate('дн.')}`;
+  const mins = Number(overdueMinutes || 0);
+  if (mins > 0) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h > 0 && m > 0) return `${h} ${AppI18n.translate('ч')} ${m} ${AppI18n.translate('мин')}`;
+    if (h > 0) return `${h} ${AppI18n.translate('ч')}`;
+    return `${m} ${AppI18n.translate('мин')}`;
+  }
+  return '';
+}
 function taskDeadlineBadgesHtml(t, { compact = false } = {}) {
   if (!t || !t.due || t.status === 'done' || t.status === 'cancelled' || t.approvalStage === 'approved') return '';
   let state = t.deadlineState;
   let overdueDays = Number(t.overdueDays || 0);
+  let overdueMinutes = Number(t.overdueMinutes || 0);
   if (!state || state === 'none') {
-    const td = today();
-    if (t.due < td) {
-      state = 'overdue';
-      overdueDays = Math.max(1, Math.round((Date.parse(td) - Date.parse(t.due)) / 86_400_000));
-    } else if (t.due === td) {
-      state = 'due_today';
-    } else {
-      const diff = Math.round((Date.parse(t.due) - Date.parse(td)) / 86_400_000);
-      state = diff <= 2 ? 'approaching' : 'normal';
+    const p = parseDue(t.due);
+    const now = nowPartsInTz();
+    if (p) {
+      if (p.date < now.date || (p.hasTime && p.date === now.date && p.time < now.time)) {
+        state = 'overdue';
+        const dNow = Date.parse(`${now.date}T${now.time}:00Z`);
+        const dDue = Date.parse(`${p.date}T${p.hasTime ? p.time : '23:59'}:00Z`);
+        overdueMinutes = Math.max(1, Math.round((dNow - dDue) / 60_000));
+        overdueDays = Math.floor(overdueMinutes / 1440);
+      } else if (p.date === now.date) {
+        state = 'due_today';
+      } else {
+        const diff = Math.round((Date.parse(`${p.date}T00:00:00Z`) - Date.parse(`${now.date}T00:00:00Z`)) / 86_400_000);
+        state = diff <= 2 ? 'approaching' : 'normal';
+      }
     }
   }
   const bits = [];
   if (state === 'overdue') {
-    const lbl = AppI18n.translate('Просрочена') + (overdueDays > 0 ? ` (${overdueDays} ${AppI18n.translate('дн.')})` : '');
+    const dur = formatOverdueDuration(overdueDays, overdueMinutes);
+    const lbl = AppI18n.translate('Просрочена') + (dur ? ` (${dur})` : '');
     bits.push(`<span class="badge b-bad">⚠ ${esc(lbl)}</span>`);
   } else if (state === 'due_today') {
     bits.push(`<span class="badge b-warn">⏰ ${esc(AppI18n.translate('Срок сегодня'))}</span>`);
@@ -1917,7 +1975,9 @@ async function checkUpdateOffer({ force = false } = {}) {
 
 function openNotificationsModal() {
   closeTopProfilePopover();
+  const dlg = $('#dlg');
   const f = $('#dlgForm');
+  clearDlgGuards(dlg);
   const draw = () => {
     const enabled = Boolean(notifState.preferences?.enabled);
     const list = notifState.notifications || [];
@@ -3433,7 +3493,9 @@ function renderInfoView(base, arg) {
 /** Pre-login (or setup) reading of help and legal pages in the dialog. */
 function openInfoDialog(target) {
   if (!window.SmartTechInfo) return;
+  const dlg = $('#dlg');
   const f = $('#dlgForm');
+  clearDlgGuards(dlg);
   let current = target;
   const draw = () => {
     const { title, html } = infoContent(current);
@@ -3951,7 +4013,9 @@ function bindComposer(root, prefix, projectId) {
 }
 
 function openDiscussionForm(p, kind) {
+  const dlg = $('#dlg');
   const f = $('#dlgForm');
+  clearDlgGuards(dlg);
   const isSug = kind === 'suggestion';
   f.innerHTML = `<h2>${esc(AppI18n.translate(isSug ? 'Новое предложение' : 'Новое обсуждение'))}</h2>
     <div class="fgrid">
@@ -3962,7 +4026,15 @@ function openDiscussionForm(p, kind) {
     <div class="actions"><button type="button" class="btn" id="fCancel">${esc(AppI18n.translate('Отмена'))}</button>
       <button type="submit" class="btn primary" id="fSave">${esc(AppI18n.translate('Опубликовать'))}</button></div>`;
   const composer = bindComposer(f, 'nd', p.id);
-  $('#fCancel').onclick = () => $('#dlg').close();
+  let saved = false;
+  const requestClose = () => {
+    const hasText = Boolean($('#ndTitle')?.value.trim() || composer.body().trim());
+    if (!saved && hasText && !confirm(AppI18n.translate('Есть несохранённые изменения. Закрыть окно без сохранения?'))) return;
+    dlg.close();
+  };
+  dlg._requestClose = requestClose;
+  dlg._onEscapeCancel = ev => { ev.preventDefault(); requestClose(); };
+  $('#fCancel').onclick = requestClose;
   f.onsubmit = async e => {
     e.preventDefault();
     const title = $('#ndTitle').value.trim();
@@ -3974,14 +4046,16 @@ function openDiscussionForm(p, kind) {
       const fileIds = await composer.uploadFiles(msg => { err.textContent = msg; });
       err.textContent = '';
       const res = await api('POST', `/api/projects/${p.id}/discussions`, { kind, title, body: composer.body(), mentionIds: composer.mentionIds(), fileIds });
-      $('#dlg').close();
+      saved = true;
+      dlg.close();
       toast(isSug ? 'Предложение опубликовано' : 'Обсуждение создано');
       go(`project/${p.id}/discussions/${res.id}`);
     } catch (ex) {
       err.textContent = AppI18n.translate(ex.message);
     } finally { btn.disabled = false; }
   };
-  $('#dlg').showModal();
+  SmartTechDialog.ensureCloseButton(dlg);
+  dlg.showModal();
   $('#ndTitle').focus();
 }
 
@@ -4148,14 +4222,14 @@ async function renderDiscussionDetail(p, discussionId) {
     const people = [{id: S.me.id, name: S.me.name}, ...members.map(m => ({id: m.userId, name: m.name}))]
       .filter((u, i, arr) => arr.findIndex(x => x.id === u.id) === i);
     const assignees = [{value: '', label: '— Не назначен —'}, ...people.map(u => ({value: u.id, label: u.name}))];
-    openForm({
-      title: 'Создать задачу из предложения',
-      fields: [
-        {name: 'title', label: 'Название задачи', required: true, full: true},
-        {name: 'priority', label: 'Приоритет', type: 'select', options: opts(PRIO), default: 'medium'},
-        {name: 'assigneeId', label: 'Исполнитель', type: 'select', options: assignees},
-        {name: 'due', label: 'Срок', type: 'date'},
-      ],
+  openForm({
+    title: 'Создать задачу из предложения',
+    fields: [
+      {name: 'title', label: 'Название задачи', required: true, full: true},
+      {name: 'priority', label: 'Приоритет', type: 'select', options: opts(PRIO), default: 'medium'},
+      {name: 'assigneeId', label: 'Исполнитель', type: 'select', options: assignees},
+      {name: 'due', label: 'Срок (дата и время)', type: 'datetime-split', full: true},
+    ],
       values: {title: d.title},
       onSave: async v => {
         const res = await api('POST', `/api/discussions/${d.id}/convert`, {
@@ -4223,6 +4297,59 @@ function taskCard(t) {
   </div>`;
 }
 
+function renderTaskCalendar(list) {
+  const nowParts = nowPartsInTz();
+  const ym = /^\d{4}-\d{2}$/.test(boardFilter.calMonth) ? boardFilter.calMonth : nowParts.date.slice(0, 7);
+  boardFilter.calMonth = ym;
+  const [yy, mm] = ym.split('-').map(Number);
+  const firstDay = new Date(Date.UTC(yy, mm - 1, 1));
+  const startDow = (firstDay.getUTCDay() + 6) % 7; // Mon=0..Sun=6
+  const daysInM = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  const monthLabel = new Date(Date.UTC(yy, mm - 1, 15)).toLocaleDateString(AppI18n.locale, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+  const byDate = new Map();
+  let datedCount = 0;
+  for (const t of list) {
+    const p = parseDue(t.due);
+    if (!p) continue;
+    datedCount++;
+    if (!byDate.has(p.date)) byDate.set(p.date, []);
+    byDate.get(p.date).push({ task: t, due: p });
+  }
+  for (const arr of byDate.values()) {
+    arr.sort((a, b) => (a.due.hasTime ? a.due.time : '99:99').localeCompare(b.due.hasTime ? b.due.time : '99:99') || (PRIO_ORDER[a.task.priority] - PRIO_ORDER[b.task.priority]));
+  }
+  const totalCells = Math.ceil((startDow + daysInM) / 7) * 7;
+  const cells = [];
+  for (let i = 0; i < totalCells; i++) {
+    const dayNum = i - startDow + 1;
+    const dObj = new Date(Date.UTC(yy, mm - 1, dayNum));
+    const ymd = `${dObj.getUTCFullYear()}-${pad(dObj.getUTCMonth() + 1)}-${pad(dObj.getUTCDate())}`;
+    const inMonth = dayNum >= 1 && dayNum <= daysInM;
+    const isToday = ymd === nowParts.date;
+    const items = byDate.get(ymd) || [];
+    cells.push(`<div class="task-cal-cell ${inMonth ? '' : 'is-out'} ${isToday ? 'is-today' : ''}">
+      <div class="task-cal-day"><span>${dObj.getUTCDate()}</span>${items.length ? `<span class="badge b-mute">${items.length}</span>` : ''}</div>
+      ${items.map(({ task: t, due }) => `<button type="button" class="task-cal-chip ${isOverdue(t) ? 'is-overdue' : `is-prio-${t.priority}`}" data-act="edit-task" data-id="${t.id}" title="${esc(`${t.title}${due.hasTime ? ` · ${due.time}` : ''}`)}">
+        ${due.hasTime ? `<span class="task-cal-chip-time">🕒 ${esc(due.time)}</span>` : ''}
+        <span class="task-cal-chip-title">${esc(t.title)}</span>
+      </button>`).join('')}
+    </div>`);
+  }
+  const dows = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  return `<div class="panel">
+    <div class="cal-head">
+      <div class="hdr-actions">
+        <button type="button" class="btn sm" id="calPrevBtn" title="${esc(AppI18n.translate('Предыдущий месяц'))}" aria-label="${esc(AppI18n.translate('Предыдущий месяц'))}">←</button>
+        <h2 class="cal-month-title">${esc(monthLabel)}</h2>
+        <button type="button" class="btn sm" id="calNextBtn" title="${esc(AppI18n.translate('Следующий месяц'))}" aria-label="${esc(AppI18n.translate('Следующий месяц'))}">→</button>
+      </div>
+      <button type="button" class="btn sm" id="calTodayBtn">${esc(AppI18n.translate('Сегодня'))}</button>
+    </div>
+    ${datedCount ? `<div class="task-cal-grid">${dows.map(d => `<div class="task-cal-dow">${esc(AppI18n.translate(d))}</div>`).join('')}${cells.join('')}</div>` : `<div class="empty">${esc(AppI18n.translate('В этом месяце нет задач со сроками'))}</div>`}
+  </div>`;
+}
+
 function renderBoard() {
   const recBtn = `<button type="button" class="btn" data-act="open-recurring">${esc(AppI18n.translate('Повторяющиеся задачи'))}</button>`;
   setHeader('Доска задач', `<div class="hdr-actions">${recBtn}${hasPerm('tasks_manage') ? btnNewTask : ''}</div>`);
@@ -4239,11 +4366,16 @@ function renderBoard() {
     if (boardFilter.approval === 'mine_wait') return awaitingMyApproval(t);
     return (t.approvalStage || 'none') === boardFilter.approval;
   });
+  const isCal = boardFilter.viewMode === 'calendar';
   $('#view').innerHTML = `
     <div class="filters">
       <select id="bp"><option value="">Все проекты</option>${S.projects.map(p => `<option value="${p.id}" ${boardFilter.project === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
       <select id="ba"><option value="">Все участники</option>${S.users.map(u => `<option value="${u.id}" ${boardFilter.assignee === String(u.id) ? 'selected' : ''}>${esc(u.name)}${u.active ? '' : ' (отключён)'}</option>`).join('')}</select>
       <input id="bq" placeholder="Поиск задач" value="${esc(boardFilter.q)}">
+      <div class="board-view-switch" role="group" aria-label="${esc(AppI18n.translate('Доска задач'))}">
+        <button type="button" class="btn sm ${!isCal ? 'primary' : ''}" id="bvKanbanBtn">${esc(AppI18n.translate('Доска'))}</button>
+        <button type="button" class="btn sm ${isCal ? 'primary' : ''}" id="bvCalBtn">📅 ${esc(AppI18n.translate('Календарь'))}</button>
+      </div>
     </div>
     <div class="filters tabs">
       <button type="button" class="btn sm ${boardFilter.approval === '' ? 'primary' : ''}" data-act="board-approval" data-stage="">Активные · ${baseList.length}</button>
@@ -4253,7 +4385,7 @@ function renderBoard() {
       <button type="button" class="btn sm ${boardFilter.approval === 'rejected' ? 'primary' : ''}" data-act="board-approval" data-stage="rejected">На доработке · ${baseList.filter(t => t.approvalStage === 'rejected').length}</button>
       <button type="button" class="btn sm" data-act="open-archive">${esc(AppI18n.translate('Архив завершённых'))} · ${archivedCount} →</button>
     </div>
-    <div class="board">${Object.entries(STATUS_T).filter(([st]) => st !== 'cancelled').map(([st, label]) => {
+    ${isCal ? renderTaskCalendar(list) : `<div class="board">${Object.entries(STATUS_T).filter(([st]) => st !== 'cancelled').map(([st, label]) => {
       const col = st === 'done'
         ? []
         : list.filter(t => t.status === st).sort((a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9'));
@@ -4262,9 +4394,20 @@ function renderBoard() {
         : esc(AppI18n.translate('Перетащите задачу сюда'));
       return `<div class="col ${st === 'done' ? 'col-archive-drop' : ''}" data-status="${st}"><h3>${label}<span>${st === 'done' ? archivedCount : col.length}</span></h3>
         ${col.map(taskCard).join('') || `<div class="empty small">${emptyHint}${st === 'done' && archivedCount ? `<div class="mt-8"><button type="button" class="link" data-act="open-archive">${esc(AppI18n.translate('Открыть архив'))} (${archivedCount}) →</button></div>` : ''}</div>`}</div>`;
-    }).join('')}</div>`;
+    }).join('')}</div>`}`;
   $('#bp').onchange = e => { boardFilter.project = e.target.value; renderBoard(); };
   $('#ba').onchange = e => { boardFilter.assignee = e.target.value; renderBoard(); };
+  $('#bvKanbanBtn')?.addEventListener('click', () => { boardFilter.viewMode = 'kanban'; renderBoard(); });
+  $('#bvCalBtn')?.addEventListener('click', () => { boardFilter.viewMode = 'calendar'; renderBoard(); });
+  const shiftCal = delta => {
+    const [yy, mm] = (boardFilter.calMonth || nowPartsInTz().date.slice(0, 7)).split('-').map(Number);
+    const next = new Date(Date.UTC(yy, mm - 1 + delta, 15));
+    boardFilter.calMonth = `${next.getUTCFullYear()}-${pad(next.getUTCMonth() + 1)}`;
+    renderBoard();
+  };
+  $('#calPrevBtn')?.addEventListener('click', () => shiftCal(-1));
+  $('#calNextBtn')?.addEventListener('click', () => shiftCal(1));
+  $('#calTodayBtn')?.addEventListener('click', () => { boardFilter.calMonth = nowPartsInTz().date.slice(0, 7); renderBoard(); });
   bindSearch('#bq', v => boardFilter.q = v, renderBoard);
 
   document.querySelectorAll('.task[draggable]').forEach(el => {
@@ -4320,7 +4463,7 @@ function renderMine() {
     ${mine.map(({t, roles}) => `<tr>
       <td><button class="link" data-act="edit-task" data-id="${t.id}">${t.workflowType === 'ticket' ? `<span class="ticket-code">#TK-${t.id}</span> ` : ''}${esc(t.title)}</button><div class="sub">${esc(project(t.projectId)?.name)}${t.approvalStage && t.approvalStage !== 'none' ? ` · ${approvalBadge(t)}` : ''}${t.checklistTotal ? ` · ☑ ${Number(t.checklistDone || 0)}/${Number(t.checklistTotal)}` : ''}</div></td>
       <td>${roles.map(r => badge(MY_ROLES[r], r === 'watcher' || r === 'creator' ? 'b-mute' : '')).join(' ')}</td>
-      <td><select class="w-auto" data-status-of="${t.id}" ${canEditTask(t) ? '' : `disabled title="${esc(AppI18n.translate('Наблюдатель не может менять статус'))}"`}>${Object.entries(STATUS_T).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></td>
+      <td><div class="mine-status-cell"><select class="w-auto" data-status-of="${t.id}" ${canEditTask(t) ? '' : `disabled title="${esc(AppI18n.translate('Наблюдатель не может менять статус'))}"`}>${Object.entries(STATUS_T).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select>${canEditTask(t) && !isArchivedTask(t) && !['manager_review', 'director_review'].includes(t.approvalStage || 'none') ? `<button type="button" class="btn sm btn-quick-done" data-complete-of="${t.id}" title="${esc(AppI18n.translate('Отметить задачу как выполненную и перенести в архив'))}">✓ ${esc(AppI18n.translate('Завершить'))}</button>` : ''}</div></td>
       <td class="col-emp">${who(t.assigneeId)}</td>
       <td>${badge(PRIO[t.priority], PRIO_CLS[t.priority])}</td><td>${dueCell(t)}</td></tr>`).join('')}
   </table>` : `<div class="empty">${myArchivedCount ? esc(AppI18n.translate('Активных задач нет — все завершённые задачи находятся в архиве')) : esc(AppI18n.translate('Задач нет'))}</div>`}</div>`;
@@ -4336,6 +4479,26 @@ function renderMine() {
           : 'Статус обновлён');
     }
     catch (err) { toast(err.message, true); await refresh(); }
+  });
+  document.querySelectorAll('[data-complete-of]').forEach(btn => btn.onclick = async () => {
+    const tid = Number(btn.dataset.completeOf);
+    if (!tid || btn.disabled) return;
+    btn.disabled = true;
+    const prevTxt = btn.textContent;
+    btn.textContent = AppI18n.translate('Завершение…');
+    try {
+      const res = await api('POST', `/api/tasks/${tid}/complete`, {});
+      if (res?.task) {
+        const idx = S.tasks.findIndex(x => x.id === tid);
+        if (idx >= 0) S.tasks[idx] = res.task;
+      }
+      toast(res?.alreadyCompleted ? 'Задача уже завершена' : 'Задача завершена и перенесена в архив');
+      await refresh();
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = prevTxt;
+    }
   });
 }
 
@@ -4548,7 +4711,7 @@ async function openDeleteEmployeeModal(targetUser) {
   const responsibilities = summary.responsibilities || {};
   const requiresReplacement = Boolean(responsibilities.requiresReplacement);
   const replacements = Array.isArray(summary.eligibleReplacements) ? summary.eligibleReplacements : [];
-  const opened = openSafeDialog(`
+  const opened = window.SmartTechIntegrations?.openSafeDialog?.(`
     <h3>${esc(tr('Удалить сотрудника'))}: ${esc(targetUser.name || targetUser.email || '')}</h3>
     <div class="sub mb-8">${esc(tr('Удаление сотрудника необратимо. Аккаунт будет отключён, сессии отозваны, а история сохранена.'))}</div>
     <div class="panel soft mb-12">
@@ -5000,6 +5163,7 @@ async function openInviteEmailModal(targetUserOrId, { initialTab = 'view', onUpd
 function openPositionsDirectoryModal({ onUpdated } = {}) {
   const dlg = $('#dlg');
   const form = $('#dlgForm');
+  clearDlgGuards(dlg);
   let list = Array.isArray(S.positions) ? [...S.positions] : [];
 
   const draw = () => {
@@ -5921,6 +6085,112 @@ async function renderStorage() {
   }
 }
 
+/* ---------- Universal Dialog Close Button (X), Escape & Backdrop Guard ---------- */
+const SmartTechDialog = (() => {
+  const wired = new WeakSet();
+  function shouldEnhance(dlg) {
+    return dlg && dlg.tagName === 'DIALOG' && dlg.id !== 'maintenanceOverlay';
+  }
+  function closeButtonTitle() {
+    return window.AppI18n?.translate?.('Закрыть (Esc)') || 'Закрыть (Esc)';
+  }
+  function closeButtonLabel() {
+    return window.AppI18n?.translate?.('Закрыть') || 'Закрыть';
+  }
+  function requestClose(dlg) {
+    if (!dlg) return;
+    if (typeof dlg._requestClose === 'function') {
+      dlg._requestClose();
+    } else if (dlg.open) {
+      dlg.close();
+    }
+  }
+  function ensureCloseButton(dlg) {
+    if (!shouldEnhance(dlg)) return;
+    let btn = dlg.querySelector(':scope > .dlg-x-close');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'dlg-x-close';
+      btn.dataset.dlgX = '1';
+      btn.textContent = '×';
+      btn.setAttribute('data-no-translate', '');
+      btn.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        requestClose(dlg);
+      });
+      dlg.insertBefore(btn, dlg.firstChild);
+    }
+    btn.title = closeButtonTitle();
+    btn.setAttribute('aria-label', closeButtonLabel());
+    btn.hidden = Boolean(dlg._hideCloseBtn);
+    if (!wired.has(dlg)) {
+      wired.add(dlg);
+      let downOnBackdrop = false;
+      dlg.addEventListener('pointerdown', ev => { downOnBackdrop = ev.target === dlg; });
+      dlg.addEventListener('click', ev => {
+        if (ev.target === dlg && downOnBackdrop) {
+          downOnBackdrop = false;
+          requestClose(dlg);
+        } else {
+          downOnBackdrop = false;
+        }
+      });
+      dlg.addEventListener('cancel', ev => {
+        if (typeof dlg._onEscapeCancel === 'function') {
+          dlg._onEscapeCancel(ev);
+        } else if (typeof dlg._requestClose === 'function') {
+          ev.preventDefault();
+          dlg._requestClose();
+        }
+      });
+    }
+  }
+  function scanAll() {
+    document.querySelectorAll('dialog').forEach(ensureCloseButton);
+  }
+  if (document.body) {
+    scanAll();
+    new MutationObserver(records => {
+      for (const r of records) {
+        if (r.target?.tagName === 'DIALOG' && shouldEnhance(r.target)) {
+          ensureCloseButton(r.target);
+        }
+        for (const n of r.addedNodes) {
+          if (n.nodeType !== Node.ELEMENT_NODE) continue;
+          if (n.tagName === 'DIALOG') ensureCloseButton(n);
+          n.querySelectorAll?.('dialog')?.forEach(ensureCloseButton);
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+  return { ensureCloseButton, requestClose, scanAll };
+})();
+window.SmartTechDialog = SmartTechDialog;
+
+function clearDlgGuards(dlg = $('#dlg')) {
+  if (!dlg) return;
+  dlg._requestClose = null;
+  dlg._onEscapeCancel = null;
+  dlg._hideCloseBtn = false;
+  SmartTechDialog.ensureCloseButton(dlg);
+}
+
+function openModal(title, bodyHtml = '', footerHtml = '') {
+  const dlg = $('#dlg');
+  const f = $('#dlgForm');
+  if (!dlg || !f) return;
+  clearDlgGuards(dlg);
+  f.innerHTML = `<h2>${esc(title)}</h2><div class="modal-body">${bodyHtml}</div>
+    <div class="actions mt-12">${footerHtml || `<button type="button" class="btn" id="modalCloseBtn">${esc(AppI18n.translate('Закрыть'))}</button>`}</div>`;
+  f.onsubmit = ev => ev.preventDefault();
+  $('#modalCloseBtn')?.addEventListener('click', () => dlg.close());
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0; f.scrollTop = 0;
+  SmartTechDialog.ensureCloseButton(dlg);
+}
+
 /* ---------- Формы ---------- */
 const opts = obj => Object.entries(obj).map(([value, label]) => ({value, label}));
 function userOpts(currentId) {
@@ -5928,8 +6198,21 @@ function userOpts(currentId) {
     ...S.users.filter(u => u.active || u.id === currentId).map(u => ({value:u.id, label:u.name + (u.active ? '' : ' (отключён)')}))];
 }
 
-function openForm({title, fields, values = {}, readOnly = false, onSave, onDelete, extra = '', afterOpen, headerHtml = '', successToast = 'Сохранено'}) {
+function normalizeTime24Input(raw) {
+  const digits = String(raw || '').replace(/[^\d]/g, '').slice(0, 4);
+  if (!digits) return '';
+  if (digits.length <= 2) return digits;
+  return `${digits.slice(0, 2)}:${digits.slice(2)}`;
+}
+function isValidTime24(val) {
+  return !val || /^([01]\d|2[0-3]):[0-5]\d$/.test(val);
+}
+
+function openForm({title, fields, values = {}, readOnly = false, onSave, onDelete, extra = '', afterOpen, headerHtml = '', successToast = 'Сохранено', isDirtyExtra = null, hideCloseBtn = false}) {
   const f = $('#dlgForm');
+  const dlg = $('#dlg');
+  clearDlgGuards(dlg);
+  dlg._hideCloseBtn = Boolean(hideCloseBtn);
   f.innerHTML = `<h2>${esc(title)}</h2>${headerHtml}<div class="fgrid">${fields.map(fl => {
     const v = values[fl.name] ?? fl.default ?? '';
     const dis = readOnly ? 'disabled' : '';
@@ -5941,6 +6224,41 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     }
     if (fl.type === 'nationality') {
       return `<div class="field ${fl.full ? 'full' : ''}"><div class="field-label">${esc(fl.label)}</div><div class="nat-picker-host" data-nat-field="${esc(fl.name)}" data-nat-val="${esc(v)}"></div></div>`;
+    }
+    if (fl.type === 'datetime-split') {
+      const parsed = parseDue(v);
+      const dVal = parsed?.date || '';
+      const tVal = parsed?.hasTime ? parsed.time : '';
+      const tzLbl = getReminderTz();
+      const presets = ['09:00', '12:00', '14:00', '16:00', '18:00', '20:00', '23:59'];
+      const hours = Array.from({ length: 24 }, (_, i) => pad(i));
+      const mins = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'];
+      return `<div class="field dt-picker-field ${fl.full ? 'full' : ''}" data-dt-host="${esc(fl.name)}">
+        <div class="field-label">${esc(fl.label)}${fl.required ? ' *' : ''}</div>
+        <input type="hidden" name="${esc(fl.name)}" value="${esc(parsed ? (parsed.hasTime ? `${dVal}T${tVal}` : dVal) : '')}" data-dt-hidden>
+        <div class="dt-picker-row">
+          <input type="date" value="${esc(dVal)}" ${dis} data-due-date aria-label="${esc(fl.label)}">
+          <input type="text" value="${esc(tVal)}" ${dis} data-due-time inputmode="numeric" maxlength="5" placeholder="HH:mm" autocomplete="off" title="${esc(AppI18n.translate('Формат 24 ч · можно ввести вручную (напр. 16:30)'))}" aria-label="${esc(AppI18n.translate('Время (24 ч)'))}">
+          ${readOnly ? '' : `<button type="button" class="btn sm" data-dt-pick title="${esc(AppI18n.translate('Выбрать время'))}" aria-label="${esc(AppI18n.translate('Выбрать время'))}">🕒</button>
+          <button type="button" class="btn sm" data-dt-clr-all title="${esc(AppI18n.translate('Очистить срок'))}" aria-label="${esc(AppI18n.translate('Очистить срок'))}" ${dVal || tVal ? '' : 'hidden'}>×</button>`}
+        </div>
+        <div class="dt-picker-hint">
+          <span>${esc(AppI18n.translate('При необходимости укажите точное время (24 ч)'))}</span>
+          <span>${esc(AppI18n.translate('Часовой пояс'))}: <b>${esc(tzLbl)}</b></span>
+        </div>
+        ${readOnly ? '' : `<div class="dt-time-pop" data-dt-pop hidden>
+          <div class="dt-pop-title">${esc(AppI18n.translate('Быстрый выбор времени'))} (24h)</div>
+          <div class="dt-presets">${presets.map(p => `<button type="button" class="btn sm" data-dt-preset="${p}">${p}</button>`).join('')}</div>
+          <div class="dt-hm-grid">
+            <div class="dt-hm-col"><div class="dt-pop-title">${esc(AppI18n.translate('Час'))}</div><div class="dt-hm-scroll">${hours.map(h => `<button type="button" class="dt-hm-btn" data-dt-h="${h}">${h}</button>`).join('')}</div></div>
+            <div class="dt-hm-col"><div class="dt-pop-title">${esc(AppI18n.translate('Минуты'))}</div><div class="dt-hm-scroll">${mins.map(m => `<button type="button" class="dt-hm-btn" data-dt-m="${m}">${m}</button>`).join('')}</div></div>
+          </div>
+          <div class="dt-pop-foot">
+            <button type="button" class="btn sm" data-dt-pop-clear>${esc(AppI18n.translate('Очистить время'))}</button>
+            <button type="button" class="btn sm primary" data-dt-pop-done>${esc(AppI18n.translate('Готово (время)'))}</button>
+          </div>
+        </div>`}
+      </div>`;
     }
     if (fl.type === 'select') {
       const rawSel = `<select name="${fl.name}" ${dis} ${fl.userPreview ? 'data-user-sel="1"' : ''}>${fl.options.map(o => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>`;
@@ -5958,7 +6276,100 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
   <div class="actions">${onDelete && !readOnly ? '<button type="button" class="btn danger left" id="fDel">Удалить</button>' : ''}
     <button type="button" class="btn" id="fCancel">${readOnly ? 'Закрыть' : 'Отмена'}</button>
     ${readOnly || !onSave ? '' : '<button type="submit" class="btn primary" id="fSave">Сохранить</button>'}</div>${extra}`;
-  const dlg = $('#dlg');
+
+  // Wire 24-hour date+time pickers
+  f.querySelectorAll('[data-dt-host]').forEach(host => {
+    const hiddenInp = host.querySelector('[data-dt-hidden]');
+    const dateInp = host.querySelector('[data-due-date]');
+    const timeInp = host.querySelector('[data-due-time]');
+    const pickBtn = host.querySelector('[data-dt-pick]');
+    const clrTimeBtn = host.querySelector('[data-dt-clr-time]');
+    const clrAllBtn = host.querySelector('[data-dt-clr-all]');
+    const pop = host.querySelector('[data-dt-pop]');
+    let selH = (timeInp?.value || '').split(':')[0] || '18';
+    let selM = (timeInp?.value || '').split(':')[1] || '00';
+
+    const syncButtons = () => {
+      if (clrTimeBtn) clrTimeBtn.hidden = !timeInp.value.trim();
+      if (clrAllBtn) clrAllBtn.hidden = !dateInp.value.trim() && !timeInp.value.trim();
+      if (pop) {
+        pop.querySelectorAll('[data-dt-h]').forEach(b => b.classList.toggle('active', b.dataset.dtH === selH));
+        pop.querySelectorAll('[data-dt-m]').forEach(b => b.classList.toggle('active', b.dataset.dtM === selM));
+      }
+    };
+    const syncHidden = () => {
+      const d = dateInp.value.trim();
+      const t = timeInp.value.trim();
+      if (!d) hiddenInp.value = '';
+      else if (t && isValidTime24(t)) hiddenInp.value = `${d}T${t}`;
+      else hiddenInp.value = d;
+      syncButtons();
+    };
+    dateInp?.addEventListener('change', syncHidden);
+    dateInp?.addEventListener('input', syncHidden);
+    timeInp?.addEventListener('input', () => {
+      const raw = timeInp.value;
+      const formatted = normalizeTime24Input(raw);
+      if (formatted !== raw) timeInp.value = formatted;
+      if (isValidTime24(formatted) && formatted.length === 5) {
+        [selH, selM] = formatted.split(':');
+        if (!dateInp.value) dateInp.value = nowPartsInTz().date;
+      }
+      syncHidden();
+    });
+    timeInp?.addEventListener('blur', () => {
+      const v = timeInp.value.trim();
+      if (v && /^\d{1,2}$/.test(v) && Number(v) <= 23) {
+        timeInp.value = `${pad(Number(v))}:00`;
+        selH = pad(Number(v)); selM = '00';
+        if (!dateInp.value) dateInp.value = nowPartsInTz().date;
+      } else if (v && /^\d{1,2}:\d$/.test(v)) {
+        const [h, m] = v.split(':');
+        if (Number(h) <= 23) {
+          timeInp.value = `${pad(Number(h))}:0${m}`;
+          selH = pad(Number(h)); selM = `0${m}`;
+          if (!dateInp.value) dateInp.value = nowPartsInTz().date;
+        }
+      }
+      syncHidden();
+    });
+    pickBtn?.addEventListener('click', ev => {
+      ev.preventDefault();
+      if (!pop) return;
+      pop.hidden = !pop.hidden;
+      syncButtons();
+    });
+    clrTimeBtn?.addEventListener('click', () => { timeInp.value = ''; syncHidden(); });
+    clrAllBtn?.addEventListener('click', () => { dateInp.value = ''; timeInp.value = ''; if (pop) pop.hidden = true; syncHidden(); });
+    pop?.querySelectorAll('[data-dt-preset]').forEach(btn => btn.onclick = () => {
+      if (!dateInp.value) dateInp.value = nowPartsInTz().date;
+      timeInp.value = btn.dataset.dtPreset;
+      [selH, selM] = btn.dataset.dtPreset.split(':');
+      pop.hidden = true;
+      syncHidden();
+    });
+    pop?.querySelectorAll('[data-dt-h]').forEach(btn => btn.onclick = () => {
+      selH = btn.dataset.dtH;
+      if (!dateInp.value) dateInp.value = nowPartsInTz().date;
+      timeInp.value = `${selH}:${selM}`;
+      syncHidden();
+    });
+    pop?.querySelectorAll('[data-dt-m]').forEach(btn => btn.onclick = () => {
+      selM = btn.dataset.dtM;
+      if (!dateInp.value) dateInp.value = nowPartsInTz().date;
+      timeInp.value = `${selH}:${selM}`;
+      syncHidden();
+    });
+    pop?.querySelector('[data-dt-pop-clear]')?.addEventListener('click', () => { timeInp.value = ''; pop.hidden = true; syncHidden(); });
+    pop?.querySelector('[data-dt-pop-done]')?.addEventListener('click', () => {
+      if (!dateInp.value) dateInp.value = nowPartsInTz().date;
+      if (!timeInp.value) timeInp.value = `${selH}:${selM}`;
+      pop.hidden = true;
+      syncHidden();
+    });
+    syncButtons();
+  });
+
   f.querySelectorAll('.nat-picker-host[data-nat-field]').forEach(host => {
     const flName = host.dataset.natField;
     const fl = fields.find(x => x.name === flName);
@@ -5979,22 +6390,65 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     paintUserSelPreview(sel);
     sel.addEventListener('change', () => paintUserSelPreview(sel));
   });
+
+  const serializeForm = () => {
+    const fd = new FormData(f);
+    const parts = [];
+    for (const [k, val] of fd.entries()) parts.push(`${k}=${val instanceof File ? val.name : String(val)}`);
+    return parts.sort().join('&');
+  };
+  let initialSnap = '';
+  let ignoreDirty = false;
+  const isDirty = () => {
+    if (readOnly || ignoreDirty) return false;
+    if (serializeForm() !== initialSnap) return true;
+    const cDraft = String($('#cText')?.value || '').trim();
+    if (cDraft) return true;
+    return typeof isDirtyExtra === 'function' ? Boolean(isDirtyExtra()) : false;
+  };
+  const closeClean = () => {
+    ignoreDirty = true;
+    clearDirtyFieldsInside(dlg);
+    dlg.close();
+  };
+  const requestClose = () => {
+    if (isDirty()) {
+      if (!confirm(AppI18n.translate('Есть несохранённые изменения. Закрыть окно без сохранения?'))) return;
+    }
+    closeClean();
+  };
+  dlg._requestClose = requestClose;
+  dlg._onEscapeCancel = ev => {
+    ev.preventDefault();
+    requestClose();
+  };
+
   const fail = err => { $('#fErr').textContent = AppI18n.translate(err.message); };
-  $('#fCancel').onclick = () => dlg.close();
+  $('#fCancel').onclick = requestClose;
   if (onDelete && !readOnly) $('#fDel').onclick = async () => {
     if (!confirm(AppI18n.translate('Удалить без возможности восстановления?'))) return;
-    try { if (await onDelete() === false) return; dlg.close(); await refresh(); toast('Удалено'); } catch (err) { fail(err); }
+    try { if (await onDelete() === false) return; closeClean(); await refresh(); toast('Удалено'); } catch (err) { fail(err); }
   };
   f.onsubmit = async e => {
     e.preventDefault();
     if (readOnly || !onSave) return;
+    // Validate any 24h time inputs before submitting
+    for (const host of f.querySelectorAll('[data-dt-host]')) {
+      const tVal = host.querySelector('[data-due-time]')?.value.trim() || '';
+      const dVal = host.querySelector('[data-due-date]')?.value.trim() || '';
+      const hiddenInp = host.querySelector('[data-dt-hidden]');
+      if (tVal && !isValidTime24(tVal)) {
+        return fail(new Error('Неверный формат времени. Используйте ЧЧ:ММ (00:00–23:59)'));
+      }
+      if (hiddenInp) hiddenInp.value = dVal ? (tVal ? `${dVal}T${tVal}` : dVal) : '';
+    }
     const fd = new FormData(f);
     const data = Object.fromEntries(fd.entries());
     for (const fl of fields) if (fl.type === 'multi') data[fl.name] = fd.getAll(fl.name).map(Number);
     const missing = fields.find(fl => fl.required && !String(data[fl.name] ?? '').trim());
     if (missing) return fail(new Error(`Заполните поле «${missing.label}»`));
     const btn = $('#fSave'); btn.disabled = true;
-    try { const saveRes = await onSave(data); dlg.close(); await refresh(); if (successToast) toast(typeof successToast === 'function' ? successToast(saveRes) : successToast); }
+    try { const saveRes = await onSave(data); closeClean(); await refresh(); if (successToast) toast(typeof successToast === 'function' ? successToast(saveRes) : successToast); }
     catch (err) { fail(err); }
     finally { btn.disabled = false; }
   };
@@ -6003,16 +6457,19 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     const n = f.querySelectorAll(`input[name="${e.target.name}"]:checked`).length;
     const c = f.querySelector(`[data-cnt="${e.target.name}"]`); if (c) c.textContent = n || '';
   };
+  SmartTechDialog.ensureCloseButton(dlg);
   dlg.showModal();
-  if (!readOnly) f.querySelector('input,select,textarea')?.focus();
+  if (!readOnly) f.querySelector('input:not([type="hidden"]),select,textarea')?.focus();
   else {
-    // showModal() focuses the first enabled control, which in a read-only card is far down the form
-    // (e.g. the comment box): keep the card at its title instead.
     const heading = f.querySelector('h2');
     if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
   }
   dlg.scrollTop = 0; f.scrollTop = 0;
-  afterOpen?.();
+  afterOpen?.({
+    markClean: () => { initialSnap = serializeForm(); },
+    closeClean,
+  });
+  initialSnap = serializeForm();
 }
 
 function editProject(id) {
@@ -6312,6 +6769,40 @@ function editTask(id, preset = {}) {
   const archivedNow = isArchivedTask(t);
   const canReopenNow = Boolean(t && (t.canReopen ?? canReopenTask(t)));
   const completedStamp = t ? (t.completedAt || t.directorApprovedAt || (t.status === 'done' ? t.updatedAt : '')) : '';
+  const completedByLabel = t ? (t.completedByName || user(t.completedBy)?.name || t.directorApprovedByName || user(t.directorApprovedBy)?.name || '') : '';
+  const inApprovalReview = Boolean(t && ['manager_review', 'director_review'].includes(t.approvalStage || 'none'));
+  const canQuickComplete = Boolean(t && !archivedNow && canEditTask(t) && !inApprovalReview);
+  const initChecklistSnap = JSON.stringify(draftChecklist);
+  const initPlatformSnap = draftPlatformFiles.map(x => x.id).join(',');
+
+  const buildTaskHeaderHtml = taskObj => {
+    if (!taskObj) return '';
+    const isArch = isArchivedTask(taskObj);
+    const inAppr = ['manager_review', 'director_review'].includes(taskObj.approvalStage || 'none');
+    const canComp = !isArch && canEditTask(taskObj) && !inAppr;
+    const compAt = taskObj.completedAt || taskObj.directorApprovedAt || (taskObj.status === 'done' ? taskObj.updatedAt : '');
+    const compBy = taskObj.completedByName || user(taskObj.completedBy)?.name || taskObj.directorApprovedByName || user(taskObj.directorApprovedBy)?.name || '';
+    const statusCls = taskObj.status === 'done' ? 'b-ok' : (taskObj.status === 'cancelled' ? 'b-mute' : (taskObj.status === 'review' ? 'b-warn' : ''));
+    const doneBanner = isArch ? `<div class="task-done-banner" id="taskDoneBanner">
+      <div>
+        <strong>${taskObj.status === 'cancelled' ? esc(AppI18n.translate('Отменена')) : `✓ ${esc(AppI18n.translate('Задача завершена'))}`}</strong>
+        ${compAt ? `<div class="sub">${esc(AppI18n.translate('Дата завершения'))}: <b>${esc(fmtDateTime(compAt))}</b>${compBy ? ` · ${esc(AppI18n.translate('Завершил(а)'))}: <b>${esc(compBy)}</b>` : ''}</div>` : ''}
+      </div>
+      ${(taskObj.canReopen ?? canReopenTask(taskObj)) ? `<button type="button" class="btn sm" id="btnReopenHeaderTask" title="${esc(AppI18n.translate('Переоткрыть задачу'))}">↩ ${esc(AppI18n.translate('Переоткрыть задачу'))}</button>` : ''}
+    </div>` : '';
+    return `${doneBanner}<div class="task-quick-bar" id="taskQuickBar">
+      <div class="task-quick-meta">
+        ${badge(STATUS_T[taskObj.status] || taskObj.status, statusCls)}
+        ${taskDeadlineBadgesHtml(taskObj)}
+        ${Number(taskObj.checklistTotal || 0) ? `<span class="badge ${Number(taskObj.checklistDone || 0) === Number(taskObj.checklistTotal || 0) ? 'b-ok' : 'b-mute'}">☑ ${Number(taskObj.checklistDone || 0)}/${Number(taskObj.checklistTotal || 0)}</span>` : ''}
+      </div>
+      <div class="task-quick-btns">
+        ${canComp ? `<button type="button" class="btn btn-complete-task" id="btnCompleteTaskNow" title="${esc(AppI18n.translate('Отметить задачу как выполненную и перенести в архив'))}">✓ ${esc(AppI18n.translate('Завершить задачу'))}</button>` : ''}
+        ${!isArch && inAppr ? `<span class="sub">${esc(AppI18n.translate('Задача находится на согласовании — используйте кнопку этапа согласования ниже'))}</span>` : ''}
+        ${hasPerm('tasks_manage') ? `<button type="button" class="btn sm" id="btnDuplicateTask" title="${esc(AppI18n.translate('Создать копию этой задачи'))}">⧉ ${esc(AppI18n.translate('Дублировать задачу'))}</button>` : ''}
+      </div>
+    </div>`;
+  };
 
   openForm({
     title: duplicateSource
@@ -6319,10 +6810,15 @@ function editTask(id, preset = {}) {
       : (t
         ? (canEditTask(t) ? `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача` : `${t.workflowType === 'ticket' ? `#TK-${t.id} ` : ''}Задача (только просмотр)`)
         : (initType === 'ticket' ? 'Новая заявка (тикет согласования)' : 'Новая задача')),
-    headerHtml: t
-      ? `<div class="hdr-actions task-actions-menu">${taskDeadlineBadgesHtml(t)}${hasPerm('tasks_manage') ? `<button type="button" class="btn sm" id="btnDuplicateTask">⧉ ${esc(AppI18n.translate('Дублировать задачу'))}</button>` : ''}</div>`
-      : '',
+    headerHtml: buildTaskHeaderHtml(t),
     readOnly: t ? !canEditTask(t) : false,
+    isDirtyExtra: () => {
+      if (t) return false;
+      if (draftLocalFiles.length > 0 || draftNextcloudFiles.length > 0 || draftGoogleFiles.length > 0) return true;
+      if (JSON.stringify(draftChecklist) !== initChecklistSnap) return true;
+      if (draftPlatformFiles.map(x => x.id).join(',') !== initPlatformSnap) return true;
+      return false;
+    },
     values: duplicateSource ? {
       title: sourceTask.title,
       projectId: sourceTask.projectId,
@@ -6352,11 +6848,11 @@ function editTask(id, preset = {}) {
       {name:'workflowType', label:'Режим задачи', type:'select', options:[{value:'task', label:'Обычная задача'}, {value:'ticket', label:'Заявка (согласование)'}], default:initType},
       {name:'assigneeId', label:'Исполнитель (ответственный)', type:'select', options:userOpts(sourceTask?.assigneeId), userPreview:true},
       {name:'status', label:'Статус', type:'select', options:opts(STATUS_T), default:'todo'},
+      {name:'priority', label:'Приоритет', type:'select', options:opts(PRIO), default:'medium'},
+      {name:'estimate', label:'Оценка, ч', type:'number'},
+      {name:'due', label:'Срок (дата и время)', type:'datetime-split', full:true},
       {name:'managerId', label:'Проверяющий менеджер', type:'select', options:managerOpts(sourceTask?.managerId), userPreview:true},
       {name:'directorId', label:'Утверждающий директор', type:'select', options:directorOpts(sourceTask?.directorId), userPreview:true},
-      {name:'priority', label:'Приоритет', type:'select', options:opts(PRIO), default:'medium'},
-      {name:'due', label:'Срок', type:'date'},
-      {name:'estimate', label:'Оценка, ч', type:'number'},
       {name:'coassignees', label:'Соисполнители — помогают и могут менять задачу', type:'multi', options:peopleOpts(sourceTask?.coassignees)},
       {name:'watchers', label:'Наблюдатели — видят ход работы и комментируют', type:'multi', options:peopleOpts(sourceTask?.watchers)},
       {name:'description', label:'Описание', type:'textarea', full:true},
@@ -6440,7 +6936,7 @@ function editTask(id, preset = {}) {
       ${archivedNow ? `<div class="archive-task-banner mb-8">
         <div>
           <strong>${esc(AppI18n.translate('Задача в архиве завершённых'))}</strong>
-          ${completedStamp ? `<div class="sub">${esc(AppI18n.translate('Дата завершения'))}: ${esc(fmtDateTime(completedStamp))}</div>` : ''}
+          ${completedStamp ? `<div class="sub">${esc(AppI18n.translate('Дата завершения'))}: ${esc(fmtDateTime(completedStamp))}${completedByLabel ? ` · ${esc(AppI18n.translate('Завершил(а)'))}: ${esc(completedByLabel)}` : ''}</div>` : ''}
         </div>
         ${canReopenNow ? `<button type="button" class="btn sm primary" id="btnReopenArchivedTask">↩ ${esc(AppI18n.translate('Переоткрыть задачу'))}</button>` : ''}
       </div>` : ''}
@@ -6500,10 +6996,75 @@ function editTask(id, preset = {}) {
       <div class="cl-add"><input id="draftClInp" placeholder="${esc(AppI18n.translate('Добавить пункт (напр. Согласовать смету)'))}"><button type="button" class="btn sm" id="draftClAdd">+ ${esc(AppI18n.translate('Пункт'))}</button></div>
       <label class="chk mt-8"><input type="checkbox" id="submitOnCreateChk" ${!duplicateSource && initType === 'ticket' ? 'checked' : ''}><span>${esc(AppI18n.translate('Сразу отправить менеджеру на проверку'))}</span></label>
       </div>`,
-    afterOpen: t ? () => {
+    afterOpen: t ? ({ markClean, closeClean } = {}) => {
       let curTask = { ...t };
       let clItems = [];
-      $('#btnDuplicateTask')?.addEventListener('click', () => duplicateTask(t));
+      let completing = false;
+      const syncHeaderBar = () => {
+        const oldDone = $('#taskDoneBanner');
+        const oldBar = $('#taskQuickBar');
+        const tmp = document.createElement('div');
+        tmp.innerHTML = buildTaskHeaderHtml(curTask);
+        if (oldDone) oldDone.remove();
+        if (oldBar) {
+          oldBar.replaceWith(...tmp.childNodes);
+        }
+        wireTaskHeaderButtons();
+      };
+      const doReopenTask = async triggerBtn => {
+        const note = prompt(AppI18n.translate('Укажите причину переоткрытия (необязательно):'));
+        if (note === null) return;
+        if (triggerBtn) triggerBtn.disabled = true;
+        try {
+          await api('POST', `/api/tasks/${curTask.id}/reopen`, { status: 'progress', note: note.trim() });
+          if (closeClean) closeClean();
+          else $('#dlg').close();
+          await refresh();
+          toast('Задача переоткрыта и возвращена в активный список');
+        } catch (err) {
+          toast(err.message, true);
+          if (triggerBtn) triggerBtn.disabled = false;
+        }
+      };
+      const wireTaskHeaderButtons = () => {
+        $('#btnDuplicateTask')?.addEventListener('click', () => duplicateTask(curTask));
+        $('#btnReopenHeaderTask')?.addEventListener('click', ev => doReopenTask(ev.currentTarget));
+        const compBtn = $('#btnCompleteTaskNow');
+        if (compBtn) {
+          compBtn.onclick = async () => {
+            if (completing || compBtn.disabled) return;
+            completing = true;
+            compBtn.disabled = true;
+            const prevTxt = compBtn.textContent;
+            compBtn.textContent = AppI18n.translate('Завершение…');
+            try {
+              const res = await api('POST', `/api/tasks/${curTask.id}/complete`, {});
+              const updated = res?.task || { ...curTask, status: 'done', completedAt: new Date().toISOString(), completedBy: S.me?.id, completedByName: S.me?.name || '' };
+              curTask = { ...curTask, ...updated };
+              const idx = S.tasks.findIndex(x => x.id === curTask.id);
+              if (idx >= 0) S.tasks[idx] = curTask;
+              const statusSel = $('#dlgForm select[name="status"]');
+              if (statusSel) statusSel.value = 'done';
+              markClean?.();
+              syncHeaderBar();
+              loadTaskActivity();
+              toast(res?.alreadyCompleted ? 'Задача уже завершена' : 'Задача завершена и перенесена в архив');
+              refresh({ background: true }).catch(() => {});
+              // Re-render current board/mine view immediately without requiring a full page reload
+              if (view === 'board') renderBoard();
+              else if (view === 'mine') renderMine();
+              else if (view === 'dashboard') renderDashboard();
+            } catch (err) {
+              toast(err.message, true);
+              compBtn.disabled = false;
+              compBtn.textContent = prevTxt;
+            } finally {
+              completing = false;
+            }
+          };
+        }
+      };
+      wireTaskHeaderButtons();
 
       const renderApprovalAndChecklist = () => {
         const st = curTask.approvalStage || 'none';
@@ -6652,20 +7213,7 @@ function editTask(id, preset = {}) {
 
       const reopenBtn = $('#btnReopenArchivedTask');
       if (reopenBtn) {
-        reopenBtn.onclick = async () => {
-          const note = prompt(AppI18n.translate('Укажите причину переоткрытия (необязательно):'));
-          if (note === null) return;
-          reopenBtn.disabled = true;
-          try {
-            await api('POST', `/api/tasks/${curTask.id}/reopen`, { status: 'progress', note: note.trim() });
-            $('#dlg').close();
-            await refresh();
-            toast('Задача переоткрыта и возвращена в активный список');
-          } catch (err) {
-            toast(err.message, true);
-            reopenBtn.disabled = false;
-          }
-        };
+        reopenBtn.onclick = () => doReopenTask(reopenBtn);
       }
 
       renderApprovalAndChecklist();

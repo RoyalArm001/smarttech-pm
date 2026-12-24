@@ -23,6 +23,7 @@ import {
   getNextcloudRuntimeState,
 } from '../integrations/nextcloud-control.mjs';
 import { MYSQL_SCHEMA_VERSION } from '../db/mysql-schema.mjs';
+import { DEFAULT_REMINDER_TIMEZONE, evaluateDeadlineWindow, getReminderSettings } from '../routes/task-reminders.mjs';
 import { buildEmployeeWorkTimeReport, buildPresenceSummary } from '../routes/presence.mjs';
 import {
   canManageRecurringTask,
@@ -1446,9 +1447,12 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         if (isReq && a.approvalStage && t.approvalStage !== a.approvalStage) return false;
         if (a.assigneeId && Number(t.assigneeId) !== Number(a.assigneeId)) return false;
         if (a.managerId && Number(t.managerId || t.projectManagerId) !== Number(a.managerId)) return false;
-        if (a.overdueOnly && !(t.dueDate && t.dueDate < todayYerevan && !['done', 'cancelled'].includes(t.status))) return false;
-        if (a.dueFrom && (!t.dueDate || t.dueDate < String(a.dueFrom))) return false;
-        if (a.dueTo && (!t.dueDate || t.dueDate > String(a.dueTo))) return false;
+        const taskWin = t.dueDate && !['done', 'cancelled'].includes(t.status)
+          ? evaluateDeadlineWindow(t.dueDate, Date.now(), getReminderSettings(workDb).timezone || DEFAULT_REMINDER_TIMEZONE)
+          : { state: 'none' };
+        if (a.overdueOnly && taskWin.state !== 'overdue') return false;
+        if (a.dueFrom && (!t.dueDate || t.dueDate.slice(0, 10) < String(a.dueFrom).slice(0, 10))) return false;
+        if (a.dueTo && (!t.dueDate || t.dueDate.slice(0, 10) > String(a.dueTo).slice(0, 10))) return false;
         if (a.search && !matchesSearch(`${t.title} ${t.description} ${t.projectName} ${t.assigneeName || ''}`, a.search)) return false;
         return true;
       }).map(t => ({
@@ -1459,7 +1463,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         status: t.status,
         priority: t.priority,
         dueDate: t.dueDate || null,
-        overdue: Boolean(t.dueDate && t.dueDate < todayYerevan && !['done', 'cancelled'].includes(t.status)),
+        overdue: Boolean(t.dueDate && !['done', 'cancelled'].includes(t.status) && evaluateDeadlineWindow(t.dueDate, Date.now(), getReminderSettings(workDb).timezone || DEFAULT_REMINDER_TIMEZONE).state === 'overdue'),
         assigneeId: t.assigneeId ? Number(t.assigneeId) : null,
         assigneeName: t.assigneeName || null,
         managerId: t.managerId ? Number(t.managerId) : null,
@@ -1650,9 +1654,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         const u = workDb.get("SELECT id FROM users WHERE id = ? AND active = 1 AND deleted_at IS NULL AND COALESCE(account_status, 'active') = 'active'", assigneeId);
         if (!u) throw new HttpError(400, 'Указанный исполнитель не найден или неактивен');
       }
-      const dueDate = a.dueDate ? str(a.dueDate, 'Срок', { required: false, max: 32 }) : null;
-      if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
-        throw new HttpError(400, 'Срок должен быть в формате YYYY-MM-DD');
+      const dueDate = a.dueDate ? str(a.dueDate, 'Срок', { required: false, max: 32 }).replace(' ', 'T') : null;
+      if (dueDate && !/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d)?$/.test(dueDate)) {
+        throw new HttpError(400, 'Срок должен быть в формате YYYY-MM-DD или YYYY-MM-DDTHH:mm');
       }
       const estimate = !isReq && a.estimate !== undefined && a.estimate !== null ? Number(a.estimate) : null;
       const managerId = a.managerId ? assertActiveUserId(workDb, a.managerId, 'Проверяющий (managerId)') : null;
@@ -1849,9 +1853,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         changedFields.push('directorId');
       }
       if (a.dueDate !== undefined) {
-        const nextDue = a.dueDate === null || a.dueDate === '' ? null : str(a.dueDate, 'Срок', { max: 32 });
-        if (nextDue && !/^\d{4}-\d{2}-\d{2}$/.test(nextDue)) {
-          throw new HttpError(400, 'Срок должен быть в формате YYYY-MM-DD');
+        const nextDue = a.dueDate === null || a.dueDate === '' ? null : str(a.dueDate, 'Срок', { max: 32 }).replace(' ', 'T');
+        if (nextDue && !/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d)?$/.test(nextDue)) {
+          throw new HttpError(400, 'Срок должен быть в формате YYYY-MM-DD или YYYY-MM-DDTHH:mm');
         }
         updates.push('due_date = ?');
         params.push(nextDue);
@@ -1881,6 +1885,15 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       }
 
       const nowSql = utcNowSql();
+      if (a.status !== undefined) {
+        const normStatus = a.status === 'in_progress' ? 'progress' : a.status;
+        if (task.status !== 'done' && normStatus === 'done') {
+          updates.push('completed_at = ?', 'completed_by = ?');
+          params.push(nowSql, user.id);
+        } else if (task.status === 'done' && normStatus !== 'done') {
+          updates.push('completed_at = NULL', 'completed_by = NULL');
+        }
+      }
       if (bumpReminder) updates.push('reminder_version = COALESCE(reminder_version, 1) + 1');
       updates.push('updated_at = ?');
       params.push(nowSql, taskId);

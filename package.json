@@ -1,6 +1,6 @@
 {
   "name": "smarttech-pm",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "private": true,
   "description": "Smart Tech — система управления проектами (Security, DB & cPanel Hardened)",
   "type": "commonjs",
