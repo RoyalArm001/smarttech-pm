@@ -2016,12 +2016,15 @@ export function createRoutes(db, cfg, opts = {}) {
       let workLogs = [];
       const queryTaskRows = (whereSql = '', legacyWhereSql = whereSql, params = [], legacyParams = params) => {
         try {
-          return workDb.all(`SELECT ${TASK_COLS} FROM tasks t${whereSql ? ' ' + whereSql : ''} ORDER BY t.id`, ...params).map(hydrateTaskDefaults);
+          const rows = workDb.all(`SELECT ${TASK_COLS} FROM tasks t${whereSql ? ' ' + whereSql : ''} ORDER BY t.id`, ...params);
+          if (rows[0]?.reminderTz) stateReminderTz = rows[0].reminderTz;
+          return rows.map(hydrateTaskDefaults);
         } catch (err) {
           if (!isMissingSchemaError(err)) throw err;
           return workDb.all(`SELECT ${LEGACY_TASK_COLS} FROM tasks t${legacyWhereSql ? ' ' + legacyWhereSql : ''} ORDER BY t.id`, ...legacyParams).map(hydrateTaskDefaults);
         }
       };
+      let stateReminderTz = DEFAULT_REMINDER_TIMEZONE;
 
       if (!allowProjects && !allowBoard) {
         projects = [];
@@ -2110,7 +2113,7 @@ export function createRoutes(db, cfg, opts = {}) {
         workLogs,
         nextcloudPolicy: getClientNextcloudPolicy(db),
         presencePolicy: getClientPresencePolicy(db),
-        reminderTimezone: getReminderSettings(workDb).timezone || DEFAULT_REMINDER_TIMEZONE,
+        reminderTimezone: stateReminderTz,
         dbEngine: 'mysql',
         setupLocked: Boolean(cfg.setupLocked),
       };

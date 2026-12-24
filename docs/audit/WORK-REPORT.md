@@ -897,3 +897,9 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   3. Deadline lacked time selection (`type="date"` + `YYYY-MM-DD`-only `dateStr` + SQLite `GLOB` CHECK) → added `dueDateTimeStr` (`YYYY-MM-DD` and `YYYY-MM-DDTHH:mm`), rebuilt SQLite `tasks` in migration `028` to allow both formats while preserving all legacy rows, updated `evaluateDeadlineWindow`/reminders/`i18n-server.mjs`/`mcp-server.mjs` for minute-level `Asia/Yerevan` math, added combined Date + guaranteed 24-hour `HH:mm` input + visual `00..23` / `00..55` popover picker, and added lightweight `Доска` / `Календарь` month view on `#board`.
 - **Preservation:** Historical migrations `001..027` untouched; zero additional Nextcloud requests; HY/RU/EN dictionary verified with 0 duplicate keys.
 - **Verification:** Playwright ordinary-employee desktop (1440×900) & mobile (390×844) interactive test (`USABILITY_AFTER_ALL_PASS`, 9/9 check groups, 0 console/page errors) with before/after screenshots, plus local regression tests & `v2.1.2` bundle verification.
+
+### 49.1 v2.1.3 — CI Green Follow-up (2026-12-24)
+
+- Removed extra `getReminderSettings` SQL query in `GET /api/state` (reuses `reminderTz` from existing `tasks` query so `/api/state` stays strictly constant query count ≤ 8).
+- Added per-field `patchBaseline(name, value)` in `openForm` (`public/js/core/app.js`) so async-hydrated `maxStorageMb` and `nextcloudLogin` inputs inside Edit Employee never trigger false unsaved-changes confirmation prompts on Cancel / `×`.
+- Version bumped cleanly to **`v2.1.3`** (Schema unchanged at **`028`**; never force-moved pushed tag `v2.1.2`).

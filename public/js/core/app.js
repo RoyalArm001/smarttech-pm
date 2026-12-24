@@ -6397,11 +6397,24 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
     for (const [k, val] of fd.entries()) parts.push(`${k}=${val instanceof File ? val.name : String(val)}`);
     return parts.sort().join('&');
   };
-  let initialSnap = '';
+  let baselineMap = new Map();
   let ignoreDirty = false;
+  const formSnapshotMap = () => {
+    const fd = new FormData(f);
+    const map = new Map();
+    for (const [k, val] of fd.entries()) {
+      const s = val instanceof File ? val.name : String(val);
+      map.set(k, map.has(k) ? `${map.get(k)}\0${s}` : s);
+    }
+    return map;
+  };
   const isDirty = () => {
     if (readOnly || ignoreDirty) return false;
-    if (serializeForm() !== initialSnap) return true;
+    const cur = formSnapshotMap();
+    if (cur.size !== baselineMap.size) return true;
+    for (const [k, v] of cur.entries()) {
+      if (baselineMap.get(k) !== v) return true;
+    }
     const cDraft = String($('#cText')?.value || '').trim();
     if (cDraft) return true;
     return typeof isDirtyExtra === 'function' ? Boolean(isDirtyExtra()) : false;
@@ -6466,10 +6479,11 @@ function openForm({title, fields, values = {}, readOnly = false, onSave, onDelet
   }
   dlg.scrollTop = 0; f.scrollTop = 0;
   afterOpen?.({
-    markClean: () => { initialSnap = serializeForm(); },
+    markClean: () => { baselineMap = formSnapshotMap(); },
+    patchBaseline: (name, value) => { baselineMap.set(name, String(value ?? '')); },
     closeClean,
   });
-  initialSnap = serializeForm();
+  baselineMap = formSnapshotMap();
 }
 
 function editProject(id) {
@@ -7953,7 +7967,7 @@ function editUser(id) {
       </div>
       <div id="userAdminOut"></div>
     </div>` : ''}`,
-    afterOpen: () => {
+    afterOpen: ({ patchBaseline } = {}) => {
       document.querySelectorAll('#userModalQuickTabs [data-uqt]').forEach(btn => {
         btn.onclick = () => {
           const tab = btn.dataset.uqt;
@@ -8118,7 +8132,9 @@ function editUser(id) {
             const curMb = Math.round((q.maxStorageBytes || 0) / 1048576);
             const defMb = Math.round((q.defaultMaxStorageBytes || q.maxStorageBytes || 0) / 1048576);
             if (qInput && !quotaDirty) {
-              qInput.value = q.hasCustomMaxStorage ? String(curMb) : '';
+              const nextVal = q.hasCustomMaxStorage ? String(curMb) : '';
+              qInput.value = nextVal;
+              patchBaseline?.('maxStorageMb', nextVal);
               qInput.placeholder = `${AppI18n.translate('По умолчанию')} (${defMb} ${AppI18n.translate('МБ')})`;
             }
             if (qStatus) {
@@ -8199,7 +8215,10 @@ function editUser(id) {
           loadedNcConfigured = Boolean(status?.configured);
           loadedNcLogin = String(status?.loginName || '').trim();
           loadedNcReady = true;
-          if (loginInp && status?.loginName && !ncLoginDirty) loginInp.value = status.loginName;
+          if (loginInp && status?.loginName && !ncLoginDirty) {
+            loginInp.value = status.loginName;
+            patchBaseline?.('nextcloudLogin', status.loginName);
+          }
           if (verifyBtn) verifyBtn.hidden = !status?.configured;
           if (!out) return;
           if (!status?.configured) {
@@ -8351,7 +8370,7 @@ async function openHrProfile(userId) {
           <button type="button" class="btn sm" id="hrDocUpload">Загрузить HR-документ</button>
           <button type="button" class="btn sm gdrive-btn" id="hrDocGoogleDriveBtn">Прикрепить из Google Drive</button>
         </div></div>`,
-      afterOpen: () => {
+      afterOpen: ({ patchBaseline } = {}) => {
         const loadDocs = async () => {
           const [list, gdRes] = await Promise.all([
             api('GET', `/api/documents?ownerUserId=${userId}`),

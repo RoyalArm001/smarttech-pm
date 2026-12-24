@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.3 — 2026-12-24
+
+**CI Green Fix for `v2.1.2` Release (Zero Extra `/api/state` Queries & Async Modal Baseline)**
+
+- Kept `GET /api/state` at constant query count (removed extra `reminder_settings` query; reuses `reminderTz` from the existing `tasks` query).
+- Added per-field `patchBaseline(name, value)` in `openForm` so asynchronously hydrated fields (`maxStorageMb`, `nextcloudLogin`) inside Edit Employee never trigger false unsaved-changes confirmation prompts on Cancel / `×` (caught by `tests/browser/browser-regressions.mjs` QA-14).
+
 ## 2.1.2 — 2026-12-24
 
 **Task Management UX/UI Improvements, Universal Dialog Close (X), 24-Hour Deadlines & Completion Tracking (Schema `028`)**
