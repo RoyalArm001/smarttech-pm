@@ -2122,6 +2122,7 @@ export function initializeMysqlSchema(db, dbName = '') {
     db.raw.query('INSERT IGNORE INTO nextcloud_control_settings (id) VALUES (1)');
     db.raw.query('INSERT IGNORE INTO diagnostic_settings (id) VALUES (1)');
     db.raw.query('INSERT IGNORE INTO presence_settings (id) VALUES (1)');
+    db.raw.query("INSERT IGNORE INTO workspace_admin_defaults (id, onboarding_enabled, role_templates_json, default_visible_sections_json, enabled_backgrounds_json, onboarding_steps_json, mandatory_steps_json, feature_hints_version) VALUES (1, 1, '{}', '[]', '[]', '[]', '[]', 1)");
 
     upgradeMysqlSchema(db);
     verifyAndRecordMysqlLedgerChecksums(db);

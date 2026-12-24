@@ -1584,7 +1584,7 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     // Export inside a MySQL transaction so child/parent row sets are point-in-time consistent
     mysqlDb.tx(() => {
       // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
-      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings; DELETE FROM presence_settings;');
+      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings; DELETE FROM presence_settings; DELETE FROM workspace_admin_defaults;');
 
       const snapshotAll = (sql, params = [], timeoutMs = 120000) => {
         if (mysqlDb?.raw?.query) {

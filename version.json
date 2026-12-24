@@ -1,6 +1,6 @@
 {
-  "version": "2.1.7",
-  "releaseTitle": "v2.1.7 — Personal Workspace Customization, Drag-and-Drop Dashboard & Interactive Onboarding (Schema 030)",
+  "version": "2.1.8",
+  "releaseTitle": "v2.1.8 — Personal Workspace Customization, Drag-and-Drop Dashboard & Interactive Onboarding (Schema 030)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

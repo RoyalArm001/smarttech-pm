@@ -942,3 +942,9 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   3. Frontend modules (`public/js/features/workspace-customizer.js`, `public/js/features/onboarding-tour.js`, `public/js/admin/onboarding-admin.js`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`): 6 role-recommended workspace templates, CSP-safe background studio with live preview & contrast scrim, drag-and-drop + accessible 13-widget dashboard, personal nav reorder/pin/hide/shortcuts, 7-step onboarding wizard (safe with forced password/2FA), reusable spotlight tour engine, Super Admin onboarding panel (`#onboarding`), 182 new HY/RU/EN keys (0 duplicates).
   4. Added `tests/features/workspace-onboarding.test.mjs`, extended `tests/features/i18n-ui.test.mjs`, updated schema `030` assertions across 6 existing tests.
 - **Verification (local):** 17/17 API checks PASS (`GET /api/state`: `small=8, big=8`, private backgrounds, strict validation, RBAC, Diagnostics healthy), Playwright Chrome Desktop/Dark/Mobile checks PASS (0 console/page errors, 0px mobile overflow, 8 screenshots inspected), `i18n-ui.test.mjs` 2/2 PASS, SQLite migration tests (v1.0.0→030, 007→030, 005→030) PASS. CI 9/9 verification runs upon push.
+
+### 51.1 v2.1.8 — Singleton Seed Registration for `workspace_admin_defaults` (2026-12-24)
+
+- On `v2.1.7` (`6b5632f`), `browser`, `hosting`, `mobile`, and `mysql-staging` passed, plus 109/111 server tests across Node `22.13.0`, `22.23.5`, `22`, and `24`.
+- Sole root cause for the 2 DB tests (`dual-db.test.mjs:471`, `setup-wizard.test.mjs:543`): `workspace_admin_defaults` wasn't added to the singleton list alongside `presence_settings`.
+- Fixed `src/db/sqlite-backup.mjs`, `src/db/mysql-migrate.mjs`, and `src/db/mysql-schema.mjs`; bumped cleanly to **`v2.1.8`** (Schema unchanged at **`030`**; never force-moved pushed tag `v2.1.7`).

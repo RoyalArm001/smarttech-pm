@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.8 — 2026-12-24
+
+**Singleton Seed Parity for `workspace_admin_defaults` in Backup & Migration (Schema `030`)**
+
+- Added `workspace_admin_defaults` to the singleton pre-copy clear list in `src/db/sqlite-backup.mjs`, to `isSingletonTable` in `src/db/mysql-migrate.mjs`, and seeded identical default JSON values in `src/db/mysql-schema.mjs` (matching `presence_settings` convention), resolving `dual-db.test.mjs` and `setup-wizard.test.mjs` failures observed on `v2.1.7` (109/111 server tests, all 12 browser tests, `hosting`, `mobile`, and `mysql-staging` had already passed).
+
 ## 2.1.7 — 2026-12-24
 
 **Personal Workspace Customization, Drag-and-Drop Dashboard, Guided Tours & Intelligent User Onboarding (Schema `030`)**
