@@ -448,7 +448,7 @@ export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
   const publicRealForHash = cfg.publicDir && fs.existsSync(cfg.publicDir) ? fs.realpathSync(cfg.publicDir) : null;
   for (const name of [
-    'file-preview.js', 'pdfjs.js', 'pdfjs-worker.js', 'support.js',
+    'file-preview.js', 'task-workspace.js', 'pdfjs.js', 'pdfjs-worker.js', 'support.js',
     'employee-monitoring.js', 'system-admin.js', 'mcp-admin.js', 'work-time-admin.js',
     'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
     'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
@@ -707,7 +707,7 @@ export function createRequestHandler({ db, cfg, routes }) {
       } else {
         const setupStaticAllow = new Set([
           '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/countries-flags.js', '/matrix.js',
-          '/qr.js', '/integrations.js', '/info.js', '/support.js', '/employee-monitoring.js', '/system-admin.js', '/mcp-admin.js', '/work-time-admin.js', '/maintenance.js', '/sw.js', '/logo.svg',
+          '/qr.js', '/integrations.js', '/info.js', '/support.js', '/task-workspace.js', '/employee-monitoring.js', '/system-admin.js', '/mcp-admin.js', '/work-time-admin.js', '/maintenance.js', '/sw.js', '/logo.svg',
           '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
           '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
           '/manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',

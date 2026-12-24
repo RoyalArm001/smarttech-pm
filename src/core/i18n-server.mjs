@@ -163,6 +163,60 @@ export function renderServerNotification(lang = 'ru', key, p = {}) {
       const parts = [p.projectName || '', p.actorName || '', p.note || ''].filter(Boolean);
       return { title: titles[l] || titles.ru, body: parts.join(' · ') };
     }
+    case 'task_submitted': {
+      const titles = {
+        hy: `Աշխատանքն ուղարկվել է ստուգման՝ ${p.title || ''}`,
+        en: `Work submitted for review: ${p.title || ''}`,
+        ru: `Работа отправлена на проверку: ${p.title || ''}`,
+      };
+      const parts = [p.projectName || '', p.actorName || '', p.note ? String(p.note).slice(0, 140) : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: `${parts.join(' · ')}${att}`.trim() };
+    }
+    case 'task_resubmitted': {
+      const titles = {
+        hy: `Ուղղված աշխատանքն ուղարկվել է ստուգման՝ ${p.title || ''}`,
+        en: `Revised work submitted: ${p.title || ''}`,
+        ru: `Исправленная работа отправлена на проверку: ${p.title || ''}`,
+      };
+      const parts = [p.projectName || '', p.actorName || '', p.note ? String(p.note).slice(0, 140) : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: `${parts.join(' · ')}${att}`.trim() };
+    }
+    case 'task_work_accepted': {
+      const titles = {
+        hy: `Ձեր աշխատանքն ընդունվել է՝ ${p.title || ''}`,
+        en: `Your work was accepted: ${p.title || ''}`,
+        ru: `Ваша работа принята: ${p.title || ''}`,
+      };
+      const parts = [p.projectName || '', p.actorName || '', p.note ? String(p.note).slice(0, 140) : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
+    case 'task_revision_requested': {
+      const titles = {
+        hy: `Պահանջվում է լրամշակում՝ ${p.title || ''}`,
+        en: `Revision requested: ${p.title || ''}`,
+        ru: `Запрошена доработка: ${p.title || ''}`,
+      };
+      const parts = [p.actorName || '', p.note ? String(p.note).slice(0, 180) : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(': ') };
+    }
+    case 'task_review_comment': {
+      const titles = {
+        hy: `Ստուգողի մեկնաբանություն՝ ${p.title || ''}`,
+        en: `Review comment: ${p.title || ''}`,
+        ru: `Комментарий проверяющего: ${p.title || ''}`,
+      };
+      const parts = [p.actorName || '', p.note ? String(p.note).slice(0, 180) : ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(': ') };
+    }
+    case 'task_archived': {
+      const titles = {
+        hy: `Առաջադրանքն արխիվացվել է՝ ${p.title || ''}`,
+        en: `Task archived: ${p.title || ''}`,
+        ru: `Задача архивирована: ${p.title || ''}`,
+      };
+      const parts = [p.projectName || '', p.actorName || ''].filter(Boolean);
+      return { title: titles[l] || titles.ru, body: parts.join(' · ') };
+    }
     case 'task_reopened': {
       const titles = {
         hy: `Առաջադրանքը վերաբացվել է՝ ${p.title || ''}`,

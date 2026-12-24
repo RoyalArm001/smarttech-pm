@@ -1699,6 +1699,90 @@ function recordDiagnosticIncidentIfNeeded(db, overallStatus, remainingProblems =
 }
 
 /* ==================== Full / Local / Scoped Diagnostic Orchestrator ==================== */
+export function diagnoseTaskWorkflowIntegrityLocal(db) {
+  const issues = [];
+  if (!db || db.isSetupMemory) return { status: DIAG_STATUS.HEALTHY, checked: false, issues };
+  const hasTasks = dbHasTable(db, 'tasks');
+  const hasProgress = dbHasTable(db, 'task_participant_progress');
+  const hasSubs = dbHasTable(db, 'task_submissions');
+  const hasMeta = dbHasTable(db, 'task_attachment_meta');
+  const hasEvents = dbHasTable(db, 'task_workflow_events');
+  if (!hasTasks || !hasProgress) {
+    return { status: DIAG_STATUS.HEALTHY, checked: false, issues };
+  }
+  const add = (code, severity, message, count = 0) => {
+    issues.push({ code, severity, component: 'task_workflow', message, count });
+  };
+  try {
+    const badTaskWf = db.get(
+      `SELECT COUNT(*) AS n FROM tasks
+       WHERE workflow_status IS NOT NULL
+         AND workflow_status NOT IN ('assigned', 'in_progress', 'submitted', 'under_review', 'revision_required', 'completed', 'archived')`
+    );
+    if (Number(badTaskWf?.n || 0) > 0) {
+      add('TASK_INVALID_WORKFLOW_STATUS', 'warning', `Найдено задач с некорректным workflow_status: ${badTaskWf.n}`, Number(badTaskWf.n));
+    }
+    const mismatchDone = db.get(
+      `SELECT COUNT(*) AS n FROM tasks
+       WHERE status = 'done' AND workflow_status NOT IN ('completed', 'archived')`
+    );
+    if (Number(mismatchDone?.n || 0) > 0) {
+      add('TASK_TERMINAL_WORKFLOW_MISMATCH', 'warning', `Найдено завершённых задач с несоответствующим workflow_status: ${mismatchDone.n}`, Number(mismatchDone.n));
+    }
+    const orphanProgress = db.get(
+      'SELECT COUNT(*) AS n FROM task_participant_progress tpp WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = tpp.task_id)'
+    );
+    if (Number(orphanProgress?.n || 0) > 0) {
+      add('TASK_PROGRESS_ORPHAN_TASK', 'critical', `Найдены осиротевшие записи прогресса задач: ${orphanProgress.n}`, Number(orphanProgress.n));
+    }
+    const badProgStatus = db.get(
+      `SELECT COUNT(*) AS n FROM task_participant_progress
+       WHERE status NOT IN ('not_started', 'in_progress', 'submitted', 'revision_required', 'accepted')
+          OR role NOT IN ('assignee', 'coassignee')`
+    );
+    if (Number(badProgStatus?.n || 0) > 0) {
+      add('TASK_PROGRESS_INVALID_STATE', 'warning', `Найдены записи прогресса с некорректным статусом или ролью: ${badProgStatus.n}`, Number(badProgStatus.n));
+    }
+    const watcherInProgress = db.get(
+      `SELECT COUNT(*) AS n FROM task_participant_progress tpp
+       JOIN task_members tm ON tm.task_id = tpp.task_id AND tm.user_id = tpp.user_id AND tm.role = 'watcher'
+       WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = tpp.task_id AND t.assignee_id = tpp.user_id)`
+    );
+    if (Number(watcherInProgress?.n || 0) > 0) {
+      add('TASK_OBSERVER_IN_PROGRESS', 'warning', `Найдены наблюдатели в таблице прогресса исполнения: ${watcherInProgress.n}`, Number(watcherInProgress.n));
+    }
+    if (hasSubs) {
+      const orphanSubs = db.get(
+        'SELECT COUNT(*) AS n FROM task_submissions ts WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = ts.task_id)'
+      );
+      if (Number(orphanSubs?.n || 0) > 0) {
+        add('TASK_SUBMISSION_ORPHAN_TASK', 'warning', `Найдены осиротевшие сдачи работ: ${orphanSubs.n}`, Number(orphanSubs.n));
+      }
+    }
+    if (hasMeta) {
+      const orphanMeta = db.get(
+        'SELECT COUNT(*) AS n FROM task_attachment_meta tam WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = tam.task_id)'
+      );
+      if (Number(orphanMeta?.n || 0) > 0) {
+        add('TASK_ATTACHMENT_META_ORPHAN', 'warning', `Найдены осиротевшие метаданные вложений: ${orphanMeta.n}`, Number(orphanMeta.n));
+      }
+    }
+    if (hasEvents) {
+      const orphanEv = db.get(
+        'SELECT COUNT(*) AS n FROM task_workflow_events twe WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = twe.task_id)'
+      );
+      if (Number(orphanEv?.n || 0) > 0) {
+        add('TASK_WORKFLOW_EVENT_ORPHAN', 'warning', `Найдены осиротевшие события workflow задач: ${orphanEv.n}`, Number(orphanEv.n));
+      }
+    }
+  } catch (err) {
+    add('TASK_WORKFLOW_DIAG_ERROR', 'warning', `Проверка целостности workflow задач пропущена: ${sanitizeErrorMessage(err?.message || '')}`);
+  }
+  const hasCritical = issues.some(i => i.severity === 'critical');
+  const status = hasCritical ? DIAG_STATUS.CRITICAL : (issues.length ? DIAG_STATUS.WARNING : DIAG_STATUS.HEALTHY);
+  return { status, checked: true, issues };
+}
+
 export async function runDiagnosticSuite(db, cfg, {
   mode = 'local', // 'local' | 'full' | 'employee' | 'integration'
   triggerSource = 'manual',
@@ -1812,6 +1896,13 @@ export async function runDiagnosticSuite(db, cfg, {
         if (compObj.status === DIAG_STATUS.CRITICAL) {
           remainingProblems.push({ code: `${k.toUpperCase()}_CRITICAL`, severity: 'critical', component: k, message: `Критическая проблема интеграции: ${k}` });
         }
+      }
+
+      const taskWfDiag = diagnoseTaskWorkflowIntegrityLocal(db);
+      if (taskWfDiag.checked) {
+        checkedComponents.push('task_workflow');
+        countStatus(taskWfDiag.status);
+        for (const p of taskWfDiag.issues) remainingProblems.push(p);
       }
 
       if (mode === 'full' && (allowExternal || settings.externalVerificationEnabled)) {

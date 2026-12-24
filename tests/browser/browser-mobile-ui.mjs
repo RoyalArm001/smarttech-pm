@@ -113,12 +113,17 @@ try {
     // A task the employee cannot edit opens at its title, not scrolled to the comment box.
     await open(page, 'board');
     await page.locator('.task').first().click();
-    await page.locator('#dlg[open]').waitFor();
+    await page.locator('#taskWsDlg[open] .tw-ws-body').waitFor();
     await page.waitForTimeout(200);
-    const top = await page.evaluate(() => { const d = document.querySelector('#dlg'); const h = d.querySelector('h2').getBoundingClientRect(); return { scroll: d.scrollTop + d.querySelector('form').scrollTop, hTop: h.top, dTop: d.getBoundingClientRect().top }; });
+    const top = await page.evaluate(() => {
+      const d = document.querySelector('#taskWsDlg');
+      const h = d.querySelector('h2').getBoundingClientRect();
+      const b = d.querySelector('.tw-ws-body');
+      return { scroll: b ? b.scrollTop : 0, hTop: h.top, dTop: d.getBoundingClientRect().top };
+    });
     assert.equal(top.scroll, 0, 'read-only task card starts at the top');
     assert.ok(top.hTop >= top.dTop, 'task title visible');
-    await page.evaluate(() => document.querySelector('#dlg').close());
+    await page.evaluate(() => document.querySelector('#taskWsDlg').close());
 
     // Touch: checkboxes are at least 20px.
     await page.locator('#topActions button.primary').first().click();

@@ -199,9 +199,11 @@ export function isMissingSchemaError(err) {
 export function canAccessProject(db, user, projectId) {
   if (!user) return false;
   if (isAdminOrAbove(user)) return true;
-  const runCheck = withApprovals => {
-    const extraTaskRoles = withApprovals ? ' OR t.manager_id = ? OR t.director_id = ?' : '';
-    const extraParams = withApprovals ? [user.id, user.id] : [];
+  const runCheck = (withApprovals, withReviewer = false) => {
+    const extraTaskRoles = withApprovals
+      ? (withReviewer ? ' OR t.manager_id = ? OR t.director_id = ? OR t.reviewer_id = ?' : ' OR t.manager_id = ? OR t.director_id = ?')
+      : '';
+    const extraParams = withApprovals ? (withReviewer ? [user.id, user.id, user.id] : [user.id, user.id]) : [];
     const hit = db.get(
       `SELECT 1 FROM projects p
        WHERE p.id = ? AND (
@@ -220,9 +222,14 @@ export function canAccessProject(db, user, projectId) {
     return Boolean(hit);
   };
   try {
-    return runCheck(true);
+    return runCheck(true, true);
   } catch (err) {
-    if (isMissingSchemaError(err)) return runCheck(false);
+    if (isMissingSchemaError(err)) {
+      try { return runCheck(true, false); } catch (err2) {
+        if (isMissingSchemaError(err2)) return runCheck(false, false);
+        throw err2;
+      }
+    }
     throw err;
   }
 }
@@ -234,9 +241,11 @@ export function canAccessProject(db, user, projectId) {
 export function accessibleProjectIds(db, user) {
   if (!user) return new Set();
   if (isAdminOrAbove(user)) return null; // null = all
-  const fetchIds = withApprovals => {
-    const extraTaskRoles = withApprovals ? ' OR t.manager_id = ? OR t.director_id = ?' : '';
-    const extraParams = withApprovals ? [user.id, user.id] : [];
+  const fetchIds = (withApprovals, withReviewer = false) => {
+    const extraTaskRoles = withApprovals
+      ? (withReviewer ? ' OR t.manager_id = ? OR t.director_id = ? OR t.reviewer_id = ?' : ' OR t.manager_id = ? OR t.director_id = ?')
+      : '';
+    const extraParams = withApprovals ? (withReviewer ? [user.id, user.id, user.id] : [user.id, user.id]) : [];
     return db.all(
       `SELECT p.id FROM projects p
        WHERE p.owner_id = ?
@@ -254,10 +263,14 @@ export function accessibleProjectIds(db, user) {
   };
   let rows;
   try {
-    rows = fetchIds(true);
+    rows = fetchIds(true, true);
   } catch (err) {
-    if (isMissingSchemaError(err)) rows = fetchIds(false);
-    else throw err;
+    if (isMissingSchemaError(err)) {
+      try { rows = fetchIds(true, false); } catch (err2) {
+        if (isMissingSchemaError(err2)) rows = fetchIds(false, false);
+        else throw err2;
+      }
+    } else throw err;
   }
   return new Set(rows.map(r => r.id));
 }
@@ -282,6 +295,7 @@ export function canViewTask(db, user, task) {
     || task.createdBy === user.id
     || task.managerId === user.id
     || task.directorId === user.id
+    || task.reviewerId === user.id
     || (task.coassignees || []).includes(user.id)
     || (task.watchers || []).includes(user.id)
   ) {
@@ -302,6 +316,7 @@ export function canEditTask(db, user, task) {
     || task.createdBy === user.id
     || task.managerId === user.id
     || task.directorId === user.id
+    || task.reviewerId === user.id
     || (task.coassignees || []).includes(user.id)
   );
 }

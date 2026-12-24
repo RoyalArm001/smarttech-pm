@@ -1,6 +1,6 @@
 {
-  "version": "2.1.4",
-  "releaseTitle": "v2.1.4 — Task Management UX/UI Improvements, Universal Dialog Close (X), 24h Deadlines & Completion Tracking (Schema 028)",
+  "version": "2.1.5",
+  "releaseTitle": "v2.1.5 — Intelligent Task Workflow, Role-Based Workspace, Individual Progress & Grouped Attachments (Schema 029)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
@@ -8,11 +8,11 @@
   },
   "api": 1,
   "schema": {
-    "target": 28,
+    "target": 29,
     "min": 11,
-    "max": 28,
-    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
-    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+    "max": 29,
+    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29],
+    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
   },
   "mobile": {
     "android": {

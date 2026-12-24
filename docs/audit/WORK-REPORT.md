@@ -909,3 +909,16 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - Removed duplicate toolbar `"Закрыть"` button inside `.file-preview-dialog` when `window.SmartTechDialog` provides `.dlg-x-close`.
 - Updated `tests/browser/browser-integrations.mjs` (accept unsaved-changes prompt on modified duplicate draft) and `tests/browser/browser-system-admin.mjs` (click `#empCenterDlg > .dlg-x-close`).
 - Version bumped cleanly to **`v2.1.4`** (Schema unchanged at **`028`**).
+
+---
+
+## 50. 2026-12-24 — Antigravity: `v2.1.5` Intelligent Task Workflow & Role-Based Compact Workspace (Schema `029`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.1.5 Intelligent Task Workflow log](worklogs/antigravity/antigravity-2026-12-24-v215-intelligent-task-workflow.md)
+- **Base / Version:** `09f2f00` (`v2.1.4`) → **`v2.1.5`** (Schema **`029`**)
+- **Implemented:**
+  1. Additive Schema `029` (`migrations/029_intelligent_task_workflow.sql`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`): `tasks` columns (`instructions`, `workflow_status`, `reviewer_id`, `started_at`, `submitted_at`, `archived_at`) + 4 new tables (`task_participant_progress`, `task_submissions`, `task_attachment_meta`, `task_workflow_events`). Historical migrations `001..028` untouched.
+  2. Backend workflow API & RBAC (`src/routes/task-workflow.mjs`, `src/auth/rbac.mjs`, `src/routes/routes.mjs`, `src/core/i18n-server.mjs`, `src/diagnostics/diagnostics.mjs`): explicit-open auto-start for responsible employees only, independent per-employee progress (observers excluded), idempotent `Submit Work`, `Accept`/`Request Revision` (required reason, immutable submission history), optional attachment metadata/tags & strict employee-ID grouping, `reviewer_id` RBAC, Diagnostics `diagnoseTaskWorkflowIntegrityLocal`, notification deep links `/#task/<id>?submission=<sid>`, and constant `GET /api/state` SQL query count (`8`).
+  3. Compact Role-Based Frontend (`public/js/features/task-workspace.js`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`, `public/sw.js`, `public/index.html`, `src/core/http.mjs`): fixed header, fullscreen toggle, sticky footer, 5 tabs (`Overview`, `Participants`, `Files & Results`, `Comments`, `Activity History`), collapsible config, searchable Employee Picker dialog, attachment metadata/tag dialog, Board real-count summary strip + smart filters, HY/RU/EN (`0` duplicates), light/dark, desktop/tablet/mobile.
+  4. Added `tests/features/task-workflow.test.mjs`, extended `tests/features/i18n-ui.test.mjs` to enforce `task-workspace.js` coverage, and updated schema `029` assertions in 6 existing tests.
+- **Verification (local):** 36/36 API workflow checks PASS (`GET /api/state`: `small=8, big=8`), Playwright Desktop (`1440×900`) + Tablet (`768×1024`, EN 0 Cyrillic) + Mobile (`390×844`, HY) PASS with 0 console/page errors, 0 nested scroll containers, 0 horizontal overflow, and 10 after screenshots visually inspected; `i18n-ui.test.mjs` 2/2 PASS; SQLite migration tests (v1.0.0, 007→029, 005→029) PASS; `verify-everything.mjs` bundle verification; full MariaDB/CI suite verified on GitHub Actions 9/9 after push.

@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '028';
+export const MYSQL_SCHEMA_VERSION = '029';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -413,9 +413,17 @@ export const UNIFIED_TABLES_DDL = [
     created_source VARCHAR(32) NOT NULL DEFAULT 'web',
     completed_at DATETIME NULL DEFAULT NULL,
     completed_by BIGINT NULL DEFAULT NULL,
+    instructions MEDIUMTEXT NULL,
+    workflow_status VARCHAR(32) NOT NULL DEFAULT 'assigned',
+    reviewer_id BIGINT NULL DEFAULT NULL,
+    started_at DATETIME NULL DEFAULT NULL,
+    submitted_at DATETIME NULL DEFAULT NULL,
+    archived_at DATETIME NULL DEFAULT NULL,
     KEY idx_tasks_project (project_id),
     KEY idx_tasks_assignee (assignee_id),
     KEY idx_tasks_approval_stage (approval_stage, manager_id, director_id),
+    KEY idx_tasks_workflow_status (workflow_status),
+    KEY idx_tasks_reviewer (reviewer_id),
     CONSTRAINT fk_task_proj FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
     CONSTRAINT fk_task_assignee FOREIGN KEY (assignee_id) REFERENCES users(id) ON DELETE SET NULL,
     CONSTRAINT fk_task_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
@@ -1410,6 +1418,89 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS recurring_task_runs (
  UNIQUE KEY uq_recurring_run_occ (recurring_task_id, occurrence_date),
  KEY idx_recurring_runs_rule (recurring_task_id, occurrence_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS task_participant_progress (
+ task_id BIGINT NOT NULL,
+ user_id BIGINT NOT NULL,
+ role VARCHAR(24) NOT NULL DEFAULT 'assignee',
+ status VARCHAR(32) NOT NULL DEFAULT 'not_started',
+ started_at DATETIME NULL DEFAULT NULL,
+ submitted_at DATETIME NULL DEFAULT NULL,
+ reviewed_at DATETIME NULL DEFAULT NULL,
+ reviewed_by BIGINT NULL DEFAULT NULL,
+ draft_note MEDIUMTEXT NULL,
+ submission_note MEDIUMTEXT NULL,
+ revision_note MEDIUMTEXT NULL,
+ revision_count INT NOT NULL DEFAULT 0,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY (task_id, user_id),
+ KEY idx_tpp_user_status (user_id, status),
+ KEY idx_tpp_task_status (task_id, status),
+ CONSTRAINT fk_tpp_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+ CONSTRAINT fk_tpp_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+ CONSTRAINT fk_tpp_reviewer FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS task_submissions (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ task_id BIGINT NOT NULL,
+ user_id BIGINT NULL DEFAULT NULL,
+ submission_number INT NOT NULL DEFAULT 1,
+ status VARCHAR(32) NOT NULL DEFAULT 'submitted',
+ note MEDIUMTEXT NULL,
+ file_ids_json MEDIUMTEXT NULL,
+ link_ids_json MEDIUMTEXT NULL,
+ reviewer_id BIGINT NULL DEFAULT NULL,
+ review_note MEDIUMTEXT NULL,
+ idempotency_key VARCHAR(128) NULL DEFAULT NULL,
+ submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ reviewed_at DATETIME NULL DEFAULT NULL,
+ KEY idx_tsub_task (task_id, id),
+ KEY idx_tsub_user (task_id, user_id, submission_number),
+ UNIQUE KEY uq_tsub_idempotency (task_id, user_id, idempotency_key),
+ CONSTRAINT fk_tsub_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+ CONSTRAINT fk_tsub_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+ CONSTRAINT fk_tsub_reviewer FOREIGN KEY (reviewer_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS task_attachment_meta (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ task_id BIGINT NOT NULL,
+ source_type VARCHAR(24) NOT NULL,
+ file_id BIGINT NULL DEFAULT NULL,
+ link_id BIGINT NULL DEFAULT NULL,
+ uploader_user_id BIGINT NULL DEFAULT NULL,
+ submission_id BIGINT NULL DEFAULT NULL,
+ category VARCHAR(24) NOT NULL DEFAULT 'reference',
+ title VARCHAR(200) NOT NULL DEFAULT '',
+ description TEXT NULL,
+ tags_json TEXT NULL,
+ comment TEXT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_tatt_meta_task (task_id, uploader_user_id),
+ KEY idx_tatt_meta_cat (task_id, category),
+ KEY idx_tatt_meta_file (task_id, source_type, file_id),
+ KEY idx_tatt_meta_link (task_id, source_type, link_id),
+ CONSTRAINT fk_tatt_meta_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+ CONSTRAINT fk_tatt_meta_uploader FOREIGN KEY (uploader_user_id) REFERENCES users(id) ON DELETE SET NULL,
+ CONSTRAINT fk_tatt_meta_sub FOREIGN KEY (submission_id) REFERENCES task_submissions(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS task_workflow_events (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ task_id BIGINT NOT NULL,
+ actor_user_id BIGINT NULL DEFAULT NULL,
+ target_user_id BIGINT NULL DEFAULT NULL,
+ submission_id BIGINT NULL DEFAULT NULL,
+ event_type VARCHAR(48) NOT NULL,
+ from_status VARCHAR(32) NOT NULL DEFAULT '',
+ to_status VARCHAR(32) NOT NULL DEFAULT '',
+ note TEXT NULL,
+ details_json MEDIUMTEXT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_twe_task (task_id, id),
+ CONSTRAINT fk_twe_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+ CONSTRAINT fk_twe_actor FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL,
+ CONSTRAINT fk_twe_target FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE SET NULL,
+ CONSTRAINT fk_twe_sub FOREIGN KEY (submission_id) REFERENCES task_submissions(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
 const SCHEMA_LEDGER = [
@@ -1441,6 +1532,7 @@ const SCHEMA_LEDGER = [
   ['026', '026_admin_task_reminder_email_control.sql'],
   ['027', '027_recurring_tasks.sql'],
   ['028', '028_task_completion_tracking.sql'],
+  ['029', '029_intelligent_task_workflow.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -1821,11 +1913,65 @@ export function upgradeMysqlSchema(db) {
     ['created_source', "VARCHAR(32) NOT NULL DEFAULT 'web'"],
     ['completed_at', 'DATETIME NULL DEFAULT NULL'],
     ['completed_by', 'BIGINT NULL DEFAULT NULL'],
+    ['instructions', 'MEDIUMTEXT NULL'],
+    ['workflow_status', "VARCHAR(32) NOT NULL DEFAULT 'assigned'"],
+    ['reviewer_id', 'BIGINT NULL DEFAULT NULL'],
+    ['started_at', 'DATETIME NULL DEFAULT NULL'],
+    ['submitted_at', 'DATETIME NULL DEFAULT NULL'],
+    ['archived_at', 'DATETIME NULL DEFAULT NULL'],
   ];
   for (const [col, def] of taskAdditions) {
     if (ensureColumn(db, 'tasks', col, def)) changed = true;
   }
   ensureIndex(db, 'tasks', 'idx_tasks_approval_stage', 'approval_stage, manager_id, director_id');
+  ensureIndex(db, 'tasks', 'idx_tasks_workflow_status', 'workflow_status');
+  ensureIndex(db, 'tasks', 'idx_tasks_reviewer', 'reviewer_id');
+  const has029 = Boolean(currentMain) || (
+    mysqlTableExists(db, 'schema_migrations')
+    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '029'))
+  );
+  if (!has029 && mysqlTableExists(db, 'tasks')) {
+    try {
+      db.run(`UPDATE tasks SET workflow_status = CASE
+        WHEN status = 'cancelled' THEN 'archived'
+        WHEN status = 'done' OR approval_stage = 'approved' THEN 'completed'
+        WHEN approval_stage = 'rejected' THEN 'revision_required'
+        WHEN status = 'review' OR approval_stage IN ('manager_review', 'director_review') THEN 'under_review'
+        WHEN status = 'progress' THEN 'in_progress'
+        ELSE 'assigned'
+      END`);
+      db.run("UPDATE tasks SET archived_at = COALESCE(updated_at, CURRENT_TIMESTAMP) WHERE status = 'cancelled' AND archived_at IS NULL");
+    } catch { /* non-fatal on partial legacy schemas */ }
+    try {
+      db.run(`INSERT IGNORE INTO task_participant_progress (task_id, user_id, role, status, started_at, updated_at)
+        SELECT t.id, t.assignee_id, 'assignee',
+               CASE
+                 WHEN t.status = 'done' OR t.approval_stage = 'approved' THEN 'accepted'
+                 WHEN t.approval_stage = 'rejected' THEN 'revision_required'
+                 WHEN t.status = 'review' THEN 'submitted'
+                 WHEN t.status = 'progress' THEN 'in_progress'
+                 ELSE 'not_started'
+               END,
+               CASE WHEN t.status IN ('progress', 'review', 'done') THEN t.updated_at ELSE NULL END,
+               COALESCE(t.updated_at, CURRENT_TIMESTAMP)
+        FROM tasks t WHERE t.assignee_id IS NOT NULL`);
+      db.run(`INSERT IGNORE INTO task_participant_progress (task_id, user_id, role, status, started_at, updated_at)
+        SELECT tm.task_id, tm.user_id, 'coassignee',
+               CASE
+                 WHEN t.status = 'done' OR t.approval_stage = 'approved' THEN 'accepted'
+                 WHEN t.approval_stage = 'rejected' THEN 'revision_required'
+                 WHEN t.status = 'review' THEN 'submitted'
+                 WHEN t.status = 'progress' THEN 'in_progress'
+                 ELSE 'not_started'
+               END,
+               CASE WHEN t.status IN ('progress', 'review', 'done') THEN t.updated_at ELSE NULL END,
+               COALESCE(t.updated_at, CURRENT_TIMESTAMP)
+        FROM task_members tm
+        JOIN tasks t ON t.id = tm.task_id
+        WHERE tm.role = 'coassignee' AND tm.user_id <> COALESCE(t.assignee_id, -1)`);
+    } catch { /* non-fatal on partial legacy schemas */ }
+    changed = true;
+  }
   const has026 = Boolean(currentMain) || (
     mysqlTableExists(db, 'schema_migrations')
     && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '026'))

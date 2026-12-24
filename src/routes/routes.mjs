@@ -16,6 +16,7 @@ import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from '../int
 import { registerDiagnosticsRoutes } from '../diagnostics/diagnostics-routes.mjs';
 import { buildPresenceSummary, getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
 import { registerRecurringTaskRoutes } from './recurring-tasks.mjs';
+import { deriveWorkflowStatus, registerTaskWorkflowRoutes, TASK_WORKFLOW_STATUSES } from './task-workflow.mjs';
 import { clearUpdatePauseCache, readMaintenance } from '../../lib/maintenance.mjs';
 import { registerMcpManagementRoutes } from '../mcp/mcp-server.mjs';
 import { revokeAllUserMcpConnections } from '../mcp/mcp-oauth.mjs';
@@ -172,6 +173,17 @@ const TASK_COLS = `t.id, t.project_id AS projectId, t.title, t.description, t.st
   COALESCE((SELECT timezone FROM reminder_settings WHERE id = 1), 'Asia/Yerevan') AS reminderTz,
   t.completed_at AS completedAt, t.completed_by AS completedBy,
   COALESCE((SELECT name FROM users u_comp WHERE u_comp.id = t.completed_by LIMIT 1), '') AS completedByName,
+  COALESCE(t.instructions, '') AS instructions,
+  COALESCE(t.workflow_status, 'assigned') AS workflowStatus,
+  t.reviewer_id AS reviewerId,
+  t.started_at AS startedAt,
+  t.submitted_at AS submittedAt,
+  t.archived_at AS archivedAt,
+  COALESCE((SELECT COUNT(*) FROM task_participant_progress tpp WHERE tpp.task_id = t.id AND tpp.status = 'submitted'), 0) AS submittedCount,
+  COALESCE((SELECT COUNT(*) FROM task_participant_progress tpp WHERE tpp.task_id = t.id AND tpp.status = 'revision_required'), 0) AS revisionCount,
+  COALESCE((SELECT COUNT(*) FROM task_participant_progress tpp WHERE tpp.task_id = t.id AND tpp.status = 'accepted'), 0) AS acceptedCount,
+  COALESCE((SELECT COUNT(*) FROM task_participant_progress tpp WHERE tpp.task_id = t.id AND tpp.status = 'in_progress'), 0) AS workingCount,
+  COALESCE((SELECT COUNT(*) FROM task_participant_progress tpp WHERE tpp.task_id = t.id), 0) AS responsibleCount,
   t.created_at AS createdAt, t.updated_at AS updatedAt`;
 const LEGACY_TASK_COLS = `t.id, t.project_id AS projectId, t.title, t.description, t.status, t.priority, t.assignee_id AS assigneeId,
   t.due_date AS due, t.estimate, t.created_by AS createdBy, t.created_at AS createdAt, t.updated_at AS updatedAt`;
@@ -195,6 +207,17 @@ function hydrateTaskDefaults(t) {
     completedAt: null,
     completedBy: null,
     completedByName: '',
+    instructions: '',
+    workflowStatus: '',
+    reviewerId: null,
+    startedAt: null,
+    submittedAt: null,
+    archivedAt: null,
+    submittedCount: 0,
+    revisionCount: 0,
+    acceptedCount: 0,
+    workingCount: 0,
+    responsibleCount: 0,
     approvalNote: '',
     checklistTotal: 0,
     checklistDone: 0,
@@ -202,6 +225,13 @@ function hydrateTaskDefaults(t) {
     ...rest,
     approvalNote: rest.approvalNote || '',
     completedByName: rest.completedByName || '',
+    instructions: rest.instructions || '',
+    workflowStatus: deriveWorkflowStatus(rest),
+    submittedCount: Number(rest.submittedCount || 0),
+    revisionCount: Number(rest.revisionCount || 0),
+    acceptedCount: Number(rest.acceptedCount || 0),
+    workingCount: Number(rest.workingCount || 0),
+    responsibleCount: Number(rest.responsibleCount || 0),
     checklistTotal: Number(rest.checklistTotal || 0),
     checklistDone: Number(rest.checklistDone || 0),
     reminderVersion: Number(rest.reminderVersion || 1),
@@ -217,6 +247,7 @@ export function createRoutes(db, cfg, opts = {}) {
   const activateConfiguredDatabase = typeof opts === 'object' && opts !== null ? opts.activateConfiguredDatabase : null;
   const workDb = db;
   const routes = [];
+  let workflowApi = null;
   const route = (method, pattern, opts, handler) => {
     const re = new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[A-Za-z0-9_-]+)') + '$');
     routes.push({ method, re, ...opts, handler });
@@ -2040,22 +2071,22 @@ export function createRoutes(db, cfg, opts = {}) {
             .map(p => (user.access === 'manager' && p.ownerId === user.id ? p : { ...p, budget: null }));
           tasks = allowBoard ? withMembers(queryTaskRows(
             `WHERE t.project_id IN (${ph})
-                OR t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
+                OR t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ? OR t.reviewer_id = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
             `WHERE t.project_id IN (${ph})
                 OR t.assignee_id = ? OR t.created_by = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
-            [...visList, user.id, user.id, user.id, user.id, user.id],
+            [...visList, user.id, user.id, user.id, user.id, user.id, user.id],
             [...visList, user.id, user.id, user.id]
           )) : [];
         } else {
           projects = [];
           tasks = allowBoard ? withMembers(queryTaskRows(
-            `WHERE t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ?
+            `WHERE t.assignee_id = ? OR t.created_by = ? OR t.manager_id = ? OR t.director_id = ? OR t.reviewer_id = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
             `WHERE t.assignee_id = ? OR t.created_by = ?
                 OR EXISTS (SELECT 1 FROM task_members tm WHERE tm.task_id = t.id AND tm.user_id = ?)`,
-            [user.id, user.id, user.id, user.id, user.id],
+            [user.id, user.id, user.id, user.id, user.id, user.id],
             [user.id, user.id, user.id]
           )) : [];
         }
@@ -2322,9 +2353,12 @@ export function createRoutes(db, cfg, opts = {}) {
       projectId: refId(workDb, input.projectId, 'projects', 'Проект', true),
       title: str(input.title, 'Название', { required: true }),
       description: str(input.description, 'Описание', { max: 10000 }),
+      instructions: str(input.instructions, 'Инструкции', { max: 10000 }),
       status: oneOf(input.status, TSTATUS, 'todo', 'Статус'),
+      workflowStatus: input.workflowStatus ? oneOf(input.workflowStatus, TASK_WORKFLOW_STATUSES, '', 'Статус процесса') : '',
       priority: oneOf(input.priority, PRIO, 'medium', 'Приоритет'),
       assigneeId: refId(workDb, input.assigneeId, 'users', 'Исполнитель'),
+      reviewerId: refId(workDb, input.reviewerId, 'users', 'Проверяющий'),
       due: dueDateTimeStr(input.due, 'Срок'),
       estimate: num(input.estimate, 'Оценка'),
       coassignees: idList(workDb, input.coassignees, 'Соисполнители'),
@@ -2334,7 +2368,7 @@ export function createRoutes(db, cfg, opts = {}) {
       directorId: refId(workDb, input.directorId, 'users', 'Утверждающий директор'),
     };
     assertAssignableUsers(
-      [t.assigneeId, t.managerId, t.directorId, ...t.coassignees, ...t.watchers],
+      [t.assigneeId, t.reviewerId, t.managerId, t.directorId, ...t.coassignees, ...t.watchers],
       'Исполнитель / участники задачи',
       allowExistingUsers
     );
@@ -2523,7 +2557,7 @@ export function createRoutes(db, cfg, opts = {}) {
 
   function resolveNotificationTargetUrl({ url = '', taskId = null, projectId = null, discussionId = null, type = '' }) {
     const clean = String(url || '').trim();
-    if (clean && /^\/#[a-z0-9/_-]+$/i.test(clean)) return clean;
+    if (clean && /^\/#[a-z0-9/_-]+(?:\?[a-z0-9_=&-]+)?$/i.test(clean)) return clean;
     if (taskId) return `/#task/${Number(taskId)}`;
     if (projectId && discussionId) return `/#project/${Number(projectId)}/discussions/${Number(discussionId)}`;
     if (projectId && (String(type).startsWith('discussion_') || type === 'suggestion_status')) {
@@ -3349,7 +3383,7 @@ export function createRoutes(db, cfg, opts = {}) {
     if (user.access === 'hr' && !user.hasCustomPermissions) throw new HttpError(403, 'Роль HR не управляет задачами проектов');
     if (!hasPermission(user, 'tasks_manage')) throw new HttpError(403, 'У вас отключено право создания задач');
     const allowed = [
-      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
+      'projectId', 'title', 'description', 'instructions', 'status', 'workflowStatus', 'priority', 'assigneeId', 'reviewerId', 'due', 'estimate',
       'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId', 'checklist', 'submitForApproval',
       'existingFileIds', 'deferAssignNotify',
     ];
@@ -3393,14 +3427,17 @@ export function createRoutes(db, cfg, opts = {}) {
       let newId;
       const doneAt = t.status === 'done' ? nowSql : null;
       const doneBy = t.status === 'done' ? user.id : null;
+      const initWfStatus = submitForApproval
+        ? 'under_review'
+        : (t.workflowStatus || deriveWorkflowStatus({ status: t.status, approvalStage }));
       try {
         const r = workDb.run(
           `INSERT INTO tasks (
-             project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
+             project_id, title, description, instructions, status, workflow_status, priority, assignee_id, reviewer_id, due_date, estimate, created_by,
              workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done,
              completed_at, completed_by, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-          t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+          t.projectId, t.title, t.description, t.instructions, t.status, initWfStatus, t.priority, t.assigneeId, t.reviewerId, t.due, t.estimate, user.id,
           workflowType, approvalStage, managerId, directorId, initialChecklist.length, doneAt, doneBy, nowSql, nowSql
         );
         newId = Number(r.lastInsertRowid);
@@ -3410,28 +3447,56 @@ export function createRoutes(db, cfg, opts = {}) {
           const r = workDb.run(
             `INSERT INTO tasks (
                project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
-               workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+               workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done,
+               completed_at, completed_by, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
             t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
-            workflowType, approvalStage, managerId, directorId, initialChecklist.length, nowSql, nowSql
+            workflowType, approvalStage, managerId, directorId, initialChecklist.length, doneAt, doneBy, nowSql, nowSql
           );
           newId = Number(r.lastInsertRowid);
-        } catch (err2) {
-          if (!isMissingSchemaError(err2) || submitForApproval || initialChecklist.length) {
-            if (isMissingSchemaError(err2)) {
-              throw new HttpError(503, 'Для заявок и чек-листов требуется схема БД v010 (откройте раздел БД / ENV -> Инициализировать БД)');
+        } catch (err1b) {
+          if (!isMissingSchemaError(err1b)) throw err1b;
+          try {
+            const r = workDb.run(
+              `INSERT INTO tasks (
+                 project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by,
+                 workflow_type, approval_stage, manager_id, director_id, checklist_total, checklist_done, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+              t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id,
+              workflowType, approvalStage, managerId, directorId, initialChecklist.length, nowSql, nowSql
+            );
+            newId = Number(r.lastInsertRowid);
+          } catch (err2) {
+            if (!isMissingSchemaError(err2) || submitForApproval || initialChecklist.length) {
+              if (isMissingSchemaError(err2)) {
+                throw new HttpError(503, 'Для заявок и чек-листов требуется схема БД v010 (откройте раздел БД / ENV -> Инициализировать БД)');
+              }
+              throw err2;
             }
-            throw err2;
+            const r = workDb.run(
+              `INSERT INTO tasks (project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id, nowSql, nowSql
+            );
+            newId = Number(r.lastInsertRowid);
           }
-          const r = workDb.run(
-            `INSERT INTO tasks (project_id, title, description, status, priority, assignee_id, due_date, estimate, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, user.id, nowSql, nowSql
-          );
-          newId = Number(r.lastInsertRowid);
         }
       }
       saveTaskMembers(newId, t);
+      if (workflowApi) {
+        workflowApi.syncParticipantProgressRows(
+          { id: newId, assigneeId: t.assigneeId, coassignees: t.coassignees, status: t.status, approvalStage, updatedAt: nowSql },
+          { removeNonResponsible: false }
+        );
+        workflowApi.recordWorkflowEvent({
+          taskId: newId,
+          actorUserId: user.id,
+          eventType: 'task_created',
+          toStatus: initWfStatus,
+          details: { sourceId, assigneeId: t.assigneeId, reviewerId: t.reviewerId, coassignees: t.coassignees },
+          nowSql,
+        });
+      }
       for (const [idx, title] of initialChecklist.entries()) {
         workDb.run(
           'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
@@ -3917,24 +3982,43 @@ export function createRoutes(db, cfg, opts = {}) {
     try {
       workDb.run(
         `UPDATE tasks
-         SET status = ?, approval_stage = ?, approval_note = ?, completed_at = NULL, completed_by = NULL, updated_at = ?
+         SET status = ?, workflow_status = ?, approval_stage = ?, approval_note = ?, completed_at = NULL, completed_by = NULL, archived_at = NULL, updated_at = ?
          WHERE id = ?`,
-        nextStatus, nextApprovalStage, nextApprovalNote, nowSql, cur.id
+        nextStatus, nextStatus === 'progress' ? 'in_progress' : 'assigned', nextApprovalStage, nextApprovalNote, nowSql, cur.id
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
       try {
         workDb.run(
           `UPDATE tasks
-           SET status = ?, approval_stage = ?, approval_note = ?, updated_at = ?
+           SET status = ?, approval_stage = ?, approval_note = ?, completed_at = NULL, completed_by = NULL, updated_at = ?
            WHERE id = ?`,
           nextStatus, nextApprovalStage, nextApprovalNote, nowSql, cur.id
         );
-      } catch (err2) {
-        if (!isMissingSchemaError(err2)) throw err2;
-        workDb.run('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?', nextStatus, nowSql, cur.id);
+      } catch (err1b) {
+        if (!isMissingSchemaError(err1b)) throw err1b;
+        try {
+          workDb.run(
+            `UPDATE tasks
+             SET status = ?, approval_stage = ?, approval_note = ?, updated_at = ?
+             WHERE id = ?`,
+            nextStatus, nextApprovalStage, nextApprovalNote, nowSql, cur.id
+          );
+        } catch (err2) {
+          if (!isMissingSchemaError(err2)) throw err2;
+          workDb.run('UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?', nextStatus, nowSql, cur.id);
+        }
       }
     }
+    workflowApi?.recordWorkflowEvent({
+      taskId: cur.id,
+      actorUserId: user.id,
+      eventType: 'task_reopened',
+      fromStatus: deriveWorkflowStatus(cur),
+      toStatus: nextStatus === 'progress' ? 'in_progress' : 'assigned',
+      note,
+      nowSql,
+    });
     bumpTaskReminderVersion(workDb, cur.id);
 
     db.appendAuditLog({
@@ -3995,17 +4079,36 @@ export function createRoutes(db, cfg, opts = {}) {
     const proj = workDb.get('SELECT id, name FROM projects WHERE id = ?', cur.projectId);
     try {
       workDb.run(
-        `UPDATE tasks SET status = 'done', completed_at = ?, completed_by = ?, updated_at = ?
+        `UPDATE tasks SET status = 'done', workflow_status = 'completed', completed_at = ?, completed_by = ?, updated_at = ?
          WHERE id = ? AND status <> 'done'`,
         nowSql, user.id, nowSql, cur.id
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
-      workDb.run(
-        "UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ? AND status <> 'done'",
-        nowSql, cur.id
-      );
+      try {
+        workDb.run(
+          `UPDATE tasks SET status = 'done', completed_at = ?, completed_by = ?, updated_at = ?
+           WHERE id = ? AND status <> 'done'`,
+          nowSql, user.id, nowSql, cur.id
+        );
+      } catch (err2) {
+        if (!isMissingSchemaError(err2)) throw err2;
+        workDb.run(
+          "UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ? AND status <> 'done'",
+          nowSql, cur.id
+        );
+      }
     }
+    workflowApi?.recordWorkflowEvent({
+      taskId: cur.id,
+      actorUserId: user.id,
+      eventType: 'task_completed',
+      fromStatus: deriveWorkflowStatus(cur),
+      toStatus: 'completed',
+      note,
+      details: { via: 'complete_button' },
+      nowSql,
+    });
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -4044,7 +4147,7 @@ export function createRoutes(db, cfg, opts = {}) {
       throw new HttpError(403, 'Изменять задачу могут автор, исполнитель, соисполнители или руководитель проекта');
     }
     const allowed = [
-      'projectId', 'title', 'description', 'status', 'priority', 'assigneeId', 'due', 'estimate',
+      'projectId', 'title', 'description', 'instructions', 'status', 'workflowStatus', 'priority', 'assigneeId', 'reviewerId', 'due', 'estimate',
       'coassignees', 'watchers', 'workflowType', 'managerId', 'directorId',
     ];
     rejectUnknownFields(body, allowed);
@@ -4054,9 +4157,12 @@ export function createRoutes(db, cfg, opts = {}) {
       projectId: clean.projectId !== undefined ? clean.projectId : cur.projectId,
       title: clean.title !== undefined ? clean.title : cur.title,
       description: clean.description !== undefined ? clean.description : cur.description,
+      instructions: clean.instructions !== undefined ? clean.instructions : (cur.instructions || ''),
       status: clean.status !== undefined ? clean.status : cur.status,
+      workflowStatus: clean.workflowStatus !== undefined ? clean.workflowStatus : '',
       priority: clean.priority !== undefined ? clean.priority : cur.priority,
       assigneeId: clean.assigneeId !== undefined ? clean.assigneeId : cur.assigneeId,
+      reviewerId: clean.reviewerId !== undefined ? clean.reviewerId : (cur.reviewerId || null),
       due: clean.due !== undefined ? clean.due : cur.due,
       estimate: clean.estimate !== undefined ? clean.estimate : cur.estimate,
       coassignees: clean.coassignees !== undefined ? clean.coassignees : cur.coassignees,
@@ -4066,7 +4172,7 @@ export function createRoutes(db, cfg, opts = {}) {
       directorId: clean.directorId !== undefined ? clean.directorId : cur.directorId,
     };
     const allowExistingTaskUsers = new Set(
-      [cur.assigneeId, cur.managerId, cur.directorId, ...(cur.coassignees || []), ...(cur.watchers || [])]
+      [cur.assigneeId, cur.reviewerId, cur.managerId, cur.directorId, ...(cur.coassignees || []), ...(cur.watchers || [])]
         .map(Number)
         .filter(id => Number.isInteger(id) && id > 0)
     );
@@ -4098,13 +4204,15 @@ export function createRoutes(db, cfg, opts = {}) {
     const leavingDone = cur.status === 'done' && t.status !== 'done';
     const nextCompletedAt = enteringDone ? nowSql : (leavingDone ? null : (cur.completedAt || null));
     const nextCompletedBy = enteringDone ? user.id : (leavingDone ? null : (cur.completedBy || null));
+    const nextWfStatus = t.workflowStatus
+      || (enteringDone ? 'completed' : (t.status === 'cancelled' ? 'archived' : (leavingDone ? 'in_progress' : (cur.status !== t.status ? deriveWorkflowStatus({ status: t.status, approvalStage: nextApprovalStage }) : deriveWorkflowStatus(cur)))));
 
     workDb.tx(() => {
       try {
         workDb.run(
-          `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
+          `UPDATE tasks SET project_id=?, title=?, description=?, instructions=?, status=?, workflow_status=?, priority=?, assignee_id=?, reviewer_id=?, due_date=?, estimate=?,
            workflow_type=?, approval_stage=?, manager_id=?, director_id=?, completed_at=?, completed_by=?, updated_at=? WHERE id=?`,
-          t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate,
+          t.projectId, t.title, t.description, t.instructions, t.status, nextWfStatus, t.priority, t.assigneeId, t.reviewerId, t.due, t.estimate,
           t.workflowType, nextApprovalStage, t.managerId, t.directorId, nextCompletedAt, nextCompletedBy, nowSql, params.id
         );
       } catch (err) {
@@ -4112,19 +4220,43 @@ export function createRoutes(db, cfg, opts = {}) {
         try {
           workDb.run(
             `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
-             workflow_type=?, approval_stage=?, manager_id=?, director_id=?, updated_at=? WHERE id=?`,
+             workflow_type=?, approval_stage=?, manager_id=?, director_id=?, completed_at=?, completed_by=?, updated_at=? WHERE id=?`,
             t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate,
-            t.workflowType, nextApprovalStage, t.managerId, t.directorId, nowSql, params.id
+            t.workflowType, nextApprovalStage, t.managerId, t.directorId, nextCompletedAt, nextCompletedBy, nowSql, params.id
           );
-        } catch (err2) {
-          if (!isMissingSchemaError(err2)) throw err2;
-          workDb.run(
-            `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?, updated_at=? WHERE id=?`,
-            t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, nowSql, params.id
-          );
+        } catch (err1b) {
+          if (!isMissingSchemaError(err1b)) throw err1b;
+          try {
+            workDb.run(
+              `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?,
+               workflow_type=?, approval_stage=?, manager_id=?, director_id=?, updated_at=? WHERE id=?`,
+              t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate,
+              t.workflowType, nextApprovalStage, t.managerId, t.directorId, nowSql, params.id
+            );
+          } catch (err2) {
+            if (!isMissingSchemaError(err2)) throw err2;
+            workDb.run(
+              `UPDATE tasks SET project_id=?, title=?, description=?, status=?, priority=?, assignee_id=?, due_date=?, estimate=?, updated_at=? WHERE id=?`,
+              t.projectId, t.title, t.description, t.status, t.priority, t.assigneeId, t.due, t.estimate, nowSql, params.id
+            );
+          }
         }
       }
       saveTaskMembers(params.id, t);
+      workflowApi?.syncParticipantProgressRows(
+        { ...cur, assigneeId: t.assigneeId, coassignees: t.coassignees, status: t.status, approvalStage: nextApprovalStage, updatedAt: nowSql },
+        { removeNonResponsible: true }
+      );
+      if (nextWfStatus !== deriveWorkflowStatus(cur)) {
+        workflowApi?.recordWorkflowEvent({
+          taskId: cur.id,
+          actorUserId: user.id,
+          eventType: enteringDone ? 'task_completed' : (leavingDone ? 'task_reopened' : 'status_changed'),
+          fromStatus: deriveWorkflowStatus(cur),
+          toStatus: nextWfStatus,
+          nowSql,
+        });
+      }
       const prevAssignees = [cur.assigneeId, ...(cur.coassignees || [])].filter(Boolean).sort((a, b) => a - b).join(',');
       const nextAssignees = [t.assigneeId, ...(t.coassignees || [])].filter(Boolean).sort((a, b) => a - b).join(',');
       if ((cur.due || '') !== (t.due || '') || prevAssignees !== nextAssignees
@@ -4477,32 +4609,59 @@ export function createRoutes(db, cfg, opts = {}) {
     const apprDoneBy = nextStatus === 'done'
       ? (cur.status === 'done' && cur.completedBy ? cur.completedBy : user.id)
       : (action === 'reopen' ? null : (cur.completedBy || null));
+    const apprWfStatus = nextStage === 'approved'
+      ? 'completed'
+      : (nextStage === 'rejected' ? 'revision_required' : (['manager_review', 'director_review'].includes(nextStage) ? 'under_review' : (action === 'reopen' ? 'in_progress' : deriveWorkflowStatus(cur))));
     try {
       workDb.run(
         `UPDATE tasks SET
-           workflow_type = ?, approval_stage = ?, manager_id = ?, director_id = ?,
+           workflow_type = ?, approval_stage = ?, workflow_status = ?, manager_id = ?, director_id = ?,
            manager_approved_by = ?, manager_approved_at = ?, director_approved_by = ?, director_approved_at = ?,
            approval_note = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?
          WHERE id = ?`,
-        nextWorkflow, nextStage, nextManagerId, nextDirectorId,
+        nextWorkflow, nextStage, apprWfStatus, nextManagerId, nextDirectorId,
         mgrBy, mgrAt, dirBy, dirAt,
         note || (action === 'reopen' ? '' : cur.approvalNote || ''),
         nextStatus, apprDoneAt, apprDoneBy, nowSql, cur.id
       );
     } catch (err) {
       if (!isMissingSchemaError(err)) throw err;
-      workDb.run(
-        `UPDATE tasks SET
-           workflow_type = ?, approval_stage = ?, manager_id = ?, director_id = ?,
-           manager_approved_by = ?, manager_approved_at = ?, director_approved_by = ?, director_approved_at = ?,
-           approval_note = ?, status = ?, updated_at = ?
-         WHERE id = ?`,
-        nextWorkflow, nextStage, nextManagerId, nextDirectorId,
-        mgrBy, mgrAt, dirBy, dirAt,
-        note || (action === 'reopen' ? '' : cur.approvalNote || ''),
-        nextStatus, nowSql, cur.id
-      );
+      try {
+        workDb.run(
+          `UPDATE tasks SET
+             workflow_type = ?, approval_stage = ?, manager_id = ?, director_id = ?,
+             manager_approved_by = ?, manager_approved_at = ?, director_approved_by = ?, director_approved_at = ?,
+             approval_note = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?
+           WHERE id = ?`,
+          nextWorkflow, nextStage, nextManagerId, nextDirectorId,
+          mgrBy, mgrAt, dirBy, dirAt,
+          note || (action === 'reopen' ? '' : cur.approvalNote || ''),
+          nextStatus, apprDoneAt, apprDoneBy, nowSql, cur.id
+        );
+      } catch (err2) {
+        if (!isMissingSchemaError(err2)) throw err2;
+        workDb.run(
+          `UPDATE tasks SET
+             workflow_type = ?, approval_stage = ?, manager_id = ?, director_id = ?,
+             manager_approved_by = ?, manager_approved_at = ?, director_approved_by = ?, director_approved_at = ?,
+             approval_note = ?, status = ?, updated_at = ?
+           WHERE id = ?`,
+          nextWorkflow, nextStage, nextManagerId, nextDirectorId,
+          mgrBy, mgrAt, dirBy, dirAt,
+          note || (action === 'reopen' ? '' : cur.approvalNote || ''),
+          nextStatus, nowSql, cur.id
+        );
+      }
     }
+    workflowApi?.recordWorkflowEvent({
+      taskId: cur.id,
+      actorUserId: user.id,
+      eventType: `approval_${action}`,
+      fromStatus: deriveWorkflowStatus(cur),
+      toStatus: apprWfStatus,
+      note,
+      nowSql,
+    });
 
     db.appendAuditLog({
       actorUserId: user.id,
@@ -7430,6 +7589,16 @@ export function createRoutes(db, cfg, opts = {}) {
   registerDiagnosticsRoutes(route, { db, cfg, audit: auditFn });
   registerPresenceRoutes(route, { db, cfg, audit: auditFn });
   registerRecurringTaskRoutes(route, { db, workDb, audit: auditFn, sendTaskNotifications });
+  workflowApi = registerTaskWorkflowRoutes(route, {
+    db,
+    workDb,
+    getTaskOrThrow,
+    listTaskAttachments,
+    listTaskChecklist,
+    sendTaskNotifications,
+    saveTaskMembers,
+    bumpTaskReminderVersion,
+  });
 
   routes.sendTaskNotifications = sendTaskNotifications;
   routes.runIntegrationMonitoringSweep = () => runIntegrationMonitoringSweep(workDb, cfg, { notify: sendTaskNotifications });

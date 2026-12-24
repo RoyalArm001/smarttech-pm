@@ -333,7 +333,7 @@ export const TABLE_SPECS = [
     pk: ['id'],
     autoInc: true,
     uniqueKeys: [],
-    datetimeCols: new Set(['created_at', 'updated_at', 'manager_approved_at', 'director_approved_at', 'completed_at']),
+    datetimeCols: new Set(['created_at', 'updated_at', 'manager_approved_at', 'director_approved_at', 'completed_at', 'started_at', 'submitted_at', 'archived_at']),
     cols: [
       'id', 'project_id', 'title', 'description', 'status', 'priority',
       'assignee_id', 'due_date', 'estimate', 'created_by', 'created_at', 'updated_at',
@@ -341,6 +341,7 @@ export const TABLE_SPECS = [
       'manager_approved_by', 'manager_approved_at', 'director_approved_by', 'director_approved_at',
       'approval_note', 'checklist_total', 'checklist_done', 'reminder_version', 'created_source',
       'completed_at', 'completed_by',
+      'instructions', 'workflow_status', 'reviewer_id', 'started_at', 'submitted_at', 'archived_at',
     ],
     defaults: {
       description: '', status: 'todo', priority: 'medium', assignee_id: null, due_date: null,
@@ -348,6 +349,7 @@ export const TABLE_SPECS = [
       manager_id: null, director_id: null, manager_approved_by: null, manager_approved_at: null,
       director_approved_by: null, director_approved_at: null, approval_note: '', checklist_total: 0, checklist_done: 0, reminder_version: 1,
       completed_at: null, completed_by: null,
+      instructions: '', workflow_status: 'assigned', reviewer_id: null, started_at: null, submitted_at: null, archived_at: null,
     },
   },
   {
@@ -1205,6 +1207,71 @@ export const TABLE_SPECS = [
     datetimeCols: new Set(['created_at']),
     cols: ['id', 'recurring_task_id', 'occurrence_date', 'task_id', 'created_at'],
     defaults: {},
+  },
+  {
+    table: 'task_participant_progress',
+    pk: ['task_id', 'user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['started_at', 'submitted_at', 'reviewed_at', 'updated_at']),
+    cols: [
+      'task_id', 'user_id', 'role', 'status', 'started_at', 'submitted_at',
+      'reviewed_at', 'reviewed_by', 'draft_note', 'submission_note', 'revision_note',
+      'revision_count', 'updated_at',
+    ],
+    defaults: {
+      role: 'assignee', status: 'not_started', started_at: null, submitted_at: null,
+      reviewed_at: null, reviewed_by: null, draft_note: '', submission_note: '',
+      revision_note: '', revision_count: 0,
+    },
+  },
+  {
+    table: 'task_submissions',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['submitted_at', 'reviewed_at']),
+    cols: [
+      'id', 'task_id', 'user_id', 'submission_number', 'status', 'note',
+      'file_ids_json', 'link_ids_json', 'reviewer_id', 'review_note',
+      'idempotency_key', 'submitted_at', 'reviewed_at',
+    ],
+    defaults: {
+      user_id: null, submission_number: 1, status: 'submitted', note: '',
+      file_ids_json: '[]', link_ids_json: '[]', reviewer_id: null, review_note: '',
+      idempotency_key: null, reviewed_at: null,
+    },
+  },
+  {
+    table: 'task_attachment_meta',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at', 'updated_at']),
+    cols: [
+      'id', 'task_id', 'source_type', 'file_id', 'link_id', 'uploader_user_id',
+      'submission_id', 'category', 'title', 'description', 'tags_json', 'comment',
+      'created_at', 'updated_at',
+    ],
+    defaults: {
+      file_id: null, link_id: null, uploader_user_id: null, submission_id: null,
+      category: 'reference', title: '', description: '', tags_json: '[]', comment: '',
+    },
+  },
+  {
+    table: 'task_workflow_events',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['created_at']),
+    cols: [
+      'id', 'task_id', 'actor_user_id', 'target_user_id', 'submission_id',
+      'event_type', 'from_status', 'to_status', 'note', 'details_json', 'created_at',
+    ],
+    defaults: {
+      actor_user_id: null, target_user_id: null, submission_id: null,
+      from_status: '', to_status: '', note: '', details_json: '{}',
+    },
   },
 ];
 

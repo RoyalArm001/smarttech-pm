@@ -1,0 +1,17 @@
+# Antigravity Worklog — 2026-12-24 (`v2.1.5` Intelligent Task Workflow & Role-Based Compact Workspace)
+
+- **Worker:** Antigravity (Google DeepMind agent)
+- **Branch / Base:** `main` at `09f2f00` (`v2.1.4`) → **`v2.1.5`** (Schema **`029`**)
+- **Scope:** Redesign Task Management into a compact, role-based execution/review workspace with intelligent lifecycle, independent per-employee progress, idempotent work submission, revision loop, attachment tags/descriptions grouped strictly by employee ID, dedicated searchable employee picker dialog, intelligent notification deep links, and real-count progress dashboard.
+- **Changes:**
+  - `migrations/029_intelligent_task_workflow.sql`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`: Purely additive Schema `029` adding `instructions`, `workflow_status`, `reviewer_id`, `started_at`, `submitted_at`, `archived_at` on `tasks` and creating `task_participant_progress`, `task_submissions`, `task_attachment_meta`, `task_workflow_events`. Historical `001..028` untouched.
+  - `src/routes/task-workflow.mjs`, `src/auth/rbac.mjs`, `src/routes/routes.mjs`, `src/core/i18n-server.mjs`, `src/diagnostics/diagnostics.mjs`: Full backend lifecycle routes (`/workspace`, `/open`, `/start`, `/draft`, `/submit`, `/review`, `/archive`, `/attachments/meta`, `/participants`, `/submissions`), `reviewer_id` RBAC, constant `GET /api/state` SQL query count via scalar subqueries (`8`), `diagnoseTaskWorkflowIntegrityLocal(db)`, `/#task/<id>?submission=<sid>` notification links, and filtered `*_denied` audit events out of employee task timelines.
+  - `public/js/features/task-workspace.js`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`, `public/index.html`, `public/sw.js`, `src/core/http.mjs`: Fixed-header 5-tab compact workspace (`#taskWsDlg`), fullscreen toggle, sticky footer, unsaved-draft guard, searchable Employee Picker modal, Attachment Metadata/Tag editor modal, strict employee-ID grouping with department/title disambiguation, real-count Board progress strip + smart filters, `MY_ROLES.reviewer`, and 117 new HY/RU/EN translation entries (0 duplicate keys).
+  - `tests/features/task-workflow.test.mjs`, `tests/features/i18n-ui.test.mjs`, and schema `029` assertions across `database-and-backup.test.mjs`, `migration-007-to-011.test.mjs`, `setup-wizard.test.mjs`, `security-v132.test.mjs`, `mcp-claude-integration.test.mjs`, `mariadb-upgrade-ci.mjs`.
+- **Verification (local):**
+  - E2E API workflow suite: **36/36 PASS** (`GET /api/state` queries: `small=8, big=8`).
+  - Live Playwright Chrome checks: Desktop (`1440×900`, HY light & dark), Tablet (`768×1024`, EN — 0 Cyrillic), Mobile (`390×844`, HY) — **0 console/page errors, 0 nested scroll containers, 0 horizontal overflow**, 10 screenshots visually inspected; caught & fixed TDZ `render` order, `allItems.indexOf(it)` JSON-deserialization bug, checkbox width overrides, long Armenian dashboard label layout, `+ Պիտակ` button wrap, and `*_denied` audit leak in task history.
+  - `tests/features/i18n-ui.test.mjs`: **2/2 PASS**.
+  - SQLite migration tests (`database-and-backup`, `migration-007-to-011`, `security-v132` migration 005→029): **PASS**.
+  - Full `verify-everything.mjs` build/release/unpack check run before commit; MariaDB 10.11 & full browser/hosting suite run on GitHub Actions 9/9 upon push.
+- **Database/API/Config Impact:** Additive Schema `029`; new REST routes under `/api/tasks/:id/*`; zero extra Nextcloud requests; zero new npm dependencies.

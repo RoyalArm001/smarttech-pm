@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.5 — 2026-12-24
+
+**Intelligent Task Workflow, Role-Based Compact Workspace, Individual Employee Progress & Grouped Attachments (Schema `029`)**
+
+- **Additive Schema `029` (`migrations/029_intelligent_task_workflow.sql`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`):**
+  - Added nullable/defaulted `instructions`, `workflow_status`, `reviewer_id`, `started_at`, `submitted_at`, and `archived_at` columns on `tasks` with safe backfill for pre-029 tasks (historical migrations `001..028` untouched).
+  - Created `task_participant_progress` (responsible employees only: `assignee` + `coassignee`, never `watcher`), `task_submissions` (immutable submission/revision history with unique `(task_id, user_id, idempotency_key)`), `task_attachment_meta` (optional title, description, tags, comment, category without duplicating physical files), and `task_workflow_events` (full lifecycle audit trail).
+  - Added Diagnostics integrity verifier `diagnoseTaskWorkflowIntegrityLocal(db)` verifying valid `workflow_status`, terminal consistency, orphan detection, and ensuring observers never enter execution progress.
+- **Backend Workflow API & RBAC (`src/routes/task-workflow.mjs`, `src/auth/rbac.mjs`, `src/routes/routes.mjs`, `src/core/i18n-server.mjs`):**
+  - Lifecycle: `assigned`, `in_progress`, `submitted`, `under_review`, `revision_required`, `completed`, `archived`.
+  - `POST /api/tasks/:id/open` transitions **only** the responsible employee's assignment to `in_progress` (with `started_at`) on intentional first open — creator, admin, reviewer, observer opens, and background `GET /api/state` / `GET /api/tasks/:id/workspace` requests never mutate status.
+  - Added `GET /api/tasks/:id/workspace`, `POST /api/tasks/:id/start`, `PUT /api/tasks/:id/draft`, idempotent `POST /api/tasks/:id/submit` (supports 0+ files, preserves other employees' progress, never auto-completes the task), `POST /api/tasks/:id/review` (`start_review`, `accept`, `request_revision` with required reason, `comment`), `POST /api/tasks/:id/archive`, `PUT /api/tasks/:id/attachments/meta`, `PUT /api/tasks/:id/participants` (role exclusivity + notify newly added users only), and `GET /api/tasks/:id/submissions`.
+  - Kept `GET /api/state` strictly constant query count (`small=8, big=8`) via correlated scalar subqueries in `TASK_COLS`; hid internal `*_denied` security audit rows from employee task activity timelines.
+  - Extended `resolveNotificationTargetUrl` and frontend deep links to support `/#task/<id>?submission=<sid>`.
+- **Compact Role-Based Workspace UI (`public/js/features/task-workspace.js`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`):**
+  - Fixed header (title, workflow status, priority, 24h deadline + remaining time, context primary action, fullscreen toggle, universal `×` close), sticky footer, **5 tabs** (`Overview`, `Participants`, `Files & Results`, `Comments`, `Activity History`), collapsible advanced task settings, zero nested vertical scroll containers, and unsaved-draft close guard.
+  - Dedicated searchable Employee Picker dialog (search, department/role filters, avatars, single/multi select, count, Confirm/Cancel) replacing permanently expanded participant checkboxes.
+  - Attachments grouped strictly by uploader **employee ID** (distinct groups even for identical names), with department/title disambiguation, optional predefined + custom tags, category/tag/uploader/text filters, and zero file duplication or extra Nextcloud polling.
+  - Real-count Board progress summary strip (total responsible, not started, in progress, submitted, accepted, revision required, overdue — zero artificial percentages) and smart filter bar (`assigned_to_me`, `created_by_me`, `in_progress`, `awaiting_my_review`, `revision_required`, `overdue`, `completed`).
+  - Complete HY/RU/EN translations (0 duplicate keys), light & dark themes, responsive desktop (`1440×900`), tablet (`768×1024`), and mobile (`390×844`) layouts.
+- **Verification fixes caught by live Playwright E2E:** Fixed TDZ initialization of `render` in `task-workspace.js`, fixed attachment row lookup from `allItems.indexOf(it)` to deterministic composite key `source:fileId:linkId`, fixed checkbox sizing inside `.tw-picker-row` / `.tw-file-main`, stacked `.tw-dash-stat` cards for long Armenian labels, and kept `+ Պիտակ` single-line.
+
 ## 2.1.4 — 2026-12-24
 
 **Single Close Control in File Preview & Browser Test Sync (Schema `028`)**

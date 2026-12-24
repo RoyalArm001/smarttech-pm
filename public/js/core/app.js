@@ -154,7 +154,7 @@ let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
 const adminViews = new Set(['admin', 'users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
-const boardFilter = {project:'', assignee:'', approval:'', q:'', viewMode:'kanban', calMonth:''};
+const boardFilter = {project:'', assignee:'', approval:'', q:'', viewMode:'kanban', calMonth:'', smartFilter:'all'};
 const projFilter = {status:'', priority:'', q:''};
 const archiveFilter = {q:'', employeeId:'', projectId:'', department:'', dateFrom:'', dateTo:'', page:1};
 
@@ -2636,7 +2636,9 @@ function render() {
   if (INFO_VIEWS.has(base)) return renderInfoView(base, arg);
   if (base === 'project') return renderProject(Number(arg), view.split('/').slice(2));
   if (base === 'task') {
-    const targetTaskId = Number(arg);
+    const [rawTaskId, rawQs] = String(arg || '').split('?');
+    const targetTaskId = Number(rawTaskId);
+    const subIdParam = Number(new URLSearchParams(rawQs || '').get('submission') || 0) || null;
     const fallback = canOpenView('board') ? 'board' : (canOpenView('mine') ? 'mine' : navigationFallback());
     view = fallback;
     try { history.replaceState(null, '', location.pathname + location.search + '#' + view); } catch { /* ignore */ }
@@ -2644,7 +2646,7 @@ function render() {
     renderedBase = view.split('/')[0];
     ({ dashboard: renderDashboard, projects: renderProjects, board: renderBoard, mine: renderMine }[renderedBase] || renderDashboard)();
     if (Number.isInteger(targetTaskId) && targetTaskId > 0) {
-      if (S.tasks.some(x => x.id === targetTaskId)) editTask(targetTaskId);
+      if (S.tasks.some(x => x.id === targetTaskId)) editTask(targetTaskId, subIdParam ? { submissionId: subIdParam } : {});
       else toast('Задача не найдена или нет доступа', true);
     }
     return;
@@ -4282,10 +4284,16 @@ function taskCard(t) {
   const isTicket = t.workflowType === 'ticket' || (t.approvalStage && t.approvalStage !== 'none');
   const clTot = Number(t.checklistTotal || 0);
   const clDone = Number(t.checklistDone || 0);
+  const subCnt = Number(t.submittedCount || 0);
+  const revCnt = Number(t.revisionCount || 0);
+  const tw = window.SmartTechTaskWorkspace;
   return `<div class="task" data-act="edit-task" data-id="${t.id}" ${canEditTask(t) ? 'draggable="true"' : ''}>
     <div class="p">${isTicket ? `<span class="ticket-code">#TK-${t.id}</span> ` : ''}${esc(project(t.projectId)?.name || '')}</div>
     <div class="t">${esc(t.title)}</div>
     <div class="m">${badge(PRIO[t.priority], PRIO_CLS[t.priority])}
+      ${tw && t.workflowStatus && t.workflowStatus !== 'assigned' && t.workflowStatus !== 'in_progress' ? tw.wfBadge(t.workflowStatus) : ''}
+      ${subCnt > 0 ? `<span class="badge b-warn">📤 ${subCnt}</span>` : ''}
+      ${revCnt > 0 ? `<span class="badge b-bad">↩ ${revCnt}</span>` : ''}
       ${approvalBadge(t)}
       ${clTot ? `<span class="badge ${clDone === clTot ? 'b-ok' : 'b-mute'}">☑ ${clDone}/${clTot}</span>` : ''}
       ${t.due ? `<span>📅 ${esc(fmtDate(t.due))}</span>` : ''}
@@ -4353,21 +4361,25 @@ function renderTaskCalendar(list) {
 function renderBoard() {
   const recBtn = `<button type="button" class="btn" data-act="open-recurring">${esc(AppI18n.translate('Повторяющиеся задачи'))}</button>`;
   setHeader('Доска задач', `<div class="hdr-actions">${recBtn}${hasPerm('tasks_manage') ? btnNewTask : ''}</div>`);
+  const tw = window.SmartTechTaskWorkspace;
   const q = boardFilter.q.toLowerCase();
   const scopedAll = S.tasks.filter(t => (!boardFilter.project || String(t.projectId) === boardFilter.project)
     && (!boardFilter.assignee || isParticipant(t, Number(boardFilter.assignee)))
-    && (!q || `${t.title} ${t.description} #tk-${t.id}`.toLowerCase().includes(q)));
+    && (!q || `${t.title} ${t.description} ${t.instructions || ''} #tk-${t.id}`.toLowerCase().includes(q)));
   const baseList = scopedAll.filter(t => !isArchivedTask(t));
   const archivedCount = scopedAll.length - baseList.length;
   const waitCount = baseList.filter(awaitingMyApproval).length;
   if (boardFilter.approval === 'approved') boardFilter.approval = '';
-  const list = baseList.filter(t => {
+  const smartKey = boardFilter.smartFilter || 'all';
+  const list = (smartKey === 'completed' ? scopedAll : baseList).filter(t => {
+    if (smartKey !== 'all' && tw?.matchesFilter && !tw.matchesFilter(t, smartKey, S.me)) return false;
     if (!boardFilter.approval) return true;
     if (boardFilter.approval === 'mine_wait') return awaitingMyApproval(t);
     return (t.approvalStage || 'none') === boardFilter.approval;
   });
   const isCal = boardFilter.viewMode === 'calendar';
   $('#view').innerHTML = `
+    ${tw?.renderDashboardStrip ? tw.renderDashboardStrip(scopedAll, S.me) : ''}
     <div class="filters">
       <select id="bp"><option value="">Все проекты</option>${S.projects.map(p => `<option value="${p.id}" ${boardFilter.project === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
       <select id="ba"><option value="">Все участники</option>${S.users.map(u => `<option value="${u.id}" ${boardFilter.assignee === String(u.id) ? 'selected' : ''}>${esc(u.name)}${u.active ? '' : ' (отключён)'}</option>`).join('')}</select>
@@ -4377,6 +4389,7 @@ function renderBoard() {
         <button type="button" class="btn sm ${isCal ? 'primary' : ''}" id="bvCalBtn">📅 ${esc(AppI18n.translate('Календарь'))}</button>
       </div>
     </div>
+    ${tw?.renderFilterBar ? tw.renderFilterBar(scopedAll, smartKey, S.me) : ''}
     <div class="filters tabs">
       <button type="button" class="btn sm ${boardFilter.approval === '' ? 'primary' : ''}" data-act="board-approval" data-stage="">Активные · ${baseList.length}</button>
       <button type="button" class="btn sm ${boardFilter.approval === 'mine_wait' ? 'primary' : ''}" data-act="board-approval" data-stage="mine_wait">Ждут меня · ${waitCount}</button>
@@ -4387,16 +4400,20 @@ function renderBoard() {
     </div>
     ${isCal ? renderTaskCalendar(list) : `<div class="board">${Object.entries(STATUS_T).filter(([st]) => st !== 'cancelled').map(([st, label]) => {
       const col = st === 'done'
-        ? []
+        ? (smartKey === 'completed' ? list.filter(t => t.status === 'done') : [])
         : list.filter(t => t.status === st).sort((a, b) => PRIO_ORDER[a.priority] - PRIO_ORDER[b.priority] || (a.due || '9').localeCompare(b.due || '9'));
       const emptyHint = st === 'done'
         ? esc(AppI18n.translate('Перетащите сюда для завершения и переноса в архив'))
         : esc(AppI18n.translate('Перетащите задачу сюда'));
-      return `<div class="col ${st === 'done' ? 'col-archive-drop' : ''}" data-status="${st}"><h3>${label}<span>${st === 'done' ? archivedCount : col.length}</span></h3>
+      return `<div class="col ${st === 'done' ? 'col-archive-drop' : ''}" data-status="${st}"><h3>${label}<span>${st === 'done' ? (smartKey === 'completed' ? col.length : archivedCount) : col.length}</span></h3>
         ${col.map(taskCard).join('') || `<div class="empty small">${emptyHint}${st === 'done' && archivedCount ? `<div class="mt-8"><button type="button" class="link" data-act="open-archive">${esc(AppI18n.translate('Открыть архив'))} (${archivedCount}) →</button></div>` : ''}</div>`}</div>`;
     }).join('')}</div>`}`;
   $('#bp').onchange = e => { boardFilter.project = e.target.value; renderBoard(); };
   $('#ba').onchange = e => { boardFilter.assignee = e.target.value; renderBoard(); };
+  document.querySelectorAll('[data-tw-filter]').forEach(btn => btn.onclick = () => {
+    boardFilter.smartFilter = btn.dataset.twFilter;
+    renderBoard();
+  });
   $('#bvKanbanBtn')?.addEventListener('click', () => { boardFilter.viewMode = 'kanban'; renderBoard(); });
   $('#bvCalBtn')?.addEventListener('click', () => { boardFilter.viewMode = 'calendar'; renderBoard(); });
   const shiftCal = delta => {
@@ -4432,12 +4449,13 @@ function renderBoard() {
 }
 
 /* ---------- Мои задачи ---------- */
-const MY_ROLES = {assignee:'Исполнитель', coassignee:'Соисполнитель', manager:'Менеджер', director:'Директор', watcher:'Наблюдатель', creator:'Автор'};
+const MY_ROLES = {assignee:'Исполнитель', coassignee:'Соисполнитель', reviewer:'Проверяющий', manager:'Менеджер', director:'Директор', watcher:'Наблюдатель', creator:'Автор'};
 const mineFilter = {role:''};
 function myRoles(t) {
   const me = S.me.id, r = [];
   if (t.assigneeId === me) r.push('assignee');
   if ((t.coassignees || []).includes(me)) r.push('coassignee');
+  if (t.reviewerId === me) r.push('reviewer');
   if (t.managerId === me) r.push('manager');
   if (t.directorId === me) r.push('director');
   if ((t.watchers || []).includes(me)) r.push('watcher');
@@ -6099,7 +6117,9 @@ const SmartTechDialog = (() => {
   }
   function requestClose(dlg) {
     if (!dlg) return;
-    if (typeof dlg._requestClose === 'function') {
+    if (typeof dlg._twRequestClose === 'function') {
+      dlg._twRequestClose();
+    } else if (typeof dlg._requestClose === 'function') {
       dlg._requestClose();
     } else if (dlg.open) {
       dlg.close();
@@ -6724,6 +6744,40 @@ function editTask(id, preset = {}) {
   const duplicateSource = preset.duplicateSource || null;
   const existingTask = id ? (S.tasks.find(x => x.id === id) || preset.archivedTask || null) : null;
   if (!existingTask && !duplicateSource && !S.projects.length) { toast(isMgr() ? 'Сначала создайте проект' : 'Пока нет проектов', true); if (isMgr()) go('projects'); return; }
+  // Route existing task opens into the compact role-based Task Workspace (auto-starts only for responsible employee on explicit open).
+  if (id && existingTask && !duplicateSource && window.SmartTechTaskWorkspace?.open) {
+    return window.SmartTechTaskWorkspace.open(id, { ...preset, archivedTask: existingTask }, {
+      api,
+      toast,
+      refresh,
+      getState: () => S,
+      fmtDateTime,
+      fmtBytes,
+      taskDeadlineBadgesHtml,
+      openTaskAttachmentPreview,
+      downloadSharedFile,
+      uploadFileStream,
+      openPlatformFilePickerModal,
+      sendDeferredNotification,
+      attachMentionAutocomplete,
+      loadComments,
+      duplicateTask,
+      safeInternalFileHref,
+      safeExtHref,
+      detectPreviewKind,
+      hasPerm,
+      isAdmin,
+      userOpts,
+      managerOpts,
+      directorOpts,
+      getCurrentView: () => view,
+      onBoardRefresh: () => {
+        if (view === 'board') renderBoard();
+        else if (view === 'mine') renderMine();
+        else if (view === 'dashboard') renderDashboard();
+      },
+    });
+  }
   const t = duplicateSource ? null : existingTask;
   const sourceTask = duplicateSource || t;
   if (id && !t) return;
@@ -6867,14 +6921,17 @@ function editTask(id, preset = {}) {
       {name:'due', label:'Срок (дата и время)', type:'datetime-split', full:true},
       {name:'managerId', label:'Проверяющий менеджер', type:'select', options:managerOpts(sourceTask?.managerId), userPreview:true},
       {name:'directorId', label:'Утверждающий директор', type:'select', options:directorOpts(sourceTask?.directorId), userPreview:true},
+      {name:'reviewerId', label:'Проверяющий результата', type:'select', options:managerOpts(sourceTask?.reviewerId), userPreview:true},
       {name:'coassignees', label:'Соисполнители — помогают и могут менять задачу', type:'multi', options:peopleOpts(sourceTask?.coassignees)},
       {name:'watchers', label:'Наблюдатели — видят ход работы и комментируют', type:'multi', options:peopleOpts(sourceTask?.watchers)},
       {name:'description', label:'Описание', type:'textarea', full:true},
+      {name:'instructions', label:'Инструкции для исполнителя', type:'textarea', full:true},
     ],
     onSave: async d => {
       if (d.estimate === '') d.estimate = null;
       if (d.managerId === '') d.managerId = null;
       if (d.directorId === '') d.directorId = null;
+      if (d.reviewerId === '') d.reviewerId = null;
       if (t) return api('PUT', `/api/tasks/${t.id}`, d);
       if (draftChecklist.length) d.checklist = draftChecklist;
       if ($('#submitOnCreateChk')?.checked) d.submitForApproval = true;
