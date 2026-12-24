@@ -59,7 +59,7 @@ test('EN/AM/RU i18n dictionary has zero duplicate keys and translates UI & dynam
   }
 
   const missing = [];
-  for (const rel of ['../../public/js/core/app.js', '../../public/js/features/task-workspace.js', '../../public/js/features/integrations.js', '../../public/js/core/maintenance.js', '../../public/js/features/file-preview.js', '../../public/js/admin/employee-monitoring.js', '../../public/js/admin/system-admin.js']) {
+  for (const rel of ['../../public/js/core/app.js', '../../public/js/features/task-workspace.js', '../../public/js/features/workspace-customizer.js', '../../public/js/features/onboarding-tour.js', '../../public/js/admin/onboarding-admin.js', '../../public/js/features/integrations.js', '../../public/js/core/maintenance.js', '../../public/js/features/file-preview.js', '../../public/js/admin/employee-monitoring.js', '../../public/js/admin/system-admin.js']) {
     const code = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
     for (const m of code.matchAll(/\b(?:tr|AppI18n\.translate)\(\s*'((?:\\'|[^'])*)'/g)) {
       const k = m[1].replace(/\\'/g, "'").trim();

@@ -30,6 +30,7 @@ const app = createApp({
 }, { skipMigrationBackup: true });
 
 await app.start(0, '127.0.0.1');
+app.db.run('UPDATE workspace_admin_defaults SET onboarding_enabled = 0 WHERE id = 1');
 const origin = `http://127.0.0.1:${app.server.address().port}`;
 const errors = [];
 let browser;

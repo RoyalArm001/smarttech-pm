@@ -28,6 +28,7 @@ const pid = Number(app.db.run("INSERT INTO projects(name,client,status,priority,
 app.db.run('INSERT INTO project_members(project_id,user_id,role) VALUES(?,?,?)', pid, ids.manager, 'lead');
 app.db.run('INSERT INTO project_members(project_id,user_id,role) VALUES(?,?,?)', pid, ids.employee, 'member');
 const addr = await app.start(0, '127.0.0.1');
+app.db.run('UPDATE workspace_admin_defaults SET onboarding_enabled = 0 WHERE id = 1');
 const origin = 'http://127.0.0.1:' + addr.port;
 const errors = [];
 let browser;

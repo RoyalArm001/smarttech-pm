@@ -17,6 +17,7 @@ const password='LocalBrowser#2026!';
 const app=createApp({NODE_ENV:'test',HOST:'127.0.0.1',PORT:'0',SMARTTECH_DATA_DIR:dir,...mysql.env,ADMIN_EMAIL:'super_admin@example.invalid',ADMIN_PASSWORD:password,DATA_ENCRYPTION_KEY:randomBytes(32).toString('hex'),AUTH_TOKEN_SECRET:randomBytes(32).toString('hex'),BACKUP_ENCRYPTION_KEY:randomBytes(32).toString('hex')});
 for(const role of ['admin','hr','manager','employee']) app.db.run('INSERT INTO users(name,email,password_hash,access) VALUES(?,?,?,?)',role,role+'@example.invalid',hashPasswordSync(password),role);
 const addr=await app.start(0,'127.0.0.1'),origin='http://127.0.0.1:'+addr.port;
+app.db.run('UPDATE workspace_admin_defaults SET onboarding_enabled = 0 WHERE id = 1');
 let browser;
 const errors=[];
 try {

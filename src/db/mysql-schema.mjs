@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '029';
+export const MYSQL_SCHEMA_VERSION = '030';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1501,6 +1501,45 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS task_workflow_events (
  CONSTRAINT fk_twe_target FOREIGN KEY (target_user_id) REFERENCES users(id) ON DELETE SET NULL,
  CONSTRAINT fk_twe_sub FOREIGN KEY (submission_id) REFERENCES task_submissions(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_workspace_backgrounds (
+ user_id BIGINT NOT NULL PRIMARY KEY,
+ mime VARCHAR(32) NOT NULL,
+ data_b64 LONGTEXT NOT NULL,
+ width INT NOT NULL DEFAULT 0,
+ height INT NOT NULL DEFAULT 0,
+ size_bytes INT NOT NULL DEFAULT 0,
+ version INT NOT NULL DEFAULT 1,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT fk_uwb_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_onboarding_state (
+ user_id BIGINT NOT NULL PRIMARY KEY,
+ status VARCHAR(24) NOT NULL DEFAULT 'not_started',
+ current_step INT NOT NULL DEFAULT 1,
+ completed_steps_json TEXT NULL,
+ skipped_steps_json TEXT NULL,
+ seen_tours_json TEXT NULL,
+ seen_features_json TEXT NULL,
+ recommended_template VARCHAR(32) NOT NULL DEFAULT 'standard',
+ started_at DATETIME NULL DEFAULT NULL,
+ completed_at DATETIME NULL DEFAULT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_uos_status (status),
+ CONSTRAINT fk_uos_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS workspace_admin_defaults (
+ id INT NOT NULL PRIMARY KEY,
+ onboarding_enabled TINYINT NOT NULL DEFAULT 1,
+ role_templates_json TEXT NULL,
+ default_visible_sections_json TEXT NULL,
+ enabled_backgrounds_json TEXT NULL,
+ onboarding_steps_json TEXT NULL,
+ mandatory_steps_json TEXT NULL,
+ feature_hints_version INT NOT NULL DEFAULT 1,
+ updated_by BIGINT NULL DEFAULT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT fk_wad_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
 const SCHEMA_LEDGER = [
@@ -1533,6 +1572,7 @@ const SCHEMA_LEDGER = [
   ['027', '027_recurring_tasks.sql'],
   ['028', '028_task_completion_tracking.sql'],
   ['029', '029_intelligent_task_workflow.sql'],
+  ['030', '030_workspace_customization_and_onboarding.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -2007,6 +2047,28 @@ export function upgradeMysqlSchema(db) {
        VALUES (1, 1, '["super_admin","admin","manager","employee"]', '["pm.read","pm.write","chat.read"]', 0, 120)`
     );
   } catch { /* non-fatal if table newly initialized */ }
+  try {
+    db.run('INSERT IGNORE INTO workspace_admin_defaults (id) VALUES (1)');
+  } catch { /* non-fatal if table newly initialized */ }
+  const has030 = Boolean(currentMain) || (
+    mysqlTableExists(db, 'schema_migrations')
+    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '030'))
+  );
+  if (!has030 && mysqlTableExists(db, 'user_onboarding_state') && mysqlTableExists(db, 'users')) {
+    try {
+      db.run(`INSERT IGNORE INTO user_onboarding_state (user_id, status, current_step, recommended_template)
+        SELECT id, 'skipped', 1,
+          CASE access
+            WHEN 'super_admin' THEN 'management'
+            WHEN 'admin' THEN 'management'
+            WHEN 'manager' THEN 'project_management'
+            WHEN 'hr' THEN 'standard'
+            ELSE 'employee'
+          END
+        FROM users`);
+    } catch { /* non-fatal on fresh schemas */ }
+    changed = true;
+  }
   try {
     db.run('INSERT IGNORE INTO nextcloud_control_settings (id) VALUES (1)');
   } catch { /* non-fatal if table newly initialized */ }

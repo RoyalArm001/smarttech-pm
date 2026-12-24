@@ -31,6 +31,7 @@ const pid2 = Number(app.db.run("INSERT INTO projects(name,status,priority,owner_
 app.db.run('INSERT INTO project_members(project_id,user_id,role) VALUES(?,?,?)', pid2, ids.manager, 'lead');
 app.db.run("INSERT INTO tasks(project_id,title,status,priority,assignee_id,created_by) VALUES(?,'Чужая задача','todo','low',?,?)", pid2, ids.manager, ids.manager);
 const addr = await app.start(0, '127.0.0.1');
+app.db.run('UPDATE workspace_admin_defaults SET onboarding_enabled = 0 WHERE id = 1');
 const origin = 'http://127.0.0.1:' + addr.port;
 const errors = [];
 let browser;

@@ -10,6 +10,7 @@ import { parseEnv } from 'node:util';
 import { DIST_PUBLIC_DIR, PUBLIC_DIR, isSubpath, resolveLiveSmtpConfig } from '../core/config.mjs';
 import { registerStorageRoutes } from '../storage/storage-routes.mjs';
 import { registerSettingsRoutes } from './settings-routes.mjs';
+import { registerWorkspaceCustomizationRoutes, normalizeAdminDefaults, normalizeOnboardingState } from './workspace-customization.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from '../integrations/integrations-routes.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from '../integrations/nextcloud-control.mjs';
@@ -1895,6 +1896,7 @@ export function createRoutes(db, cfg, opts = {}) {
   /* ==================== Scoped State ==================== */
   // Personal settings and profile photos (own account only); see settings-routes.mjs.
   const settings = registerSettingsRoutes(route, workDb, db);
+  const wsCustom = registerWorkspaceCustomizationRoutes(route, { db, workDb, settings });
 
   route('GET', '/api/state', { allowDuringSetup: true }, ({ auth, user }) => {
     if (cfg.setupMode) {
@@ -1954,6 +1956,13 @@ export function createRoutes(db, cfg, opts = {}) {
     let extras = true;
     let includesArchived = false;
     try {
+      const sql030 = userSql
+        .replace('{X}', ", u.position_id AS positionId, u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id, COALESCE(uwb.version, 0) AS bg_version, uos.status AS onb_status, uos.current_step AS onb_step, (SELECT onboarding_enabled FROM workspace_admin_defaults WHERE id = 1) AS wad_onb_enabled")
+        .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ? LEFT JOIN user_workspace_backgrounds uwb ON uwb.user_id = u.id AND uwb.user_id = ? LEFT JOIN user_onboarding_state uos ON uos.user_id = u.id AND uos.user_id = ?');
+      rawUsers = workDb.all(sql030, ...placeholders(sql030));
+      includesArchived = fullUsers || allowTeam;
+    } catch {
+    try {
       const sql018 = userSql
         .replace('{X}', ", u.position_id AS positionId, u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id")
         .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ?');
@@ -1983,6 +1992,7 @@ export function createRoutes(db, cfg, opts = {}) {
           rawUsers = workDb.all(basicSql, ...placeholders(basicSql));
         }
       }
+    }
     }
     let archivedUsers = [];
     if (includesArchived) {
@@ -2018,6 +2028,12 @@ export function createRoutes(db, cfg, opts = {}) {
     }
       const meRow = rawUsers.find(u => Number(u.id) === Number(user.id));
       const myPrefs = extras && meRow ? settings.prefsFromRow(meRow) : settings.readPrefsRow(user.id);
+      const meOnbEnabled = meRow && 'wad_onb_enabled' in meRow ? Boolean(Number(meRow.wad_onb_enabled ?? 1)) : true;
+      const meOnb = normalizeOnboardingState(
+        meRow && 'onb_status' in meRow && meRow.onb_status ? { status: meRow.onb_status, current_step: meRow.onb_step } : null,
+        user.access,
+        normalizeAdminDefaults(null)
+      );
       const enrichHierarchy = row => ({
         ...row,
         positionId: row.positionId ? Number(row.positionId) : null,
@@ -2028,7 +2044,7 @@ export function createRoutes(db, cfg, opts = {}) {
         directorId: row.directorId ? Number(row.directorId) : null,
       });
       archivedUsers = archivedUsers.map(enrichHierarchy);
-      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, deletedAt: _d, ...u }) => enrichHierarchy({ ...u, avatarVersion: Number(av || 0) }));
+      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, bg_version: _bg, onb_status: _os, onb_step: _ost, wad_onb_enabled: _wo, deletedAt: _d, ...u }) => enrichHierarchy({ ...u, avatarVersion: Number(av || 0) }));
       const users = rawUsers.map(u => (fullUsers
         ? {
             ...u,
@@ -2132,6 +2148,10 @@ export function createRoutes(db, cfg, opts = {}) {
           csrfToken: auth.csrfCookie || undefined,
           preferences: myPrefs.preferences,
           preferencesStored: myPrefs.stored,
+          workspaceConfig: myPrefs.workspaceConfig || null,
+          backgroundVersion: Number(myPrefs.backgroundVersion || 0),
+          onboarding: { status: meOnb.status, currentStep: meOnb.currentStep, recommendedTemplate: meOnb.recommendedTemplate },
+          onboardingEnabled: meOnbEnabled,
           avatarVersion: meRow ? Number(meRow.avatar_version || 0) : 0,
           gender: meRow?.gender || 'unspecified',
           nationality: meRow?.nationality || '',

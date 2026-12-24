@@ -1783,6 +1783,48 @@ export function diagnoseTaskWorkflowIntegrityLocal(db) {
   return { status, checked: true, issues };
 }
 
+export function diagnoseWorkspaceCustomizationLocal(db) {
+  const issues = [];
+  if (!db || db.isSetupMemory) return { status: DIAG_STATUS.HEALTHY, checked: false, issues };
+  const hasPrefs = dbHasTable(db, 'user_preferences');
+  const hasOnb = dbHasTable(db, 'user_onboarding_state');
+  const hasBg = dbHasTable(db, 'user_workspace_backgrounds');
+  if (!hasPrefs && !hasOnb && !hasBg) return { status: DIAG_STATUS.HEALTHY, checked: false, issues };
+  const add = (code, severity, message, count = 0) => {
+    issues.push({ code, severity, component: 'workspace_customization', message, count });
+  };
+  try {
+    if (hasPrefs) {
+      const rows = db.all('SELECT user_id, prefs_json FROM user_preferences');
+      let badJson = 0;
+      for (const r of rows) {
+        try {
+          const parsed = JSON.parse(String(r.prefs_json || '{}'));
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) badJson++;
+        } catch { badJson++; }
+      }
+      if (badJson > 0) add('WORKSPACE_PREFS_BAD_JSON', 'warning', `Найдены повреждённые JSON-настройки рабочего пространства: ${badJson}`, badJson);
+    }
+    if (hasOnb) {
+      const orphanOnb = db.get('SELECT COUNT(*) AS n FROM user_onboarding_state o WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = o.user_id)');
+      if (Number(orphanOnb?.n || 0) > 0) add('WORKSPACE_ONBOARDING_ORPHAN', 'warning', `Осиротевшие записи онбординга: ${orphanOnb.n}`, Number(orphanOnb.n));
+      const badSt = db.get("SELECT COUNT(*) AS n FROM user_onboarding_state WHERE status NOT IN ('not_started', 'in_progress', 'completed', 'skipped')");
+      if (Number(badSt?.n || 0) > 0) add('WORKSPACE_ONBOARDING_BAD_STATUS', 'warning', `Некорректные статусы онбординга: ${badSt.n}`, Number(badSt.n));
+    }
+    if (hasBg) {
+      const orphanBg = db.get('SELECT COUNT(*) AS n FROM user_workspace_backgrounds b WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = b.user_id)');
+      if (Number(orphanBg?.n || 0) > 0) add('WORKSPACE_BG_ORPHAN', 'warning', `Осиротевшие фоновые изображения: ${orphanBg.n}`, Number(orphanBg.n));
+      const badMime = db.get("SELECT COUNT(*) AS n FROM user_workspace_backgrounds WHERE mime NOT IN ('image/png', 'image/jpeg', 'image/webp')");
+      if (Number(badMime?.n || 0) > 0) add('WORKSPACE_BG_INVALID_MIME', 'critical', `Недопустимый MIME-тип фонового изображения: ${badMime.n}`, Number(badMime.n));
+    }
+  } catch (err) {
+    add('WORKSPACE_DIAG_ERROR', 'warning', `Проверка настроек рабочего пространства пропущена: ${sanitizeErrorMessage(err?.message || '')}`);
+  }
+  const hasCritical = issues.some(i => i.severity === 'critical');
+  const status = hasCritical ? DIAG_STATUS.CRITICAL : (issues.length ? DIAG_STATUS.WARNING : DIAG_STATUS.HEALTHY);
+  return { status, checked: true, issues };
+}
+
 export async function runDiagnosticSuite(db, cfg, {
   mode = 'local', // 'local' | 'full' | 'employee' | 'integration'
   triggerSource = 'manual',
@@ -1903,6 +1945,13 @@ export async function runDiagnosticSuite(db, cfg, {
         checkedComponents.push('task_workflow');
         countStatus(taskWfDiag.status);
         for (const p of taskWfDiag.issues) remainingProblems.push(p);
+      }
+
+      const wsCustDiag = diagnoseWorkspaceCustomizationLocal(db);
+      if (wsCustDiag.checked) {
+        checkedComponents.push('workspace_customization');
+        countStatus(wsCustDiag.status);
+        for (const p of wsCustDiag.issues) remainingProblems.push(p);
       }
 
       if (mode === 'full' && (allowExternal || settings.externalVerificationEnabled)) {

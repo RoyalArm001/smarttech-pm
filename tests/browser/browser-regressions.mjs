@@ -19,6 +19,7 @@ for (const role of ['admin', 'employee']) app.db.run('INSERT INTO users(name,ema
 const empId = app.db.get("SELECT id FROM users WHERE access='employee'").id;
 app.db.run("INSERT INTO notifications (user_id, type, title, body, created_at) VALUES (?, 'task_assigned', 'Назначена задача: QA', '', datetime('now'))", empId);
 const addr = await app.start(0, '127.0.0.1');
+app.db.run('UPDATE workspace_admin_defaults SET onboarding_enabled = 0 WHERE id = 1');
 const origin = 'http://127.0.0.1:' + addr.port;
 let browser;
 const errors = [];

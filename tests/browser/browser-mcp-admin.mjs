@@ -49,6 +49,7 @@ cfg.integrations.allowLocalInTest = true;
 
 const rawDb = openDatabase(path.join(dir, 't.db'));
 initSqliteBackupSchema(rawDb.raw);
+rawDb.run('UPDATE workspace_admin_defaults SET onboarding_enabled = 0 WHERE id = 1');
 const db = Object.assign(Object.create(rawDb), {
   isConnected: () => true,
   isSetupMemory: false,

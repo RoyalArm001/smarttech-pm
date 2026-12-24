@@ -928,3 +928,17 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - On `v2.1.5` (`746ce30`), `browser`, `hosting`, `mobile`, and `mysql-staging` all passed, and 109/110 server tests passed across Node `22.13.0`, `22.23.5`, `22`, and `24`.
 - Sole failure: `tests/features/task-workflow.test.mjs:97` sent `members` instead of `memberIds` to `POST /api/projects`.
 - Fixed `memberIds` and bumped cleanly to **`v2.1.6`** (Schema unchanged at **`029`**; never force-moved pushed tag `v2.1.5`).
+- CI verified **9/9 SUCCESS** on both tag `v2.1.6` (`51617409113`) and `main` (`51617408357`). Release published: `https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.1.6`.
+
+---
+
+## 51. 2026-12-24 — Antigravity: `v2.1.7` Personal Workspace Customization & Intelligent Onboarding (Schema `030`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.1.7 Workspace Customization & Onboarding log](worklogs/antigravity/antigravity-2026-12-24-v217-workspace-customization-and-onboarding.md)
+- **Base / Version:** `2e7a5ad` (`v2.1.6`) → **`v2.1.7`** (Schema **`030`**)
+- **Implemented:**
+  1. Additive Schema `030` (`migrations/030_workspace_customization_and_onboarding.sql`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`): `user_workspace_backgrounds`, `user_onboarding_state`, `workspace_admin_defaults`. Versioned `workspaceConfig` (`schemaVersion: 2`) inside `user_preferences.prefs_json` keeping legacy `/api/me/preferences` 100% intact. Historical `001..029` untouched.
+  2. Backend routes & Diagnostics (`src/routes/settings-routes.mjs`, `src/routes/workspace-customization.mjs`, `src/routes/routes.mjs`, `src/diagnostics/diagnostics.mjs`): strict server-side validation (no HTML/JS/CSS injection), private raster background upload/serve (`SVG` refused), onboarding state lifecycle, Super Admin defaults (never overwrite existing user prefs), explicit-confirm reset, lightweight dashboard feed (zero Nextcloud calls), `diagnoseWorkspaceCustomizationLocal(db)`, constant `GET /api/state` queries (`8`).
+  3. Frontend modules (`public/js/features/workspace-customizer.js`, `public/js/features/onboarding-tour.js`, `public/js/admin/onboarding-admin.js`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`): 6 role-recommended workspace templates, CSP-safe background studio with live preview & contrast scrim, drag-and-drop + accessible 13-widget dashboard, personal nav reorder/pin/hide/shortcuts, 7-step onboarding wizard (safe with forced password/2FA), reusable spotlight tour engine, Super Admin onboarding panel (`#onboarding`), 182 new HY/RU/EN keys (0 duplicates).
+  4. Added `tests/features/workspace-onboarding.test.mjs`, extended `tests/features/i18n-ui.test.mjs`, updated schema `030` assertions across 6 existing tests.
+- **Verification (local):** 17/17 API checks PASS (`GET /api/state`: `small=8, big=8`, private backgrounds, strict validation, RBAC, Diagnostics healthy), Playwright Chrome Desktop/Dark/Mobile checks PASS (0 console/page errors, 0px mobile overflow, 8 screenshots inspected), `i18n-ui.test.mjs` 2/2 PASS, SQLite migration tests (v1.0.0→030, 007→030, 005→030) PASS. CI 9/9 verification runs upon push.

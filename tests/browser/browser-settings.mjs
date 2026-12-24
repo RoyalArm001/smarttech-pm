@@ -28,6 +28,7 @@ for (let i = 1; i <= 4; i++) {
   app.db.run("INSERT INTO tasks(project_id,title,status,priority,assignee_id,due_date,created_by) VALUES(?,?,?,?,?,'2026-12-20',?)", pid, `Задача ${i}`, 'todo', 'medium', i % 2 ? ids.employee : ids.manager, ids.manager);
 }
 const addr = await app.start(0, '127.0.0.1');
+app.db.run('UPDATE workspace_admin_defaults SET onboarding_enabled = 0 WHERE id = 1');
 const origin = 'http://127.0.0.1:' + addr.port;
 const errors = [];
 let browser;

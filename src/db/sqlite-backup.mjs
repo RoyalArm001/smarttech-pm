@@ -1273,6 +1273,51 @@ export const TABLE_SPECS = [
       from_status: '', to_status: '', note: '', details_json: '{}',
     },
   },
+  {
+    table: 'user_workspace_backgrounds',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: ['user_id', 'mime', 'data_b64', 'width', 'height', 'size_bytes', 'version', 'updated_at'],
+    defaults: { width: 0, height: 0, size_bytes: 0, version: 1 },
+  },
+  {
+    table: 'user_onboarding_state',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['started_at', 'completed_at', 'updated_at']),
+    cols: [
+      'user_id', 'status', 'current_step', 'completed_steps_json', 'skipped_steps_json',
+      'seen_tours_json', 'seen_features_json', 'recommended_template',
+      'started_at', 'completed_at', 'updated_at',
+    ],
+    defaults: {
+      status: 'not_started', current_step: 1,
+      completed_steps_json: '[]', skipped_steps_json: '[]',
+      seen_tours_json: '[]', seen_features_json: '[]',
+      recommended_template: 'standard', started_at: null, completed_at: null,
+    },
+  },
+  {
+    table: 'workspace_admin_defaults',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'id', 'onboarding_enabled', 'role_templates_json', 'default_visible_sections_json',
+      'enabled_backgrounds_json', 'onboarding_steps_json', 'mandatory_steps_json',
+      'feature_hints_version', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      onboarding_enabled: 1, role_templates_json: '{}',
+      default_visible_sections_json: '[]', enabled_backgrounds_json: '[]',
+      onboarding_steps_json: '[]', mandatory_steps_json: '[]',
+      feature_hints_version: 1, updated_by: null,
+    },
+  },
 ];
 
 export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {

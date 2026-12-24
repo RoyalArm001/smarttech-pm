@@ -152,7 +152,7 @@ let S = {me:null, users:[], projects:[], tasks:[]};
 let view = location.hash.slice(1) || 'dashboard';
 let lastWorkspaceView = 'dashboard';
 let lastAdminView = 'admin';
-const adminViews = new Set(['admin', 'users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'setup', 'system']);
+const adminViews = new Set(['admin', 'users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'onboarding', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
 const boardFilter = {project:'', assignee:'', approval:'', q:'', viewMode:'kanban', calMonth:'', smartFilter:'all'};
 const projFilter = {status:'', priority:'', q:''};
@@ -2465,6 +2465,7 @@ function canOpenView(name) {
   if (base === 'setup') return isSuperAdmin();
   if (base === 'problems') return isAdmin();
   if (base === 'mcp') return isAdmin();
+  if (base === 'onboarding') return isSuperAdmin();
   if (base === 'worktime') return isSuperAdmin();
   if (base === 'admin') return ['users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'setup', 'system'].some(canOpenView);
   if (base === 'users') return canManageUsers() && hasPerm('team');
@@ -2543,6 +2544,19 @@ function syncNavigation() {
     if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
   });
   $('#backupBtn').hidden = !admin || Boolean(S.setupMode) || !isAdmin();
+  if (window.SmartTechWorkspace?.applySidebarNav && S.me) {
+    window.SmartTechWorkspace.applySidebarNav(S.me.workspaceConfig, {
+      canOpenView,
+      onShortcut: target => {
+        if (target === 'action:new-task') editTask(null);
+        else if (target === 'action:new-ticket') editTask(null, { workflowType: 'ticket' });
+        else if (target === 'action:new-support') { go('support'); setTimeout(() => document.querySelector('#supNewBtn, [data-act="new-support"]')?.click(), 120); }
+        else go(target);
+      },
+    });
+    const scWrap = document.getElementById('wsSidebarShortcuts');
+    if (scWrap) scWrap.hidden = admin;
+  }
   const settingsBtn = $('#settingsBtn');
   if (settingsBtn) {
     settingsBtn.hidden = !canOpenView('settings');
@@ -2663,6 +2677,11 @@ function render() {
       isCurrentFn: beginPageLoad(view),
     });
   }
+  if (base === 'onboarding' && window.SmartTechOnboardingAdmin) {
+    return window.SmartTechOnboardingAdmin.renderAdminOnboarding($('#view'), {
+      api, toast, fmtDateTime, setHeader,
+    });
+  }
   if (base === 'worktime' && window.SmartTechWorkTimeAdmin) {
     return window.SmartTechWorkTimeAdmin.render({
       isCurrentFn: beginPageLoad(view),
@@ -2697,6 +2716,7 @@ function renderAdmin() {
     ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
     ['security', '🛡', 'Безопасность', '2FA, инциденты безопасности и аудит'],
     ['mcp', '🤖', 'Claude AI / MCP', 'Глобальный доступ, роли, права сотрудников, диагностика и аудит MCP'],
+    ...(isSuperAdmin() ? [['onboarding', '🧭', 'Онбординг и шаблоны', 'Шаблоны по ролям, фоны, шаги и статус обучения сотрудников']] : []),
     ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
     ['system/overview', '📊', 'Обзор системы', 'Состояние сервера, БД, обновлений, копий и ошибок'],
     ['system/diagnostics', '🩺', 'Диагностика', 'Здоровье системы, целостность данных, обновления, восстановление и история'],
@@ -3218,6 +3238,22 @@ const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задач
 
 /* ---------- Обзор ---------- */
 function renderDashboard() {
+  if (window.SmartTechWorkspace?.renderCustomDashboard && S.me?.workspaceConfig) {
+    window.SmartTechWorkspace.renderCustomDashboard($('#view'), {
+      S, api, toast, hasPerm, isOverdue, who, project, badge, progBar, dueCell, deadlineCell,
+      STATUS_P, PSTAT_CLS, PRIO, PRIO_CLS, btnNewTask, setHeader, fmtDateTime, fmtBytes, progress,
+      saveWorkspaceConfig: async patch => {
+        const r = await api('PUT', '/api/me/workspace-config', patch);
+        if (S.me) {
+          S.me.preferences = r.preferences;
+          S.me.workspaceConfig = r.workspaceConfig;
+          S.me.preferencesStored = true;
+        }
+        return r;
+      },
+    });
+    return;
+  }
   const dash = prefs().dashboard;
   const customize = `<button class="btn" data-act="nav" data-view="settings/dashboard" title="${esc(AppI18n.translate('Настроить обзор'))}">${esc(AppI18n.translate('⚙ Настроить'))}</button>`;
   setHeader('Обзор', `<div class="hdr-actions">${customize}${hasPerm('tasks_manage') ? btnNewTask : ''}</div>`);
@@ -8567,12 +8603,41 @@ async function syncPreferencesOnLoad(prevPrefs, seqAtStart) {
     } catch { /* keep defaults */ }
   }
   applyPreferences(S.me.preferences);
+  if (window.SmartTechWorkspace?.applyWorkspacePrefs) {
+    window.SmartTechWorkspace.applyWorkspacePrefs(S.me.workspaceConfig, S.me.backgroundVersion);
+  }
   if (!prefsSessionApplied) {
     prefsSessionApplied = true;
     const w = S.me.preferences.workspace;
     boardFilter.assignee = w.boardAssignee === 'me' ? String(S.me.id) : '';
     projFilter.status = w.projectsStatus || '';
     if (startViewPending && canOpenView(S.me.preferences.startView)) view = S.me.preferences.startView;
+    // Launch interactive onboarding wizard on first login (never interferes with password change / mandatory 2FA).
+    if (
+      window.SmartTechOnboarding?.openWizard
+      && S.me.onboardingEnabled !== false
+      && S.me.onboarding?.status === 'not_started'
+      && !S.me.mustChangePassword
+      && !S.me.mfaSetupRequired
+      && !location.hash.slice(1)
+    ) {
+      setTimeout(() => {
+        if (!S.me || S.setupMode) return;
+        window.SmartTechOnboarding.openWizard({
+          S, api, toast, canOpenView,
+          applyAllPrefs: (np, nws, bgv) => {
+            applyPreferences(np);
+            window.SmartTechWorkspace?.applyWorkspacePrefs(nws, bgv);
+            syncNavigation();
+            if (view === 'dashboard') renderDashboard();
+          },
+          onFinish: () => {
+            syncNavigation();
+            go(canOpenView(S.me.preferences?.startView) ? S.me.preferences.startView : navigationFallback());
+          },
+        });
+      }, 350);
+    }
   }
   startViewPending = false;
 }
@@ -9178,7 +9243,40 @@ async function renderSettings(section) {
         ${canOpenView('board') ? setRow('Доска задач по умолчанию', 'Фильтр при входе', segControl('workspace.boardAssignee', [['all', 'Все задачи'], ['me', 'Только мои']], w.boardAssignee)) : ''}
         ${canOpenView('projects') ? setRow('Проекты по умолчанию', 'Фильтр статуса при входе', selectControl('workspace.projectsStatus', [['', 'Все статусы'], ...Object.entries(STATUS_P)], w.projectsStatus, 'Проекты по умолчанию')) : ''}
         ${canOpenView('worklogs') ? setRow('Часы в новой записи', 'Значение по умолчанию в учёте времени', selectControl('workspace.worklogHours', [[0.5, '0.5 ч'], [1, '1 ч'], [2, '2 ч'], [4, '4 ч'], [8, '8 ч']], w.worklogHours, 'Часы в новой записи')) : ''}
-        </section>`);
+        </section><div id="wsStudioHost"></div>`);
+      if (window.SmartTechWorkspace?.renderCustomizerStudio) {
+        await window.SmartTechWorkspace.renderCustomizerStudio($('#wsStudioHost'), {
+          S, api, toast, canOpenView,
+          applyAllPrefs: (np, nws, bgv) => {
+            applyPreferences(np);
+            window.SmartTechWorkspace.applyWorkspacePrefs(nws, bgv);
+            syncNavigation();
+          },
+          onShortcut: target => {
+            if (target === 'action:new-task') editTask(null);
+            else if (target === 'action:new-ticket') editTask(null, { workflowType: 'ticket' });
+            else if (target === 'action:new-support') go('support');
+            else go(target);
+          },
+          onRestartOnboarding: async () => {
+            try { await api('POST', '/api/me/onboarding/restart', {}); } catch {}
+            window.SmartTechOnboarding?.openWizard({
+              S, api, toast, canOpenView,
+              applyAllPrefs: (np, nws, bgv) => {
+                applyPreferences(np);
+                window.SmartTechWorkspace.applyWorkspacePrefs(nws, bgv);
+                syncNavigation();
+              },
+              onFinish: () => {
+                syncNavigation();
+                go(canOpenView(S.me.preferences?.startView) ? S.me.preferences.startView : navigationFallback());
+              },
+            }, { force: true });
+          },
+        });
+      }
+      bindSettingsControls(sec);
+      return;
     } else if (sec === 'integrations' && window.SmartTechIntegrations) {
       await window.SmartTechIntegrations.renderIntegrationsSettings({ shell, isCurrent });
       return;

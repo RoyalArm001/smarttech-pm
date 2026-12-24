@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.7 — 2026-12-24
+
+**Personal Workspace Customization, Drag-and-Drop Dashboard, Guided Tours & Intelligent User Onboarding (Schema `030`)**
+
+- **Additive Schema `030` (`migrations/030_workspace_customization_and_onboarding.sql`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`):**
+  - Added `user_workspace_backgrounds` (private per-user raster background storage, PNG/JPEG/WebP magic-byte validated, SVG refused, max 1.5 MB), `user_onboarding_state` (status, current step, completed/skipped steps, seen tours/features, recommended template), and `workspace_admin_defaults` (single-row Super Admin onboarding defaults).
+  - Stored versioned `workspaceConfig` (`schemaVersion: 2`) cleanly inside `user_preferences.prefs_json` without modifying the legacy `/api/me/preferences` contract or losing existing user settings; historical migrations `001..029` untouched.
+  - Integrated `diagnoseWorkspaceCustomizationLocal(db)` into Diagnostics (invalid JSON, orphaned onboarding/background rows, invalid statuses/MIME).
+- **Backend Customization & Onboarding APIs (`src/routes/settings-routes.mjs`, `src/routes/workspace-customization.mjs`, `src/routes/routes.mjs`):**
+  - Added `GET/PUT /api/me/workspace-config`, `POST /api/me/preferences/reset`, `PUT/DELETE/GET /api/me/background` (private to owner, `CSP: default-src 'none'; sandbox`), `GET/PUT /api/me/onboarding`, `POST /api/me/onboarding/restart`, and lightweight `GET /api/workspace/dashboard-feed` (existing DB tables only; zero Nextcloud polling).
+  - Added Super Admin-only `GET /api/admin/onboarding`, `PUT /api/admin/onboarding/defaults` (never overwrites existing personal settings), `POST /api/admin/onboarding/users/:id/restart`, and `POST /api/admin/onboarding/users/:id/reset-workspace` (requires explicit `{ confirm: true }`).
+  - Kept `GET /api/state` strictly constant query count (`small=8, big=8`) via `LEFT JOIN`s; stripped all personal customization fields from `users[]`.
+  - Strict server-side allow-list validation: hex color regex, bounded brightness/blur/opacity, allow-listed nav sections/widgets/shortcuts — zero arbitrary HTML/JS/CSS injection.
+- **Frontend Customization Studio, Personalized Dashboard & Onboarding (`public/js/features/workspace-customizer.js`, `public/js/features/onboarding-tour.js`, `public/js/admin/onboarding-admin.js`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`):**
+  - **6 Workspace Templates:** `standard`, `employee`, `project_management`, `management`, `minimal`, `custom`, with non-forced role-based recommendation badges.
+  - **Background Studio (CSP `style-src 'self'` compliant):** Default, solid colors + custom hex, 6 gradients, 8 pure-CSS built-in presets, personal uploaded images (client-side optimized up to `1600px`), brightness/blur/opacity sliders, live preview, readability scrim.
+  - **Customizable Drag-and-Drop Dashboard:** 13 RBAC-gated widgets with drag-and-drop AND accessible keyboard/button reorder (`↑`/`↓`), resize (`S`/`M`/`L`/`Full`), hide/restore, single-request persistence.
+  - **Personal Navigation & Shortcuts:** Reorder, pin, hide (Settings, Help, notifications & security never hideable), restore hidden sections, compact/expanded sidebar, start page, up to 8 personal shortcuts.
+  - **7-Step New Employee Onboarding Wizard & Reusable Spotlight Tour:** Launches on first login without interrupting mandatory password change or mandatory 2FA; live contextual spotlight tooltips, progress bar, Next/Back/Skip/Pause/Resume/Restart, optional contextual hints without restarting full onboarding after updates.
+  - **Super Admin Panel (`#onboarding`):** Global toggle, role default templates, default visible sections, enabled built-in backgrounds, enabled/mandatory steps, employee status summary table, restart onboarding, explicitly confirmed layout reset.
+  - Complete HY/RU/EN translations (182 new keys, 0 duplicate keys), light/dark themes, responsive desktop/tablet/mobile.
+
 ## 2.1.6 — 2026-12-24
 
 **CI Test Payload Sync for `v2.1.5` Release (Schema `029`)**
