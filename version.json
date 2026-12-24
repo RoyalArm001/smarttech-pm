@@ -1,6 +1,6 @@
 {
-  "version": "2.1.3",
-  "releaseTitle": "v2.1.3 — Task Management UX/UI Improvements, Universal Dialog Close (X), 24h Deadlines & Completion Tracking (Schema 028)",
+  "version": "2.1.4",
+  "releaseTitle": "v2.1.4 — Task Management UX/UI Improvements, Universal Dialog Close (X), 24h Deadlines & Completion Tracking (Schema 028)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

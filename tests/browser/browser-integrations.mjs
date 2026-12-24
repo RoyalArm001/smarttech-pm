@@ -415,6 +415,7 @@ try {
     await page.locator('#draftClList').waitFor({ state: 'attached' });
     assert.equal(await page.locator('#dlgForm [name=title]').inputValue(), 'Existing Task');
     await page.locator('#dlgForm [name=title]').fill('Editable draft');
+    page.once('dialog', d => d.accept());
     await page.locator('#fCancel').click();
 
     // Disconnected chat gate: no local messaging input shown
@@ -538,6 +539,7 @@ try {
     await page.locator('#draftClList').waitFor({ state: 'attached' });
     assert.equal(await page.locator('#dlgForm [name=title]').inputValue(), 'Existing Task');
     await page.locator('#dlgForm [name=title]').fill('Editable draft');
+    page.once('dialog', d => d.accept());
     await page.locator('#fCancel').click();
 
     const checkNoOverflow = async label => {

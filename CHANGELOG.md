@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.1.4 — 2026-12-24
+
+**Single Close Control in File Preview & Browser Test Sync (Schema `028`)**
+
+- Removed the duplicate toolbar `"Закрыть"` button inside `.file-preview-dialog` when `window.SmartTechDialog` provides the universal upper-right `×` close button (`public/js/features/file-preview.js`), keeping a single clear close control while preserving standalone preview usage.
+- Updated `tests/browser/browser-integrations.mjs` to accept the intentional unsaved-changes confirmation when cancelling a modified duplicate task draft, and updated `tests/browser/browser-system-admin.mjs` to click the unified `#empCenterDlg > .dlg-x-close` button.
+
 ## 2.1.3 — 2026-12-24
 
 **CI Green Fix for `v2.1.2` Release (Zero Extra `/api/state` Queries & Async Modal Baseline)**

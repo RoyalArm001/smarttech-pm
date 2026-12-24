@@ -903,3 +903,9 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - Removed extra `getReminderSettings` SQL query in `GET /api/state` (reuses `reminderTz` from existing `tasks` query so `/api/state` stays strictly constant query count ≤ 8).
 - Added per-field `patchBaseline(name, value)` in `openForm` (`public/js/core/app.js`) so async-hydrated `maxStorageMb` and `nextcloudLogin` inputs inside Edit Employee never trigger false unsaved-changes confirmation prompts on Cancel / `×`.
 - Version bumped cleanly to **`v2.1.3`** (Schema unchanged at **`028`**; never force-moved pushed tag `v2.1.2`).
+
+### 49.2 v2.1.4 — File Preview Single Close Button & Browser Suite Sync (2026-12-24)
+
+- Removed duplicate toolbar `"Закрыть"` button inside `.file-preview-dialog` when `window.SmartTechDialog` provides `.dlg-x-close`.
+- Updated `tests/browser/browser-integrations.mjs` (accept unsaved-changes prompt on modified duplicate draft) and `tests/browser/browser-system-admin.mjs` (click `#empCenterDlg > .dlg-x-close`).
+- Version bumped cleanly to **`v2.1.4`** (Schema unchanged at **`028`**).

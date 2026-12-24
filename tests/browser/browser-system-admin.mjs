@@ -255,7 +255,7 @@ try {
   await page.evaluate(() => { window.dispatchEvent(new Event('online')); });
   await page.waitForTimeout(400);
   assert.equal(await page.locator('#empCenterDlg').evaluate(d => d.open), true, 'Background refresh must not close #empCenterDlg');
-  await page.locator('#ecCloseBtn').click();
+  await page.locator('#empCenterDlg > .dlg-x-close').click();
   await page.waitForTimeout(3200);
   page.off('request', onUsersReq);
   assert.equal(leakedSysReqs, 0, 'System polling timer must be cancelled after navigating to #users');

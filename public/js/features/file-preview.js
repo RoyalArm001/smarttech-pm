@@ -55,7 +55,7 @@
       try { if (document.fullscreenElement) await document.exitFullscreen(); else await dialog.requestFullscreen?.(); } catch { /* expanded dialog remains usable */ }
     }, 'Полноэкранный просмотр');
     if (download) button('Скачать', () => { if (typeof download === 'function') download(); else { const a=document.createElement('a'); a.href=safeUrl(download); a.download=''; a.click(); } });
-    button('Закрыть', () => dialog.close());
+    if (!window.SmartTechDialog) button('Закрыть', () => dialog.close());
     const cleanup = () => {
       if (closed) return; closed = true; controller.abort(); rendering?.cancel();
       window.removeEventListener('resize', onResize);
