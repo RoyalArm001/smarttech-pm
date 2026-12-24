@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.0 — 2026-12-24
+
+**Deterministic Top-Bar Scroll Reset in `browser-regressions.mjs` (Schema `031`)**
+
+- Fixed the intermittent 30s Playwright timeout in `tests/browser/browser-regressions.mjs` (`QA-14`) observed on the `v2.1.8` and `v2.1.9` tag CI runs (`#topProfileBtn` intercepted pointer events on `#languageSwitcher .flag-btn.active` whenever the previous `#users` dialog edit left `window.scrollY > 42` and the top bar remained scroll-collapsed).
+- Explicitly scrolls to top and waits for `#preferences` to expand before cycling languages in `QA-14` (Schema unchanged at **`031`**; `main` run of `v2.1.9` had already passed 9/9).
+
 ## 2.1.9 — 2026-12-24
 
 **Complete Workspace Drag-and-Drop, Appearance Background Studio, Scenic Image Gallery & Encrypted Disk Background Storage (Schema `031`)**

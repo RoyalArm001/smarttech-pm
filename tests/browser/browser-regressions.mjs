@@ -168,6 +168,10 @@ try {
     await page.locator('#fCancel').click();
 
     for (const language of ['en', 'am']) {
+      // Ensure the scroll-collapsed top bar is expanded before clicking #languageSwitcher (Playwright may have scrolled during #users edit / previous views).
+      await page.evaluate(() => { window.scrollTo(0, 0); window.dispatchEvent(new Event('scroll')); });
+      await page.waitForFunction(() => !document.querySelector('#preferences')?.classList.contains('is-scroll-collapsed'));
+      await page.waitForTimeout(260);
       for (let step = 0; step < 3; step++) {
         const cur = await page.locator('#languageSwitcher [aria-pressed="true"]').getAttribute('data-lang');
         if (cur === language) break;

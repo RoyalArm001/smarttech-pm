@@ -11,10 +11,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.1.9">
-    <img alt="Release" src="https://img.shields.io/badge/release-v2.1.9-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.2.0">
+    <img alt="Release" src="https://img.shields.io/badge/release-v2.2.0-2f81f7?style=for-the-badge">
   </a>
-  <img alt="Source Version" src="https://img.shields.io/badge/source-2.1.9-1f6feb?style=for-the-badge">
+  <img alt="Source Version" src="https://img.shields.io/badge/source-2.2.0-1f6feb?style=for-the-badge">
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
   </a>
@@ -56,15 +56,15 @@
 
 | Параметр | Значение |
 |---|---|
-| Application version | **2.1.9** (`main`) |
-| Release | [v2.1.9](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.1.9) (9/9 CI required) |
+| Application version | **2.2.0** (`main`) |
+| Release | [v2.2.0](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.2.0) (9/9 CI required) |
 | Versioning policy | Three-digit `0..9` minor/patch (`2.0.0 → 2.0.1 → … → 2.0.9 → 2.1.0 → … → 3.0.0`) |
 | Database schema | **031** (83 tables, additive migrations, encrypted SQLite backup compatible) |
 | API | `v1` + MCP `2025-11-25` (OAuth 2.1 + PKCE + 2FA, 48 tools) |
 | Live database | **MySQL / MariaDB only** |
 | Recovery snapshot | SQLite, encrypted AES-256-GCM |
 | Server runtime | Node.js **22.13+** |
-| Web / PWA version | **2.1.9** (`manifest.webmanifest` + stamped `sw.js`) |
+| Web / PWA version | **2.2.0** (`manifest.webmanifest` + stamped `sw.js`) |
 | Mobile client | Expo, Android / iOS, mobile version **1.2.0** |
 | Production domain | [https://bebest.am](https://bebest.am) |
 
