@@ -92,7 +92,7 @@ test('Intelligent task workflow v2.1.5: auto-start, independent progress, idempo
   // Create project owned by creator
   const projRes = await reqJson(base, 'POST', '/api/projects', {
     bearer: adminTok,
-    body: { name: 'Solar Rollout', client: 'ACME', ownerId: creator.id, members: [creator.id, reviewer.id, empA.id, empB.id, observer.id] },
+    body: { name: 'Solar Rollout', client: 'ACME', ownerId: creator.id, memberIds: [creator.id, reviewer.id, empA.id, empB.id, observer.id] },
   });
   assert.equal(projRes.status, 200, projRes.text);
   const projectId = projRes.json.id;

@@ -1,6 +1,6 @@
 {
-  "version": "2.1.5",
-  "releaseTitle": "v2.1.5 — Intelligent Task Workflow, Role-Based Workspace, Individual Progress & Grouped Attachments (Schema 029)",
+  "version": "2.1.6",
+  "releaseTitle": "v2.1.6 — Intelligent Task Workflow, Role-Based Workspace, Individual Progress & Grouped Attachments (Schema 029)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

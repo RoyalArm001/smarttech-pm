@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.6 — 2026-12-24
+
+**CI Test Payload Sync for `v2.1.5` Release (Schema `029`)**
+
+- Fixed `memberIds` field name in `tests/features/task-workflow.test.mjs` (`POST /api/projects` rejected `members`), which was the sole failure across all 4 Node matrix jobs in `v2.1.5` (`browser`, `hosting`, `mobile`, and `mysql-staging` already passed on `v2.1.5`).
+
 ## 2.1.5 — 2026-12-24
 
 **Intelligent Task Workflow, Role-Based Compact Workspace, Individual Employee Progress & Grouped Attachments (Schema `029`)**

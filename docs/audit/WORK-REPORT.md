@@ -922,3 +922,9 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   3. Compact Role-Based Frontend (`public/js/features/task-workspace.js`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`, `public/sw.js`, `public/index.html`, `src/core/http.mjs`): fixed header, fullscreen toggle, sticky footer, 5 tabs (`Overview`, `Participants`, `Files & Results`, `Comments`, `Activity History`), collapsible config, searchable Employee Picker dialog, attachment metadata/tag dialog, Board real-count summary strip + smart filters, HY/RU/EN (`0` duplicates), light/dark, desktop/tablet/mobile.
   4. Added `tests/features/task-workflow.test.mjs`, extended `tests/features/i18n-ui.test.mjs` to enforce `task-workspace.js` coverage, and updated schema `029` assertions in 6 existing tests.
 - **Verification (local):** 36/36 API workflow checks PASS (`GET /api/state`: `small=8, big=8`), Playwright Desktop (`1440×900`) + Tablet (`768×1024`, EN 0 Cyrillic) + Mobile (`390×844`, HY) PASS with 0 console/page errors, 0 nested scroll containers, 0 horizontal overflow, and 10 after screenshots visually inspected; `i18n-ui.test.mjs` 2/2 PASS; SQLite migration tests (v1.0.0, 007→029, 005→029) PASS; `verify-everything.mjs` bundle verification; full MariaDB/CI suite verified on GitHub Actions 9/9 after push.
+
+### 50.1 v2.1.6 — CI Test Payload Fix (`memberIds`, 2026-12-24)
+
+- On `v2.1.5` (`746ce30`), `browser`, `hosting`, `mobile`, and `mysql-staging` all passed, and 109/110 server tests passed across Node `22.13.0`, `22.23.5`, `22`, and `24`.
+- Sole failure: `tests/features/task-workflow.test.mjs:97` sent `members` instead of `memberIds` to `POST /api/projects`.
+- Fixed `memberIds` and bumped cleanly to **`v2.1.6`** (Schema unchanged at **`029`**; never force-moved pushed tag `v2.1.5`).
