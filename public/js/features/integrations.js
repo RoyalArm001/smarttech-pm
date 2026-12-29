@@ -527,14 +527,17 @@
     if (dlg?.open) dlg.close();
   }
 
-  async function openNextcloudPreviewModal({ title, previewUrl, downloadUrl, webUrl, mimeType }) {
-    return window.SmartTechFilePreview.open({ name: title, mimeType, url: previewUrl, download: downloadUrl });
+  async function openNextcloudPreviewModal({ title, previewUrl, downloadUrl, webUrl, mimeType, item }) {
+    // fileId requests a Nextcloud thumbnail. Documents need bounded WebDAV bytes.
+    const url = new URL(previewUrl, location.origin);
+    if (window.SmartTechFilePreview.kind(mimeType, title) !== 'image') url.searchParams.delete('fileId');
+    return window.SmartTechFilePreview.open({ name: title, mimeType, url: url.href, download: downloadUrl, item });
   }
 
   function openGooglePreviewModal(item) {
     const { esc, tr, fmtBytes } = ctx;
     const internalPreview = safeInternalFileUrl(item.internalPreviewUrl);
-    if (internalPreview) return window.SmartTechFilePreview.open({ name: item.name, mimeType: item.mimeType, url: internalPreview, download: safeInternalFileUrl(item.internalDownloadUrl) });
+    if (internalPreview) return window.SmartTechFilePreview.open({ item, name: item.name, mimeType: item.mimeType, url: internalPreview, download: safeInternalFileUrl(item.internalDownloadUrl) });
     const safePreview = internalPreview || safeGooglePreviewUrl(item.previewUrl);
     const internalDownload = safeInternalFileUrl(item.internalDownloadUrl);
     const safeWeb = internalDownload || safeExternalUrl(item.webUrl);
@@ -1806,7 +1809,7 @@
                 <td class="row-actions">
                   ${item.isDir
                     ? `<button type="button" class="btn sm" data-nc-dir="${esc(item.path)}">${tr('Открыть')}</button>`
-                    : `${item.canPreviewInline ? `<button type="button" class="btn sm" data-nc-prev="${idx}">${tr('Просмотр')}</button>` : ''}
+                    : `${(item.canPreviewInline || window.SmartTechFilePreview.kind(item.mimeType, item.name)) ? `<button type="button" class="btn sm" data-nc-prev="${idx}">${tr('Просмотр')}</button>` : ''}
                        ${safeExternalUrl(item.webUrl) ? `<a class="btn sm" href="${esc(safeExternalUrl(item.webUrl))}" target="_blank" rel="noopener noreferrer">${tr('Открыть')}</a>` : ''}
                        <a class="btn sm" href="/api/v1/integrations/nextcloud/files/content?path=${encodeURIComponent(item.path)}&mode=download">${tr('Скачать')}</a>
                        <button type="button" class="btn sm primary" data-nc-share="${idx}">${tr('В Talk')}</button>`}
@@ -1834,7 +1837,7 @@
           const item = data.items[Number(b.dataset.ncPrev)];
           if (!item) return;
           openNextcloudPreviewModal({
-            title: item.name,
+            title: item.name, item,
             mimeType: item.mimeType,
             webUrl: item.webUrl,
             previewUrl: `/api/v1/integrations/nextcloud/files/content?path=${encodeURIComponent(item.path)}&mode=preview&fileId=${encodeURIComponent(item.fileId || '')}`,

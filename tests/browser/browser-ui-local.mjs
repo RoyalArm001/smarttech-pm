@@ -36,6 +36,12 @@ try {
     const zoomName = {ru:'Увеличить',en:'Zoom in',am:'Մեծացնել'}[lang];
     assert.equal(await page.getByRole('button',{name:zoomName,exact:true}).count(),1,'icon has localized accessible name');
     await page.evaluate(()=>document.querySelector('dialog').close());
+    assert.equal(await page.evaluate(()=>SmartTechFilePreview.label()),{ru:'Просмотр',en:'Preview',am:'Նախադիտում'}[lang]);
+    await page.evaluate(()=>SmartTechFilePreview.open({name:'данные.csv',file:new File(['Просмотр,Արժեք,Total'],'test.csv')}));
+    await page.locator('.preview-grid').waitFor({timeout:5000});
+    assert.deepEqual(await page.locator('.preview-grid td').allTextContents(),['Просмотр','Արժեք','Total']);
+    assert.ok(await page.locator('.file-preview-content').evaluate(el=>el.clientHeight > 0 && el.scrollWidth > el.clientWidth));
+    await page.evaluate(()=>document.querySelector('dialog').close());
   }
   await page.evaluate(async()=>{
     AppI18n.setLanguage('am');

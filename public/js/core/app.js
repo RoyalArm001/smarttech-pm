@@ -6598,14 +6598,12 @@ const TASK_ACTIVITY_LABELS = {
   'integration.nextcloud_attach': 'Прикреплён файл Nextcloud',
 };
 
-function detectPreviewKind(mimeType = '', fileName = '') {
-  const m = String(mimeType || '').toLowerCase();
-  const ext = String(fileName || '').toLowerCase().split('.').pop();
-  if (m.startsWith('image/') && !m.includes('svg')) return 'image';
-  if (m === 'application/pdf' || ext === 'pdf') return 'pdf';
-  if (m.startsWith('text/') || m === 'application/json' || ['txt', 'csv', 'json', 'md', 'log'].includes(ext)) return 'text';
-  if (['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) return 'image';
-  return '';
+function canPreviewAttachment(item) {
+  if (item.internalAvailable && item.internalFileId) return true;
+  if (item.source === 'google_drive') return Boolean(item.previewUrl);
+  if (item.source === 'nextcloud') return Boolean(item.path || item.previewUrl);
+  // Unsupported types get the same dialog with an explanation and permitted download.
+  return Boolean(item.file || item.fileId);
 }
 
 function safeExtHref(raw) {
@@ -6639,7 +6637,7 @@ async function openTaskAttachmentPreview(item) {
     const qs = new URLSearchParams({ path: item.path || item.previewUrl || '/' });
     if (item.fileId) qs.set('fileId', String(item.fileId));
     window.SmartTechIntegrations.openNextcloudPreviewModal({
-      title: item.name,
+      title: item.name, item,
       previewUrl: `/api/v1/integrations/nextcloud/files/content?${qs.toString()}&mode=preview`,
       downloadUrl: `/api/v1/integrations/nextcloud/files/content?${qs.toString()}&mode=download`,
       webUrl: item.webUrl || '',
@@ -6648,7 +6646,7 @@ async function openTaskAttachmentPreview(item) {
     return;
   }
   return window.SmartTechFilePreview.open({
-    name: item.name, mimeType: item.mimeType,
+    name: item.name, mimeType: item.mimeType, item,
     file: item.source === 'local' ? item.file : null,
     url: item.fileId ? `/api/v1/files/${Number(item.fileId)}/download?inline=1` : '',
     download: item.fileId && item.allowDownload !== false ? () => downloadSharedFile(Number(item.fileId)) : null,
@@ -6680,6 +6678,8 @@ async function openPlatformFilePickerModal({ excludeIds = [], onPick } = {}) {
         mimeType: f.mimeType || 'application/octet-stream',
         sizeBytes: Number(f.sizeBytes || 0),
         ownerName: f.ownerName || '',
+        createdAt: f.createdAt,
+        allowDownload: f.sharePermission !== 'view',
         shared: f.ownerId !== S.me?.id,
       });
     }
@@ -6800,7 +6800,7 @@ function editTask(id, preset = {}) {
       duplicateTask,
       safeInternalFileHref,
       safeExtHref,
-      detectPreviewKind,
+      canPreviewAttachment,
       hasPerm,
       isAdmin,
       userOpts,
@@ -7362,11 +7362,7 @@ function editTask(id, preset = {}) {
           box.className = 'att-list mb-8';
           box.innerHTML = items.map((item, idx) => {
             const sl = srcLabel(item);
-            const canPreview = item.internalAvailable
-              ? Boolean(item.internalPreviewUrl)
-              : (item.source === 'google_drive'
-                ? Boolean(item.previewUrl)
-                : (item.source === 'nextcloud' ? Boolean(item.path) : Boolean(detectPreviewKind(item.mimeType, item.name))));
+            const canPreview = canPreviewAttachment(item);
             const internalDownload = safeInternalFileHref(item.internalDownloadUrl);
             const safeWeb = internalDownload || safeExtHref(item.webUrl);
             const canDetach = item.attachedBy === S.me?.id || item.ownerId === S.me?.id || canEditTask(curTask) || isAdmin();
@@ -7383,7 +7379,7 @@ function editTask(id, preset = {}) {
                 </span>
               </div>
               <div class="att-actions">
-                ${canPreview ? `<button type="button" class="link" data-tatt-prev="${idx}">${esc(AppI18n.translate('Просмотр'))}</button>` : ''}
+                ${canPreview ? `<button type="button" class="link" data-tatt-prev="${idx}">${esc(window.SmartTechFilePreview.label())}</button>` : ''}
                 ${(item.source === 'direct' || item.source === 'platform') ? `<button type="button" class="link" data-tatt-dl="${item.fileId}">${esc(AppI18n.translate('Скачать'))}</button>` : ''}
                 ${ncDlQs ? `<a class="link" href="${esc(ncDlQs)}">${esc(AppI18n.translate('Скачать'))}</a>` : ''}
                 ${safeWeb ? `<a class="link" href="${esc(safeWeb)}" target="_blank" rel="noopener noreferrer">${esc(AppI18n.translate('Открыть'))}</a>` : ''}
@@ -7603,9 +7599,7 @@ function editTask(id, preset = {}) {
         };
         listEl.innerHTML = all.map((item, globalIdx) => {
           const ti = tagInfo(item._kind);
-          const canPrev = item._kind === 'google_drive'
-            ? Boolean(item.previewUrl)
-            : (item._kind === 'nextcloud' ? Boolean(item.path) : Boolean(detectPreviewKind(item.mimeType, item.name)));
+          const canPrev = canPreviewAttachment(item);
           return `<div class="att-row">
             <div class="att-main">
               <span class="badge ${ti.cls} att-src-badge">${esc(ti.text)}</span>
@@ -7615,7 +7609,7 @@ function editTask(id, preset = {}) {
               </span>
             </div>
             <div class="att-actions">
-              ${canPrev ? `<button type="button" class="link" data-datt-prev="${globalIdx}">${esc(AppI18n.translate('Просмотр'))}</button>` : ''}
+              ${canPrev ? `<button type="button" class="link" data-datt-prev="${globalIdx}">${esc(window.SmartTechFilePreview.label())}</button>` : ''}
               <button type="button" class="link danger-link" data-datt-rm="${item._kind}:${item._idx}" title="${esc(AppI18n.translate('Убрать'))}">×</button>
             </div>
           </div>`;

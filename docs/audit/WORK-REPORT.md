@@ -975,3 +975,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 - Converted the sidebar top logo (`#sidebarBrandBtn`) and `#topBarBrand` into accessible `data-act="go-home"` buttons navigating to `dashboard` (or permitted fallback) with hover/focus feedback in both expanded and collapsed rail modes.
 - Upgraded sidebar, area-switcher, footer, and matching mobile dock `DOCK_ICONS` SVGs to a cohesive rounded `stroke-width="1.75"` system (including distinct `Chat` dots bubble vs `Support` headset, Kanban `Board`, rounded `Mine` check-square, shield-check `Admin`). Added 3 HY/RU/EN keys (`0` duplicates).
 - Verified locally with `i18n-ui.test.mjs` (`2/2 PASS`) and Playwright Chrome (`verify-sidebar-v221.mjs`: dark teal expanded + collapsed rail + clickable logo navigation from `#projects` and `#board` + 0 errors + 3 inspected screenshots). Schema unchanged at **`031`**.
+
+### 2026-12-29 — Task attachment previews
+
+[Codex worklog and limits](worklogs/codex/codex-2026-12-29-attachment-preview.md) · base `2e43022`. Local Chromium verified XLSX/XLS/CSV values, DOCX text, images, PDFs, draft retention and submission review using isolated fixtures. Focused tests 4/4 and build passed. Local npm test 124 passed, 55 MySQL availability failures, 3 skipped. Automatic CI pending at commit preparation. No schema or production changes.

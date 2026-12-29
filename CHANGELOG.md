@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — 2026-12-29
+
+- Preview XLSX, XLS and CSV with worksheet selection, formatted values and paged read-only tables. DOCX previews show body text.
+- Open task attachments from drafts, files, reference materials and submission history. Nextcloud document previews request original bytes instead of thumbnails.
+- Bound preview transfers and Office processing. Existing storage policies, permissions and download actions remain in effect.
+
 ## 2.2.1 — 2026-12-24
 
 **Modernized Sidebar SVG Icon Set, Pinned Pushpin Indicator & Clickable Home Logo (Schema `031`)**

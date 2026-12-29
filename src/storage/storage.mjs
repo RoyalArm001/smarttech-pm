@@ -29,6 +29,7 @@ const MIME_MAP = {
   '.txt': 'text/plain; charset=utf-8',
   '.csv': 'text/csv; charset=utf-8',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.zip': 'application/zip',
 };
@@ -83,6 +84,9 @@ export function checkExtensionAndSignature(ext, headBuf, allowedExtList) {
   }
   if (ext === '.webp' && !(headBuf.length >= 12 && headBuf.subarray(0, 4).equals(Buffer.from('RIFF')) && headBuf.subarray(8, 12).equals(Buffer.from('WEBP')))) {
     throw new HttpError(400, 'Файл не является корректным WebP (magic-bytes)');
+  }
+  if (ext === '.xls' && !headBuf.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'))) {
+    throw new HttpError(400, 'Неверная сигнатура XLS');
   }
   if ((ext === '.docx' || ext === '.xlsx' || ext === '.zip')) {
     const zipSig = headBuf.subarray(0, 4);
@@ -905,7 +909,7 @@ export async function streamDecryptedFileDownload(db, cfg, user, fileId, res, { 
     fileId
   );
   if (!file) throw new HttpError(404, 'Файл не найден');
-  const allowInline = Boolean(inline) && SAFE_INLINE_PREVIEW_MIMES.has(String(file.mimeType || '').toLowerCase());
+  const allowInline = Boolean(inline) && SAFE_INLINE_PREVIEW_MIMES.has(String(file.mimeType || '').split(';')[0].trim().toLowerCase());
   if (!canUserAccessFile(db, user, file, { requireDownload: !allowInline })) {
     db.appendAuditLog({
       actorUserId: user.id,
@@ -920,6 +924,7 @@ export async function streamDecryptedFileDownload(db, cfg, user, fileId, res, { 
     throw new HttpError(403, 'Нет доступа к этому файлу');
   }
 
+  if (inline && file.sizeBytes > 15 * 1024 * 1024) throw new HttpError(413, 'Файл превышает лимит просмотра (15 МБ).');
   const quota = getEffectiveUserQuota(db, user.id);
   if (!quota.canDownload) {
     throw new HttpError(403, 'Скачивание файлов запрещено для вашей учётной записи');

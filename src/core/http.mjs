@@ -449,7 +449,7 @@ export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
   const publicRealForHash = cfg.publicDir && fs.existsSync(cfg.publicDir) ? fs.realpathSync(cfg.publicDir) : null;
   for (const name of [
-    'file-preview.js', 'task-workspace.js', 'workspace-customizer.js', 'onboarding-tour.js', 'onboarding-admin.js', 'pdfjs.js', 'pdfjs-worker.js', 'support.js',
+    'file-preview.js', 'office-preview-worker.js', 'sheetjs.js', 'task-workspace.js', 'workspace-customizer.js', 'onboarding-tour.js', 'onboarding-admin.js', 'pdfjs.js', 'pdfjs-worker.js', 'support.js',
     'employee-monitoring.js', 'system-admin.js', 'mcp-admin.js', 'work-time-admin.js',
     'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
     'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',

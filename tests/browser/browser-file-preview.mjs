@@ -6,6 +6,22 @@ import fs from 'node:fs';
 import { chromium } from 'playwright';
 import { applySecurityHeaders, serveStaticFile } from '../../src/core/http.mjs';
 
+import XLSX from '../../public/js/vendor/sheetjs.js';
+
+const wb = XLSX.utils.book_new();
+const first = XLSX.utils.aoa_to_sheet([['Հաշիվ', 0.25, '<img src=x>'], ...Array.from({length:65}, (_,i)=>[i+1])]);
+first.B1.z = '0%';
+first.D1 = { t:'n', v:42, f:'40+2' };
+first['!ref'] = 'A1:D66';
+XLSX.utils.book_append_sheet(wb, first, 'Ամփոփում');
+XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Итог', 78]]), 'Итог');
+const excel = bookType => XLSX.write(wb, {type:'buffer', bookType, compression:true});
+const workbook = excel('xlsx');
+const doc = XLSX.CFB.utils.cfb_new();
+XLSX.CFB.utils.cfb_add(doc,'word/document.xml',Buffer.from('<w:document xmlns:w="urn:test"><w:body><w:p><w:r><w:t>Note &amp; &lt;script&gt;</w:t></w:r></w:p></w:body></w:document>'));
+const docx = XLSX.CFB.write(doc, {fileType:'zip', type:'buffer', compression:true});
+let remoteReads = 0;
+
 function pdfFixture() {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
@@ -27,6 +43,10 @@ const bytes=pdfFixture();
 const cfg={publicDir:path.resolve('public'),corsOrigins:new Set(),integrations:{},authSecret:Buffer.alloc(32,1)};
 const server=http.createServer((req,res)=>{
   applySecurityHeaders(cfg,req,res);
+  if(req.url==='/api/v1/files/10/download?inline=1' || req.url==='/api/v1/integrations/nextcloud/files/content?path=%2Ftest.xlsx&mode=preview') {
+    if(req.url.includes('nextcloud')) remoteReads++;
+    res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment'});res.end(workbook);return;
+  }
   if(req.url==='/api/fixture') {
     res.writeHead(200,{'Content-Type':'application/pdf','Content-Disposition':'attachment','X-Frame-Options':'DENY'});res.end(bytes);return;
   }
@@ -79,6 +99,114 @@ try {
   await page.locator('.file-preview-unsupported button').click();
   assert.equal(fallbackDownloadTriggered, true);
   await page.getByRole('button',{name:'Закрыть',exact:true}).click();
+  // Exercise real attachment routing with synthetic local, stored and provider bytes.
+  const core = fs.readFileSync('public/js/core/app.js','utf8');
+  const providers = fs.readFileSync('public/js/features/integrations.js','utf8');
+  await page.evaluate(source => {
+    (0,eval)(source);
+    window.SmartTechIntegrations = { openNextcloudPreviewModal };
+    const input = document.createElement('textarea');
+    input.id = 'unsaved';
+    input.value = 'draft';
+    document.body.append(input);
+  }, core.slice(core.indexOf('function canPreviewAttachment('),core.indexOf('async function openPlatformFilePickerModal(')) +
+    providers.slice(providers.indexOf('async function openNextcloudPreviewModal('),providers.indexOf('function openGooglePreviewModal(')));
+  const closeFile = async () => {
+    await page.locator('.file-preview-dialog').getByRole('button',{name:'Закрыть',exact:true}).click();
+    await page.locator('.file-preview-dialog').waitFor({state:'detached'});
+    assert.equal(await page.locator('#unsaved').inputValue(),'draft');
+  };
+  const local = (name, data) => page.evaluate(({name, data}) => {
+    const file = new File([new Uint8Array(data)], name);
+    return openTaskAttachmentPreview({source:'local',name,file});
+  },{name,data:[...data]});
+  const grid = page.locator('.preview-grid');
+  async function verifyGrid() {
+    await page.locator('.preview-grid,.file-preview-unsupported').waitFor({timeout:10000});
+    assert.equal(await grid.count(),1,await page.locator('.file-preview-dialog').innerText());
+    assert.deepEqual(await grid.locator('tbody tr').first().locator('td').allTextContents(),['Հաշիվ','25%','<img src=x>','42']);
+    assert.equal(await grid.locator('img').count(),0);
+    assert.equal(await grid.locator('tbody tr').count(),50);
+    await page.getByRole('button',{name:'Следующая страница',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('.preview-grid tbody th')?.textContent==='51');
+    await page.locator('.file-preview-toolbar select').selectOption('1');
+    await page.waitForFunction(()=>document.querySelector('.preview-grid td')?.textContent==='Итог');
+    assert.equal(await grid.locator('td').last().textContent(),'78');
+    await closeFile();
+  }
+  await local('local.xlsx',workbook);
+  await verifyGrid();
+  await page.setViewportSize({width:1280,height:800});
+  await local('local.xls',excel('xls'));
+  await verifyGrid();
+  await local('note.docx',docx);
+  assert.equal(await page.locator('.file-preview-content pre').textContent({timeout:5000}),'Note & <script>');
+  await closeFile();
+  await local('data.csv',Buffer.from('id;name;value\r\n001;"A;B";=1+2'));
+  await grid.waitFor({timeout:5000});
+  assert.deepEqual(await grid.locator('tbody tr').last().locator('td').allTextContents(),['001','A;B','=1+2']);
+  await closeFile();
+  for (const item of [
+    { source:'platform',fileId:10 },
+    { source:'nextcloud',fileId:'72',path:'/test.xlsx' },
+    { source:'nextcloud',internalAvailable:true,internalFileId:10 },
+  ]) {
+    await page.evaluate(item=>openTaskAttachmentPreview({...item,name:'test.XLSX'}),item);
+    await verifyGrid();
+  }
+  assert.equal(remoteReads,1);
+  const bomb = Buffer.from(workbook);
+  bomb.writeUInt32LE(30*1024*1024,bomb.indexOf(Buffer.from('504b0102','hex'))+24);
+  for (const data of [bomb,workbook.subarray(0,128)]) {
+    await local('bad.xlsx',data);
+    await page.locator('.file-preview-unsupported').waitFor({timeout:10000});
+    await closeFile();
+  }
+  await page.evaluate(()=>SmartTechFilePreview.open({name:'big.xlsx',item:{sizeBytes:16000000}}));
+  assert.match(await page.locator('.file-preview-unsupported').textContent(),/15/);
+  await closeFile();
+  for (const type of ['image/jpeg','image/webp']) {
+    await page.evaluate(async type=>{
+      const c=document.createElement('canvas'); c.width=12;
+      const file=await new Promise(resolve=>c.toBlob(resolve,type));
+      await SmartTechFilePreview.open({name:'image',file});
+    },type);
+    await page.waitForFunction(()=>document.querySelector('.file-preview-content img')?.naturalWidth===12);
+    await closeFile();
+  }
+  await page.addScriptTag({url:'/task-workspace.js'});
+  await page.evaluate(async () => {
+    const item = { source:'direct', fileId:10, name:'report.xlsx', uploaderName:'Example', createdAt:'2026-01-01',
+      meta:{category:'reference', description:'Q4', tags:['invoice']} };
+    const ws = { task:{id:1,title:'Fixture'}, participants:{responsible:[],observers:[]}, activity:[],
+      permissions:{isResponsible:true,canSubmit:true}, myProgress:{status:'in_progress'},
+      attachments:{items:[item],groups:[{name:'Example',userId:2,items:[item]}],totalCount:1},
+      submissions:[{id:3,userId:2,userName:'Example',fileIds:[10,99],submissionNumber:1}] };
+    window.calls = [];
+    const host = { api:async (method,url)=>{calls.push(url);return ws;}, getState:()=>({me:{id:1}}),
+      hasPerm:()=>false, isAdmin:()=>false, fmtDateTime:String, fmtBytes:String,
+      taskDeadlineBadgesHtml:()=>'', openTaskAttachmentPreview, canPreviewAttachment, safeInternalFileHref };
+    window.reviewFixture = () => {
+      ws.permissions = {canReview:true};
+      return SmartTechTaskWorkspace.open(1,{submissionId:3},host);
+    };
+    await SmartTechTaskWorkspace.open(1,{},host);
+  });
+  assert.equal(await page.locator('#twDraftNote').count(),1,await page.locator('#taskWsDlg').innerText());
+  await page.fill('#twDraftNote','unsaved task');
+  await page.click('[data-tw-prev]');
+  assert.match(await page.locator('.file-preview-details').textContent(),/Example.*Q4.*invoice/);
+  await verifyGrid();
+  assert.equal(await page.inputValue('#twDraftNote'),'unsaved task');
+  await page.click('nav [data-tw-tab="files"]');
+  await page.click('[data-tw-prev]');
+  await verifyGrid();
+  assert.equal(await page.evaluate(()=>calls.length),2);
+  await page.evaluate(()=>reviewFixture());
+  assert.equal(await page.locator('[data-sub-id="3"] [data-tw-prev]').count(),1);
+  await page.click('[data-tw-prev]');
+  await verifyGrid();
+  assert.equal(await page.evaluate(()=>calls.length),4);
   // Exercise the actual menu functions with controlled roles; no backend writes.
   const app=fs.readFileSync('public/js/core/app.js','utf8');
   const funcs=app.slice(app.indexOf('function closeEmpActionMenu()'),app.indexOf('function inviteModeLabel('));
@@ -106,5 +234,5 @@ try {
     (testSuper=false,canDeleteEmployee({id:3,access:'employee'}))]),[false,false,false,false,false]);
   assert.equal(downloads,0);
   assert.deepEqual(errors,[]);
-  console.log('PASS: one browser regression scenario: saved/local PDF pixels, navigation, zoom, expanded/mobile view, escaped text, local image, employee menu scrolling/resize/role protections; zero required downloads or page errors.');
+  console.log('PASS: task drafts/history, multi-sheet XLSX/XLS, CSV, DOCX, Nextcloud, size and corruption guards, saved/local PDF pixels, navigation, zoom, expanded/mobile view, escaped text, local image, employee menu scrolling/resize/role protections; zero required downloads or page errors.');
 } finally {await browser?.close();await new Promise(r=>server.close(r));}

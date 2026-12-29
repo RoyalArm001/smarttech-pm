@@ -553,7 +553,7 @@
       taskDeadlineBadgesHtml, openTaskAttachmentPreview, downloadSharedFile,
       uploadFileStream, openPlatformFilePickerModal, sendDeferredNotification,
       attachMentionAutocomplete, loadComments, duplicateTask,
-      safeInternalFileHref, safeExtHref, detectPreviewKind,
+      safeInternalFileHref, safeExtHref, canPreviewAttachment,
       hasPerm, isAdmin, userOpts, managerOpts, directorOpts,
       getCurrentView, onBoardRefresh,
     } = host;
@@ -880,6 +880,11 @@
       </section>`;
     };
 
+    const attachmentKey = it => `${it.source || 'direct'}:${Number(it.fileId || 0)}:${Number(it.linkId || 0)}`;
+    const previewLink = it => canPreviewAttachment(it)
+      ? `<button type="button" class="link" data-tw-prev="${esc(attachmentKey(it))}">${esc(window.SmartTechFilePreview.label())} · ${esc(it.name)}</button>`
+      : esc(it.name);
+
     const renderOverviewTab = () => {
       const t = ws.task;
       const p = ws.permissions;
@@ -977,7 +982,7 @@
         ${renderChecklistBlock()}
         ${refFiles.length ? `<section class="tw-card">
           <div class="cl-head"><h4>${esc(tr('Материалы задачи'))}</h4><button type="button" class="link" data-tw-tab="files">${esc(tr('Все файлы'))} (${ws.attachments.totalCount}) →</button></div>
-          <div class="tw-mini-files">${refFiles.slice(0, 4).map(it => `<span class="tw-mini-file-chip">📎 ${esc(it.meta.title || it.name)}</span>`).join('')}</div>
+          <div class="tw-mini-files">${refFiles.slice(0, 4).map(it => `<span class="tw-mini-file-chip">📎 ${it.meta.title ? esc(it.meta.title) + " · " : ""}${previewLink(it)}</span>`).join('')}</div>
         </section>` : ''}
         ${configSection}
       </div>`;
@@ -1076,7 +1081,7 @@
       const uploaders = (att.groups || []).map(g => ({ id: g.userId, name: g.name }));
       const renderFileRow = it => {
         const srcText = it.source === 'nextcloud' ? 'Nextcloud' : (it.source === 'google_drive' ? 'Google Drive' : (it.source === 'platform' ? tr('Платформа') : tr('Файл')));
-        const canPrev = it.internalAvailable ? Boolean(it.internalPreviewUrl) : (it.source === 'google_drive' ? Boolean(it.previewUrl) : (it.source === 'nextcloud' ? Boolean(it.path) : Boolean(detectPreviewKind(it.mimeType, it.name))));
+        const canPrev = canPreviewAttachment(it);
         const safeDl = safeInternalFileHref(it.internalDownloadUrl);
         const canEditMeta = Number(it.uploaderUserId || 0) === Number(getState().me?.id) || p.canReview || p.canEditTask;
         const canDetach = Number(it.attachedBy || it.ownerId || 0) === Number(getState().me?.id) || p.canEditTask || isAdmin();
@@ -1101,12 +1106,12 @@
             </div>
           </div>
           <div class="att-actions">
-            ${canPrev ? `<button type="button" class="link" data-tw-prev="${esc(`${it.source || 'direct'}:${Number(it.fileId || 0)}:${Number(it.linkId || 0)}`)}">${esc(tr('Просмотр'))}</button>` : ''}
+            ${canPrev ? `<button type="button" class="link" data-tw-prev="${esc(attachmentKey(it))}">${esc(window.SmartTechFilePreview.label())}</button>` : ''}
             ${(it.source === 'direct' || it.source === 'platform') ? `<button type="button" class="link" data-tw-dl="${it.fileId}">${esc(tr('Скачать'))}</button>` : ''}
             ${ncDl ? `<a class="link" href="${esc(ncDl)}">${esc(tr('Скачать'))}</a>` : ''}
             ${safeDl ? `<a class="link" href="${esc(safeDl)}" target="_blank" rel="noopener noreferrer">${esc(tr('Открыть'))}</a>` : ''}
-            ${canEditMeta ? `<button type="button" class="link" data-tw-meta="${esc(`${it.source || 'direct'}:${Number(it.fileId || 0)}:${Number(it.linkId || 0)}`)}">🏷 ${esc(tr('Теги'))}</button>` : ''}
-            ${canDetach ? `<button type="button" class="link danger-link" data-tw-del="${esc(`${it.source || 'direct'}:${Number(it.fileId || 0)}:${Number(it.linkId || 0)}`)}">${esc(tr('Открепить'))}</button>` : ''}
+            ${canEditMeta ? `<button type="button" class="link" data-tw-meta="${esc(attachmentKey(it))}">🏷 ${esc(tr('Теги'))}</button>` : ''}
+            ${canDetach ? `<button type="button" class="link danger-link" data-tw-del="${esc(attachmentKey(it))}">${esc(tr('Открепить'))}</button>` : ''}
           </div>
         </div>`;
       };
@@ -1177,6 +1182,15 @@
       </section>`;
     };
 
+    function submissionFiles(submission) {
+      const files = new Set(submission.fileIds);
+      const links = new Set(submission.linkIds);
+      return ws.attachments.items.filter(it =>
+        (['direct', 'platform'].includes(it.source) && files.has(Number(it.fileId))) ||
+        (it.linkId && links.has(Number(it.linkId)))
+      ).map(previewLink).join(' ');
+    }
+
     const renderHistoryTab = () => {
       const subs = ws.submissions || [];
       const acts = ws.activity || [];
@@ -1193,6 +1207,7 @@
             </div>
             ${s.note ? `<div class="mt-4">${esc(s.note)}</div>` : `<div class="sub mt-4">${esc(tr('Без текстового комментария'))}</div>`}
             <div class="sub mt-4">${esc(tr('Файлов'))}: ${(s.fileIds?.length || 0) + (s.linkIds?.length || 0)}</div>
+            <div class="hdr-actions">${submissionFiles(s)}</div>
             ${s.reviewNote ? `<div class="tw-sub-snippet is-rev mt-4"><b>${esc(s.reviewerName || tr('Проверяющий'))}:</b> ${esc(s.reviewNote)}</div>` : ''}
           </div>`).join('')}</div>
         </section>` : ''}
@@ -1441,6 +1456,12 @@
         } catch (err) { toast(err.message, true); }
       });
 
+      const findAttByKey = k => (ws.attachments.items || []).find(x => attachmentKey(x) === k);
+      shell.querySelectorAll('[data-tw-prev]').forEach(b => b.onclick = () => {
+        const it = findAttByKey(b.dataset.twPrev);
+        if (it) openTaskAttachmentPreview(it);
+      });
+
       // Bind Files tab controls
       const fInp = shell.querySelector('#twFileInp');
       if (fInp) fInp.onchange = () => doUploadFiles(fInp.files);
@@ -1488,11 +1509,7 @@
             if (cb.checked) set.add(num); else set.delete(num);
           };
         });
-        const findAttByKey = k => (ws.attachments.items || []).find(x => `${x.source || 'direct'}:${Number(x.fileId || 0)}:${Number(x.linkId || 0)}` === k);
-        shell.querySelectorAll('[data-tw-prev]').forEach(b => b.onclick = () => {
-          const it = findAttByKey(b.dataset.twPrev);
-          if (it) openTaskAttachmentPreview(it);
-        });
+
         shell.querySelectorAll('[data-tw-dl]').forEach(b => b.onclick = () => downloadSharedFile(Number(b.dataset.twDl)));
         shell.querySelectorAll('[data-tw-meta]').forEach(b => b.onclick = () => {
           const it = findAttByKey(b.dataset.twMeta);

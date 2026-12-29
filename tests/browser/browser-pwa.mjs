@@ -101,6 +101,14 @@ try {
   assert.ok(swCheck.cacheKeys.length >= 1, 'SW must populate versioned shell cache');
   assert.equal(swCheck.apiCached, false, 'SW must never cache API JSON responses');
 
+  for (const asset of ['/office-preview-worker.js','/sheetjs.js']) {
+    assert.ok(await page.evaluate(async url => !!(await caches.match(url)), asset), asset);
+  }
+  await page.evaluate(()=>SmartTechFilePreview.open({name:'pwa.csv',file:new File(['mobile,42'],'pwa.csv')}));
+  await page.locator('.preview-grid').waitFor({timeout:5000});
+  assert.deepEqual(await page.locator('.preview-grid td').allTextContents(),['mobile','42']);
+  await page.evaluate(()=>document.querySelector('.file-preview-dialog').close());
+
   // 3. Sign in inside mobile viewport and verify responsive standalone layout & notification/VAPID readiness
   await page.locator('#loginForm input[name=email]').fill('pwa-admin@example.invalid');
   await page.locator('#loginPassword').fill(password);
