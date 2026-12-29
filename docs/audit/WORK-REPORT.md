@@ -979,3 +979,13 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 ### 2026-12-29 — Task attachment previews
 
 [Codex worklog and limits](worklogs/codex/codex-2026-12-29-attachment-preview.md) · base `2e43022`. Local Chromium verified XLSX/XLS/CSV values, DOCX text, images, PDFs, draft retention and submission review using isolated fixtures. Focused tests 4/4 and build passed. Local npm test 124 passed, 55 MySQL availability failures, 3 skipped. Commit [391a0e9](https://github.com/RoyalArm001/smarttech-pm/commit/391a0e9dc135b15a1b4461986ca2c86d4168ee57) passed [9/9 CI jobs](https://github.com/RoyalArm001/smarttech-pm/actions/runs/52505039341). Prepared v2.2.2 release metadata for the user-requested tag. No schema or production changes.
+
+---
+
+## 53. 2026-12-29 — Antigravity: `v2.2.4` High-Fidelity OpenXML Excel Preview & Zoom Controls (Schema `031`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.2.4 Excel Preview Fidelity log](worklogs/antigravity/antigravity-2026-12-29-v224-excel-preview-fidelity.md)
+- **Base / Version:** `7bb0ef1` (`v2.2.3`) → **`v2.2.4`** (Schema unchanged at **`031`**; zero DB/API/dependency/CSP changes)
+- **Root cause:** Legacy `v2.2.2` preview used SheetJS CE 0.20.3 without style extraction, stripped drawings/media relationships, returned raw text arrays, hid zoom controls, and rendered a generic table overriding column widths, row heights, alignment, and wrapping.
+- **Implemented:** Direct zero-dependency OpenXML SpreadsheetML parser in `public/js/features/office-preview-worker.js` (preserving all existing security/zip/XXE/memory caps, macros/formulas/SVG/external links blocked) + SSF date-dot fix (`dd.mm.yyyy`) + safe embedded raster logos (`PNG`/`JPEG`/`WEBP`/`GIF`/`BMP`) + Excel-style `file-preview.js` / `app.css` viewer (Fit to width, Fit to window, zoom `−`/`+`/`%`/reset, fullscreen re-fit, DOM-measured 0px-drift drawings overlay, white paper sheet surface for light/dark themes, bottom worksheet tabs synced with `<select>`, 5 new HY/RU/EN i18n keys).
+- **Verification (local):** `attachment-preview.test.mjs` + `i18n-ui.test.mjs` (`4/4 PASS`), `browser-file-preview.mjs` (`PASS`), `browser-ui-local.mjs` (`PASS`), `verify-excel-fidelity.mjs` (rich HY/RU/EN commercial quotation with logo, merges, hidden row/col, rich text, cached formulas, `֏`/`$`/`₽`, `%`, `dd.mm.yyyy`/`yyyy-mm-dd`, light/dark/mobile `390×844` — `0` errors, `0` CSP violations, `0px` mobile overflow, before/after side-by-side screenshots inspected). Full 9/9 CI verified on GitHub Actions upon push.

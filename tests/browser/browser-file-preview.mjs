@@ -129,9 +129,14 @@ try {
     assert.equal(await grid.locator('tbody tr').count(),50);
     await page.getByRole('button',{name:'Следующая страница',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('.preview-grid tbody th')?.textContent==='51');
-    await page.locator('.file-preview-toolbar select').selectOption('1');
+    await page.locator('.file-preview-toolbar select[aria-label="Лист"]').selectOption('1');
     await page.waitForFunction(()=>document.querySelector('.preview-grid td')?.textContent==='Итог');
     assert.equal(await grid.locator('td').last().textContent(),'78');
+    // Verify zoom controls & bottom worksheet tabs are present and functional for Excel files.
+    assert.equal(await page.locator('.xlsx-sheet-tab').count(), 2);
+    assert.equal(await page.getByRole('button',{name:'По ширине',exact:true}).isVisible(), true);
+    assert.equal(await page.getByRole('button',{name:'По размеру окна',exact:true}).isVisible(), true);
+    assert.equal(await page.getByRole('button',{name:'Сбросить масштаб',exact:true}).isVisible(), true);
     await closeFile();
   }
   await local('local.xlsx',workbook);

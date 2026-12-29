@@ -1,6 +1,6 @@
 {
-  "version": "2.2.3",
-  "releaseTitle": "v2.2.3 — Browser Password Manager Support (Schema 031)",
+  "version": "2.2.4",
+  "releaseTitle": "v2.2.4 — High-Fidelity OpenXML Excel Preview & Zoom Controls (Schema 031)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

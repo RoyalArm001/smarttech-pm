@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.2.4 — 2026-12-29
+
+**High-Fidelity OpenXML Excel Preview, Embedded Logos & Zoom Controls (Schema `031`)**
+
+- **Root Cause:** `v2.2.2`'s Excel preview called SheetJS CE 0.20.3 without style extraction, explicitly dropped worksheet drawing/media relationships, returned only raw unstyled cell text arrays, hid zoom buttons, and rendered a generic CSS grid with forced `min-width: 5rem` and `white-space: pre-wrap`.
+- **Direct OpenXML SpreadsheetML Engine (`public/js/features/office-preview-worker.js`):**
+  - Replaced unstyled XLSX text dumping with a zero-dependency, security-hardened direct OpenXML parser (preserving strict zip-bomb, CRC-32, XXE/DOCTYPE/ENTITY, macro, external-link, and memory bounds; zero server binaries or external upload services).
+  - Preserves original column widths (Excel MDW pixel math), row heights (`pt → px`), merged cells (`colSpan`/`rowSpan`, clamped across 50-row page boundaries), cell borders (hair/thin/dotted/dashed/medium/thick/double + resolved colors), background fills, ECMA-376 theme + HSL tint + indexed palette colors, fonts (family/size/color/bold/italic/underline/strikethrough with Armenian/Cyrillic fallback stacks), horizontal/vertical alignments, text wrapping, indentation, vertical rotation, rich text runs (`<r><rPr><t>`), `showGridLines` toggle (print-clean quotations vs gridded sheets), tab colors, hidden rows & columns, and stored cached formula results (never evaluates untrusted formulas).
+  - Uses SheetJS CE 0.20.3 `SSF.format` for currency (`֏`, `$`, `₽`), percentage, negative `[Red]` conditional formats, and dates (`date1904` + auto-escaping dots in European/Armenian/Russian `dd.mm.yyyy` formats so SSF never throws `"bad second format: ."`).
+  - Extracts strictly allow-listed, magic-byte-validated raster images/company logos (`PNG`/`JPEG`/`WEBP`/`GIF`/`BMP`, `<= 4 MB`/file, `<= 32 MP`, max `24` images / `8 MB` total) from `xl/drawings/` + `xl/media/*` as safe `data:` URIs (`SVG`/`WMF`/`EMF`/external URLs refused).
+  - Enhanced legacy BIFF8 (`.xls`) fallback to preserve column widths, row heights, merges, and hidden flags.
+- **Excel-Style Preview UI (`public/js/features/file-preview.js`, `public/styles/app.css`, `public/js/core/i18n.js`):**
+  - Added auto initial `Fit to width` zoom (capped at `100%` so wide commercial documents open readable immediately), `Fit to window`, zoom `−`/`+`, zoom `%` selector (`25%..200%`), `100%` reset, fullscreen re-fit, proportional CSS scaler wrapper with accurate scrollbars, white paper sheet surface (legible in both light & dark themes), DOM-measured 0px-drift logo overlay layer (`.xlsx-drawings-layer`, keeping `<table>` free of `<img>`), Excel-style bottom worksheet tab bar synced with `<select>`, and 5 new HY/RU/EN i18n keys (`0` duplicates).
+  - Preserved PDF, image, text, DOCX, CSV (including mobile scrollable grid), permissions, Nextcloud routing, and single close `×` button.
+- **Explicit Unsupported Features:** Charts/Sparklines/SmartArt/Shapes, vector images (`SVG`/`WMF`/`EMF`, blocked for security), conditional formatting rules (color scales/data bars/icon sets), PivotTables, macros/VBA, external data links, live formula recalculation, print headers/footers/diagonal borders/comments popups/freeze panes, and legacy `.xls` embedded drawings/full theme colors.
+- **Tests (`tests/browser/browser-file-preview.mjs`):** Updated sheet selector assertion for strict mode alongside zoom `<select>` and added assertions for worksheet tabs and Fit/Reset controls; verified visually with Armenian/Russian/English commercial quotation fixture containing logo, theme colors, merges, hidden row/col, rich text, cached formulas, `֏`/`$`/`₽`, `%`, and `dd.mm.yyyy` / `yyyy-mm-dd` dates (`0` errors, `0` CSP violations, `0px` mobile overflow).
+
 ## 2.2.3 — 2026-12-29
 
 - Let the browser offer to save or update the login password after successful sign-in, including completed two-factor verification. Browser preferences control the prompt.

@@ -3152,6 +3152,11 @@
     ['На главную', 'Go to Home', 'Գլխավոր էջ'],
     ['Smart Tech — На главную', 'Smart Tech — Go to Home', 'Smart Tech — Գլխավոր էջ'],
     ['Закреплённый раздел', 'Pinned section', 'Ամրացված բաժին'],
+    ['Масштаб', 'Zoom', 'Մասշտաբ'],
+    ['По ширине', 'Fit to width', 'Ըստ լայնության'],
+    ['По размеру окна', 'Fit to window', 'Ըստ պատուհանի չափի'],
+    ['Сбросить масштаб', 'Reset zoom', 'Վերակայել մասշտաբը'],
+    ['Устаревший формат XLS: часть оформления и изображений может отличаться от Excel.', 'Legacy XLS format: some styling and embedded images may differ from Excel.', 'Հին XLS ձևաչափ․ ձևավորման և պատկերների մի մասը կարող է տարբերվել Excel-ից։'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
