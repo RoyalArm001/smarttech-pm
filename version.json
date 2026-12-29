@@ -1,6 +1,6 @@
 {
-  "version": "2.2.1",
-  "releaseTitle": "v2.2.1 — Modernized Sidebar SVGs, Pinned Pushpin Indicator & Clickable Brand Logo (Schema 031)",
+  "version": "2.2.2",
+  "releaseTitle": "v2.2.2 — Task Attachment Previews and Excel Viewer (Schema 031)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

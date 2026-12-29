@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 2026-12-29
+## 2.2.2 — 2026-12-29
 
 - Preview XLSX, XLS and CSV with worksheet selection, formatted values and paged read-only tables. DOCX previews show body text.
 - Open task attachments from drafts, files, reference materials and submission history. Nextcloud document previews request original bytes instead of thumbnails.

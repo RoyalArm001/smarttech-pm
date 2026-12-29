@@ -8,3 +8,9 @@
 - npm test local 124 passed, 55 failed (all MySQL unavailable), 3 skipped. Docker daemon unavailable. Stopped two lingering test children (welcome-email-and-profiles, security-v132). tests/browser/browser-pwa.mjs expanded for worker caching and mobile CSV, awaits MySQL CI. No live providers, production documents or physical device tests.
 - Preview limits 15 MiB overall, 4 MiB CSV/XLS, 24 MiB uncompressed Office, 1 MiB Word body XML, 2,000 rows × 100 columns per sheet, 8 s per worker request. Raw formulas, macros, external connections and drawings are not rendered. Verify complex workbooks and live provider access separately.
 - Handoff at commit preparation: only listed changes plus CHANGELOG.md and docs/audit/WORK-REPORT.md. No tag, deployment or manual release. Authorized push and 9-job CI pending at time of writing, report exact remote evidence in conversation. No audit baseline changes.
+
+## 2026-12-29T15:00:00+04:00 | Codex | v2.2.2 tag
+- User requested v2.2.2. Clean main at 391a0e9dc135b15a1b4461986ca2c86d4168ee57 after git pull --ff-only. Previous preview commit passed 9/9 jobs in [52505039341](https://github.com/RoyalArm001/smarttech-pm/actions/runs/52505039341). No existing v2.2.2 tag locally or upstream.
+- Updated version.json, package.json, package-lock.json, public/manifest.webmanifest, README.md, CHANGELOG.md and docs/audit/WORK-REPORT.md for v2.2.2. No application logic, API, DB, config, dependency or schema changes.
+- Windows Node v24.19.0. node --test tests/security/attachment-preview.test.mjs tests/features/i18n-ui.test.mjs 4 passed, 0 failed/skipped. npm run build and npm run release passed. Verified public/file-preview.js, public/office-preview-worker.js and public/sheetjs.js in dist/smarttech-pm.json.
+- Handoff at commit preparation: push main and annotated tag atomically. Verify automatic GitHub Actions and release in conversation. No production deployment.
