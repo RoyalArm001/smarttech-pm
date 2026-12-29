@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.3 — 2026-12-29
+
+- Let the browser offer to save or update the login password after successful sign-in, including completed two-factor verification. Browser preferences control the prompt.
+- Keep one-time and recovery codes out of the credential request. Sign-in continues when the browser does not support or declines saving.
+
 ## 2.2.2 — 2026-12-29
 
 - Preview XLSX, XLS and CSV with worksheet selection, formatted values and paged read-only tables. DOCX previews show body text.

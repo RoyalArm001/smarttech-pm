@@ -73,7 +73,7 @@
 <section id="login" hidden>
   <div class="login-ambient" aria-hidden="true"></div>
   <canvas id="loginMatrix" aria-hidden="true"></canvas>
-  <form id="loginForm" class="login-card">
+  <form id="loginForm" class="login-card" method="post" action="/api/v1/login" autocomplete="on">
     <div class="brand brand-login">
       <div class="logo-wrap" aria-hidden="true">
         <svg class="brand-logo" viewBox="0 0 48 48" fill="none">
@@ -124,7 +124,7 @@
     <div id="setupBanner" class="alert-banner alert-warn" hidden></div>
     <!-- SETUP_BANNER_END -->
     <label>Email
-      <input type="email" name="email" autocomplete="username" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="name@bebest.am" required>
+      <input type="email" name="email" id="loginEmail" autocomplete="username" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="name@bebest.am" required>
     </label>
     <label>Пароль
       <div class="pw-wrap">

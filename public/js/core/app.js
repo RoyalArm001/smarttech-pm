@@ -1296,43 +1296,69 @@ $('#togglePwBtn')?.addEventListener('click', () => {
   $('#togglePwBtn').setAttribute('aria-pressed', String(show));
 });
 
+// The browser owns consent and storage. Never include an OTP or recovery code.
+function offerLoginPassword(result, email, password) {
+  if (!result?.ok || result.mfaSetupRequired || result.user?.mustChangePassword) return;
+  try {
+    if (!window.isSecureContext || !window.PasswordCredential || !navigator.credentials?.store) return;
+    const credential = new PasswordCredential({ id: email.trim(), password });
+    navigator.credentials.store(credential).catch(() => {});
+  } catch { /* A disabled or unavailable password manager must not block login. */ }
+}
+
+$('#loginForm').addEventListener('input', e => {
+  // An edited account or password needs a new challenge before it can be saved.
+  if (pendingChallengeId && ['email', 'password'].includes(e.target.name)) {
+    pendingChallengeId = null;
+    $('#mfaStep').hidden = true;
+    $('#loginForm [name=mfaCode]').value = '';
+  }
+});
+
 $('#loginForm').addEventListener('submit', async e => {
   e.preventDefault();
   const f = e.target, btn = f.querySelector('button[type=submit]');
+  if (btn.disabled) return;
   $('#loginError').textContent = ''; btn.disabled = true;
+  const email = f.email.value, password = f.password.value;
+  f.password.type = 'password';
+  $('#togglePwBtn')?.setAttribute('aria-pressed', 'false');
   try {
+    let res;
     if (pendingChallengeId) {
       const code = f.mfaCode.value.trim();
       const body = code.length === 6 && /^\d+$/.test(code)
         ? {challengeId: pendingChallengeId, code}
         : {challengeId: pendingChallengeId, recoveryCode: code};
-      await api('POST', '/api/auth/mfa/verify', body);
+      res = await api('POST', '/api/auth/mfa/verify', body);
       pendingChallengeId = null;
-      f.password.value = '';
       f.mfaCode.value = '';
       $('#mfaStep').hidden = true;
-      await refresh();
-      return;
-    }
-
-    const res = await api('POST', '/api/login', {email: f.email.value, password: f.password.value, clientType: 'web'});
-    if (res.mfaRequired) {
-      pendingChallengeId = res.challengeId;
-      if ($('#mfaStepLabel')) {
-        $('#mfaStepLabel').textContent = res.setupMfaRecovery
-          ? 'Код 2FA (или одноразовый Setup Token при восстановлении)'
-          : 'Код 2FA (TOTP или резервный код)';
+    } else {
+      res = await api('POST', '/api/login', {email, password, clientType: 'web'});
+      if (res.mfaRequired) {
+        if (f.email.value !== email || f.password.value !== password) return;
+        pendingChallengeId = res.challengeId;
+        if ($('#mfaStepLabel')) {
+          $('#mfaStepLabel').textContent = res.setupMfaRecovery
+            ? 'Код 2FA (или одноразовый Setup Token при восстановлении)'
+            : 'Код 2FA (TOTP или резервный код)';
+        }
+        $('#mfaStep').hidden = false;
+        f.mfaCode.focus();
+        toast('Введите код подтверждения');
+        return;
       }
-      $('#mfaStep').hidden = false;
-      f.mfaCode.focus();
-      toast('Введите код подтверждения');
-      return;
     }
+    f.hidden = true;
     f.password.value = '';
+    offerLoginPassword(res, email, password);
     if (res.mfaSetupRequired && !setupStatus?.setupMode) return showMfaEnrollment();
     await refresh();
-  } catch (err) { $('#loginError').textContent = err.message; }
-  finally { btn.disabled = false; }
+  } catch (err) {
+    if (!$('#mfaEnroll')) f.hidden = false;
+    $('#loginError').textContent = err.message;
+  } finally { btn.disabled = false; }
 });
 
 $('#openSetupRecoverBtn')?.addEventListener('click', () => {

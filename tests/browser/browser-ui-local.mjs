@@ -69,6 +69,64 @@ try {
   assert.equal(await page.locator('pre').getAttribute('title'),'Просмотр');
   await page.setViewportSize({width:390,height:700});
   await page.screenshot({path:path.join(os.tmpdir(),'smarttech-ui-local-am.png')});
+  // Isolated login form, real Chromium PasswordCredential, no access to a user's vault.
+  const app = fs.readFileSync('public/js/core/app.js','utf8');
+  const handler = app.slice(app.indexOf("$('#togglePwBtn')?.addEventListener"), app.indexOf("$('#openSetupRecoverBtn')?.addEventListener"));
+  const form = fs.readFileSync('public/index.html','utf8').match(/<form id="loginForm"[\s\S]*?<\/form>/)[0];
+  await page.goto(`http://127.0.0.1:${server.address().port}/fixture`);
+  await page.evaluate(({form, handler}) => {
+    document.body.innerHTML = form;
+    window.$ = selector => document.querySelector(selector);
+    window.pendingChallengeId = null;
+    window.toast = () => {};
+    window.refresh = async () => { window.signedIn = true; };
+    window.api = async (_method, url) => {
+      window.endpoint = url;
+      if (window.reply.error) throw Error('denied');
+      return window.reply;
+    };
+    window.offers = [];
+    Object.defineProperty(navigator.credentials, 'store', {value: async credential => {
+      offers.push(credential.type === 'password' && credential.id === 'fixture@example.invalid'
+        && credential.password === 'test-only-password');
+      throw Error('Saving disabled');
+    }});
+    (0,eval)(handler);
+  }, {form,handler});
+  const submit = async reply => page.evaluate(async reply => {
+    window.reply = reply;
+    const f = document.querySelector('#loginForm');
+    f.requestSubmit();
+    await new Promise(resolve => setTimeout(resolve,0));
+    return [window.endpoint,window.offers.length,!!window.signedIn];
+  },reply);
+  const fillLogin = async () => {
+    await page.evaluate(()=>{window.signedIn = false; document.querySelector('#loginForm').hidden = false;});
+    await page.fill('#loginEmail','fixture@example.invalid');
+    await page.fill('#loginPassword','test-only-password');
+  };
+  await fillLogin();
+  assert.equal(await page.locator('#loginForm').getAttribute('method'),'post');
+  assert.equal(await page.locator('#loginEmail').getAttribute('autocomplete'),'username');
+  assert.equal(await page.locator('#loginPassword').getAttribute('autocomplete'),'current-password');
+  assert.deepEqual(await submit({error:true}),['/api/login',0,false]);
+  await page.click('#togglePwBtn');
+  assert.deepEqual(await submit({ok:true}),['/api/login',1,true]);
+  assert.equal(await page.inputValue('#loginPassword'),'');
+  await fillLogin();
+  assert.deepEqual(await submit({mfaRequired:true,challengeId:'fixture'}),['/api/login',1,false]);
+  await page.fill('[name=mfaCode]','000000');
+  assert.deepEqual(await submit({error:true}),['/api/auth/mfa/verify',1,false]);
+  await page.fill('[name=mfaCode]','recovery-test');
+  assert.deepEqual(await submit({ok:true}),['/api/auth/mfa/verify',2,true]);
+  assert.equal(await page.inputValue('[name=mfaCode]'),'');
+  assert.deepEqual(await page.evaluate(()=>window.offers),[true,true]);
+  await fillLogin();
+  assert.deepEqual(await submit({ok:true,user:{mustChangePassword:true}}),['/api/login',2,true]);
+  await fillLogin();
+  await page.evaluate(()=>Object.defineProperty(window,'PasswordCredential',{value:undefined}));
+  assert.deepEqual(await submit({ok:true}),['/api/login',2,true]);
+  console.log('PASS: browser password manager handoff, MFA, rejection and unsupported browser fallback.');
   assert.deepEqual(errors,[]);
   console.log('PASS: UI regression — RU/EN/AM file data preservation, Armenian fallback, long-name wrap, landscape controls, corrupt-image feedback, truncation notice.');
 } finally { await browser?.close(); await new Promise(resolve=>server.close(resolve)); }
