@@ -1,6 +1,6 @@
 {
-  "version": "2.2.7",
-  "releaseTitle": "v2.2.7 — Built-in Corporate Webmail (IMAP/SMTP TLS, Auto & Manual Setup, Task Import & cPanel Auto-Provisioning, Schema 032)",
+  "version": "2.2.8",
+  "releaseTitle": "v2.2.8 — Built-in Corporate Webmail (SMTP Non-Enum Fix, Browser Eval Guard & Schema 032)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

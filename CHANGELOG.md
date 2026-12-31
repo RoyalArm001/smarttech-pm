@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.8 — 2026-12-31
+
+**Webmail Release CI & SMTP Non-Enumerable Password Fix (`v2.2.7` Follow-Up, Schema `032`)**
+
+- **`src/mail/mail.mjs`:** Added `withSmtpDefaults()` inside `verifySmtpConnectionWithConfig()` and `sendMailWithSmtp()` so non-enumerable `cfg.smtp.password` (`enumerable: false` set by `loadConfig()`) is preserved instead of dropped by object spread (`welcome-email-and-profiles.test.mjs`).
+- **`public/js/core/app.js`:** Guarded `openEmpActionMenu()` with `typeof canManageTargetSecurity === 'function'` so isolated Playwright menu harness evaluation (`tests/browser/browser-file-preview.mjs`) runs cleanly without global scope assumptions.
+- **`tests/ci/mariadb-upgrade-ci.mjs`:** Replaced hardcoded post-upgrade schema assertion `31` with dynamic `Number(targetMeta.schema?.target || 32)` for Schema `032`.
+- **`tests/features/webmail.test.mjs`:** Added explicit non-enumerable `cfg.smtp.password` verification covering `verifySmtpConnection(cfg)` and `sendMailWithSmtp(cfg.smtp, ...)`.
+
 ## 2.2.7 — 2026-12-31
 
 **Built-In Corporate Webmail (`IMAP 993 / SMTP 465` TLS, Auto & Manual Setup, Task Conversion & cPanel Auto-Provisioning, Schema `032`)**

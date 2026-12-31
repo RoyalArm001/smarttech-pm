@@ -19,6 +19,7 @@ import { createRequestHandler } from '../../src/core/http.mjs';
 import { openDatabase } from '../../src/db/db.mjs';
 import { runMigrations } from '../../src/db/migrate.mjs';
 import { createRoutes } from '../../src/routes/routes.mjs';
+import { verifySmtpConnection, sendMailWithSmtp } from '../../src/mail/mail.mjs';
 import { decodeModifiedUtf7, encodeModifiedUtf7 } from '../../src/webmail/webmail-imap.mjs';
 import { parseMimeMessage, sanitizeEmailHtml } from '../../src/webmail/webmail-mime.mjs';
 import { assertAllowedMailHost } from '../../src/webmail/webmail-store.mjs';
@@ -686,4 +687,38 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal(aliceAfter.status, 'revoked');
   assert.equal(aliceAfter.password_enc, null);
   assert.equal(aliceAfter.last_error, 'user_deleted');
+
+  // 15. verifySmtpConnection & sendMailWithSmtp preserve non-enumerable cfg.smtp.password from loadConfig()
+  const smtpCfg = loadConfig({
+    NODE_ENV: 'test',
+    DB_PATH: dbPath,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3306',
+    DB_NAME: 'webmail_test',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-db-password',
+    SETUP_LOCKED: '1',
+    SHARED_DIR: dir,
+    APP_URL: 'https://bebest.am',
+    DATA_ENCRYPTION_KEY: dataKey,
+    AUTH_TOKEN_SECRET: authSecret,
+    BACKUP_ENCRYPTION_KEY: backupKey,
+    SMTP_HOST: '127.0.0.1',
+    SMTP_PORT: String(smtps.port),
+    SMTP_SECURE: 'true',
+    SMTP_USER: 'alice@mail.smarttechllc.am',
+    SMTP_PASSWORD: 'AliceSmtpSecret#2026!',
+    SMTP_FROM_EMAIL: 'alice@mail.smarttechllc.am',
+    SMTP_CA_FILE: certPath,
+  });
+  assert.equal(Object.getOwnPropertyDescriptor(smtpCfg.smtp, 'password').enumerable, false);
+  const smtpVer = await verifySmtpConnection(smtpCfg);
+  assert.equal(smtpVer.ok, true);
+  const smtpSendNonEnum = await sendMailWithSmtp(smtpCfg.smtp, {
+    to: 'bob@mail.smarttechllc.am',
+    subject: 'Non-enum password preservation test',
+    text: 'Body verified',
+  });
+  assert.equal(smtpSendNonEnum.ok, true);
 });

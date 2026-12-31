@@ -4,15 +4,16 @@
 
 | Version | Branch | Status |
 |---|---|---|
-| `2.2.7` | `main` | Current release: built-in corporate Webmail (zero-dependency TCP/TLS IMAP 993 + SMTP 465, automatic/manual & cPanel UAPI provisioning, sandboxed HTML preview, AES-256-GCM per-user secrets, task conversion, Schema `032`) |
+| `2.2.8` | `main` | Current release: built-in corporate Webmail (zero-dependency TCP/TLS IMAP 993 + SMTP 465, automatic/manual & cPanel UAPI provisioning, sandboxed HTML preview, AES-256-GCM per-user secrets, task conversion, Schema `032`) |
+| `2.2.7` | `—` | Initial Webmail candidate (superseded by `v2.2.8` non-enumerable `smtp.password` preservation & CI fixes) |
 | `2.2.6` | `—` | Hardened HTTP timeouts, Slowloris defense, `.htaccess` context & password-reset throttle release |
 | `2.2.5` | `—` | Initial `v2.2.5` remediation candidate (superseded by `v2.2.6` `.htaccess` and password-reset rate-limit fix) |
 | `2.2.4` | `main` | High-fidelity OpenXML Excel viewer with styles, embedded logos & zoom controls |
 | `2.2.3` | `main` | Browser password manager compatibility on login/2FA |
-| `1.4.x–2.2.x` | `main` | Historical releases (upgrade to `2.2.7` recommended) |
+| `1.4.x–2.2.x` | `main` | Historical releases (upgrade to `2.2.8` recommended) |
 | `1.0.0–1.1.0` | `—` | Deprecated legacy baseline |
 
-## Built-In Security Controls (`2.2.7`)
+## Built-In Security Controls (`2.2.8`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account protection (`login_rate_limits` + trusted devices), forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/approval/support/comment/employee/document anti-IDOR checks and custom per-user permission enforcement across both REST and MCP endpoints.

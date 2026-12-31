@@ -444,12 +444,26 @@ async function openAuthenticatedSmtp(conn, smtp) {
   }
 }
 
+function withSmtpDefaults(smtp, defaultTimeoutMs = 15_000) {
+  if (!smtp || typeof smtp !== 'object') return smtp;
+  const out = { timeoutMs: defaultTimeoutMs, ...smtp };
+  if (smtp.password !== undefined) {
+    Object.defineProperty(out, 'password', {
+      value: smtp.password,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out;
+}
+
 /** Tests SMTP connectivity, TLS/STARTTLS handshake, and authentication using an explicit SMTP settings object. */
 export async function verifySmtpConnectionWithConfig(smtp) {
   if (!smtp?.host || smtp.configured === false) {
     throw new MailNotConfiguredError();
   }
-  const conn = new SmtpConnection({ timeoutMs: 15_000, ...smtp });
+  const conn = new SmtpConnection(withSmtpDefaults(smtp, 15_000));
   try {
     await openAuthenticatedSmtp(conn, conn.smtp);
     await conn.cmd('NOOP', 250, 'NOOP');
@@ -472,7 +486,7 @@ export async function sendMailWithSmtp(smtp, payload) {
   const sender = extractAddress(smtp.from || smtp.user);
   if (!ADDRESS_RE.test(sender)) throw new Error('Invalid sender address');
   const built = buildWebmailMessage({ from: smtp.from || `<${sender}>`, ...payload });
-  const conn = new SmtpConnection({ timeoutMs: 25_000, ...smtp });
+  const conn = new SmtpConnection(withSmtpDefaults(smtp, 25_000));
   try {
     await openAuthenticatedSmtp(conn, conn.smtp);
     await conn.cmd(`MAIL FROM:<${sender}>`, 250, 'MAIL FROM');

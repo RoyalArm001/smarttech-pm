@@ -4946,7 +4946,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="history">🕘 <span>${esc(tr('История отправок'))}</span></button>
     <div class="emp-action-divider" aria-hidden="true"></div>
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="edit">✏ <span>${esc(tr('Изменить'))}</span></button>
-    ${canManageTargetSecurity(targetUser) ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="mail">📬 <span>${esc(tr('Почтовый ящик'))}</span></button>` : ''}
+    ${typeof canManageTargetSecurity === 'function' && canManageTargetSecurity(targetUser) ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="mail">📬 <span>${esc(tr('Почтовый ящик'))}</span></button>` : ''}
     ${allowHr ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="hr">🪪 <span>${esc(tr('HR-профиль'))}</span></button>` : ''}
 
   `;
