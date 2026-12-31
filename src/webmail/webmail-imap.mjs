@@ -412,9 +412,9 @@ function classifyFolderRole(rawName, attrs = []) {
   if (clean === 'inbox') return 'inbox';
   if (['sent', 'sent items', 'sent messages', 'отправленные'].includes(leaf)) return 'sent';
   if (['drafts', 'draft', 'черновики'].includes(leaf)) return 'drafts';
-  if (['trash', 'deleted', 'deleted items', 'корзина', 'bin'].includes(leaf)) return 'trash';
-  if (['junk', 'spam', 'junk e-mail', 'спам'].includes(leaf)) return 'junk';
-  if (['archive', 'all mail', 'архив'].includes(leaf)) return 'archive';
+  if (['trash', 'deleted', 'deleted items', 'deleted messages', 'корзина', 'bin'].includes(leaf)) return 'trash';
+  if (['junk', 'spam', 'junk e-mail', 'junk email', 'спам'].includes(leaf)) return 'junk';
+  if (['archive', 'archives', 'all mail', 'архив'].includes(leaf)) return 'archive';
   return 'other';
 }
 

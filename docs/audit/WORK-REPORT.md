@@ -1051,3 +1051,12 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 - On `5c0ec54` (`v2.3.0`), tag CI passed **9/9** (`52981286482`) while `main` `browser` (`52981286515`) hit an intermittent 7s failure in `tests/browser/browser-mobile-ui.mjs` where `open(page, view)` evaluated `!document.querySelector('#view [aria-busy=true]')` before asynchronous `hashchange` flipped `#app[data-view]`.
 - Fixed `open(page, view)` in `tests/browser/browser-mobile-ui.mjs` to await `#app[data-view]` activation and `<dialog>` settle before `visibilitychange`, passed missing `go` callback to `SmartTechWebmail.mountAdminPanel` in `public/js/core/app.js`, and advanced cleanly to **`v2.3.1`** (Schema `033`).
+
+### 55.5 `v2.4.0` — Outlook/BlueMail Webmail Redesign, 3-Language Corporate Signatures & Multi-Mailbox Autodiscover (Schema `035`, 2026-12-31)
+
+- **Worker identity:** Antigravity (`034` Signatures & Outlook/BlueMail UI) + Codex (`035` Multi-Mailbox & Autodiscover) · **Worker logs:** [Antigravity v2.4.0 log](worklogs/antigravity/antigravity-2026-12-31-v240-outlook-webmail-and-signatures.md) · [Codex Multi-Mailbox log](worklogs/codex/codex-2026-12-31-mailboxes.md)
+- **Base / Version:** `513b6f6` (`v2.3.1`) → **`v2.4.0`** (Schema **`035`**: Migrations `034` + `035`)
+- **Implemented:**
+  - **Outlook / BlueMail UX & Maximized Viewport Area:** Removed redundant top `.wm-status-strip` in active workspaces, moved live status into the folder rail beside `+ Написать письмо`, implemented full-viewport `#app[data-view="mail"]:has(.wm-workspace)` flex sizing (`padding-bottom: 10px`, `min-height: 0`), vector SVG folder icons, filter pills (`Все` / `Непрочитанные` / `★ Важные`), sender initials avatars, and `folderDisplayName()` disambiguation fixing Armenian `Պատմություն` (`Архив` -> `'Архив писем'`) and duplicate IMAP folder labels.
+  - **3-Language Corporate Email Signatures + Default SmartTech Logo (`034_webmail_signatures.sql`):** Bundled `public/assets/icons/mail-company-logo.png`, added `src/webmail/webmail-signature.mjs` & `multipart/related` CID logo support in `src/mail/mail.mjs`, Super Admin AM/RU/EN Signature & Logo Studio (`#setup` & `#users/mail` modal), per-employee signature modal & compose AM/RU/EN/None switcher with dynamic sending email binding (`account.email`).
+  - **Multi-Mailbox & Auto Server Discovery (`035_webmail_extra_accounts.sql`):** Added `user_mail_extras`, `accountId` scoping across API/UI/signatures, and `src/webmail/webmail-discovery.mjs` (`POST /api/admin/webmail/users/:id/discover`).

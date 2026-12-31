@@ -3,6 +3,13 @@
 (function initSmartTechWebmailCompose() {
   const MAX_ATTACHMENTS = 10;
   const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+  const SIG_LANG_CHOICES = [
+    { id: 'auto', labelKey: 'Авто' },
+    { id: 'am', raw: 'Հայ' },
+    { id: 'ru', raw: 'Рус' },
+    { id: 'en', raw: 'Eng' },
+    { id: 'none', labelKey: 'Без подписи' },
+  ];
 
   function fmtAddr(a) {
     if (!a) return '';
@@ -29,6 +36,18 @@
       reader.onerror = () => reject(new Error('File read error'));
       reader.readAsDataURL(file);
     });
+  }
+
+  function resolveConcreteSigLang(choice, sigCfg, ctxLang) {
+    if (!sigCfg || sigCfg.enabled === false) return 'none';
+    if (choice === 'none') return 'none';
+    if (['am', 'ru', 'en'].includes(choice)) return choice;
+    if (['am', 'ru', 'en'].includes(sigCfg.effectiveLang)) return sigCfg.effectiveLang;
+    if (['am', 'ru', 'en'].includes(sigCfg.defaultLang)) return sigCfg.defaultLang;
+    const ui = String(ctxLang || '').toLowerCase();
+    if (ui === 'hy' || ui === 'am') return 'am';
+    if (ui === 'ru' || ui === 'en') return ui;
+    return 'am';
   }
 
   function buildInitialDraft(opts, tr) {
@@ -84,11 +103,55 @@
     return { to, cc, subject, text, inReplyTo, references };
   }
 
+  function renderSignatureCardHtml(sigCfg, langCode, senderEmail, esc, tr) {
+    if (!sigCfg || sigCfg.enabled === false || langCode === 'none') {
+      return `<div class="sub wm-sig-muted">${esc(tr('Подпись отключена для этого письма'))}</div>`;
+    }
+    const lang = ['am', 'ru', 'en'].includes(langCode) ? langCode : 'am';
+    const previewFields = sigCfg.previews?.[lang]?.fields || {};
+    const tpl = sigCfg.templates?.[lang] || {};
+    const name = previewFields.name || sigCfg.displayName || '';
+    const title = previewFields.title || sigCfg.title || '';
+    const dept = previewFields.department || sigCfg.department || '';
+    const companyName = previewFields.companyName || tpl.companyName || 'SmartTech LLC';
+    const email = previewFields.email || senderEmail || sigCfg.email || '';
+    const phone = previewFields.phone || sigCfg.phone || '';
+    const phoneLabel = previewFields.phoneLabel || tpl.phoneLabel || 'Tel.';
+    const website = previewFields.website || tpl.website || '';
+    const address = previewFields.address || tpl.address || '';
+    const closing = previewFields.closing || tpl.closing || '';
+    const footerNote = previewFields.footerNote || tpl.footerNote || '';
+    const logoUrl = sigCfg.logoUrl || '';
+
+    return `
+      <div class="wm-sig-preview-card" data-no-translate>
+        ${logoUrl ? `<div class="wm-sig-logo-col"><img class="wm-sig-logo" src="${esc(logoUrl)}" alt="SmartTech"></div>` : ''}
+        <div class="wm-sig-text-col">
+          ${closing ? `<div class="wm-sig-closing">${esc(closing)}</div>` : ''}
+          <div class="wm-sig-name-row">
+            <b>${esc(name || companyName)}</b>${title ? ` <span class="wm-sig-title">· ${esc(title)}</span>` : ''}
+          </div>
+          ${(companyName || dept) ? `<div class="wm-sig-company">${esc([dept, companyName].filter(Boolean).join(' · '))}</div>` : ''}
+          <div class="wm-sig-meta">
+            ${email ? `<span class="wm-sig-email">${esc(email)}</span>` : ''}
+            ${phone ? `<span>${esc(`${phoneLabel} ${phone}`.trim())}</span>` : ''}
+            ${website ? `<span>${esc(website)}</span>` : ''}
+          </div>
+          ${address ? `<div class="wm-sig-address">${esc(address)}</div>` : ''}
+          ${footerNote ? `<div class="wm-sig-footer">${esc(footerNote)}</div>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
   function openComposeModal(opts, ctx) {
-    const { api, toast, esc, tr, fmtBytes, openPlatformFilePickerModal } = ctx;
+    const { api, toast, esc, tr, fmtBytes, openPlatformFilePickerModal, S } = ctx;
     const init = buildInitialDraft(opts, tr);
     const localFiles = []; // { filename, contentType, sizeBytes, dataBase64 }
     const platformFiles = []; // { id, name, mimeType, sizeBytes }
+    let sigCfg = opts?.signature || { enabled: false };
+    let selectedSigLang = ['auto', 'am', 'ru', 'en', 'none'].includes(sigCfg.accountLang) ? sigCfg.accountLang : 'auto';
+    let showSigPreview = Boolean(sigCfg.enabled !== false && selectedSigLang !== 'none');
 
     const dlg = document.createElement('dialog');
     dlg.className = 'wm-dlg wm-compose-dlg';
@@ -129,9 +192,14 @@
         ? tr('Ответить всем')
         : (opts?.mode === 'forward' ? tr('Переслать письмо') : tr('Новое письмо')));
 
+    const mySenderEmail = opts?.myEmail || sigCfg?.email || '';
+
     dlg.innerHTML = `
       <form class="wm-modal-form" id="wmComposeForm" novalidate>
-        <h2>${esc(heading)}</h2>
+        <div class="wm-compose-head-row">
+          <h2>${esc(heading)}</h2>
+          ${mySenderEmail ? `<span class="wm-sender-badge sub" title="${esc(tr('Отправляемый email всегда берётся автоматически из активного почтового ящика.'))}"><span class="wm-inline-dot"></span><span data-no-translate>${esc(mySenderEmail)}</span></span>` : ''}
+        </div>
         <div class="wm-compose-fields">
           <label>${esc(tr('Кому'))} *
             <input type="text" id="wmCompTo" value="${esc(init.to)}" placeholder="colleague@smarttechllc.am" autocomplete="off" required>
@@ -146,7 +214,7 @@
             <input type="text" id="wmCompSubject" value="${esc(init.subject)}" maxlength="300" required>
           </label>
           <label>${esc(tr('Сообщение'))} *
-            <textarea id="wmCompText" rows="10" required></textarea>
+            <textarea id="wmCompText" rows="9" required></textarea>
           </label>
         </div>
 
@@ -157,6 +225,26 @@
             ${typeof openPlatformFilePickerModal === 'function' ? `<button type="button" class="btn sm" id="wmBtnPickPm">📁 ${esc(tr('Из файлов PM'))}</button>` : ''}
           </div>
           <div id="wmComposeAttList" class="mt-8">${renderAttachmentsHtml()}</div>
+        </div>
+
+        <div class="wm-compose-sig-bar" id="wmComposeSigBar">
+          <div class="wm-compose-sig-head">
+            <div class="wm-compose-sig-title">
+              <b>✒ ${esc(tr('Подпись в письме'))}</b>
+              <div class="wm-sig-pills" role="group" aria-label="${esc(tr('Язык подписи'))}">
+                ${SIG_LANG_CHOICES.map(ch => `
+                  <button type="button" class="wm-sig-pill ${selectedSigLang === ch.id ? 'is-active' : ''}" data-wm-sig-lang="${ch.id}">
+                    ${esc(ch.raw || tr(ch.labelKey))}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            <div class="wm-compose-sig-actions">
+              <button type="button" class="link-btn" id="wmBtnToggleSigPrev">${esc(tr(showSigPreview ? 'Скрыть' : 'Предпросмотр подписи'))}</button>
+              ${typeof opts?.onConfigureSignature === 'function' ? `<button type="button" class="link-btn" id="wmBtnEditSigLink">⚙ ${esc(tr('Настроить'))}</button>` : ''}
+            </div>
+          </div>
+          <div id="wmComposeSigPreviewHost" class="mt-8" ${showSigPreview ? '' : 'hidden'}></div>
         </div>
 
         <div class="actions mt-12">
@@ -172,6 +260,46 @@
     if (opts?.mode === 'reply' || opts?.mode === 'replyAll') {
       textEl.setSelectionRange?.(0, 0);
     }
+
+    const syncSignaturePreview = () => {
+      const concrete = resolveConcreteSigLang(selectedSigLang, sigCfg, S?.lang);
+      dlg.querySelectorAll('[data-wm-sig-lang]').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.wmSigLang === selectedSigLang);
+      });
+      const prevBtn = dlg.querySelector('#wmBtnToggleSigPrev');
+      if (prevBtn) prevBtn.textContent = tr(showSigPreview ? 'Скрыть' : 'Предпросмотр подписи');
+      const prevHost = dlg.querySelector('#wmComposeSigPreviewHost');
+      if (prevHost) {
+        prevHost.hidden = !showSigPreview;
+        prevHost.innerHTML = showSigPreview
+          ? renderSignatureCardHtml(sigCfg, concrete, mySenderEmail, esc, tr)
+          : '';
+      }
+    };
+    syncSignaturePreview();
+
+    dlg.querySelectorAll('[data-wm-sig-lang]').forEach(btn => {
+      btn.onclick = () => {
+        selectedSigLang = btn.dataset.wmSigLang;
+        if (selectedSigLang !== 'none') showSigPreview = true;
+        syncSignaturePreview();
+      };
+    });
+
+    dlg.querySelector('#wmBtnToggleSigPrev')?.addEventListener('click', () => {
+      showSigPreview = !showSigPreview;
+      syncSignaturePreview();
+    });
+
+    dlg.querySelector('#wmBtnEditSigLink')?.addEventListener('click', () => {
+      opts.onConfigureSignature(nextSig => {
+        if (nextSig) {
+          sigCfg = nextSig;
+          selectedSigLang = nextSig.accountLang || selectedSigLang;
+          syncSignaturePreview();
+        }
+      });
+    });
 
     const syncAttList = () => {
       const box = dlg.querySelector('#wmComposeAttList');
@@ -291,6 +419,7 @@
           ...(cc ? { cc } : {}),
           subject,
           text,
+          signatureLang: selectedSigLang,
           ...(init.inReplyTo ? { inReplyTo: init.inReplyTo } : {}),
           ...(init.references ? { references: init.references } : {}),
           ...(localFiles.length ? { attachments: localFiles } : {}),
@@ -315,5 +444,6 @@
 
   window.SmartTechWebmailCompose = Object.freeze({
     openComposeModal,
+    renderSignatureCardHtml,
   });
 })();

@@ -158,6 +158,9 @@ export function inspectEncryptedRecords(db, cfg = null) {
   const mailAccounts = safeCount(
     'user_mail_accounts',
     "SELECT COUNT(*) AS n FROM user_mail_accounts WHERE password_enc LIKE 'enc:v1:%'"
+  ) + safeCount(
+    'user_mail_extras',
+    "SELECT COUNT(*) AS n FROM user_mail_extras WHERE password_enc LIKE 'enc:v1:%'"
   );
   const documents = safeCount('documents', 'SELECT COUNT(*) AS n FROM documents');
   const files = safeCount('files', "SELECT COUNT(*) AS n FROM files WHERE status = 'active'");
@@ -305,6 +308,14 @@ export function validateDataKeyAgainstEncryptedStore(db, cfg, { sampleOnly = fal
     for (const row of rows) {
       decryptField(row.value, key, `webmail:${Number(row.user_id)}:password`);
       mark('user_mail_accounts.password_enc');
+    }
+  }
+
+  if (tableExists(db, 'user_mail_extras')) {
+    const key = deriveSubkey(cfg.dataKey, 'user-webmail-v1');
+    for (const row of db.all(`SELECT user_id, account_id, password_enc FROM user_mail_extras WHERE password_enc LIKE 'enc:v1:%'${limitSql}`)) {
+      decryptField(row.password_enc, key, `webmail:${Number(row.user_id)}:${row.account_id}:password`);
+      mark('user_mail_extras.password_enc');
     }
   }
 

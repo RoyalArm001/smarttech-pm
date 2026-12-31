@@ -1328,14 +1328,19 @@ export const TABLE_SPECS = [
       'id', 'enabled', 'imap_host', 'imap_port', 'imap_security',
       'smtp_host', 'smtp_port', 'smtp_security', 'allowed_hosts',
       'allow_custom_host', 'allow_custom_email', 'auto_mode',
-      'cpanel_url', 'cpanel_user', 'cpanel_token_enc', 'updated_by', 'updated_at',
+      'cpanel_url', 'cpanel_user', 'cpanel_token_enc',
+      'signature_enabled', 'signature_default_lang', 'signatures_json', 'signature_logo_mime', 'signature_logo_b64',
+      'updated_by', 'updated_at',
     ],
     defaults: {
       enabled: 1, imap_host: 'mail.smarttechllc.am', imap_port: 993, imap_security: 'tls',
       smtp_host: 'mail.smarttechllc.am', smtp_port: 465, smtp_security: 'tls',
       allowed_hosts: 'mail.smarttechllc.am', allow_custom_host: 0, allow_custom_email: 0,
       auto_mode: 'auto_only', cpanel_url: '', cpanel_user: '',
-      cpanel_token_enc: null, updated_by: null,
+      cpanel_token_enc: null,
+      signature_enabled: 1, signature_default_lang: 'auto', signatures_json: null,
+      signature_logo_mime: '', signature_logo_b64: null,
+      updated_by: null,
     },
   },
   {
@@ -1347,16 +1352,29 @@ export const TABLE_SPECS = [
     cols: [
       'user_id', 'email', 'display_name', 'imap_host', 'imap_port', 'imap_security',
       'smtp_host', 'smtp_port', 'smtp_security', 'password_enc', 'auth_mode',
-      'status', 'last_error', 'last_checked_at', 'connected_at', 'updated_by', 'updated_at',
+      'status', 'last_error', 'last_checked_at', 'connected_at',
+      'signature_lang', 'signature_phone', 'signature_title',
+      'updated_by', 'updated_at',
     ],
     defaults: {
       display_name: '', imap_host: '', imap_port: 993, imap_security: 'tls',
       smtp_host: '', smtp_port: 465, smtp_security: 'tls',
       password_enc: null, auth_mode: 'manual', status: 'connected',
-      last_error: '', last_checked_at: null, connected_at: null, updated_by: null,
+      last_error: '', last_checked_at: null, connected_at: null,
+      signature_lang: 'auto', signature_phone: '', signature_title: '',
+      updated_by: null,
     },
   },
 ];
+
+const primaryMailSpec = TABLE_SPECS.find(spec => spec.table === 'user_mail_accounts');
+TABLE_SPECS.push({
+  ...primaryMailSpec,
+  table: 'user_mail_extras',
+  pk: ['account_id'],
+  uniqueKeys: [['user_id', 'email']],
+  cols: ['account_id', ...primaryMailSpec.cols],
+});
 
 export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {
   sqliteDb.exec(`

@@ -1,0 +1,25 @@
+-- Keep the original account and its credentials in place.
+CREATE TABLE IF NOT EXISTS user_mail_extras (
+  account_id TEXT NOT NULL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  imap_host TEXT NOT NULL DEFAULT '',
+  imap_port INTEGER NOT NULL DEFAULT 993 CHECK (imap_port BETWEEN 1 AND 65535),
+  imap_security TEXT NOT NULL DEFAULT 'tls' CHECK (imap_security IN ('tls', 'starttls', 'plain')),
+  smtp_host TEXT NOT NULL DEFAULT '',
+  smtp_port INTEGER NOT NULL DEFAULT 465 CHECK (smtp_port BETWEEN 1 AND 65535),
+  smtp_security TEXT NOT NULL DEFAULT 'tls' CHECK (smtp_security IN ('tls', 'starttls', 'plain')),
+  password_enc TEXT DEFAULT NULL,
+  auth_mode TEXT NOT NULL DEFAULT 'manual' CHECK (auth_mode IN ('manual', 'admin_preconfigured', 'auto_cpanel')),
+  status TEXT NOT NULL DEFAULT 'connected' CHECK (status IN ('connected', 'admin_preconfigured', 'needs_reauth', 'error', 'revoked')),
+  last_error TEXT NOT NULL DEFAULT '',
+  last_checked_at TEXT DEFAULT NULL,
+  connected_at TEXT DEFAULT NULL,
+  signature_lang TEXT NOT NULL DEFAULT 'auto',
+  signature_phone TEXT NOT NULL DEFAULT '',
+  signature_title TEXT NOT NULL DEFAULT '',
+  updated_by INTEGER DEFAULT NULL REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, email)
+);

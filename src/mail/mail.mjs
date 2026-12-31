@@ -183,7 +183,7 @@ function normalizeRcptList(raw) {
   return out;
 }
 
-/** Builds a corporate Webmail MIME message (supports To/Cc lists, In-Reply-To/References threading, and file attachments). */
+/** Builds a corporate Webmail MIME message (supports To/Cc lists, inline CID images, In-Reply-To/References threading, and file attachments). */
 export function buildWebmailMessage({
   from,
   to,
@@ -191,6 +191,7 @@ export function buildWebmailMessage({
   subject = '',
   text = '',
   html = '',
+  inlineImages = [],
   inReplyTo = '',
   references = '',
   date = new Date(),
@@ -218,9 +219,9 @@ export function buildWebmailMessage({
     'MIME-Version: 1.0',
   ];
 
-  const bodyPart = html
+  const altPart = html
     ? (() => {
-        const altB = `----=_Part_${crypto.randomBytes(12).toString('hex')}`;
+        const altB = `----=_Alt_${crypto.randomBytes(12).toString('hex')}`;
         return [
           `Content-Type: multipart/alternative; boundary="${altB}"`,
           '',
@@ -244,6 +245,35 @@ export function buildWebmailMessage({
         '',
         encodeBase64Body(text),
       ].join('\r\n');
+
+  const validInline = (Array.isArray(inlineImages) ? inlineImages : [])
+    .filter(img => img && Buffer.isBuffer(img.content) && img.content.length > 0 && img.cid);
+
+  const bodyPart = (html && validInline.length)
+    ? (() => {
+        const relB = `----=_Rel_${crypto.randomBytes(12).toString('hex')}`;
+        const relParts = [altPart];
+        for (const img of validInline) {
+          const cidClean = String(img.cid).replace(/[<>\r\n\s]/g, '');
+          const ctype = String(img.contentType || 'image/png').replace(/[\r\n;]/g, '').trim() || 'image/png';
+          relParts.push([
+            `Content-Type: ${ctype}`,
+            `Content-ID: <${cidClean}>`,
+            'Content-Disposition: inline',
+            'Content-Transfer-Encoding: base64',
+            '',
+            img.content.toString('base64').replace(/.{1,76}/g, '$&\r\n'),
+          ].join('\r\n'));
+        }
+        return [
+          `Content-Type: multipart/related; boundary="${relB}"`,
+          '',
+          ...relParts.flatMap(p => [`--${relB}`, p]),
+          `--${relB}--`,
+          '',
+        ].join('\r\n');
+      })()
+    : altPart;
 
   if (!attachments.length) {
     return {

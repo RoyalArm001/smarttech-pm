@@ -425,7 +425,7 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
 
   const db = openDatabase(dbPath);
   const migRes = runMigrations(db, cfg, { skipBackup: true });
-  assert.equal(migRes.currentVersion, '033');
+  assert.equal(migRes.currentVersion, '035');
 
   const cyrFolder = encodeModifiedUtf7('Архив-Тест');
   const imaps = await startFakeImaps({
@@ -633,7 +633,7 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal((await apiReq(`/api/v1/files/${prepRes.json.files[0].id}/download`, 'GET', undefined, bobSess)).status, 403);
   assert.equal((await apiReq('/api/v1/webmail/messages?mailbox=INBOX', 'GET', undefined, bobSess)).status, 400);
 
-  // 8. Alice sends reply via SMTPS -> verify delivered AND APPENDed to IMAP Sent
+  // 8. Alice sends reply via SMTPS -> verify delivered AND APPENDed to IMAP Sent with default SmartTech signature + CID logo
   const sendRes = await apiReq('/api/v1/webmail/send', 'POST', {
     to: 'client@example.org',
     subject: 'Re: Коммерческое предложение',
@@ -645,6 +645,11 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal(sendRes.json.savedSentCopy, true);
   assert.equal(smtps.messages.length, 1);
   assert.equal(imaps.mailboxes.get('Sent').length, 1);
+  const sentParsed1 = parseMimeMessage(imaps.mailboxes.get('Sent')[0].raw, { allowExternalImages: false });
+  assert.ok(!sentParsed1.html.includes('cid:') && sentParsed1.html.includes('data:image/png;base64,'), 'Sent CID logo resolves cleanly as inline data PNG');
+  assert.ok(sentParsed1.html.includes('alice@mail.smarttechllc.am'), 'Signature dynamically injects active sending email');
+  assert.ok(sentParsed1.attachments.some(a => a.inline === true && a.mimeType === 'image/png'), 'CID image marked inline=true');
+  assert.ok(sentParsed1.attachments.some(a => !a.inline && a.filename === 'proposal.pdf'), 'Attached PDF kept non-inline');
 
   // 9. Manual setup for Bob: wrong password -> 401; valid password -> 200 -> connect -> disconnect
   const badTest = await apiReq('/api/v1/webmail/test', 'POST', {
@@ -738,6 +743,179 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   const healedState = await apiReq('/api/v1/state', 'GET', undefined, aliceSess);
   assert.equal(healedState.json.me?.webmail?.active, true);
 
+  // 11c. 3-Language Corporate Signature & Default SmartTech Logo System
+  const diskLogoPath = path.resolve(process.cwd(), 'public/assets/icons/mail-company-logo.png');
+  const diskLogoBytes = fs.readFileSync(diskLogoPath);
+  assert.ok(diskLogoBytes.length > 5000);
+
+  const logoResp = await fetch(`${baseUrl}/api/v1/webmail/signature/logo`, {
+    headers: { Host: 'bebest.am', 'X-Forwarded-Proto': 'https', Cookie: aliceSess.cookie },
+  });
+  assert.equal(logoResp.status, 200);
+  assert.equal(logoResp.headers.get('content-type'), 'image/png');
+  assert.equal(logoResp.headers.get('x-content-type-options'), 'nosniff');
+  const fetchedLogoBuf = Buffer.from(await logoResp.arrayBuffer());
+  assert.equal(Buffer.compare(fetchedLogoBuf, diskLogoBytes), 0, 'Default signature logo serves exact SmartTech PNG');
+
+  const sigGet1 = await apiReq('/api/v1/webmail/signature', 'GET', undefined, aliceSess);
+  assert.equal(sigGet1.status, 200, sigGet1.text);
+  assert.equal(sigGet1.json.enabled, true);
+  assert.equal(sigGet1.json.isDefaultLogo, true);
+  assert.equal(sigGet1.json.email, 'alice@mail.smarttechllc.am');
+  assert.equal(sigGet1.json.previews?.am?.fields?.companyName, 'Սմարթ Տեխ ՍՊԸ');
+  assert.equal(sigGet1.json.previews?.ru?.fields?.companyName, 'ООО «Смарт Тех»');
+  assert.equal(sigGet1.json.previews?.ru?.fields?.email, 'alice@mail.smarttechllc.am');
+  assert.ok(sigGet1.json.previews?.en?.fields?.closing?.includes('Best regards'));
+
+  // Employee cannot spoof sending email or modify templates on PUT /api/webmail/signature
+  const spoofSig = await apiReq('/api/v1/webmail/signature', 'PUT', { email: 'ceo@smarttechllc.am' }, aliceSess);
+  assert.equal(spoofSig.status, 400);
+  assert.equal((await apiReq('/api/v1/admin/webmail/settings', 'PUT', { signatureEnabled: false }, aliceSess)).status, 403);
+
+  // Employee updates preferred signature language + phone -> preserved & reflected in all language previews
+  const sigPut = await apiReq('/api/v1/webmail/signature', 'PUT', {
+    signatureLang: 'en',
+    signaturePhone: '+374 77 998877',
+  }, aliceSess);
+  assert.equal(sigPut.status, 200, sigPut.text);
+  assert.equal(sigPut.json.accountLang, 'en');
+  assert.equal(sigPut.json.phone, '+374 77 998877');
+  assert.ok(sigPut.json.previews.am.text.includes('+374 77 998877'));
+
+  // Send with explicit 'ru' vs 'none' signatureLang
+  const sendRu = await apiReq('/api/v1/webmail/send', 'POST', {
+    to: 'client@example.org',
+    subject: 'Signature RU Check',
+    text: 'Проверка русской подписи.',
+    signatureLang: 'ru',
+  }, aliceSess);
+  assert.equal(sendRu.status, 200, sendRu.text);
+  const ruRawBuf = imaps.mailboxes.get('Sent')[1].raw;
+  const ruRaw = ruRawBuf.toString('utf8');
+  assert.ok(ruRaw.includes('Content-ID: <smarttech-logo@smarttechllc.am>'));
+  const ruParsed = parseMimeMessage(ruRawBuf, { allowExternalImages: false });
+  assert.ok(ruParsed.html.includes('data:image/png;base64,'));
+  assert.ok(ruParsed.html.includes('alice@mail.smarttechllc.am'));
+  assert.ok(ruParsed.text.includes('С уважением'));
+
+  const sendNone = await apiReq('/api/v1/webmail/send', 'POST', {
+    to: 'client@example.org',
+    subject: 'Signature None Check',
+    text: 'Plain email without signature.',
+    signatureLang: 'none',
+  }, aliceSess);
+  assert.equal(sendNone.status, 200, sendNone.text);
+  const noneRaw = imaps.mailboxes.get('Sent')[2].raw.toString('utf8');
+  assert.equal(noneRaw.includes('smarttech-logo@smarttechllc.am'), false);
+  assert.equal(parseMimeMessage(imaps.mailboxes.get('Sent')[2].raw).html.includes('ООО «Смарт Тех»'), false);
+
+  // Super Admin customizes 3-language signature templates, sets employee title, uploads & validates custom logo, then resets to SmartTech default
+  const badLogoRes = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    signatureLogoBase64: 'data:image/png;base64,' + Buffer.from('not-a-real-png').toString('base64'),
+  }, adminSess);
+  assert.equal(badLogoRes.status, 400);
+
+  const customPngB64 = makeTinyPng().toString('base64');
+  const updTplRes = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    signatureEnabled: true,
+    signatureDefaultLang: 'am',
+    signatureLogoBase64: `data:image/png;base64,${customPngB64}`,
+    signatures: {
+      am: { closing: 'Հարգանքներով,', companyName: 'SmartTech Engineering', website: 'https://smarttechllc.am', address: 'Երևան, Հայաստան', phoneLabel: 'Հեռ.', footerNote: 'Պաշտոնական նամակ' },
+      ru: { closing: 'С наилучшими пожеланиями,', companyName: 'SmartTech Engineering', website: 'https://smarttechllc.am', address: 'Ереван, Армения', phoneLabel: 'Тел.', footerNote: 'Официальная переписка' },
+      en: { closing: 'Warm regards,', companyName: 'SmartTech Engineering', website: 'https://smarttechllc.am', address: 'Yerevan, Armenia', phoneLabel: 'Tel.', footerNote: 'Official correspondence' },
+    },
+  }, adminSess);
+  assert.equal(updTplRes.status, 200, updTplRes.text);
+  assert.equal(updTplRes.json.settings.signatureCustomLogo, true);
+
+  const aliceTitleSave = await apiReq('/api/v1/admin/webmail/users/2', 'PUT', {
+    email: 'alice@mail.smarttechllc.am',
+    signatureTitle: 'Lead Project Architect',
+    verifyNow: true,
+  }, adminSess);
+  assert.equal(aliceTitleSave.status, 200, aliceTitleSave.text);
+
+  const customLogoFetch = await fetch(`${baseUrl}/api/v1/webmail/signature/logo`, {
+    headers: { Host: 'bebest.am', 'X-Forwarded-Proto': 'https', Cookie: aliceSess.cookie },
+  });
+  assert.equal(customLogoFetch.status, 200);
+  const customLogoBuf = Buffer.from(await customLogoFetch.arrayBuffer());
+  assert.equal(Buffer.compare(customLogoBuf, makeTinyPng()), 0);
+
+  const sigGetCustom = await apiReq('/api/v1/webmail/signature', 'GET', undefined, aliceSess);
+  assert.equal(sigGetCustom.status, 200);
+  assert.equal(sigGetCustom.json.isDefaultLogo, false);
+  assert.equal(sigGetCustom.json.title, 'Lead Project Architect');
+  assert.equal(sigGetCustom.json.previews.ru.fields.companyName, 'SmartTech Engineering');
+
+  const resetLogoRes = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    resetSignatureLogo: true,
+  }, adminSess);
+  assert.equal(resetLogoRes.status, 200);
+  assert.equal(resetLogoRes.json.settings.signatureCustomLogo, false);
+
+  // A second inbox with the same UID must never share the first account's message cache.
+  const secondRaw = Buffer.from(buildSampleMimeEmail().toString('utf8').replace('Commercial Proposal', 'Secondary Inbox'));
+  const secondary = await startFakeImaps({
+    cert, key,
+    validUsers: { 'second@example.org': 'SecondBox#Test' },
+    initialMailboxes: {
+      INBOX: [{ uid: 101, flags: [], date: '31-Dec-2026 06:15:00 +0000', raw: secondRaw }],
+      Sent: [], Extra: [],
+    },
+  });
+  t.after(() => secondary.close());
+  const adminBox = '/api/v1/admin/webmail/users/2';
+  const second = { email: 'second@example.org', password: 'SecondBox#Test', imapPort: secondary.port };
+  const added = await apiReq(adminBox + '?accountId=new', 'PUT', second, adminSess);
+  assert.equal(added.status, 200, added.text);
+  assert.equal(added.json.verified, true, added.text);
+  const id = added.json.account.accountId;
+  assert.match(id, /^[a-f0-9-]{36}$/);
+  const query = '?accountId=' + id;
+  const summary = await apiReq('/api/v1/webmail/status' + query, 'GET', undefined, aliceSess);
+  assert.equal(summary.json.accounts.length, 2);
+  assert.equal(summary.json.account.email, second.email);
+  assert.equal(summary.json.signature.email, second.email);
+  assert.ok(!summary.text.includes(second.password) && !summary.text.includes('enc:v1:'));
+  assert.equal((await apiReq(adminBox + '?accountId=new', 'PUT', second, adminSess)).status, 409);
+  assert.equal((await apiReq(adminBox + '?accountId=new', 'PUT', { email: 'third@example.org' }, adminSess)).status, 400);
+  assert.equal((await apiReq(adminBox + query, 'PUT', { email: 'third@example.org' }, adminSess)).status, 400);
+  assert.ok(inspectEncryptedRecords(db, cfg).mailAccounts >= 2);
+  assert.ok(validateDataKeyAgainstEncryptedStore(db, cfg).categories.includes('user_mail_extras.password_enc'));
+  const failedSave = await apiReq(adminBox + query, 'PUT', { password: 'incorrect', verifyNow: true }, adminSess);
+  assert.equal(failedSave.status, 422, failedSave.text);
+  assert.equal((await apiReq(adminBox + '/test' + query, 'POST', {}, adminSess)).status, 200);
+  assert.equal((await apiReq('/api/v1/webmail/status' + query, 'GET', undefined, bobSess)).status, 404);
+  assert.equal((await apiReq('/api/v1/webmail/status?accountId=bad', 'GET', undefined, aliceSess)).status, 400);
+  assert.equal((await apiReq('/api/v1/webmail/messages/101' + query, 'GET', undefined, bobSess)).status, 404);
+  assert.equal((await apiReq(adminBox + '/discover', 'POST', { email: second.email }, aliceSess)).status, 403);
+  assert.equal((await apiReq(adminBox + '/discover', 'POST', second, adminSess)).status, 400);
+  const extraFolders = await apiReq('/api/v1/webmail/folders' + query, 'GET', undefined, aliceSess);
+  assert.ok(extraFolders.json.folders.some(f => f.path === 'Extra'));
+  const mainHtml = await apiReq(msgRes.json.htmlUrl, 'GET', undefined, aliceSess);
+  assert.match(mainHtml.text, /Commercial Proposal/);
+  const extraMsg = await apiReq('/api/v1/webmail/messages/101' + query, 'GET', undefined, aliceSess);
+  assert.equal(extraMsg.status, 200, extraMsg.text);
+  assert.ok(extraMsg.json.htmlUrl.includes(id));
+  assert.match((await apiReq(extraMsg.json.htmlUrl, 'GET', undefined, aliceSess)).text, /Secondary Inbox/);
+  assert.match((await apiReq(msgRes.json.htmlUrl, 'GET', undefined, aliceSess)).text, /Commercial Proposal/);
+  assert.ok(extraMsg.json.attachments[0].downloadUrl.includes(id));
+  assert.equal((await apiReq(extraMsg.json.htmlUrl, 'GET', undefined, bobSess)).status, 404);
+  assert.equal((await apiReq(extraMsg.json.attachments[0].downloadUrl, 'GET', undefined, aliceSess)).status, 200);
+  const sentExtra = await apiReq('/api/v1/webmail/send' + query, 'POST', {
+    to: 'client@example.org', subject: 'Secondary', text: 'Sent from second mailbox',
+  }, aliceSess);
+  assert.equal(sentExtra.status, 200, sentExtra.text);
+  assert.equal(secondary.mailboxes.get('Sent').length, 1);
+  assert.match(smtps.messages.at(-1).from, /second@example.org/);
+  assert.equal((await apiReq(adminBox + query, 'DELETE', undefined, adminSess)).status, 200);
+  assert.equal((await apiReq('/api/v1/webmail/status' + query, 'GET', undefined, aliceSess)).status, 404);
+  assert.equal((await apiReq(adminBox, 'GET', undefined, adminSess)).json.account.email, 'alice@mail.smarttechllc.am');
+  assert.equal((await apiReq(adminBox + '?accountId=new', 'PUT', { ...second, verifyNow: false }, adminSess)).status, 200);
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM user_mail_extras WHERE user_id = 2').n, 1);
+
   // 12. Flagging & moving messages (including to Cyrillic IMAP folder)
   const flagRes = await apiReq('/api/v1/webmail/messages/101/flags', 'POST', {
     mailbox: 'INBOX',
@@ -767,6 +945,7 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   const delAlice = await apiReq('/api/v1/users/2', 'DELETE', { confirm: true }, adminSess);
   assert.equal(delAlice.status, 200, delAlice.text);
   const aliceAfter = db.get('SELECT status, password_enc, last_error FROM user_mail_accounts WHERE user_id = 2');
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM user_mail_extras WHERE user_id = 2').n, 0);
   assert.equal(aliceAfter.status, 'revoked');
   assert.equal(aliceAfter.password_enc, null);
   assert.equal(aliceAfter.last_error, 'user_deleted');

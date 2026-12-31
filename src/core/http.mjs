@@ -559,7 +559,7 @@ export function createRequestHandler({ db, cfg, routes }) {
     'employee-monitoring.js', 'system-admin.js', 'mcp-admin.js', 'work-time-admin.js',
     'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
     'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
-    'logo.svg', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
+    'logo.svg', 'mail-company-logo.png', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
     'bg-ararat-dawn.svg', 'bg-yerevan-horizon.svg', 'bg-alpine-waves.svg', 'bg-aurora-ribbons.svg', 'bg-geometric-glass.svg', 'bg-nordic-forest.svg',
     'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png',
     'screenshot-wide.png', 'screenshot-narrow.png',

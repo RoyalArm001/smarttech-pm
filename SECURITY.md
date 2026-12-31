@@ -4,7 +4,8 @@
 
 | Version | Branch | Status |
 |---|---|---|
-| `2.3.1` | `main` | Current release: Setup `#users/mail` router prop & `browser-mobile-ui` async `hashchange` settling guard (Schema `033`) |
+| `2.4.0` | `main` | Current release: Outlook/BlueMail Webmail Redesign, 3-Language Corporate Signatures & Multi-Mailbox Autodiscover (Schema `035`) |
+| `2.3.1` | `—` | Setup `#users/mail` router prop & `browser-mobile-ui` async `hashchange` settling guard (Schema `033`) |
 | `2.3.0` | `—` | Initial centralized Admin-Only Employee Mail provisioning (`auto_only` default, Schema `033`) |
 | `2.2.9` | `—` | Employee Mail Directory (`#users/mail`), live status indicators, remote repair (superseded by `v2.3.0`) |
 | `2.2.8` | `—` | Built-in corporate Webmail (non-enumerable `smtp.password` preservation, Schema `032`) |
@@ -13,10 +14,10 @@
 | `2.2.5` | `—` | Initial `v2.2.5` remediation candidate (superseded by `v2.2.6` `.htaccess` and password-reset rate-limit fix) |
 | `2.2.4` | `main` | High-fidelity OpenXML Excel viewer with styles, embedded logos & zoom controls |
 | `2.2.3` | `main` | Browser password manager compatibility on login/2FA |
-| `1.4.x–2.2.x` | `main` | Historical releases (upgrade to `2.3.1` recommended) |
+| `1.4.x–2.3.x` | `main` | Historical releases (upgrade to `2.4.0` recommended) |
 | `1.0.0–1.1.0` | `—` | Deprecated legacy baseline |
 
-## Built-In Security Controls (`2.3.1`)
+## Built-In Security Controls (`2.4.0`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account protection (`login_rate_limits` + trusted devices), forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/approval/support/comment/employee/document anti-IDOR checks and custom per-user permission enforcement across both REST and MCP endpoints.

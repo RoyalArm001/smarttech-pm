@@ -717,6 +717,7 @@ export function softDeleteEmployee(db, cfg, {
          WHERE user_id = ?`,
         nowSql, uid
       );
+      db.run('DELETE FROM user_mail_extras WHERE user_id = ?', uid);
     } catch (mailErr) {
       if (!isMissingSchemaError(mailErr)) throw mailErr;
     }

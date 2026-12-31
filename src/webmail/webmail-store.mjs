@@ -4,6 +4,11 @@ import { isLoopbackHost } from '../core/config.mjs';
 import { utcNowSql } from '../db/db.mjs';
 import { HttpError } from '../core/validation.mjs';
 import { isPrivateOrReservedIp, resolvePinned, safeOutboundRequest } from '../integrations/integrations-net.mjs';
+import {
+  SIGNATURE_LANGS,
+  normalizeSignatureTemplates,
+  parseAndValidateLogoUpload,
+} from './webmail-signature.mjs';
 
 const VALID_SECURITIES = new Set(['tls', 'starttls', 'plain']);
 const VALID_AUTO_MODES = new Set(['auto_and_manual', 'auto_only', 'manual_only']);
@@ -13,7 +18,8 @@ export function webmailSubkey(cfg) {
   return deriveSubkey(cfg.dataKey, 'user-webmail-v1');
 }
 
-function mailPasswordAad(userId) {
+function mailPasswordAad(userId, accountId) {
+  if (accountId) return `webmail:${Number(userId)}:${accountId}:password`;
   return `webmail:${Number(userId)}:password`;
 }
 
@@ -72,6 +78,12 @@ export function getMailSystemSettings(db, cfg) {
     if (row?.cpanel_url) cpanelUrl = new URL(row.cpanel_url).origin;
   } catch { cpanelUrl = ''; }
 
+  const signatureEnabled = row && row.signature_enabled !== undefined ? Boolean(Number(row.signature_enabled)) : true;
+  const rawSigLang = String(row?.signature_default_lang || '').trim().toLowerCase();
+  const signatureDefaultLang = SIGNATURE_LANGS.includes(rawSigLang) ? rawSigLang : 'auto';
+  const signatures = normalizeSignatureTemplates(row?.signatures_json);
+  const signatureCustomLogo = Boolean(row?.signature_logo_mime && row?.signature_logo_b64);
+
   return {
     enabled: row ? Boolean(Number(row.enabled)) : true,
     imapHost,
@@ -87,6 +99,10 @@ export function getMailSystemSettings(db, cfg) {
     cpanelUrl,
     cpanelUser: String(row?.cpanel_user || '').trim(),
     cpanelTokenConfigured: Boolean(row?.cpanel_token_enc),
+    signatureEnabled,
+    signatureDefaultLang,
+    signatures,
+    signatureCustomLogo,
     updatedAt: row?.updated_at || null,
   };
 }
@@ -140,7 +156,7 @@ export function saveMailSystemSettings(db, cfg, actor, patch) {
   }
   const cpanelUser = patch.cpanelUser !== undefined ? String(patch.cpanelUser || '').trim().slice(0, 120) : cur.cpanelUser;
 
-  const existingRow = db.get('SELECT cpanel_token_enc FROM mail_system_settings WHERE id = 1');
+  const existingRow = db.get('SELECT * FROM mail_system_settings WHERE id = 1');
   let nextTokenEnc = existingRow?.cpanel_token_enc || null;
   if (patch.clearCpanelToken === true) {
     nextTokenEnc = null;
@@ -148,35 +164,91 @@ export function saveMailSystemSettings(db, cfg, actor, patch) {
     nextTokenEnc = encryptField(patch.cpanelToken.trim(), webmailSubkey(cfg), cpanelTokenAad());
   }
 
+  const signatureEnabled = patch.signatureEnabled !== undefined ? Boolean(patch.signatureEnabled) : cur.signatureEnabled;
+  const signatureDefaultLang = patch.signatureDefaultLang !== undefined
+    ? String(patch.signatureDefaultLang || '').trim().toLowerCase()
+    : cur.signatureDefaultLang;
+  if (!SIGNATURE_LANGS.includes(signatureDefaultLang)) {
+    throw new HttpError(400, 'Некорректный язык подписи по умолчанию');
+  }
+  const nextSignatures = patch.signatures !== undefined
+    ? normalizeSignatureTemplates(patch.signatures)
+    : cur.signatures;
+  let nextLogoMime = String(existingRow?.signature_logo_mime || '');
+  let nextLogoB64 = existingRow?.signature_logo_b64 || null;
+  if (patch.resetSignatureLogo === true) {
+    nextLogoMime = '';
+    nextLogoB64 = null;
+  } else if (typeof patch.signatureLogoBase64 === 'string' && patch.signatureLogoBase64.trim()) {
+    const parsedLogo = parseAndValidateLogoUpload(patch.signatureLogoBase64);
+    nextLogoMime = parsedLogo.mimeType;
+    nextLogoB64 = parsedLogo.base64;
+  }
+
   const nowSql = utcNowSql();
   if (!db.get('SELECT 1 FROM mail_system_settings WHERE id = 1')) {
     db.run('INSERT INTO mail_system_settings (id) VALUES (1)');
   }
-  db.run(
-    `UPDATE mail_system_settings
-     SET enabled = ?, imap_host = ?, imap_port = ?, imap_security = ?,
-         smtp_host = ?, smtp_port = ?, smtp_security = ?,
-         allowed_hosts = ?, allow_custom_host = ?, allow_custom_email = ?,
-         auto_mode = ?, cpanel_url = ?, cpanel_user = ?, cpanel_token_enc = ?,
-         updated_by = ?, updated_at = ?
-     WHERE id = 1`,
-    enabled ? 1 : 0,
-    imapHost,
-    imapPort,
-    imapSecurity,
-    smtpHost,
-    smtpPort,
-    smtpSecurity,
-    allowedList.join(','),
-    allowCustomHost ? 1 : 0,
-    allowCustomEmail ? 1 : 0,
-    autoMode,
-    cpanelUrl,
-    cpanelUser,
-    nextTokenEnc,
-    actor?.id || null,
-    nowSql
-  );
+  try {
+    db.run(
+      `UPDATE mail_system_settings
+       SET enabled = ?, imap_host = ?, imap_port = ?, imap_security = ?,
+           smtp_host = ?, smtp_port = ?, smtp_security = ?,
+           allowed_hosts = ?, allow_custom_host = ?, allow_custom_email = ?,
+           auto_mode = ?, cpanel_url = ?, cpanel_user = ?, cpanel_token_enc = ?,
+           signature_enabled = ?, signature_default_lang = ?, signatures_json = ?,
+           signature_logo_mime = ?, signature_logo_b64 = ?,
+           updated_by = ?, updated_at = ?
+       WHERE id = 1`,
+      enabled ? 1 : 0,
+      imapHost,
+      imapPort,
+      imapSecurity,
+      smtpHost,
+      smtpPort,
+      smtpSecurity,
+      allowedList.join(','),
+      allowCustomHost ? 1 : 0,
+      allowCustomEmail ? 1 : 0,
+      autoMode,
+      cpanelUrl,
+      cpanelUser,
+      nextTokenEnc,
+      signatureEnabled ? 1 : 0,
+      signatureDefaultLang,
+      JSON.stringify(nextSignatures),
+      nextLogoMime,
+      nextLogoB64,
+      actor?.id || null,
+      nowSql
+    );
+  } catch {
+    db.run(
+      `UPDATE mail_system_settings
+       SET enabled = ?, imap_host = ?, imap_port = ?, imap_security = ?,
+           smtp_host = ?, smtp_port = ?, smtp_security = ?,
+           allowed_hosts = ?, allow_custom_host = ?, allow_custom_email = ?,
+           auto_mode = ?, cpanel_url = ?, cpanel_user = ?, cpanel_token_enc = ?,
+           updated_by = ?, updated_at = ?
+       WHERE id = 1`,
+      enabled ? 1 : 0,
+      imapHost,
+      imapPort,
+      imapSecurity,
+      smtpHost,
+      smtpPort,
+      smtpSecurity,
+      allowedList.join(','),
+      allowCustomHost ? 1 : 0,
+      allowCustomEmail ? 1 : 0,
+      autoMode,
+      cpanelUrl,
+      cpanelUser,
+      nextTokenEnc,
+      actor?.id || null,
+      nowSql
+    );
+  }
 
   return getMailSystemSettings(db, cfg);
 }
@@ -209,11 +281,36 @@ function netIsIp(s) {
   return /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || s.includes(':');
 }
 
-export function getPublicMailAccount(db, userId, settings) {
-  let row = null;
-  try {
-    row = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', userId);
-  } catch { row = null; }
+// The original single-account row remains the default for legacy clients.
+function mailScope(userId, accountId) {
+  return accountId
+    ? { table: 'user_mail_extras', where: 'user_id = ? AND account_id = ?', args: [userId, accountId] }
+    : { table: 'user_mail_accounts', where: 'user_id = ?', args: [userId] };
+}
+
+export function readMailRow(db, userId, accountId) {
+  const { table, where, args } = mailScope(userId, accountId);
+  const row = db.get(`SELECT * FROM ${table} WHERE ${where}`, ...args);
+  if (accountId && !row) throw new HttpError(404, 'Почтовый ящик не найден', 'MAIL_ACCOUNT_MISSING');
+  return row;
+}
+
+export function deleteMailRow(db, userId, accountId) {
+  const { table, where, args } = mailScope(userId, accountId);
+  db.run(`DELETE FROM ${table} WHERE ${where}`, ...args);
+}
+
+export function listMailAccounts(db, userId, settings, selected) {
+  const primary = selected.accountId ? getPublicMailAccount(db, userId, settings) : selected;
+  const others = db.all('SELECT * FROM user_mail_extras WHERE user_id = ? ORDER BY email', userId);
+  return [primary, ...others.map(row => publicAccount(row, settings))].filter(a => a.email);
+}
+
+export function getPublicMailAccount(db, userId, settings, accountId) {
+  return publicAccount(readMailRow(db, userId, accountId), settings);
+}
+
+function publicAccount(row, settings) {
   if (!row) {
     return {
       configured: false,
@@ -232,9 +329,13 @@ export function getPublicMailAccount(db, userId, settings) {
       lastError: '',
       lastCheckedAt: null,
       connectedAt: null,
+      signatureLang: 'auto',
+      signaturePhone: '',
+      signatureTitle: '',
     };
   }
   return {
+    accountId: row.account_id || '',
     configured: row.status !== 'revoked' && Boolean(row.password_enc),
     connected: row.status === 'connected',
     readyForAutoConnect: ['connected', 'admin_preconfigured'].includes(row.status) && Boolean(row.password_enc),
@@ -252,17 +353,20 @@ export function getPublicMailAccount(db, userId, settings) {
     lastError: row.last_error || '',
     lastCheckedAt: row.last_checked_at || null,
     connectedAt: row.connected_at || null,
+    signatureLang: SIGNATURE_LANGS.includes(String(row.signature_lang || '')) ? String(row.signature_lang) : 'auto',
+    signaturePhone: row.signature_phone || '',
+    signatureTitle: row.signature_title || '',
   };
 }
 
-export function getDecryptedMailCredentials(db, cfg, user, settings) {
-  const row = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', user.id);
+export function getDecryptedMailCredentials(db, cfg, user, settings, accountId) {
+  const row = readMailRow(db, user.id, accountId);
   if (!row || row.status === 'revoked' || !row.password_enc) {
     throw new HttpError(400, 'Корпоративная почта ещё не подключена', 'MAIL_NOT_CONNECTED');
   }
   let password = '';
   try {
-    password = decryptField(row.password_enc, webmailSubkey(cfg), mailPasswordAad(user.id));
+    password = decryptField(row.password_enc, webmailSubkey(cfg), mailPasswordAad(user.id, accountId));
   } catch {
     throw new HttpError(500, 'Не удалось расшифровать сохранённый пароль почты. Проверьте DATA_ENCRYPTION_KEY или переподключите ящик.', 'MAIL_DECRYPT_ERROR');
   }
@@ -301,7 +405,7 @@ export function getDecryptedMailCredentials(db, cfg, user, settings) {
 }
 
 export function saveUserMailAccount(db, cfg, {
-  userId,
+  userId, accountId, createExtra = false,
   actorId,
   email,
   displayName,
@@ -317,88 +421,70 @@ export function saveUserMailAccount(db, cfg, {
   lastError = '',
   touchConnected = false,
   touchChecked = false,
+  signatureLang = undefined,
+  signaturePhone = undefined,
+  signatureTitle = undefined,
 }) {
-  const existing = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', userId);
+  const { table, where, args } = mailScope(userId, accountId);
+  const existing = createExtra ? null : readMailRow(db, userId, accountId);
+  if (!existing || existing.email.toLowerCase() !== email.toLowerCase()) {
+    assertUniqueMailAddress(db, userId, email, accountId);
+  }
   let nextPwEnc = existing?.password_enc || null;
   if (typeof password === 'string' && password.length > 0) {
-    nextPwEnc = encryptField(password, webmailSubkey(cfg), mailPasswordAad(userId));
+    nextPwEnc = encryptField(password, webmailSubkey(cfg), mailPasswordAad(userId, accountId));
   } else if (status === 'revoked') {
     nextPwEnc = null;
   }
+
+  const nextSigLang = signatureLang !== undefined && SIGNATURE_LANGS.includes(String(signatureLang))
+    ? String(signatureLang)
+    : (existing?.signature_lang || 'auto');
+  const nextSigPhone = signaturePhone !== undefined
+    ? String(signaturePhone || '').trim().slice(0, 64)
+    : (existing?.signature_phone || '');
+  const nextSigTitle = signatureTitle !== undefined
+    ? String(signatureTitle || '').trim().slice(0, 120)
+    : (existing?.signature_title || '');
 
   const nowSql = utcNowSql();
   const nextCheckedAt = touchChecked ? nowSql : (existing?.last_checked_at || null);
   const nextConnectedAt = touchConnected ? nowSql : (existing?.connected_at || null);
 
+  const values = {
+    email, display_name: displayName,
+    imap_host: imapHost, imap_port: imapPort, imap_security: imapSecurity,
+    smtp_host: smtpHost, smtp_port: smtpPort, smtp_security: smtpSecurity,
+    password_enc: nextPwEnc, auth_mode: authMode, status,
+    last_error: String(lastError || '').slice(0, 240), last_checked_at: nextCheckedAt,
+    connected_at: nextConnectedAt, signature_lang: nextSigLang,
+    signature_phone: nextSigPhone, signature_title: nextSigTitle,
+    updated_by: actorId || userId, updated_at: nowSql,
+  };
   if (existing) {
-    db.run(
-      `UPDATE user_mail_accounts
-       SET email = ?, display_name = ?, imap_host = ?, imap_port = ?, imap_security = ?,
-           smtp_host = ?, smtp_port = ?, smtp_security = ?, password_enc = ?,
-           auth_mode = ?, status = ?, last_error = ?, last_checked_at = ?, connected_at = ?,
-           updated_by = ?, updated_at = ?
-       WHERE user_id = ?`,
-      email,
-      displayName,
-      imapHost,
-      imapPort,
-      imapSecurity,
-      smtpHost,
-      smtpPort,
-      smtpSecurity,
-      nextPwEnc,
-      authMode,
-      status,
-      String(lastError || '').slice(0, 240),
-      nextCheckedAt,
-      nextConnectedAt,
-      actorId || userId,
-      nowSql,
-      userId
-    );
+    const assignments = Object.keys(values).map(k => `${k} = ?`).join(', ');
+    db.run(`UPDATE ${table} SET ${assignments} WHERE ${where}`, ...Object.values(values), ...args);
   } else {
-    db.run(
-      `INSERT INTO user_mail_accounts (
-         user_id, email, display_name, imap_host, imap_port, imap_security,
-         smtp_host, smtp_port, smtp_security, password_enc, auth_mode, status,
-         last_error, last_checked_at, connected_at, updated_by, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      userId,
-      email,
-      displayName,
-      imapHost,
-      imapPort,
-      imapSecurity,
-      smtpHost,
-      smtpPort,
-      smtpSecurity,
-      nextPwEnc,
-      authMode,
-      status,
-      String(lastError || '').slice(0, 240),
-      nextCheckedAt,
-      nextConnectedAt,
-      actorId || userId,
-      nowSql
-    );
+    const row = { user_id: userId, ...(accountId ? { account_id: accountId } : {}), ...values };
+    const columns = Object.keys(row);
+    db.run(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`, ...Object.values(row));
   }
 }
 
-export function updateMailAccountStatus(db, userId, { status, lastError = '', touchChecked = true }) {
-  try {
-    const nowSql = utcNowSql();
-    if (touchChecked) {
-      db.run(
-        'UPDATE user_mail_accounts SET status = ?, last_error = ?, last_checked_at = ?, updated_at = ? WHERE user_id = ?',
-        status, String(lastError || '').slice(0, 240), nowSql, nowSql, userId
-      );
-    } else {
-      db.run(
-        'UPDATE user_mail_accounts SET status = ?, last_error = ?, updated_at = ? WHERE user_id = ?',
-        status, String(lastError || '').slice(0, 240), nowSql, userId
-      );
-    }
-  } catch { /* ignore on partial test mocks */ }
+export function assertUniqueMailAddress(db, userId, email, accountId) {
+  if ((accountId && db.get('SELECT 1 FROM user_mail_accounts WHERE user_id = ? AND LOWER(email) = ?', userId, email.toLowerCase()))
+    || db.get('SELECT 1 FROM user_mail_extras WHERE user_id = ? AND LOWER(email) = ? AND account_id <> ?', userId, email.toLowerCase(), accountId || '')) {
+    throw new HttpError(409, 'Этот адрес уже добавлен', 'MAIL_ADDRESS_EXISTS');
+  }
+}
+
+export function updateMailAccountStatus(db, userId, { status, lastError = '', touchChecked = true }, accountId) {
+  const { table, where, args } = mailScope(userId, accountId);
+  const nowSql = utcNowSql();
+  db.run(
+    `UPDATE ${table} SET status = ?, last_error = ?, ${touchChecked ? 'last_checked_at = ?, ' : ''}updated_at = ? WHERE ${where}`,
+    status, String(lastError || '').slice(0, 240), ...(touchChecked ? [nowSql] : []), nowSql, ...args
+  );
 }
 
 export function buildLightWebmailFromRow(row, cfg) {

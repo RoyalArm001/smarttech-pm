@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.4.0 — 2026-12-31
+
+**Outlook / BlueMail Webmail Workspace Redesign, Duplicate IMAP Folder Fix, 3-Language Corporate Signatures & Multi-Mailbox Auto-Discovery (Schema `035`: `034` + `035`)**
+
+- **Outlook / BlueMail Workspace & Maximized Screen Area (`public/js/features/webmail/webmail-{ui,viewer}.js`, `public/styles/app.css`, `public/js/core/i18n.js`):**
+  - Removed the redundant `.wm-status-strip` status banner above the active mail workspace and moved live connection status (`.wm-inline-dot.is-active` + test button) cleanly into the folder rail header alongside `+ Написать письмо`.
+  - Enabled full-viewport flex layout (`#app[data-view="mail"]:has(.wm-workspace)`) matching Outlook/BlueMail density so the folder rail, message list, and HTML reading iframe fill the available workspace area cleanly without top/bottom clipping or wasted margin.
+  - Replaced emoji folder icons with clean SVG vector icons, added quick filter pills (`Все` / `Непрочитанные` / `★`), sender initial avatar badges (`tone-0..5`), unread indicator bars, attachment clip icons, and CSP-safe command toolbar buttons (fixing desktop `.wm-mobile-only` specificity so mobile back button stays hidden on desktop).
+  - Fixed real IMAP folder translation & duplication: `folderDisplayName()` now uses `'Архив писем'` (`Archive` / `'Արխիվ'`) instead of `'Арխիվ'` -> `'Պատմություն'`, and deterministically disambiguates multiple IMAP folders sharing a canonical role (`Archive` vs `Archive · INBOX.Archive`, `Spam` vs `Spam · spam`) so two folders never show identical labels.
+- **3-Language Corporate Email Signatures & Default SmartTech Company Logo (`migrations/034_webmail_signatures.sql`, `public/assets/icons/mail-company-logo.png`, `src/webmail/{webmail-signature,webmail-store,webmail-routes}.mjs`, `src/mail/mail.mjs`, `src/db/{mysql-schema,sqlite-backup}.mjs`, `public/js/features/webmail/{webmail-compose,webmail-ui}.js`):**
+  - Additive Migration **`034`** (preserving `001..033` untouched) storing corporate signature enablement, default language (`auto | am | ru | en | none`), editable AM/RU/EN templates, custom PNG/JPEG/WebP logo bytes (`<= 512 KB`, magic-byte validated), and per-employee `signature_lang`, `signature_phone`, and `signature_title`.
+  - Bundled SmartTech's official logo (`public/assets/icons/mail-company-logo.png`, 31,905 B) as the default logo across all corporate mail accounts (`GET /api/webmail/signature/logo` + RFC `multipart/related` `cid:smarttech-logo@smarttechllc.am` inline attachment on outbound HTML emails).
+  - Every signature dynamically injects the active sending mailbox address (`account.email`), ensuring emails sent from any primary or secondary account carry that exact sender address without spoofing (`rejectUnknownFields` enforced on `PUT /api/webmail/signature`).
+  - Added Super Admin **Corporate Signature Studio** inside System Settings (`#setup`) and as a quick-access modal **`✒ Шаблон подписи`** inside **`#users/mail`**, per-employee signature fields (`signatureTitle`, `signaturePhone`, `signatureLang`) in the remote mail editor, personal **`✒ Подпись`** viewer/editor modal, live AM/RU/EN/None switcher & preview inside Compose, and automatic suppression of inline CID images from the attachment download chips bar (`!a.inline`).
+- **Multi-Mailbox Management & Automatic Mail Server Discovery (`migrations/035_webmail_extra_accounts.sql`, `src/webmail/webmail-discovery.mjs`, `src/auth/{key-validation,user-deletion}.mjs`, `tests/features/webmail-discovery.test.mjs`):**
+  - Additive Migration **`035`** adding `user_mail_extras` (`account_id`, unique `(user_id, email)`) so admins can assign multiple corporate/additional mailboxes per employee (`accountId` scoping across Webmail & Admin endpoints, key validation & cleanup on user deletion) and automatically discover IMAP/SMTP host/port/TLS via company policy, provider presets, and DNS SRV (`POST /api/admin/webmail/users/:id/discover`).
+
 ## 2.3.1 — 2026-12-31
 
 **Setup Panel `#users/mail` Navigation Prop & Mobile UI CI Race Guard (`v2.3.0` Follow-Up, Schema `033`)**

@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '033';
+export const MYSQL_SCHEMA_VERSION = '035';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1557,6 +1557,11 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mail_system_settings (
  cpanel_url VARCHAR(255) NOT NULL DEFAULT '',
  cpanel_user VARCHAR(120) NOT NULL DEFAULT '',
  cpanel_token_enc TEXT NULL,
+ signature_enabled TINYINT NOT NULL DEFAULT 1,
+ signature_default_lang VARCHAR(12) NOT NULL DEFAULT 'auto',
+ signatures_json MEDIUMTEXT NULL DEFAULT NULL,
+ signature_logo_mime VARCHAR(40) NOT NULL DEFAULT '',
+ signature_logo_b64 MEDIUMTEXT NULL DEFAULT NULL,
  updated_by BIGINT NULL DEFAULT NULL,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CONSTRAINT fk_mss_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
@@ -1577,11 +1582,40 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_mail_accounts (
  last_error VARCHAR(255) NOT NULL DEFAULT '',
  last_checked_at DATETIME NULL DEFAULT NULL,
  connected_at DATETIME NULL DEFAULT NULL,
+ signature_lang VARCHAR(12) NOT NULL DEFAULT 'auto',
+ signature_phone VARCHAR(64) NOT NULL DEFAULT '',
+ signature_title VARCHAR(120) NOT NULL DEFAULT '',
  updated_by BIGINT NULL DEFAULT NULL,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  KEY idx_uma_status (status),
  CONSTRAINT fk_uma_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
  CONSTRAINT fk_uma_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_mail_extras (
+ account_id CHAR(36) NOT NULL PRIMARY KEY,
+ user_id BIGINT NOT NULL,
+ email VARCHAR(190) NOT NULL,
+ display_name VARCHAR(160) NOT NULL DEFAULT '',
+ imap_host VARCHAR(180) NOT NULL DEFAULT '',
+ imap_port INT NOT NULL DEFAULT 993,
+ imap_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ smtp_host VARCHAR(180) NOT NULL DEFAULT '',
+ smtp_port INT NOT NULL DEFAULT 465,
+ smtp_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ password_enc TEXT NULL,
+ auth_mode VARCHAR(32) NOT NULL DEFAULT 'manual',
+ status VARCHAR(32) NOT NULL DEFAULT 'connected',
+ last_error VARCHAR(255) NOT NULL DEFAULT '',
+ last_checked_at DATETIME NULL DEFAULT NULL,
+ connected_at DATETIME NULL DEFAULT NULL,
+ signature_lang VARCHAR(12) NOT NULL DEFAULT 'auto',
+ signature_phone VARCHAR(64) NOT NULL DEFAULT '',
+ signature_title VARCHAR(120) NOT NULL DEFAULT '',
+ updated_by BIGINT NULL DEFAULT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ UNIQUE KEY uq_extra_email (user_id, email),
+ CONSTRAINT fk_extra_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+ CONSTRAINT fk_extra_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
@@ -1619,6 +1653,8 @@ const SCHEMA_LEDGER = [
   ['031', '031_background_file_storage.sql'],
   ['032', '032_webmail.sql'],
   ['033', '033_webmail_admin_managed_default.sql'],
+  ['034', '034_webmail_signatures.sql'],
+  ['035', '035_webmail_extra_accounts.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -2148,6 +2184,18 @@ export function upgradeMysqlSchema(db) {
     } catch { /* non-fatal on newly initialized schemas */ }
     changed = true;
   }
+  if (mysqlTableExists(db, 'mail_system_settings')) {
+    if (ensureColumn(db, 'mail_system_settings', 'signature_enabled', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signature_default_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signatures_json', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signature_logo_mime', "VARCHAR(40) NOT NULL DEFAULT ''")) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signature_logo_b64', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
+  }
+  if (mysqlTableExists(db, 'user_mail_accounts')) {
+    if (ensureColumn(db, 'user_mail_accounts', 'signature_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
+    if (ensureColumn(db, 'user_mail_accounts', 'signature_phone', "VARCHAR(64) NOT NULL DEFAULT ''")) changed = true;
+    if (ensureColumn(db, 'user_mail_accounts', 'signature_title', "VARCHAR(120) NOT NULL DEFAULT ''")) changed = true;
+  }
 
   verifyAndRecordMysqlLedgerChecksums(db);
 
@@ -2191,6 +2239,18 @@ export function initializeMysqlSchema(db, dbName = '') {
       db.run("UPDATE mail_system_settings SET auto_mode = 'auto_only' WHERE id = 1 AND auto_mode = 'auto_and_manual'");
     } catch { /* non-fatal on newly initialized schemas */ }
     changed = true;
+  }
+  if (mysqlTableExists(db, 'mail_system_settings')) {
+    if (ensureColumn(db, 'mail_system_settings', 'signature_enabled', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signature_default_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signatures_json', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signature_logo_mime', "VARCHAR(40) NOT NULL DEFAULT ''")) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'signature_logo_b64', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
+  }
+  if (mysqlTableExists(db, 'user_mail_accounts')) {
+    if (ensureColumn(db, 'user_mail_accounts', 'signature_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
+    if (ensureColumn(db, 'user_mail_accounts', 'signature_phone', "VARCHAR(64) NOT NULL DEFAULT ''")) changed = true;
+    if (ensureColumn(db, 'user_mail_accounts', 'signature_title', "VARCHAR(120) NOT NULL DEFAULT ''")) changed = true;
   }
 
   verifyAndRecordMysqlLedgerChecksums(db);
