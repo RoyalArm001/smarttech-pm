@@ -278,6 +278,10 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     const settings = getMailSystemSettings(db, cfg);
     if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
     rejectUnknownFields(body || {}, ['email', 'password', 'imapHost', 'imapPort', 'imapSecurity', 'smtpHost', 'smtpPort', 'smtpSecurity']);
+    const hasManualOverride = Boolean(body && Object.keys(body).length > 0);
+    if (settings.autoMode === 'auto_only' && hasManualOverride && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Подключение почтового ящика выполняется администратором');
+    }
 
     let creds;
     if (body && typeof body.password === 'string' && body.password.length > 0) {
@@ -314,9 +318,12 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
 
   const disconnectHandler = ({ user, ip, userAgent }) => {
     if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const settings = getMailSystemSettings(db, cfg);
+    if (settings.autoMode === 'auto_only' && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Управление почтовым ящиком выполняется только администратором');
+    }
     const existing = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', user.id);
     if (existing) {
-      const settings = getMailSystemSettings(db, cfg);
       saveUserMailAccount(db, cfg, {
         userId: user.id,
         actorId: user.id,

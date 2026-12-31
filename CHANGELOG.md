@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.3.0 — 2026-12-31
+
+**Centralized Admin-Only Corporate Mail Mode Default, Strict Credential Lock & Zero-N+1 `/api/state` (Schema `033`)**
+
+- **Additive Migration `033` & Centralized Default (`migrations/033_webmail_admin_managed_default.sql`, `src/db/{mysql-schema,sqlite-backup}.mjs`, `src/webmail/webmail-{store,routes}.mjs`, `version.json`):**
+  - Advanced schema to **`033`** (preserving `001..032` untouched) switching default `mail_system_settings.auto_mode` to **`auto_only`** so employees cannot enter or overwrite mail credentials manually; only Super Admin / Admin add and repair employee mailboxes remotely.
+  - Enforced backend `auto_only` guards on `POST /api/webmail/connect`, `POST /api/webmail/test` (blocking credential/host override payloads from non-admins while keeping empty-body self-checks), and `DELETE`/`POST /api/webmail/disconnect` (blocking non-admin mailbox removal).
+- **Employee Read-Only Mail Status & Admin One-Click Access (`public/js/features/webmail/webmail-ui.js`, `public/js/core/{app,i18n}.js`):**
+  - Removed password/credential inputs, `⚙ Подключение` settings button, and `Настройки / сменить пароль` buttons for non-admin employees whenever `auto_only` is active — displaying read-only live status (`Активна` / `Не настроена` / `Ошибка`), `↻ Обновить статус` / `↻ Проверить`, and remote repair guidance.
+  - Added **`Почта сотрудников` (`#users/mail`)** quick card in `#admin`, quick action button in `#setup` & `#mail` admin views, and 8 new HY/RU/EN translation tuples (`0` duplicate keys).
+- **Zero-N+1 `/api/state` Performance Fix (`src/routes/routes.mjs`, `src/webmail/webmail-store.mjs`):**
+  - Moved `me.webmail` data loading directly into the single main `userSql` `LEFT JOIN user_mail_accounts` query via `buildLightWebmailFromRow()`, keeping `/api/state` strictly at **8 constant SQL queries** (`security-v132.test.mjs`).
+
 ## 2.2.9 — 2026-12-31
 
 **Employee Mail Directory (`#users/mail`), Live Mail Status Indicators & Remote Connection Repair (Schema `032`)**

@@ -425,7 +425,7 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
 
   const db = openDatabase(dbPath);
   const migRes = runMigrations(db, cfg, { skipBackup: true });
-  assert.equal(migRes.currentVersion, '032');
+  assert.equal(migRes.currentVersion, '033');
 
   const cyrFolder = encodeModifiedUtf7('Архив-Тест');
   const imaps = await startFakeImaps({
@@ -538,7 +538,18 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   // 2. Employee cannot read/write Admin webmail system settings
   assert.equal((await apiReq('/api/v1/admin/webmail/settings', 'GET', undefined, aliceSess)).status, 403);
 
-  // 3. Super Admin configures localhost TLS IMAPS/SMTPS + cPanel UAPI
+  // 2b. Default out-of-the-box policy (Migration 033) is auto_only: employees CANNOT manually enter credentials or disconnect
+  const initAliceSt = await apiReq('/api/v1/webmail/status', 'GET', undefined, aliceSess);
+  assert.equal(initAliceSt.status, 200);
+  assert.equal(initAliceSt.json.autoMode, 'auto_only');
+  const blockedConnect = await apiReq('/api/v1/webmail/connect', 'POST', { password: 'AliceMail#2026!' }, bobSess);
+  assert.equal(blockedConnect.status, 403);
+  const blockedTestOverride = await apiReq('/api/v1/webmail/test', 'POST', { password: 'AliceMail#2026!' }, bobSess);
+  assert.equal(blockedTestOverride.status, 403);
+  const blockedDisconnect = await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, bobSess);
+  assert.equal(blockedDisconnect.status, 403);
+
+  // 3. Super Admin configures localhost TLS IMAPS/SMTPS + cPanel UAPI (switch to auto_and_manual to also exercise manual flow in step 9)
   const sysSave = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
     enabled: true,
     imapHost: '127.0.0.1',
@@ -558,6 +569,12 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.ok(!sysSave.text.includes('CPANEL_SECRET_API_TOKEN_999'));
 
   // 4. Admin pre-configures Alice automatically -> Alice logs in already connected!
+  // First verify non-admin still blocked on disconnect under auto_only even with configured box, while empty-body /test works!
+  await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    enabled: true, imapHost: '127.0.0.1', imapPort: imaps.port, imapSecurity: 'tls',
+    smtpHost: '127.0.0.1', smtpPort: smtps.port, smtpSecurity: 'tls',
+    allowedHosts: '127.0.0.1,localhost,mail.smarttechllc.am', autoMode: 'auto_only',
+  }, adminSess);
   const preAlice = await apiReq('/api/v1/admin/webmail/users/2', 'PUT', {
     email: 'alice@mail.smarttechllc.am',
     password: 'AliceMail#2026!',
@@ -565,6 +582,10 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   }, adminSess);
   assert.equal(preAlice.status, 200, preAlice.text);
   assert.equal(preAlice.json.verified, true, preAlice.text);
+  assert.equal((await apiReq('/api/v1/webmail/test', 'POST', {}, aliceSess)).status, 200);
+  assert.equal((await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, aliceSess)).status, 403);
+  // Restore auto_and_manual for step 9 manual-setup coverage below
+  await apiReq('/api/v1/admin/webmail/settings', 'PUT', { autoMode: 'auto_and_manual' }, adminSess);
 
   const stAlice = await apiReq('/api/v1/webmail/status', 'GET', undefined, aliceSess);
   assert.equal(stAlice.status, 200);

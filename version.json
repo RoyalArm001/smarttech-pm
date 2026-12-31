@@ -1,6 +1,6 @@
 {
-  "version": "2.2.9",
-  "releaseTitle": "v2.2.9 — Admin Users Mail Directory, Live Employee Mail Status & Remote Repair (Schema 032)",
+  "version": "2.3.0",
+  "releaseTitle": "v2.3.0 — Admin-Only Mail Provisioning Default, #users/mail Card & Zero-N+1 /api/state (Schema 033)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
@@ -8,11 +8,11 @@
   },
   "api": 1,
   "schema": {
-    "target": 32,
+    "target": 33,
     "min": 11,
-    "max": 32,
-    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32],
-    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+    "max": 33,
+    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33],
+    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
   },
   "mobile": {
     "android": {

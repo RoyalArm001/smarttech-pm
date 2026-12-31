@@ -150,7 +150,7 @@
     const { esc, tr } = ctx;
     const def = statusResp?.defaults || {};
     const acct = statusResp?.account || {};
-    const autoMode = statusResp?.autoMode || 'auto_and_manual';
+    const autoMode = statusResp?.autoMode || 'auto_only';
     const allowCustomHost = Boolean(statusResp?.allowCustomHost);
     const allowCustomEmail = Boolean(statusResp?.allowCustomEmail);
 
@@ -167,29 +167,49 @@
     const smtpPortVal = acct.smtpPort || def.smtpPort || 465;
     const smtpSecVal = acct.smtpSecurity || def.smtpSecurity || 'tls';
 
-    const showAutoOnlyNotice = autoMode === 'auto_only' && !ctx.isAdmin?.();
+    const isAdminUser = Boolean(ctx.isAdmin?.());
+    const showAutoOnlyNotice = autoMode === 'auto_only' && !isAdminUser;
     const banner = errorBanner || acct.lastError || '';
 
     return `
       <section class="panel wm-connect-card">
         <div class="wm-connect-head">
           <div>
-            <h2>✉ ${esc(tr('Подключение корпоративной почты'))}</h2>
+            <h2><span aria-hidden="true">✉</span> <span>${esc(tr('Подключение корпоративной почты'))}</span></h2>
             <p class="sub">${esc(tr('Работа с корпоративными письмами через защищённый TLS-клиент прямо внутри SmartTech PM.'))}</p>
           </div>
-          ${statusBadgeHtml(acct, esc, tr)}
+          <div class="hdr-actions">
+            ${isAdminUser ? `<button type="button" class="btn sm" data-wm-go="users/mail">✉ ${esc(tr('Почта сотрудников'))}</button>` : ''}
+            ${statusBadgeHtml(acct, esc, tr)}
+          </div>
         </div>
+
+        ${isAdminUser && autoMode === 'auto_only' ? `
+          <div class="alert-banner mt-12">
+            <div>${esc(tr('Включён централизованный режим (только админ): сотрудники не могут вводить логин и пароль вручную. Добавляйте и исправляйте ящики всех сотрудников в разделе «Почта сотрудников».'))}</div>
+          </div>
+        ` : ''}
 
         ${banner ? `
           <div class="alert-banner alert-warn mt-12">
             <div>${esc(tr(banner))}</div>
-            <div class="sub mt-4">${esc(tr('Вы можете обновить пароль ниже или обратиться к администратору для удалённого восстановления подключения.'))}</div>
+            <div class="sub mt-4">${esc(showAutoOnlyNotice ? tr('Доступ и настройки почты управляются администратором. Администратор видит статус вашей почты и может исправить подключение удалённо.') : tr('Вы можете обновить пароль ниже или обратиться к администратору для удалённого восстановления подключения.'))}</div>
           </div>
         ` : ''}
 
         ${showAutoOnlyNotice ? `
+          <div class="wm-server-summary mt-12">
+            <div><span class="sub"><span>${esc(tr('Корпоративный Email'))}</span>:</span> <strong data-no-translate>${esc(emailVal || '—')}</strong></div>
+            <div><span class="sub">IMAP:</span> <code data-no-translate>${esc(imapHostVal)}:${Number(imapPortVal)} (${esc(String(imapSecVal).toUpperCase())})</code></div>
+          </div>
           <div class="alert-banner mt-12">
-            ${esc(tr('Администратор настроил автоматический режим выдачи почтовых ящиков. Обратитесь к администратору для активации вашего ящика или дождитесь завершения настройки.'))}
+            <div>${esc(acct.configured
+              ? tr('Почтовый ящик настроен администратором, но сейчас требуется проверка или восстановление соединения.')
+              : tr('Корпоративная почта ещё не добавлена администратором. Самостоятельный ввод логина и пароля отключён — администратор подключит ваш ящик удалённо.'))}</div>
+          </div>
+          <div class="actions mt-12">
+            <button type="button" class="btn sm" id="wmBtnReloadStatus"><span aria-hidden="true">↻</span> <span>${esc(tr('Обновить статус'))}</span></button>
+            <button type="button" class="btn sm" data-wm-go="support"><span aria-hidden="true">💬</span> <span>${esc(tr('Обратиться в поддержку'))}</span></button>
           </div>
         ` : `
           ${autoMode === 'auto_and_manual' ? `
@@ -262,6 +282,11 @@
   function wireConnectForm(host, statusResp, ctx, { onConnected } = {}) {
     const { api, toast, tr } = ctx;
     const allowCustomHost = Boolean(statusResp?.allowCustomHost);
+
+    host.querySelectorAll('[data-wm-go]').forEach(btn => {
+      btn.onclick = () => ctx.go?.(btn.dataset.wmGo);
+    });
+    host.querySelector('#wmBtnReloadStatus')?.addEventListener('click', () => onConnected?.());
 
     host.querySelectorAll('[data-wm-ctab]').forEach(btn => {
       btn.onclick = () => {
@@ -443,15 +468,18 @@
       return;
     }
 
+    const canEditOwnConn = !(statusResp.autoMode === 'auto_only' && !ctx.isAdmin?.());
     const renderShellHeader = () => {
       setHeader(tr('Корпоративная почта'), `
         <div class="hdr-actions">
           <button type="button" class="btn sm" id="wmBtnRefresh" title="${esc(tr('Обновить письма'))}">↻ ${esc(tr('Обновить'))}</button>
-          <button type="button" class="btn sm" id="wmBtnAcctConfig" title="${esc(tr('Параметры подключения'))}">⚙ ${esc(tr('Подключение'))}</button>
+          ${ctx.isAdmin?.() ? `<button type="button" class="btn sm" id="wmBtnAdminDir">✉ ${esc(tr('Почта сотрудников'))}</button>` : ''}
+          ${canEditOwnConn ? `<button type="button" class="btn sm" id="wmBtnAcctConfig" title="${esc(tr('Параметры подключения'))}">⚙ ${esc(tr('Подключение'))}</button>` : ''}
           <button type="button" class="btn sm primary" id="wmBtnCompose">+ ${esc(tr('Написать письмо'))}</button>
         </div>
       `);
       document.getElementById('wmBtnRefresh')?.addEventListener('click', () => loadMailboxData(true));
+      document.getElementById('wmBtnAdminDir')?.addEventListener('click', () => ctx.go?.('users/mail'));
       document.getElementById('wmBtnAcctConfig')?.addEventListener('click', () => {
         openAccountSettingsModal(state.status, ctx, { onChanged: () => render(arg, ctx) });
       });
@@ -746,7 +774,7 @@
             <div class="sub mt-8">${esc(tr('Администратор может удалённо проверить и восстановить параметры подключения для вашей учётной записи.'))}</div>
             <div class="actions mt-12">
               <button type="button" class="btn" id="wmErrRetry">↻ ${esc(tr('Повторить'))}</button>
-              <button type="button" class="btn primary" id="wmErrSettings">⚙ ${esc(tr('Проверить подключение'))}</button>
+              ${!(statusResp.autoMode === 'auto_only' && !ctx.isAdmin?.()) ? `<button type="button" class="btn primary" id="wmErrSettings">⚙ ${esc(tr('Проверить подключение'))}</button>` : ''}
             </div>
           </section>
         `;
@@ -786,15 +814,15 @@
           ${acct.lastError ? `<div class="alert-banner alert-warn mt-8">${esc(tr(acct.lastError))}</div>` : ''}
           <div class="actions mt-12">
             <button type="button" class="btn sm primary" id="wmSetOpenMail">${esc(tr('Открыть почту'))}</button>
-            <button type="button" class="btn sm" id="wmSetConfigMail">${esc(tr(acct.configured ? 'Настройки / сменить пароль' : 'Подключить почту'))}</button>
+            ${!(statusResp.autoMode === 'auto_only' && !ctx.isAdmin?.()) ? `<button type="button" class="btn sm" id="wmSetConfigMail">${esc(tr(acct.configured ? 'Настройки / сменить пароль' : 'Подключить почту'))}</button>` : ''}
             ${acct.configured ? `<button type="button" class="btn sm" id="wmSetTestMail">${esc(tr('Проверить'))}</button>` : ''}
           </div>
         </section>
       `;
       host.querySelector('#wmSetOpenMail').onclick = () => go('mail');
-      host.querySelector('#wmSetConfigMail').onclick = () => {
+      host.querySelector('#wmSetConfigMail')?.addEventListener('click', () => {
         openAccountSettingsModal(statusResp, ctx, { onChanged: () => mountPersonalSettingsCard(host, ctx) });
-      };
+      });
       host.querySelector('#wmSetTestMail')?.addEventListener('click', async () => {
         try {
           await api('POST', '/api/webmail/test', {});
@@ -1435,7 +1463,10 @@
               <h2>✉ ${esc(tr('Корпоративная почта (Webmail IMAP/SMTP TLS)'))}</h2>
               <p class="sub">${esc(tr('Централизованный сервер почты, автоматическое подключение сотрудников и управление ящиками.'))}</p>
             </div>
-            ${sys.enabled ? `<span class="badge b-ok">${esc(tr('Включена'))}</span>` : `<span class="badge b-mute">${esc(tr('Выключена'))}</span>`}
+            <div class="hdr-actions">
+              <button type="button" class="btn sm" id="wmAdmOpenUsersDir">✉ ${esc(tr('Почта сотрудников'))}</button>
+              ${sys.enabled ? `<span class="badge b-ok">${esc(tr('Включена'))}</span>` : `<span class="badge b-mute">${esc(tr('Выключена'))}</span>`}
+            </div>
           </div>
 
           ${superMode ? `
@@ -1475,8 +1506,8 @@
                 </div>
                 <label>${esc(tr('Режим подключения сотрудников'))}
                   <select name="autoMode">
-                    <option value="auto_and_manual" ${sys.autoMode === 'auto_and_manual' ? 'selected' : ''}>${esc(tr('Автоматически и вручную'))}</option>
                     <option value="auto_only" ${sys.autoMode === 'auto_only' ? 'selected' : ''}>${esc(tr('Только автоматически (настройка админом)'))}</option>
+                    <option value="auto_and_manual" ${sys.autoMode === 'auto_and_manual' ? 'selected' : ''}>${esc(tr('Автоматически и вручную'))}</option>
                     <option value="manual_only" ${sys.autoMode === 'manual_only' ? 'selected' : ''}>${esc(tr('Только вручную сотрудником'))}</option>
                   </select>
                 </label>
@@ -1544,6 +1575,7 @@
         </section>
       `;
 
+      host.querySelector('#wmAdmOpenUsersDir')?.addEventListener('click', () => ctx.go?.('users/mail'));
       const sysForm = host.querySelector('#wmAdminSysForm');
       if (sysForm) {
         sysForm.onsubmit = async ev => {

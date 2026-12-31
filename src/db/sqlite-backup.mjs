@@ -1334,7 +1334,7 @@ export const TABLE_SPECS = [
       enabled: 1, imap_host: 'mail.smarttechllc.am', imap_port: 993, imap_security: 'tls',
       smtp_host: 'mail.smarttechllc.am', smtp_port: 465, smtp_security: 'tls',
       allowed_hosts: 'mail.smarttechllc.am', allow_custom_host: 0, allow_custom_email: 0,
-      auto_mode: 'auto_and_manual', cpanel_url: '', cpanel_user: '',
+      auto_mode: 'auto_only', cpanel_url: '', cpanel_user: '',
       cpanel_token_enc: null, updated_by: null,
     },
   },

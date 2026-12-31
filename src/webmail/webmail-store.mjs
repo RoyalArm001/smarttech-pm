@@ -60,7 +60,7 @@ export function getMailSystemSettings(db, cfg) {
 
   const allowCustomHost = row ? Boolean(Number(row.allow_custom_host)) : false;
   const allowCustomEmail = row ? Boolean(Number(row.allow_custom_email)) : false;
-  const autoMode = VALID_AUTO_MODES.has(String(row?.auto_mode || '')) ? String(row.auto_mode) : 'auto_and_manual';
+  const autoMode = VALID_AUTO_MODES.has(String(row?.auto_mode || '')) ? String(row.auto_mode) : 'auto_only';
 
   let allowedHosts = parseAllowedMailHosts(row?.allowed_hosts || '');
   if (!allowedHosts.length) {
@@ -401,6 +401,46 @@ export function updateMailAccountStatus(db, userId, { status, lastError = '', to
   } catch { /* ignore on partial test mocks */ }
 }
 
+export function buildLightWebmailFromRow(row, cfg) {
+  if (!row || !('wm_enabled' in row)) {
+    return {
+      enabled: false,
+      autoMode: 'auto_only',
+      configured: false,
+      active: false,
+      connected: false,
+      status: 'not_connected',
+      email: '',
+      imapHost: '',
+      lastError: '',
+      lastCheckedAt: null,
+      connectedAt: null,
+    };
+  }
+  const enabled = row.wm_enabled === null || row.wm_enabled === undefined ? true : Boolean(Number(row.wm_enabled));
+  const rawMode = String(row.wm_auto_mode || '');
+  const autoMode = VALID_AUTO_MODES.has(rawMode) ? rawMode : 'auto_only';
+  const defHost = normalizeMailHostname(row.wm_def_host)
+    || normalizeMailHostname(cfg?.mailImapHost || cfg?.smtp?.host || 'mail.smarttechllc.am')
+    || 'mail.smarttechllc.am';
+  const rawStatus = row.wm_status || 'not_connected';
+  const configured = Boolean(Number(row.wm_has_pw || 0) && rawStatus !== 'revoked');
+  const active = configured && ['connected', 'admin_preconfigured'].includes(rawStatus);
+  return {
+    enabled,
+    autoMode,
+    configured,
+    active,
+    connected: configured && rawStatus === 'connected',
+    status: rawStatus,
+    email: row.wm_email || '',
+    imapHost: row.wm_host || defHost,
+    lastError: row.wm_last_error || '',
+    lastCheckedAt: row.wm_checked_at || null,
+    connectedAt: row.wm_connected_at || null,
+  };
+}
+
 export function getLightWebmailSummary(db, cfg, userId) {
   try {
     const settings = getMailSystemSettings(db, cfg);
@@ -429,7 +469,7 @@ export function getLightWebmailSummary(db, cfg, userId) {
   } catch {
     return {
       enabled: false,
-      autoMode: 'auto_and_manual',
+      autoMode: 'auto_only',
       configured: false,
       active: false,
       connected: false,

@@ -1037,3 +1037,12 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Dedicated **`#users/mail` («Почта сотрудников»)** management page inside **Сотрудники и доступ**, inline email/password editing per employee, bulk verification (`Проверить все`), and remote connection recovery (`Исправить` / `Исправить проблемные`) backed by **`GET /api/admin/webmail/users/:id`** and **`POST /api/admin/webmail/users/:id/repair`** (`auto`, `sync_defaults`, `cpanel_sync_password` via `/execute/Email/passwd_pop`).
   - Employee directory **`Mail` status pill**, dedicated **`Почта`** tab in `openEmployeeCenterModal` (`#users/<id>/mail`), lightweight `S.me.webmail` summary on `GET /api/state` (zero IMAP polling), live green/red `#navMailStatusDot` sidebar indicator, `#mail` top status strip, `dialog.emp-center-dlg` opaque `--panel`/`--text` styling fix, and `users.gender`/`nationality` missing-column fallback in `monitoring-and-incidents.mjs`.
   - Expanded `tests/features/webmail.test.mjs` and Playwright Chromium verification covering broken-port remote repair, cPanel password sync, employee live green/red status transitions, and `0` JS/CSP/overflow errors.
+
+### 55.3 `v2.3.0` — Admin-Only Mail Default (`auto_only`, Schema `033`), Non-Admin Lock & Zero-N+1 `/api/state` (2026-12-31)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.3.0 Admin-Only Webmail & State Perf log](worklogs/antigravity/antigravity-2026-12-31-v230-admin-only-webmail-and-state-perf.md)
+- **Base / Version:** `143af1b` (`v2.2.9`) → **`v2.3.0`** (Schema **`033`**)
+- **Implemented:**
+  - Additive migration `033_webmail_admin_managed_default.sql` setting default `mail_system_settings.auto_mode = 'auto_only'` (mirrored in `mysql-schema.mjs`, `sqlite-backup.mjs`, `webmail-store.mjs`) so employees cannot manually type/edit/disconnect corporate mail logins or passwords (`403` enforced on `POST /connect`, `POST /test` overrides, and `DELETE/POST /disconnect`).
+  - Frontend `#mail`, `#settings/integrations`, `#admin`, `#setup` updated for strict read-only status UX for non-admins (`0` password inputs) and instant navigation to **`#users/mail` («Почта сотрудников»)** for admins.
+  - Folded `me.webmail` into `routes.mjs` `sql032` `LEFT JOIN user_mail_accounts` (`buildLightWebmailFromRow`) keeping `/api/state` at `<= 8` constant SQL queries (`tests/security/security-v132.test.mjs`).

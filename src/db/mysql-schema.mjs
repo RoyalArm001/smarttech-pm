@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '032';
+export const MYSQL_SCHEMA_VERSION = '033';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1553,7 +1553,7 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mail_system_settings (
  allowed_hosts VARCHAR(512) NOT NULL DEFAULT 'mail.smarttechllc.am',
  allow_custom_host TINYINT NOT NULL DEFAULT 0,
  allow_custom_email TINYINT NOT NULL DEFAULT 0,
- auto_mode VARCHAR(32) NOT NULL DEFAULT 'auto_and_manual',
+ auto_mode VARCHAR(32) NOT NULL DEFAULT 'auto_only',
  cpanel_url VARCHAR(255) NOT NULL DEFAULT '',
  cpanel_user VARCHAR(120) NOT NULL DEFAULT '',
  cpanel_token_enc TEXT NULL,
@@ -1618,6 +1618,7 @@ const SCHEMA_LEDGER = [
   ['030', '030_workspace_customization_and_onboarding.sql'],
   ['031', '031_background_file_storage.sql'],
   ['032', '032_webmail.sql'],
+  ['033', '033_webmail_admin_managed_default.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -2139,6 +2140,15 @@ export function upgradeMysqlSchema(db) {
     }
   }
 
+  const has033 = mysqlTableExists(db, 'schema_migrations')
+    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '033'));
+  if (!has033 && mysqlTableExists(db, 'mail_system_settings')) {
+    try {
+      db.run("UPDATE mail_system_settings SET auto_mode = 'auto_only' WHERE id = 1 AND auto_mode = 'auto_and_manual'");
+    } catch { /* non-fatal on newly initialized schemas */ }
+    changed = true;
+  }
+
   verifyAndRecordMysqlLedgerChecksums(db);
 
   if (!currentLedger || !currentMain || changed) {
@@ -2174,7 +2184,16 @@ export function initializeMysqlSchema(db, dbName = '') {
     db.raw.query("INSERT IGNORE INTO workspace_admin_defaults (id, onboarding_enabled, role_templates_json, default_visible_sections_json, enabled_backgrounds_json, onboarding_steps_json, mandatory_steps_json, feature_hints_version) VALUES (1, 1, '{}', '[]', '[]', '[]', '[]', 1)");
 
     upgradeMysqlSchema(db);
-    verifyAndRecordMysqlLedgerChecksums(db);
+    const has033 = mysqlTableExists(db, 'schema_migrations')
+    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '033'));
+  if (!has033 && mysqlTableExists(db, 'mail_system_settings')) {
+    try {
+      db.run("UPDATE mail_system_settings SET auto_mode = 'auto_only' WHERE id = 1 AND auto_mode = 'auto_and_manual'");
+    } catch { /* non-fatal on newly initialized schemas */ }
+    changed = true;
+  }
+
+  verifyAndRecordMysqlLedgerChecksums(db);
 
     try {
       db.run(
