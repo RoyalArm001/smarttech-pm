@@ -13,6 +13,7 @@ import { registerSettingsRoutes } from './settings-routes.mjs';
 import { registerWorkspaceCustomizationRoutes, normalizeAdminDefaults, normalizeOnboardingState } from './workspace-customization.mjs';
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from '../integrations/integrations-routes.mjs';
+import { registerWebmailRoutes } from '../webmail/webmail-routes.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from '../integrations/nextcloud-control.mjs';
 import { registerDiagnosticsRoutes } from '../diagnostics/diagnostics-routes.mjs';
 import { buildPresenceSummary, getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
@@ -7495,6 +7496,7 @@ export function createRoutes(db, cfg, opts = {}) {
   registerInternalSupportRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
+  registerWebmailRoutes(route, { db, workDb, cfg });
   registerNextcloudControlRoutes(route, { db, cfg });
   registerMcpManagementRoutes(route, { db, cfg });
   registerPositionRoutes(route, { db, workDb });

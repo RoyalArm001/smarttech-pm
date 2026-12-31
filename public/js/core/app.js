@@ -471,6 +471,7 @@ const ROLE_DEFAULT_PERMS = {
 };
 const hasPerm = k => isSuperAdmin() || Boolean(S.me?.permissions?.[k]);
 const canManageUsers = () => ['super_admin', 'admin', 'hr'].includes(S.me?.access);
+const canManageTargetSecurity = target => Boolean(isAdmin() && (isSuperAdmin() || (target?.access !== 'super_admin' && (target?.access !== 'admin' || Number(target?.id) === Number(S.me?.id)))));
 const isMgr = () => ['super_admin', 'admin', 'manager'].includes(S.me?.access) || hasPerm('projects_manage');
 const canEditTask = t => isAdmin() || (S.me?.access === 'manager' && project(t.projectId)?.ownerId === S.me.id) || t.assigneeId === S.me.id || t.createdBy === S.me.id || t.managerId === S.me.id || t.directorId === S.me.id || (t.coassignees || []).includes(S.me.id);
 const isParticipant = (t, uid) => t.assigneeId === uid || t.managerId === uid || t.directorId === uid || (t.coassignees || []).includes(uid);
@@ -1238,6 +1239,7 @@ function showLogin() {
   window.SmartTechSupport?.close();
   closeEmpActionMenu();
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
+  window.SmartTechWebmail?.clearState?.();
   window.SmartTechSystemAdmin?.stopPolling?.();
   window.SmartTechPresence?.stop?.();
   window.SmartTechWorkspace?.clearSessionCache?.();
@@ -2125,6 +2127,7 @@ const DOCK_ICONS = {
   worklogs: '<circle cx="12" cy="12" r="8.8"/><path d="M12 7.5v4.8l3.2 2"/>',
   files: '<path d="M14 3H7.2A2.2 2.2 0 0 0 5 5.2v13.6A2.2 2.2 0 0 0 7.2 21h9.6a2.2 2.2 0 0 0 2.2-2.2V8L14 3z"/><path d="M14 3v4.5a1 1 0 0 0 1 1h4"/><path d="M8.8 13.2h6.4"/><path d="M8.8 16.7h4.2"/>',
   chat: '<path d="M20.5 11.8c0 4.3-3.8 7.7-8.5 7.7-1.4 0-2.7-.3-3.9-.8L3.5 20l1.2-3.9a7.2 7.2 0 0 1-1.2-4.3c0-4.3 3.8-7.8 8.5-7.8s8.5 3.5 8.5 7.8z"/><circle cx="8.8" cy="11.8" r=".8" fill="currentColor" stroke="none"/><circle cx="12" cy="11.8" r=".8" fill="currentColor" stroke="none"/><circle cx="15.2" cy="11.8" r=".8" fill="currentColor" stroke="none"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
   team: '<circle cx="9.2" cy="7.8" r="3.4"/><path d="M3.2 19.6v-1.2a4.2 4.2 0 0 1 4.2-4.2h3.6a4.2 4.2 0 0 1 4.2 4.2v1.2"/><path d="M16.2 6.1a2.9 2.9 0 0 1 0 5.5"/><path d="M18.3 14.4a3.7 3.7 0 0 1 2.5 3.5v1.7"/>',
   admin: '<path d="M12 2.8l7.4 3.1v5.6c0 4.8-3.1 8.5-7.4 9.7-4.3-1.2-7.4-4.9-7.4-9.7V5.9L12 2.8z"/><path d="M9 12.1l2.1 2.1 4-4.1"/>',
   users: '<path d="M15.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H6.7A3.7 3.7 0 0 0 3 18.7v1.8"/><circle cx="9.2" cy="7.5" r="3.5"/><path d="M19 8v6"/><path d="M16 11h6"/>',
@@ -2359,6 +2362,14 @@ function openMobileSheet({ preserveScroll = false } = {}) {
           count: unreadTalk,
           countTone: 'accent',
         },
+        canOpenView('mail') && {
+          key: 'mail',
+          label: 'Почта',
+          icon: 'mail',
+          active: curBase === 'mail',
+          count: Number(window.SmartTechWebmail?.getUnreadCount?.() || 0),
+          countTone: 'accent',
+        },
       ].filter(Boolean),
     },
     {
@@ -2496,6 +2507,7 @@ function canOpenView(name) {
   if (base === 'task') return hasPerm('board') || hasPerm('projects');
   if (base === 'archive') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
+  if (base === 'mail') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm) || isAdmin();
   if (base === 'system') {
     const sub = name.split('/')[1] || '';
     if (['backups', 'logs'].includes(sub)) return isAdmin();
@@ -2710,6 +2722,29 @@ function render() {
     if (arg) { try { roomToken = decodeURIComponent(arg); } catch { roomToken = arg; } }
     return window.SmartTechIntegrations.renderChat(roomToken);
   }
+  if (base === 'mail' && window.SmartTechWebmail) {
+    return window.SmartTechWebmail.render(arg, {
+      api,
+      S,
+      toast,
+      esc,
+      tr: text => AppI18n.translate(text),
+      isCurrent: beginPageLoad(view),
+      editTask,
+      go,
+      refresh,
+      fmtDateTime,
+      fmtBytes,
+      avatarHtml,
+      isAdmin,
+      isSuperAdmin,
+      canManageUsers,
+      canActorManageSecurity: canManageTargetSecurity,
+      setHeader,
+      hasPerm,
+      openPlatformFilePickerModal,
+    });
+  }
   if (base === 'security') return renderSecurity(arg);
   if (base === 'mcp' && window.SmartTechMcpAdmin) {
     return window.SmartTechMcpAdmin.render(arg || 'overview', {
@@ -2865,10 +2900,23 @@ function renderSmtpAndIntegrationsPanels(info, intDiag) {
         </div>
         <div id="ncAdminUsersList" class="mt-8 sub">${tr('Загрузка…')}</div>
       </details>` : ''}
-    </section>`;
+    </section>
+    <div id="webmailAdminPanelMount"></div>`;
 }
 
 function bindSmtpAndIntegrationsHandlers({ isCurrent }) {
+  if ($('#webmailAdminPanelMount')) {
+    window.SmartTechWebmail?.mountAdminPanel?.($('#webmailAdminPanelMount'), {
+      api,
+      toast,
+      esc,
+      tr: text => AppI18n.translate(text),
+      isAdmin,
+      isSuperAdmin,
+      isCurrent,
+      canActorManageSecurity: canManageTargetSecurity,
+    });
+  }
   if ($('#btnTestAllIntegrations')) {
     $('#btnTestAllIntegrations').onclick = async () => {
       const btn = $('#btnTestAllIntegrations');
@@ -4898,6 +4946,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="history">🕘 <span>${esc(tr('История отправок'))}</span></button>
     <div class="emp-action-divider" aria-hidden="true"></div>
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="edit">✏ <span>${esc(tr('Изменить'))}</span></button>
+    ${canManageTargetSecurity(targetUser) ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="mail">📬 <span>${esc(tr('Почтовый ящик'))}</span></button>` : ''}
     ${allowHr ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="hr">🪪 <span>${esc(tr('HR-профиль'))}</span></button>` : ''}
 
   `;
@@ -4966,6 +5015,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
       else if (actName === 'view') openInviteEmailModal(targetUser, { initialTab: 'view' });
       else if (actName === 'history') openInviteEmailModal(targetUser, { initialTab: 'history' });
       else if (actName === 'edit') editUser(targetUser.id);
+      else if (actName === 'mail') window.SmartTechWebmail?.openAdminEmployeeMailModal?.(targetUser, { api, toast, esc, tr: text => AppI18n.translate(text), isSuperAdmin, isAdmin });
       else if (actName === 'hr') openHrProfile(targetUser.id);
       else if (actName === 'delete') openDeleteEmployeeModal(targetUser);
     };
@@ -7020,6 +7070,8 @@ function editTask(id, preset = {}) {
       watchers: sourceTask.watchers || [],
       description: sourceTask.description || '',
     } : (t || {
+      ...(preset.title ? { title: preset.title } : {}),
+      ...(preset.description ? { description: preset.description } : {}),
       projectId: preset.projectId || curProject || boardFilter.project || S.projects[0].id,
       assigneeId: boardFilter.assignee || S.me.id,
       workflowType: initType,
@@ -8830,7 +8882,7 @@ const segControl = (pref, options, current) => `<div class="seg" role="group">${
 const switchControl = (pref, checked, label) => `<label class="switch"><input type="checkbox" data-pref="${esc(pref)}" ${checked ? 'checked' : ''} aria-label="${tr(label)}"><span></span></label>`;
 const selectControl = (pref, options, current, label) => `<select data-pref="${esc(pref)}" aria-label="${tr(label)}">${options.map(([v, l]) =>
   `<option value="${esc(v)}" ${String(current) === String(v) ? 'selected' : ''}>${tr(l)}</option>`).join('')}</select>`;
-const VIEW_LABELS = {dashboard: 'Обзор', mine: 'Мои задачи', board: 'Доска задач', projects: 'Проекты', worklogs: 'Учёт времени', files: 'Файлы'};
+const VIEW_LABELS = {dashboard: 'Обзор', mine: 'Мои задачи', board: 'Доска задач', projects: 'Проекты', worklogs: 'Учёт времени', files: 'Файлы', mail: 'Почта'};
 
 async function renderSettings(section) {
   const sec = SETTINGS_SECTIONS.some(([k]) => k === section) ? section : 'profile';

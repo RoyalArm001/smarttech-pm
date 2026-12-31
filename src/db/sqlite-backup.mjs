@@ -1318,6 +1318,44 @@ export const TABLE_SPECS = [
       feature_hints_version: 1, updated_by: null,
     },
   },
+  {
+    table: 'mail_system_settings',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['updated_at']),
+    cols: [
+      'id', 'enabled', 'imap_host', 'imap_port', 'imap_security',
+      'smtp_host', 'smtp_port', 'smtp_security', 'allowed_hosts',
+      'allow_custom_host', 'allow_custom_email', 'auto_mode',
+      'cpanel_url', 'cpanel_user', 'cpanel_token_enc', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      enabled: 1, imap_host: 'mail.smarttechllc.am', imap_port: 993, imap_security: 'tls',
+      smtp_host: 'mail.smarttechllc.am', smtp_port: 465, smtp_security: 'tls',
+      allowed_hosts: 'mail.smarttechllc.am', allow_custom_host: 0, allow_custom_email: 0,
+      auto_mode: 'auto_and_manual', cpanel_url: '', cpanel_user: '',
+      cpanel_token_enc: null, updated_by: null,
+    },
+  },
+  {
+    table: 'user_mail_accounts',
+    pk: ['user_id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['last_checked_at', 'connected_at', 'updated_at']),
+    cols: [
+      'user_id', 'email', 'display_name', 'imap_host', 'imap_port', 'imap_security',
+      'smtp_host', 'smtp_port', 'smtp_security', 'password_enc', 'auth_mode',
+      'status', 'last_error', 'last_checked_at', 'connected_at', 'updated_by', 'updated_at',
+    ],
+    defaults: {
+      display_name: '', imap_host: '', imap_port: 993, imap_security: 'tls',
+      smtp_host: '', smtp_port: 465, smtp_security: 'tls',
+      password_enc: null, auth_mode: 'manual', status: 'connected',
+      last_error: '', last_checked_at: null, connected_at: null, updated_by: null,
+    },
+  },
 ];
 
 export function initSqliteBackupSchema(sqliteDb, migrationsDir = MIGRATIONS_DIR) {
@@ -1584,7 +1622,7 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     // Export inside a MySQL transaction so child/parent row sets are point-in-time consistent
     mysqlDb.tx(() => {
       // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
-      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings; DELETE FROM presence_settings; DELETE FROM workspace_admin_defaults;');
+      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings; DELETE FROM presence_settings; DELETE FROM workspace_admin_defaults; DELETE FROM mail_system_settings;');
 
       const snapshotAll = (sql, params = [], timeoutMs = 120000) => {
         if (mysqlDb?.raw?.query) {

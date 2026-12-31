@@ -61,6 +61,7 @@
     worklogs: 'Учёт времени',
     files: 'Файлы',
     chat: 'Чат',
+    mail: 'Почта',
     team: 'Команда',
     support: 'Мои обращения',
   };
@@ -97,6 +98,7 @@
     ['projects', 'Проекты'],
     ['files', 'Файлы'],
     ['chat', 'Чат'],
+    ['mail', 'Почта'],
     ['support', 'Мои обращения'],
     ['settings/workspace', 'Настройка пространства'],
     ['settings/notifications', 'Уведомления'],

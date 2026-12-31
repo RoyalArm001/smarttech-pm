@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '031';
+export const MYSQL_SCHEMA_VERSION = '032';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -1541,6 +1541,48 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS workspace_admin_defaults (
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CONSTRAINT fk_wad_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mail_system_settings (
+ id INT NOT NULL PRIMARY KEY,
+ enabled TINYINT NOT NULL DEFAULT 1,
+ imap_host VARCHAR(180) NOT NULL DEFAULT 'mail.smarttechllc.am',
+ imap_port INT NOT NULL DEFAULT 993,
+ imap_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ smtp_host VARCHAR(180) NOT NULL DEFAULT 'mail.smarttechllc.am',
+ smtp_port INT NOT NULL DEFAULT 465,
+ smtp_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ allowed_hosts VARCHAR(512) NOT NULL DEFAULT 'mail.smarttechllc.am',
+ allow_custom_host TINYINT NOT NULL DEFAULT 0,
+ allow_custom_email TINYINT NOT NULL DEFAULT 0,
+ auto_mode VARCHAR(32) NOT NULL DEFAULT 'auto_and_manual',
+ cpanel_url VARCHAR(255) NOT NULL DEFAULT '',
+ cpanel_user VARCHAR(120) NOT NULL DEFAULT '',
+ cpanel_token_enc TEXT NULL,
+ updated_by BIGINT NULL DEFAULT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT fk_mss_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_mail_accounts (
+ user_id BIGINT NOT NULL PRIMARY KEY,
+ email VARCHAR(190) NOT NULL,
+ display_name VARCHAR(160) NOT NULL DEFAULT '',
+ imap_host VARCHAR(180) NOT NULL DEFAULT '',
+ imap_port INT NOT NULL DEFAULT 993,
+ imap_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ smtp_host VARCHAR(180) NOT NULL DEFAULT '',
+ smtp_port INT NOT NULL DEFAULT 465,
+ smtp_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ password_enc TEXT NULL,
+ auth_mode VARCHAR(32) NOT NULL DEFAULT 'manual',
+ status VARCHAR(32) NOT NULL DEFAULT 'connected',
+ last_error VARCHAR(255) NOT NULL DEFAULT '',
+ last_checked_at DATETIME NULL DEFAULT NULL,
+ connected_at DATETIME NULL DEFAULT NULL,
+ updated_by BIGINT NULL DEFAULT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_uma_status (status),
+ CONSTRAINT fk_uma_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+ CONSTRAINT fk_uma_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
 const SCHEMA_LEDGER = [
@@ -1575,6 +1617,7 @@ const SCHEMA_LEDGER = [
   ['029', '029_intelligent_task_workflow.sql'],
   ['030', '030_workspace_customization_and_onboarding.sql'],
   ['031', '031_background_file_storage.sql'],
+  ['032', '032_webmail.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -2051,6 +2094,9 @@ export function upgradeMysqlSchema(db) {
   } catch { /* non-fatal if table newly initialized */ }
   try {
     db.run('INSERT IGNORE INTO workspace_admin_defaults (id) VALUES (1)');
+  } catch { /* non-fatal if table newly initialized */ }
+  try {
+    db.run('INSERT IGNORE INTO mail_system_settings (id) VALUES (1)');
   } catch { /* non-fatal if table newly initialized */ }
   if (ensureColumn(db, 'user_workspace_backgrounds', 'storage_key', 'VARCHAR(128) NULL DEFAULT NULL')) changed = true;
   const has030 = Boolean(currentMain) || (

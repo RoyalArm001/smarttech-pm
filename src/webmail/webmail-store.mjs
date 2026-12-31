@@ -1,0 +1,449 @@
+import crypto from 'node:crypto';
+import { decryptField, deriveSubkey, encryptField } from '../auth/crypto.mjs';
+import { isLoopbackHost } from '../core/config.mjs';
+import { utcNowSql } from '../db/db.mjs';
+import { HttpError } from '../core/validation.mjs';
+import { isPrivateOrReservedIp, resolvePinned, safeOutboundRequest } from '../integrations/integrations-net.mjs';
+
+const VALID_SECURITIES = new Set(['tls', 'starttls', 'plain']);
+const VALID_AUTO_MODES = new Set(['auto_and_manual', 'auto_only', 'manual_only']);
+const MAIL_HOST_RE = /^[a-z0-9.-]{1,180}$/i;
+
+export function webmailSubkey(cfg) {
+  return deriveSubkey(cfg.dataKey, 'user-webmail-v1');
+}
+
+function mailPasswordAad(userId) {
+  return `webmail:${Number(userId)}:password`;
+}
+
+function cpanelTokenAad() {
+  return 'webmail:system:cpanel_token';
+}
+
+export function normalizeMailHostname(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('://')) {
+    try { return new URL(s).hostname.toLowerCase(); } catch { return ''; }
+  }
+  return s.replace(/\/.*$/, '').replace(/:\d+$/, '');
+}
+
+export function parseAllowedMailHosts(raw) {
+  return [...new Set(
+    String(raw || '')
+      .split(',')
+      .map(normalizeMailHostname)
+      .filter(h => h && MAIL_HOST_RE.test(h))
+  )];
+}
+
+/** Reads centralized Webmail policy merged with env defaults (secrets never leave backend). */
+export function getMailSystemSettings(db, cfg) {
+  let row = null;
+  try {
+    row = db.get('SELECT * FROM mail_system_settings WHERE id = 1');
+  } catch { row = null; }
+
+  const fallbackHost = normalizeMailHostname(cfg?.mailImapHost || cfg?.smtp?.host || 'mail.smarttechllc.am') || 'mail.smarttechllc.am';
+  const imapHost = normalizeMailHostname(row?.imap_host) || fallbackHost;
+  const imapPort = Number(row?.imap_port || cfg?.mailImapPort || 993);
+  const imapSecurity = VALID_SECURITIES.has(String(row?.imap_security || ''))
+    ? String(row.imap_security)
+    : (VALID_SECURITIES.has(String(cfg?.mailImapSecurity || '')) ? String(cfg.mailImapSecurity) : 'tls');
+
+  const smtpHost = normalizeMailHostname(row?.smtp_host) || normalizeMailHostname(cfg?.smtp?.host) || imapHost;
+  const smtpPort = Number(row?.smtp_port || cfg?.smtp?.port || 465);
+  const rawSmtpSec = row?.smtp_security || cfg?.smtp?.security || 'tls';
+  const smtpSecurity = VALID_SECURITIES.has(String(rawSmtpSec)) ? String(rawSmtpSec) : 'tls';
+
+  const allowCustomHost = row ? Boolean(Number(row.allow_custom_host)) : false;
+  const allowCustomEmail = row ? Boolean(Number(row.allow_custom_email)) : false;
+  const autoMode = VALID_AUTO_MODES.has(String(row?.auto_mode || '')) ? String(row.auto_mode) : 'auto_and_manual';
+
+  let allowedHosts = parseAllowedMailHosts(row?.allowed_hosts || '');
+  if (!allowedHosts.length) {
+    allowedHosts = [...new Set([imapHost, smtpHost].filter(Boolean))];
+  }
+
+  let cpanelUrl = '';
+  try {
+    if (row?.cpanel_url) cpanelUrl = new URL(row.cpanel_url).origin;
+  } catch { cpanelUrl = ''; }
+
+  return {
+    enabled: row ? Boolean(Number(row.enabled)) : true,
+    imapHost,
+    imapPort,
+    imapSecurity,
+    smtpHost,
+    smtpPort,
+    smtpSecurity,
+    allowedHosts,
+    allowCustomHost,
+    allowCustomEmail,
+    autoMode,
+    cpanelUrl,
+    cpanelUser: String(row?.cpanel_user || '').trim(),
+    cpanelTokenConfigured: Boolean(row?.cpanel_token_enc),
+    updatedAt: row?.updated_at || null,
+  };
+}
+
+export function saveMailSystemSettings(db, cfg, actor, patch) {
+  const cur = getMailSystemSettings(db, cfg);
+  const enabled = patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled;
+  const imapHost = normalizeMailHostname(patch.imapHost !== undefined ? patch.imapHost : cur.imapHost);
+  if (!imapHost || !MAIL_HOST_RE.test(imapHost)) throw new HttpError(400, 'Некорректный адрес IMAP-сервера');
+  const imapPort = patch.imapPort !== undefined ? Number(patch.imapPort) : cur.imapPort;
+  if (!Number.isInteger(imapPort) || imapPort < 1 || imapPort > 65535) throw new HttpError(400, 'Некорректный порт IMAP (1–65535)');
+  const imapSecurity = String(patch.imapSecurity !== undefined ? patch.imapSecurity : cur.imapSecurity).toLowerCase();
+  if (!VALID_SECURITIES.has(imapSecurity)) throw new HttpError(400, 'Некорректный режим защиты IMAP (tls / starttls)');
+
+  const smtpHost = normalizeMailHostname(patch.smtpHost !== undefined ? patch.smtpHost : cur.smtpHost);
+  if (!smtpHost || !MAIL_HOST_RE.test(smtpHost)) throw new HttpError(400, 'Некорректный адрес SMTP-сервера');
+  const smtpPort = patch.smtpPort !== undefined ? Number(patch.smtpPort) : cur.smtpPort;
+  if (!Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535) throw new HttpError(400, 'Некорректный порт SMTP (1–65535)');
+  const smtpSecurity = String(patch.smtpSecurity !== undefined ? patch.smtpSecurity : cur.smtpSecurity).toLowerCase();
+  if (!VALID_SECURITIES.has(smtpSecurity)) throw new HttpError(400, 'Некорректный режим защиты SMTP (tls / starttls)');
+
+  const allowCustomHost = patch.allowCustomHost !== undefined ? Boolean(patch.allowCustomHost) : cur.allowCustomHost;
+  const allowCustomEmail = patch.allowCustomEmail !== undefined ? Boolean(patch.allowCustomEmail) : cur.allowCustomEmail;
+  const autoMode = patch.autoMode !== undefined ? String(patch.autoMode) : cur.autoMode;
+  if (!VALID_AUTO_MODES.has(autoMode)) throw new HttpError(400, 'Некорректный режим подключения почты');
+
+  let allowedList = patch.allowedHosts !== undefined
+    ? parseAllowedMailHosts(Array.isArray(patch.allowedHosts) ? patch.allowedHosts.join(',') : patch.allowedHosts)
+    : cur.allowedHosts;
+  if (!allowedList.includes(imapHost)) allowedList.push(imapHost);
+  if (!allowedList.includes(smtpHost)) allowedList.push(smtpHost);
+  allowedList = [...new Set(allowedList)];
+
+  let cpanelUrl = cur.cpanelUrl;
+  if (patch.cpanelUrl !== undefined) {
+    const rawCp = String(patch.cpanelUrl || '').trim();
+    if (!rawCp) {
+      cpanelUrl = '';
+    } else {
+      try {
+        const u = new URL(rawCp);
+        const allowTestHttp = cfg?.integrations?.allowLocalInTest && u.protocol === 'http:' && isLoopbackHost(u.hostname);
+        if (u.protocol !== 'https:' && !allowTestHttp) throw new HttpError(400, 'cPanel URL должен использовать HTTPS');
+        if (u.username || u.password) throw new HttpError(400, 'Учётные данные в URL запрещены');
+        cpanelUrl = u.origin;
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        throw new HttpError(400, 'Некорректный URL cPanel');
+      }
+    }
+  }
+  const cpanelUser = patch.cpanelUser !== undefined ? String(patch.cpanelUser || '').trim().slice(0, 120) : cur.cpanelUser;
+
+  const existingRow = db.get('SELECT cpanel_token_enc FROM mail_system_settings WHERE id = 1');
+  let nextTokenEnc = existingRow?.cpanel_token_enc || null;
+  if (patch.clearCpanelToken === true) {
+    nextTokenEnc = null;
+  } else if (typeof patch.cpanelToken === 'string' && patch.cpanelToken.trim()) {
+    nextTokenEnc = encryptField(patch.cpanelToken.trim(), webmailSubkey(cfg), cpanelTokenAad());
+  }
+
+  const nowSql = utcNowSql();
+  if (!db.get('SELECT 1 FROM mail_system_settings WHERE id = 1')) {
+    db.run('INSERT INTO mail_system_settings (id) VALUES (1)');
+  }
+  db.run(
+    `UPDATE mail_system_settings
+     SET enabled = ?, imap_host = ?, imap_port = ?, imap_security = ?,
+         smtp_host = ?, smtp_port = ?, smtp_security = ?,
+         allowed_hosts = ?, allow_custom_host = ?, allow_custom_email = ?,
+         auto_mode = ?, cpanel_url = ?, cpanel_user = ?, cpanel_token_enc = ?,
+         updated_by = ?, updated_at = ?
+     WHERE id = 1`,
+    enabled ? 1 : 0,
+    imapHost,
+    imapPort,
+    imapSecurity,
+    smtpHost,
+    smtpPort,
+    smtpSecurity,
+    allowedList.join(','),
+    allowCustomHost ? 1 : 0,
+    allowCustomEmail ? 1 : 0,
+    autoMode,
+    cpanelUrl,
+    cpanelUser,
+    nextTokenEnc,
+    actor?.id || null,
+    nowSql
+  );
+
+  return getMailSystemSettings(db, cfg);
+}
+
+/** Validates hostname against SSRF and centralized policy allow-list before opening IMAP/SMTP connections. */
+export async function assertAllowedMailHost(host, settings, cfg, { enforceAllowList = true } = {}) {
+  const clean = normalizeMailHostname(host);
+  if (!clean || !MAIL_HOST_RE.test(clean)) {
+    throw new HttpError(400, 'Некорректное доменное имя почтового сервера');
+  }
+  const allowLocalTest = Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest);
+  if (!allowLocalTest && isPrivateOrReservedIp(clean) && netIsIp(clean)) {
+    throw new HttpError(403, 'Внутренние адреса почтового сервера запрещены (SSRF)');
+  }
+  if (enforceAllowList && !settings.allowCustomHost) {
+    const allowed = new Set(settings.allowedHosts || []);
+    if (!allowed.has(clean)) {
+      throw new HttpError(403, `Почтовый сервер ${clean} не разрешён политикой организации`);
+    }
+  }
+  const pinned = await resolvePinned(clean, cfg, { allowTestLoopback: allowLocalTest });
+  const pinnedIp = pinned.address;
+  if (isPrivateOrReservedIp(pinnedIp) && !(allowLocalTest && isLoopbackHost(clean))) {
+    throw new HttpError(403, 'Почтовый сервер указывает на запрещённый внутренний IP-адрес (SSRF)');
+  }
+  return { host: clean, pinnedIp };
+}
+
+function netIsIp(s) {
+  return /^(\d{1,3}\.){3}\d{1,3}$/.test(s) || s.includes(':');
+}
+
+export function getPublicMailAccount(db, userId, settings) {
+  let row = null;
+  try {
+    row = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', userId);
+  } catch { row = null; }
+  if (!row) {
+    return {
+      configured: false,
+      connected: false,
+      status: 'not_connected',
+      authMode: 'manual',
+      email: '',
+      displayName: '',
+      imapHost: settings.imapHost,
+      imapPort: settings.imapPort,
+      imapSecurity: settings.imapSecurity,
+      smtpHost: settings.smtpHost,
+      smtpPort: settings.smtpPort,
+      smtpSecurity: settings.smtpSecurity,
+      hasPassword: false,
+      lastError: '',
+      lastCheckedAt: null,
+      connectedAt: null,
+    };
+  }
+  return {
+    configured: row.status !== 'revoked' && Boolean(row.password_enc),
+    connected: row.status === 'connected',
+    readyForAutoConnect: ['connected', 'admin_preconfigured'].includes(row.status) && Boolean(row.password_enc),
+    status: row.status,
+    authMode: row.auth_mode || 'manual',
+    email: row.email || '',
+    displayName: row.display_name || '',
+    imapHost: row.imap_host || settings.imapHost,
+    imapPort: Number(row.imap_port || settings.imapPort),
+    imapSecurity: row.imap_security || settings.imapSecurity,
+    smtpHost: row.smtp_host || settings.smtpHost,
+    smtpPort: Number(row.smtp_port || settings.smtpPort),
+    smtpSecurity: row.smtp_security || settings.smtpSecurity,
+    hasPassword: Boolean(row.password_enc),
+    lastError: row.last_error || '',
+    lastCheckedAt: row.last_checked_at || null,
+    connectedAt: row.connected_at || null,
+  };
+}
+
+export function getDecryptedMailCredentials(db, cfg, user, settings) {
+  const row = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', user.id);
+  if (!row || row.status === 'revoked' || !row.password_enc) {
+    throw new HttpError(400, 'Корпоративная почта ещё не подключена', 'MAIL_NOT_CONNECTED');
+  }
+  let password = '';
+  try {
+    password = decryptField(row.password_enc, webmailSubkey(cfg), mailPasswordAad(user.id));
+  } catch {
+    throw new HttpError(500, 'Не удалось расшифровать сохранённый пароль почты. Проверьте DATA_ENCRYPTION_KEY или переподключите ящик.', 'MAIL_DECRYPT_ERROR');
+  }
+  if (!password) {
+    throw new HttpError(400, 'Пароль почтового ящика не задан', 'MAIL_NOT_CONNECTED');
+  }
+  const email = String(row.email || user.email || '').trim();
+  const displayName = String(row.display_name || user.name || '').trim();
+  const allowLocalInTest = Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest);
+
+  return {
+    row,
+    email,
+    displayName,
+    password,
+    imap: {
+      host: row.imap_host || settings.imapHost,
+      port: Number(row.imap_port || settings.imapPort),
+      security: row.imap_security || settings.imapSecurity,
+      user: email,
+      password,
+      ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+      allowLocalInTest,
+    },
+    smtp: {
+      host: row.smtp_host || settings.smtpHost,
+      port: Number(row.smtp_port || settings.smtpPort),
+      security: row.smtp_security || settings.smtpSecurity,
+      user: email,
+      password,
+      from: displayName ? `${displayName} <${email}>` : `<${email}>`,
+      ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+      timeoutMs: 20_000,
+    },
+  };
+}
+
+export function saveUserMailAccount(db, cfg, {
+  userId,
+  actorId,
+  email,
+  displayName,
+  imapHost,
+  imapPort,
+  imapSecurity,
+  smtpHost,
+  smtpPort,
+  smtpSecurity,
+  password = undefined,
+  authMode = 'manual',
+  status = 'connected',
+  lastError = '',
+  touchConnected = false,
+  touchChecked = false,
+}) {
+  const existing = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', userId);
+  let nextPwEnc = existing?.password_enc || null;
+  if (typeof password === 'string' && password.length > 0) {
+    nextPwEnc = encryptField(password, webmailSubkey(cfg), mailPasswordAad(userId));
+  } else if (status === 'revoked') {
+    nextPwEnc = null;
+  }
+
+  const nowSql = utcNowSql();
+  const nextCheckedAt = touchChecked ? nowSql : (existing?.last_checked_at || null);
+  const nextConnectedAt = touchConnected ? nowSql : (existing?.connected_at || null);
+
+  if (existing) {
+    db.run(
+      `UPDATE user_mail_accounts
+       SET email = ?, display_name = ?, imap_host = ?, imap_port = ?, imap_security = ?,
+           smtp_host = ?, smtp_port = ?, smtp_security = ?, password_enc = ?,
+           auth_mode = ?, status = ?, last_error = ?, last_checked_at = ?, connected_at = ?,
+           updated_by = ?, updated_at = ?
+       WHERE user_id = ?`,
+      email,
+      displayName,
+      imapHost,
+      imapPort,
+      imapSecurity,
+      smtpHost,
+      smtpPort,
+      smtpSecurity,
+      nextPwEnc,
+      authMode,
+      status,
+      String(lastError || '').slice(0, 240),
+      nextCheckedAt,
+      nextConnectedAt,
+      actorId || userId,
+      nowSql,
+      userId
+    );
+  } else {
+    db.run(
+      `INSERT INTO user_mail_accounts (
+         user_id, email, display_name, imap_host, imap_port, imap_security,
+         smtp_host, smtp_port, smtp_security, password_enc, auth_mode, status,
+         last_error, last_checked_at, connected_at, updated_by, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      userId,
+      email,
+      displayName,
+      imapHost,
+      imapPort,
+      imapSecurity,
+      smtpHost,
+      smtpPort,
+      smtpSecurity,
+      nextPwEnc,
+      authMode,
+      status,
+      String(lastError || '').slice(0, 240),
+      nextCheckedAt,
+      nextConnectedAt,
+      actorId || userId,
+      nowSql
+    );
+  }
+}
+
+export function updateMailAccountStatus(db, userId, { status, lastError = '', touchChecked = true }) {
+  try {
+    const nowSql = utcNowSql();
+    if (touchChecked) {
+      db.run(
+        'UPDATE user_mail_accounts SET status = ?, last_error = ?, last_checked_at = ?, updated_at = ? WHERE user_id = ?',
+        status, String(lastError || '').slice(0, 240), nowSql, nowSql, userId
+      );
+    } else {
+      db.run(
+        'UPDATE user_mail_accounts SET status = ?, last_error = ?, updated_at = ? WHERE user_id = ?',
+        status, String(lastError || '').slice(0, 240), nowSql, userId
+      );
+    }
+  } catch { /* ignore on partial test mocks */ }
+}
+
+/** Creates a cPanel mailbox via UAPI (/execute/Email/add_pop) when Super Admin configured cPanel credentials. */
+export async function provisionMailboxViaCpanel(db, cfg, { email, password, quotaMb = 1024 }) {
+  const settings = getMailSystemSettings(db, cfg);
+  if (!settings.cpanelUrl || !settings.cpanelUser || !settings.cpanelTokenConfigured) {
+    throw new HttpError(400, 'Автосоздание через cPanel UAPI не настроено в системных параметрах почты');
+  }
+  const sysRow = db.get('SELECT cpanel_token_enc FROM mail_system_settings WHERE id = 1');
+  let cpanelToken = '';
+  try {
+    cpanelToken = decryptField(sysRow.cpanel_token_enc, webmailSubkey(cfg), cpanelTokenAad());
+  } catch {
+    throw new HttpError(500, 'Не удалось расшифровать токен cPanel UAPI');
+  }
+  const atIdx = String(email || '').lastIndexOf('@');
+  if (atIdx <= 0) throw new HttpError(400, 'Некорректный email для создания ящика');
+  const localPart = email.slice(0, atIdx);
+  const domainPart = email.slice(atIdx + 1);
+
+  const qs = new URLSearchParams({
+    email: localPart,
+    domain: domainPart,
+    password,
+    quota: String(Math.min(50_000, Math.max(50, Math.trunc(Number(quotaMb) || 1024)))),
+  });
+  const res = await safeOutboundRequest(`${settings.cpanelUrl}/execute/Email/add_pop?${qs.toString()}`, cfg, {
+    method: 'GET',
+    headers: {
+      Authorization: `cpanel ${settings.cpanelUser}:${cpanelToken}`,
+      Accept: 'application/json',
+    },
+    maxRedirects: 0,
+    timeoutMs: 15_000,
+    maxBytes: 128 * 1024,
+    skipCircuit: true,
+    priority: 'interactive',
+  });
+  let parsed = null;
+  try { parsed = JSON.parse(res.body.toString('utf8')); } catch { parsed = null; }
+  if (!res || res.status >= 400 || !parsed || Number(parsed.status) !== 1) {
+    const errTxt = Array.isArray(parsed?.errors) && parsed.errors.length
+      ? String(parsed.errors[0]).slice(0, 180)
+      : `HTTP ${res?.status || 502}`;
+    throw new HttpError(502, `cPanel UAPI ошибка создания ящика: ${errTxt}`, 'CPANEL_PROVISION_FAILED');
+  }
+  return { ok: true, email };
+}

@@ -1,0 +1,975 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { RAW_RESPONSE } from '../core/http.mjs';
+import { canActorManageSecurity, hasPermission, isAdminOrAbove, isMissingSchemaError, isSuperAdmin } from '../auth/rbac.mjs';
+import { emailStr, HttpError, oneOf, pickAllowed, rejectUnknownFields, str } from '../core/validation.mjs';
+import { sendMailWithSmtp, verifySmtpConnectionWithConfig } from '../mail/mail.mjs';
+import { TtlLruCache } from '../integrations/integrations-net.mjs';
+import { handleStreamingUpload, streamDecryptedFileDownload } from '../storage/storage.mjs';
+import {
+  fetchImapRawMessage,
+  listImapMailboxes,
+  listImapMessages,
+  moveOrDeleteImapMessage,
+  saveImapSentCopy,
+  setImapMessageFlags,
+  testImapConnection,
+} from './webmail-imap.mjs';
+import { parseMimeMessage } from './webmail-mime.mjs';
+import {
+  assertAllowedMailHost,
+  getDecryptedMailCredentials,
+  getMailSystemSettings,
+  getPublicMailAccount,
+  normalizeMailHostname,
+  provisionMailboxViaCpanel,
+  saveMailSystemSettings,
+  saveUserMailAccount,
+  updateMailAccountStatus,
+} from './webmail-store.mjs';
+
+const SAFE_PREVIEW_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+]);
+
+function canUseWebmail(user) {
+  if (!user) return false;
+  if (isAdminOrAbove(user)) return true;
+  return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(k => hasPermission(user, k));
+}
+
+function wrapSchemaGuard(fn) {
+  return async ctx => {
+    try {
+      return await fn(ctx);
+    } catch (err) {
+      if (isMissingSchemaError(err)) {
+        throw new HttpError(503, 'Таблицы модуля корпоративной почты не инициализированы. Выполните миграцию БД (032).', 'SCHEMA_UPGRADE_REQUIRED');
+      }
+      throw err;
+    }
+  };
+}
+
+function mapMailError(db, userId, err) {
+  if (err?.code === 'MAIL_AUTH_FAILED' || /535|authentication failed|invalid credentials/i.test(String(err?.message || ''))) {
+    updateMailAccountStatus(db, userId, { status: 'needs_reauth', lastError: 'Неверный логин или пароль почтового ящика' });
+    return new HttpError(401, 'Неверный логин или пароль почтового ящика. Обновите данные подключения.', 'MAIL_AUTH_FAILED');
+  }
+  if (err instanceof HttpError) {
+    if (err.status >= 500) updateMailAccountStatus(db, userId, { status: 'error', lastError: err.message });
+    return err;
+  }
+  const msg = String(err?.message || 'Ошибка соединения с почтовым сервером').slice(0, 220);
+  updateMailAccountStatus(db, userId, { status: 'error', lastError: msg });
+  return new HttpError(502, `Ошибка почтового сервера: ${msg}`, 'MAIL_UPSTREAM_ERROR');
+}
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function readStoredFileAsAttachment(db, cfg, user, fileId, ip, userAgent) {
+  let headersSent = {};
+  const chunks = [];
+  let totalBytes = 0;
+  const maxAttBytes = 12 * 1024 * 1024;
+  const collectorRes = {
+    writeHead(status, hdrs = {}) {
+      headersSent = hdrs;
+      const len = Number(hdrs['Content-Length'] || 0);
+      if (len > maxAttBytes) throw new HttpError(413, 'Файл слишком большой для отправки по почте (макс. 12 МБ)');
+    },
+    setHeader() {},
+    write(chunk) {
+      const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += b.length;
+      if (totalBytes > maxAttBytes) throw new HttpError(413, 'Файл слишком большой для отправки по почте (макс. 12 МБ)');
+      chunks.push(b);
+      return true;
+    },
+    end(chunk) {
+      if (chunk) this.write(chunk);
+    },
+  };
+  await streamDecryptedFileDownload(db, cfg, user, fileId, collectorRes, { ip, userAgent, inline: false });
+  const disp = String(headersSent['Content-Disposition'] || '');
+  const m = /filename\*=UTF-8''([^;]+)/i.exec(disp) || /filename="([^"]+)"/i.exec(disp);
+  let filename = `file-${fileId}`;
+  if (m) {
+    try { filename = decodeURIComponent(m[1]); } catch { filename = m[1]; }
+  }
+  return {
+    filename: filename.slice(0, 180),
+    contentType: String(headersSent['Content-Type'] || 'application/octet-stream').split(';')[0].trim(),
+    content: Buffer.concat(chunks),
+  };
+}
+
+export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
+  const effectiveDb = workDb || db;
+  const route = (method, pattern, opts, handler) => rawRoute(method, pattern, opts, wrapSchemaGuard(handler));
+
+  // Lightweight bounded LRU metadata caches per user (zero persistent mail body storage in SQL)
+  const foldersCache = new TtlLruCache(64, 15_000);
+  const msgListCache = new TtlLruCache(96, 10_000);
+  const parsedMsgCache = new TtlLruCache(64, 30_000);
+
+  const clearUserMailCaches = userId => {
+    const prefix = `${userId}:`;
+    foldersCache.map.delete(String(userId));
+    for (const cache of [msgListCache, parsedMsgCache]) {
+      cache.deletePrefix(prefix);
+    }
+  };
+
+  /* ==================== Personal Account & Status ==================== */
+
+  route('GET', '/api/webmail/status', {}, ({ user }) => {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const settings = getMailSystemSettings(db, cfg);
+    const account = getPublicMailAccount(db, user.id, settings);
+    return {
+      enabled: settings.enabled,
+      autoMode: settings.autoMode,
+      allowCustomHost: settings.allowCustomHost,
+      allowCustomEmail: settings.allowCustomEmail,
+      suggestedEmail: user.email || '',
+      defaults: {
+        imapHost: settings.imapHost,
+        imapPort: settings.imapPort,
+        imapSecurity: settings.imapSecurity,
+        smtpHost: settings.smtpHost,
+        smtpPort: settings.smtpPort,
+        smtpSecurity: settings.smtpSecurity,
+        allowedHosts: settings.allowedHosts,
+      },
+      account,
+    };
+  });
+
+  async function resolveSubmittedConnection(user, body, settings, existingRow = null) {
+    const rawEmail = body?.email !== undefined ? str(body.email, 'Email', { required: false, max: 180 }).trim() : '';
+    const email = (!settings.allowCustomEmail && user.email)
+      ? String(user.email).trim().toLowerCase()
+      : emailStr(rawEmail || existingRow?.email || user.email);
+
+    const displayName = body?.displayName !== undefined
+      ? str(body.displayName, 'Отображаемое имя', { max: 120 }).trim()
+      : (existingRow?.display_name || user.name || '');
+
+    const imapHost = settings.allowCustomHost && body?.imapHost
+      ? normalizeMailHostname(body.imapHost)
+      : (existingRow?.imap_host || settings.imapHost);
+    const smtpHost = settings.allowCustomHost && body?.smtpHost
+      ? normalizeMailHostname(body.smtpHost)
+      : (existingRow?.smtp_host || settings.smtpHost || imapHost);
+
+    const imapPort = body?.imapPort !== undefined && settings.allowCustomHost
+      ? Number(body.imapPort)
+      : Number(existingRow?.imap_port || settings.imapPort || 993);
+    const smtpPort = body?.smtpPort !== undefined && settings.allowCustomHost
+      ? Number(body.smtpPort)
+      : Number(existingRow?.smtp_port || settings.smtpPort || 465);
+
+    const imapSecurity = body?.imapSecurity !== undefined && settings.allowCustomHost
+      ? oneOf(body.imapSecurity, ['tls', 'starttls', 'plain'], settings.imapSecurity, 'Защита IMAP')
+      : (existingRow?.imap_security || settings.imapSecurity || 'tls');
+    const smtpSecurity = body?.smtpSecurity !== undefined && settings.allowCustomHost
+      ? oneOf(body.smtpSecurity, ['tls', 'starttls', 'plain'], settings.smtpSecurity, 'Защита SMTP')
+      : (existingRow?.smtp_security || settings.smtpSecurity || 'tls');
+
+    await assertAllowedMailHost(imapHost, settings, cfg);
+    await assertAllowedMailHost(smtpHost, settings, cfg);
+
+    return {
+      email,
+      displayName,
+      imapHost,
+      imapPort,
+      imapSecurity,
+      smtpHost,
+      smtpPort,
+      smtpSecurity,
+    };
+  }
+
+  route('POST', '/api/webmail/connect', { maxBodyBytes: 16 * 1024 }, async ({ user, body, ip, userAgent }) => {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const settings = getMailSystemSettings(db, cfg);
+    if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
+    if (settings.autoMode === 'auto_only' && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Подключение почтового ящика выполняется администратором');
+    }
+
+    rejectUnknownFields(body || {}, ['email', 'displayName', 'password', 'imapHost', 'imapPort', 'imapSecurity', 'smtpHost', 'smtpPort', 'smtpSecurity']);
+    const existingRow = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', user.id);
+    const params = await resolveSubmittedConnection(user, body, settings, existingRow);
+
+    let password = typeof body?.password === 'string' ? body.password : '';
+    if (!password && existingRow?.password_enc) {
+      password = getDecryptedMailCredentials(db, cfg, user, settings).password;
+    }
+    if (!password) {
+      throw new HttpError(400, 'Введите пароль почтового ящика');
+    }
+
+    const allowLocalInTest = Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest);
+    try {
+      await testImapConnection({
+        host: params.imapHost,
+        port: params.imapPort,
+        security: params.imapSecurity,
+        user: params.email,
+        password,
+        ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+        allowLocalInTest,
+      });
+      await verifySmtpConnectionWithConfig({
+        host: params.smtpHost,
+        port: params.smtpPort,
+        security: params.smtpSecurity,
+        user: params.email,
+        password,
+        from: params.email,
+        ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+      });
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+
+    saveUserMailAccount(db, cfg, {
+      userId: user.id,
+      actorId: user.id,
+      ...params,
+      password,
+      authMode: 'manual',
+      status: 'connected',
+      lastError: '',
+      touchConnected: true,
+      touchChecked: true,
+    });
+    clearUserMailCaches(user.id);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.connected',
+      targetType: 'user',
+      targetId: String(user.id),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { imapHost: params.imapHost, smtpHost: params.smtpHost, authMode: 'manual' },
+    });
+
+    return { ok: true, account: getPublicMailAccount(db, user.id, settings) };
+  });
+
+  route('POST', '/api/webmail/test', { maxBodyBytes: 16 * 1024 }, async ({ user, body }) => {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const settings = getMailSystemSettings(db, cfg);
+    if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
+    rejectUnknownFields(body || {}, ['email', 'password', 'imapHost', 'imapPort', 'imapSecurity', 'smtpHost', 'smtpPort', 'smtpSecurity']);
+
+    let creds;
+    if (body && typeof body.password === 'string' && body.password.length > 0) {
+      const existingRow = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', user.id);
+      const params = await resolveSubmittedConnection(user, body, settings, existingRow);
+      creds = {
+        imap: {
+          host: params.imapHost, port: params.imapPort, security: params.imapSecurity,
+          user: params.email, password: body.password, ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+          allowLocalInTest: Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest),
+        },
+        smtp: {
+          host: params.smtpHost, port: params.smtpPort, security: params.smtpSecurity,
+          user: params.email, password: body.password, from: params.email, ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+        },
+      };
+    } else {
+      creds = getDecryptedMailCredentials(db, cfg, user, settings);
+      await assertAllowedMailHost(creds.imap.host, settings, cfg);
+      await assertAllowedMailHost(creds.smtp.host, settings, cfg);
+    }
+
+    try {
+      const imapRes = await testImapConnection(creds.imap);
+      const smtpRes = await verifySmtpConnectionWithConfig(creds.smtp);
+      if (db.get('SELECT 1 FROM user_mail_accounts WHERE user_id = ?', user.id)) {
+        updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true });
+      }
+      return { ok: true, imap: imapRes, smtp: smtpRes };
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  const disconnectHandler = ({ user, ip, userAgent }) => {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const existing = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', user.id);
+    if (existing) {
+      const settings = getMailSystemSettings(db, cfg);
+      saveUserMailAccount(db, cfg, {
+        userId: user.id,
+        actorId: user.id,
+        email: existing.email || user.email || '',
+        displayName: existing.display_name || user.name || '',
+        imapHost: existing.imap_host || settings.imapHost,
+        imapPort: Number(existing.imap_port || settings.imapPort),
+        imapSecurity: existing.imap_security || settings.imapSecurity,
+        smtpHost: existing.smtp_host || settings.smtpHost,
+        smtpPort: Number(existing.smtp_port || settings.smtpPort),
+        smtpSecurity: existing.smtp_security || settings.smtpSecurity,
+        password: '',
+        authMode: 'manual',
+        status: 'revoked',
+        lastError: '',
+        touchChecked: true,
+      });
+    }
+    clearUserMailCaches(user.id);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.disconnected',
+      targetType: 'user',
+      targetId: String(user.id),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true };
+  };
+  route('POST', '/api/webmail/disconnect', {}, disconnectHandler);
+  route('DELETE', '/api/webmail/disconnect', {}, disconnectHandler);
+
+  /* ==================== Folders, Messages & Reading ==================== */
+
+  async function requireReadyCredentials(user, settings) {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
+    const creds = getDecryptedMailCredentials(db, cfg, user, settings);
+    await assertAllowedMailHost(creds.imap.host, settings, cfg);
+    await assertAllowedMailHost(creds.smtp.host, settings, cfg);
+    return creds;
+  }
+
+  route('GET', '/api/webmail/folders', {}, async ({ user, url }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    const forceRefresh = url.searchParams.get('refresh') === '1';
+    const cacheKey = String(user.id);
+    if (!forceRefresh) {
+      const hit = foldersCache.get(cacheKey);
+      if (hit) return { folders: hit, email: creds.email };
+    }
+    try {
+      const folders = await listImapMailboxes(creds.imap);
+      if (creds.row.status !== 'connected') {
+        updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true });
+      }
+      foldersCache.set(cacheKey, folders);
+      return { folders, email: creds.email };
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  route('GET', '/api/webmail/messages', {}, async ({ user, url }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    const mailbox = String(url.searchParams.get('mailbox') || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
+    const page = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
+    const pageSize = Math.min(50, Math.max(5, Number.parseInt(url.searchParams.get('pageSize') || '25', 10) || 25));
+    const q = String(url.searchParams.get('q') || '').trim().slice(0, 160);
+    const refresh = url.searchParams.get('refresh') === '1';
+
+    const cacheKey = `${user.id}:list:${mailbox}:${page}:${pageSize}:${q}`;
+    if (!refresh) {
+      const hit = msgListCache.get(cacheKey);
+      if (hit) return hit;
+    }
+    try {
+      const data = await listImapMessages(creds.imap, { mailbox, page, pageSize, query: q });
+      if (creds.row.status !== 'connected') {
+        updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true });
+      }
+      msgListCache.set(cacheKey, data);
+      return data;
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  async function loadParsedMessageCached(user, settings, creds, mailbox, uid, { markSeen = false, allowImages = false } = {}) {
+    const cacheKey = `${user.id}:msg:${mailbox}:${uid}:${allowImages ? 'img' : 'noimg'}`;
+    if (!markSeen) {
+      const hit = parsedMsgCache.get(cacheKey);
+      if (hit) return hit;
+    }
+    const raw = await fetchImapRawMessage(creds.imap, { mailbox, uid, markSeen });
+    const parsed = parseMimeMessage(raw.rawBuffer, { allowExternalImages: allowImages });
+    const record = { ...raw, parsed };
+    // Never keep massive raw buffers long-term in LRU memory beyond 30s TTL
+    parsedMsgCache.set(cacheKey, record);
+    if (markSeen) {
+      msgListCache.deletePrefix(`${user.id}:list:${mailbox}:`);
+      foldersCache.map.delete(String(user.id));
+    }
+    return record;
+  }
+
+  route('GET', '/api/webmail/messages/:uid', {}, async ({ user, params, url }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    const mailbox = String(url.searchParams.get('mailbox') || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
+    const uid = Number(params.uid);
+    const markSeen = url.searchParams.get('markSeen') !== '0';
+    const allowImages = url.searchParams.get('allowImages') === '1';
+    try {
+      const rec = await loadParsedMessageCached(user, settings, creds, mailbox, uid, { markSeen, allowImages });
+      const p = rec.parsed;
+      const qs = new URLSearchParams({ mailbox, ...(allowImages ? { allowImages: '1' } : {}) }).toString();
+      return {
+        uid: rec.uid,
+        mailbox,
+        seen: rec.seen,
+        flagged: rec.flagged,
+        answered: rec.answered,
+        messageId: p.messageId,
+        inReplyTo: p.inReplyTo,
+        references: p.references,
+        subject: p.subject || '(без темы)',
+        from: p.from,
+        to: p.to,
+        cc: p.cc,
+        replyTo: p.replyTo,
+        dateIso: p.dateIso,
+        text: p.text,
+        hasHtml: Boolean(p.html),
+        blockedImages: Number(p.blockedImages || 0),
+        htmlUrl: p.html ? `/api/v1/webmail/messages/${rec.uid}/html?${qs}` : '',
+        attachments: p.attachments.map(a => ({
+          index: a.index,
+          filename: a.filename,
+          mimeType: a.mimeType,
+          sizeBytes: a.sizeBytes,
+          inline: a.inline,
+          downloadUrl: `/api/v1/webmail/messages/${rec.uid}/attachments/${a.index}/download?mailbox=${encodeURIComponent(mailbox)}`,
+        })),
+      };
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  route('GET', '/api/webmail/messages/:uid/html', {}, async ({ user, params, url, res }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    const mailbox = String(url.searchParams.get('mailbox') || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
+    const uid = Number(params.uid);
+    const allowImages = url.searchParams.get('allowImages') === '1';
+    try {
+      const rec = await loadParsedMessageCached(user, settings, creds, mailbox, uid, { markSeen: false, allowImages });
+      const innerHtml = rec.parsed.html || `<pre style="white-space:pre-wrap;font-family:system-ui,sans-serif">${escHtml(rec.parsed.text || '')}</pre>`;
+      const doc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;padding:14px 16px;background:#ffffff;color:#111827;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere;}img{max-width:100%;height:auto;}table{max-width:100%;}pre{white-space:pre-wrap;overflow-x:auto;}a{color:#2563eb;}blockquote{margin:8px 0;padding-left:12px;border-left:3px solid #cbd5e1;color:#475569;}</style></head><body>${innerHtml}</body></html>`;
+      const buf = Buffer.from(doc, 'utf8');
+      const csp = allowImages
+        ? "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+        : "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'";
+      res.removeHeader?.('X-Frame-Options');
+      res.removeHeader?.('Content-Security-Policy');
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': String(buf.length),
+        'Content-Security-Policy': csp,
+        'X-Frame-Options': 'SAMEORIGIN',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      });
+      res.end(buf);
+      return RAW_RESPONSE;
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  route('GET', '/api/webmail/messages/:uid/attachments/:idx/download', {}, async ({ user, params, url, res }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    const mailbox = String(url.searchParams.get('mailbox') || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
+    const uid = Number(params.uid);
+    const idx = Number(params.idx);
+    if (!Number.isInteger(idx) || idx < 0) throw new HttpError(400, 'Некорректный индекс вложения');
+    const inline = url.searchParams.get('inline') === '1' || url.searchParams.get('mode') === 'preview';
+    try {
+      const rec = await loadParsedMessageCached(user, settings, creds, mailbox, uid, { markSeen: false, allowImages: false });
+      const att = rec.parsed.attachments.find(a => a.index === idx);
+      if (!att) throw new HttpError(404, 'Вложение не найдено');
+
+      const baseMime = String(att.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+      const allowInline = inline && SAFE_PREVIEW_MIMES.has(baseMime);
+      const asciiName = att.filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+      const utf8Name = encodeURIComponent(att.filename);
+      const disp = allowInline ? 'inline' : 'attachment';
+
+      res.removeHeader?.('X-Frame-Options');
+      res.removeHeader?.('Content-Security-Policy');
+      res.writeHead(200, {
+        'Content-Type': baseMime || 'application/octet-stream',
+        'Content-Length': String(att.content.length),
+        'Content-Disposition': `${disp}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
+        'Content-Security-Policy': allowInline ? "default-src 'none'; frame-ancestors 'self'" : "default-src 'none'; sandbox",
+        'X-Frame-Options': allowInline ? 'SAMEORIGIN' : 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      });
+      res.end(att.content);
+      return RAW_RESPONSE;
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  route('POST', '/api/webmail/messages/:uid/flags', { maxBodyBytes: 4 * 1024 }, async ({ user, params, body }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    rejectUnknownFields(body || {}, ['mailbox', 'seen', 'flagged']);
+    const mailbox = String(body?.mailbox || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
+    const uid = Number(params.uid);
+    try {
+      await setImapMessageFlags(creds.imap, {
+        mailbox,
+        uid,
+        seen: typeof body?.seen === 'boolean' ? body.seen : undefined,
+        flagged: typeof body?.flagged === 'boolean' ? body.flagged : undefined,
+      });
+      clearUserMailCaches(user.id);
+      return { ok: true };
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  route('POST', '/api/webmail/messages/:uid/move', { maxBodyBytes: 4 * 1024 }, async ({ user, params, body }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    rejectUnknownFields(body || {}, ['mailbox', 'targetMailbox', 'deletePermanent']);
+    const mailbox = String(body?.mailbox || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
+    const targetMailbox = body?.targetMailbox ? String(body.targetMailbox).replace(/[\r\n\0]/g, '').trim().slice(0, 120) : '';
+    const deletePermanent = Boolean(body?.deletePermanent);
+    const uid = Number(params.uid);
+    if (!targetMailbox && !deletePermanent) throw new HttpError(400, 'Укажите папку назначения или удаление');
+    try {
+      const out = await moveOrDeleteImapMessage(creds.imap, {
+        mailbox,
+        uid,
+        targetMailbox,
+        expunge: deletePermanent,
+      });
+      clearUserMailCaches(user.id);
+      return out;
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+  });
+
+  /* ==================== Send Email & Convert to Task ==================== */
+
+  route('POST', '/api/webmail/send', { maxBodyBytes: 20 * 1024 * 1024 }, async ({ user, body, ip, userAgent }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    rejectUnknownFields(body || {}, ['to', 'cc', 'subject', 'text', 'inReplyTo', 'references', 'attachments', 'fileIds']);
+
+    const to = str(body?.to, 'Кому', { required: true, max: 1500 });
+    const cc = body?.cc ? str(body.cc, 'Копия', { max: 1500 }) : '';
+    const subject = str(body?.subject, 'Тема', { required: true, min: 1, max: 300 });
+    const text = str(body?.text, 'Текст письма', { required: true, min: 1, max: 100_000 });
+    const inReplyTo = body?.inReplyTo ? str(body.inReplyTo, 'In-Reply-To', { max: 255 }) : '';
+    const references = body?.references ? str(body.references, 'References', { max: 1000 }) : '';
+
+    const rawAttachments = Array.isArray(body?.attachments) ? body.attachments : [];
+    const fileIds = Array.isArray(body?.fileIds) ? body.fileIds.map(Number).filter(n => Number.isInteger(n) && n > 0) : [];
+    if (rawAttachments.length + fileIds.length > 10) {
+      throw new HttpError(400, 'Можно прикрепить не более 10 файлов к одному письму');
+    }
+
+    const attachments = [];
+    let totalAttBytes = 0;
+    for (const a of rawAttachments) {
+      const b64 = String(a?.dataBase64 || '').replace(/\s+/g, '');
+      const buf = Buffer.from(b64, 'base64');
+      if (!buf.length) continue;
+      totalAttBytes += buf.length;
+      if (totalAttBytes > 12 * 1024 * 1024) {
+        throw new HttpError(413, 'Суммарный размер вложений не может превышать 12 МБ');
+      }
+      attachments.push({
+        filename: String(a?.filename || 'attachment').slice(0, 180),
+        contentType: String(a?.contentType || 'application/octet-stream').slice(0, 120),
+        content: buf,
+      });
+    }
+    for (const fid of fileIds) {
+      const fAtt = await readStoredFileAsAttachment(effectiveDb, cfg, user, fid, ip, userAgent);
+      totalAttBytes += fAtt.content.length;
+      if (totalAttBytes > 12 * 1024 * 1024) {
+        throw new HttpError(413, 'Суммарный размер вложений не может превышать 12 МБ');
+      }
+      attachments.push(fAtt);
+    }
+
+    let sendRes;
+    try {
+      sendRes = await sendMailWithSmtp(creds.smtp, { to, cc, subject, text, inReplyTo, references, attachments });
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+
+    const sentCopy = await saveImapSentCopy(creds.imap, sendRes.rawMessage).catch(() => ({ saved: false }));
+    clearUserMailCaches(user.id);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.sent',
+      targetType: 'user',
+      targetId: String(user.id),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { recipients: sendRes.recipients.length, attachmentCount: attachments.length, savedSentCopy: sentCopy.saved },
+    });
+
+    return { ok: true, messageId: sendRes.messageId, recipients: sendRes.recipients, savedSentCopy: sentCopy.saved };
+  });
+
+  route('POST', '/api/webmail/messages/:uid/prepare-task', { maxBodyBytes: 8 * 1024 }, async ({ user, params, body, ip, userAgent }) => {
+    if (!hasPermission(user, 'tasks_manage') && !isAdminOrAbove(user)) {
+      throw new HttpError(403, 'Нет прав на создание задач');
+    }
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings);
+    rejectUnknownFields(body || {}, ['mailbox', 'attachmentIndexes']);
+    const mailbox = String(body?.mailbox || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
+    const uid = Number(params.uid);
+    const idxs = Array.isArray(body?.attachmentIndexes)
+      ? body.attachmentIndexes.map(Number).filter(n => Number.isInteger(n) && n >= 0).slice(0, 10)
+      : [];
+
+    let rec;
+    try {
+      rec = await loadParsedMessageCached(user, settings, creds, mailbox, uid, { markSeen: false, allowImages: false });
+    } catch (err) {
+      throw mapMailError(db, user.id, err);
+    }
+
+    const p = rec.parsed;
+    const savedFiles = [];
+    for (const i of idxs) {
+      const att = p.attachments.find(a => a.index === i);
+      if (!att || !att.content.length) continue;
+      const stream = Readable.from([att.content]);
+      const stored = await handleStreamingUpload(effectiveDb, cfg, stream, user, {
+        rawFilename: att.filename,
+        declaredBytes: att.content.length,
+        mimeTypeOverride: att.mimeType,
+        ip,
+        userAgent,
+      });
+      savedFiles.push(stored);
+    }
+
+    const fromStr = (p.from || []).map(x => (x.name ? `${x.name} <${x.address}>` : x.address)).join(', ');
+    const headerNote = [
+      fromStr ? `От: ${fromStr}` : '',
+      p.dateIso ? `Дата: ${p.dateIso.replace('T', ' ').slice(0, 19)} UTC` : '',
+    ].filter(Boolean).join(' · ');
+    const description = [headerNote, p.text || ''].filter(Boolean).join('\n\n').slice(0, 9500);
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.prepare_task',
+      targetType: 'user',
+      targetId: String(user.id),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { uid, importedAttachments: savedFiles.length },
+    });
+
+    return {
+      title: String(p.subject || 'Задача из письма').slice(0, 180),
+      description,
+      fileIds: savedFiles.map(f => f.id),
+      files: savedFiles,
+    };
+  });
+
+  /* ==================== Super Admin / Admin Mail Policy & Auto-Provisioning ==================== */
+
+  route('GET', '/api/admin/webmail/settings', { roles: ['super_admin', 'admin'] }, ({ user }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    const allUsers = db.all(
+      `SELECT u.id, u.name, u.email, u.access, u.active, u.deleted_at,
+              COALESCE(u.account_status, 'active') AS accountStatus
+       FROM users u
+       WHERE u.deleted_at IS NULL
+       ORDER BY u.active DESC, u.id ASC`
+    );
+    const accounts = [];
+    for (const u of allUsers) {
+      if (!isSuperAdmin(user) && u.access === 'super_admin') continue;
+      const acct = getPublicMailAccount(db, u.id, settings);
+      accounts.push({
+        userId: Number(u.id),
+        name: u.name,
+        pmEmail: u.email,
+        access: u.access,
+        active: Boolean(u.active),
+        accountStatus: u.accountStatus,
+        ...acct,
+      });
+    }
+    return {
+      settings: isSuperAdmin(user)
+        ? settings
+        : {
+            enabled: settings.enabled,
+            imapHost: settings.imapHost,
+            imapPort: settings.imapPort,
+            imapSecurity: settings.imapSecurity,
+            smtpHost: settings.smtpHost,
+            smtpPort: settings.smtpPort,
+            smtpSecurity: settings.smtpSecurity,
+            autoMode: settings.autoMode,
+            allowCustomHost: settings.allowCustomHost,
+            allowCustomEmail: settings.allowCustomEmail,
+            cpanelTokenConfigured: false,
+          },
+      accounts,
+    };
+  });
+
+  route('PUT', '/api/admin/webmail/settings', { roles: ['super_admin'], maxBodyBytes: 16 * 1024 }, async ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, [
+      'enabled', 'imapHost', 'imapPort', 'imapSecurity',
+      'smtpHost', 'smtpPort', 'smtpSecurity',
+      'allowedHosts', 'allowCustomHost', 'allowCustomEmail',
+      'autoMode', 'cpanelUrl', 'cpanelUser', 'cpanelToken', 'clearCpanelToken',
+    ]);
+    const updated = saveMailSystemSettings(db, cfg, user, body || {});
+    await assertAllowedMailHost(updated.imapHost, updated, cfg, { enforceAllowList: false });
+    await assertAllowedMailHost(updated.smtpHost, updated, cfg, { enforceAllowList: false });
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.system_updated',
+      targetType: 'system',
+      targetId: 'webmail',
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        enabled: updated.enabled,
+        imapHost: updated.imapHost,
+        smtpHost: updated.smtpHost,
+        autoMode: updated.autoMode,
+      },
+    });
+    return { ok: true, settings: updated };
+  });
+
+  route('PUT', '/api/admin/webmail/users/:id', { roles: ['super_admin', 'admin'], maxBodyBytes: 16 * 1024 }, async ({ user, params, body, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
+    const target = db.get("SELECT id, name, email, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
+    if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
+    if (uid !== user.id && !canActorManageSecurity(user, target)) {
+      throw new HttpError(403, 'Недостаточно прав для настройки почты этого сотрудника');
+    }
+
+    rejectUnknownFields(body || {}, ['email', 'displayName', 'password', 'imapHost', 'imapPort', 'imapSecurity', 'smtpHost', 'smtpPort', 'smtpSecurity', 'verifyNow']);
+    const settings = getMailSystemSettings(db, cfg);
+    const existingRow = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', uid);
+    const email = emailStr(body?.email || existingRow?.email || target.email);
+    const displayName = body?.displayName !== undefined
+      ? str(body.displayName, 'Отображаемое имя', { max: 120 }).trim()
+      : (existingRow?.display_name || target.name || '');
+
+    const imapHost = normalizeMailHostname(body?.imapHost || existingRow?.imap_host || settings.imapHost);
+    const smtpHost = normalizeMailHostname(body?.smtpHost || existingRow?.smtp_host || settings.smtpHost || imapHost);
+    const imapPort = Number(body?.imapPort || existingRow?.imap_port || settings.imapPort || 993);
+    const smtpPort = Number(body?.smtpPort || existingRow?.smtp_port || settings.smtpPort || 465);
+    const imapSecurity = oneOf(body?.imapSecurity || existingRow?.imap_security || settings.imapSecurity, ['tls', 'starttls', 'plain'], settings.imapSecurity, 'Защита IMAP');
+    const smtpSecurity = oneOf(body?.smtpSecurity || existingRow?.smtp_security || settings.smtpSecurity, ['tls', 'starttls', 'plain'], settings.smtpSecurity, 'Защита SMTP');
+
+    await assertAllowedMailHost(imapHost, settings, cfg, { enforceAllowList: !isSuperAdmin(user) });
+    await assertAllowedMailHost(smtpHost, settings, cfg, { enforceAllowList: !isSuperAdmin(user) });
+
+    let password = typeof body?.password === 'string' ? body.password : '';
+    if (!password && existingRow?.password_enc) {
+      password = getDecryptedMailCredentials(db, cfg, target, settings).password;
+    }
+    if (!password) throw new HttpError(400, 'Укажите пароль почтового ящика сотрудника');
+
+    let status = 'admin_preconfigured';
+    let lastError = '';
+    let verified = false;
+    if (body?.verifyNow !== false) {
+      const allowLocalInTest = Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest);
+      try {
+        await testImapConnection({
+          host: imapHost, port: imapPort, security: imapSecurity,
+          user: email, password, ca: cfg?.mailCa || cfg?.smtp?.ca || '', allowLocalInTest,
+        });
+        await verifySmtpConnectionWithConfig({
+          host: smtpHost, port: smtpPort, security: smtpSecurity,
+          user: email, password, from: email, ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+        });
+        status = 'connected';
+        verified = true;
+      } catch (err) {
+        status = 'admin_preconfigured';
+        lastError = String(err?.message || 'Проверка не пройдена').slice(0, 220);
+      }
+    }
+
+    saveUserMailAccount(db, cfg, {
+      userId: uid,
+      actorId: user.id,
+      email,
+      displayName,
+      imapHost,
+      imapPort,
+      imapSecurity,
+      smtpHost,
+      smtpPort,
+      smtpSecurity,
+      password,
+      authMode: 'admin_preconfigured',
+      status,
+      lastError,
+      touchConnected: verified,
+      touchChecked: body?.verifyNow !== false,
+    });
+    clearUserMailCaches(uid);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.admin_preconfigured',
+      targetType: 'user',
+      targetId: String(uid),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { imapHost, verified },
+    });
+
+    return { ok: true, verified, account: getPublicMailAccount(db, uid, settings) };
+  });
+
+  route('POST', '/api/admin/webmail/users/:id/provision', { roles: ['super_admin'], maxBodyBytes: 8 * 1024 }, async ({ user, params, body, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
+    const target = db.get('SELECT id, name, email, active, deleted_at FROM users WHERE id = ?', uid);
+    if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
+    rejectUnknownFields(body || {}, ['email', 'password', 'quotaMb']);
+
+    const settings = getMailSystemSettings(db, cfg);
+    const email = emailStr(body?.email || target.email);
+    const password = typeof body?.password === 'string' && body.password.trim().length >= 8
+      ? body.password.trim()
+      : `${crypto.randomBytes(12).toString('base64url')}!A9`;
+
+    await provisionMailboxViaCpanel(db, cfg, {
+      email,
+      password,
+      quotaMb: body?.quotaMb,
+    });
+
+    saveUserMailAccount(db, cfg, {
+      userId: uid,
+      actorId: user.id,
+      email,
+      displayName: target.name || '',
+      imapHost: settings.imapHost,
+      imapPort: settings.imapPort,
+      imapSecurity: settings.imapSecurity,
+      smtpHost: settings.smtpHost,
+      smtpPort: settings.smtpPort,
+      smtpSecurity: settings.smtpSecurity,
+      password,
+      authMode: 'auto_cpanel',
+      status: 'admin_preconfigured',
+      lastError: '',
+      touchConnected: true,
+      touchChecked: true,
+    });
+    clearUserMailCaches(uid);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.cpanel_provisioned',
+      targetType: 'user',
+      targetId: String(uid),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { domain: email.split('@')[1] || '' },
+    });
+
+    return { ok: true, account: getPublicMailAccount(db, uid, settings) };
+  });
+
+  route('POST', '/api/admin/webmail/users/:id/test', { roles: ['super_admin', 'admin'] }, async ({ user, params }) => {
+    const uid = Number(params.id);
+    const target = db.get('SELECT id, name, email, access, deleted_at FROM users WHERE id = ?', uid);
+    if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
+    if (uid !== user.id && !canActorManageSecurity(user, target)) {
+      throw new HttpError(403, 'Недостаточно прав для проверки почты этого сотрудника');
+    }
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = getDecryptedMailCredentials(db, cfg, target, settings);
+    await assertAllowedMailHost(creds.imap.host, settings, cfg, { enforceAllowList: !isSuperAdmin(user) });
+    await assertAllowedMailHost(creds.smtp.host, settings, cfg, { enforceAllowList: !isSuperAdmin(user) });
+    try {
+      const imapRes = await testImapConnection(creds.imap);
+      const smtpRes = await verifySmtpConnectionWithConfig(creds.smtp);
+      updateMailAccountStatus(db, uid, { status: 'connected', lastError: '', touchChecked: true });
+      return { ok: true, imap: imapRes, smtp: smtpRes, account: getPublicMailAccount(db, uid, settings) };
+    } catch (err) {
+      throw mapMailError(db, uid, err);
+    }
+  });
+
+  route('DELETE', '/api/admin/webmail/users/:id', { roles: ['super_admin', 'admin'] }, ({ user, params, ip, userAgent }) => {
+    const uid = Number(params.id);
+    const target = db.get('SELECT id, access, deleted_at FROM users WHERE id = ?', uid);
+    if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
+    if (uid !== user.id && !canActorManageSecurity(user, target)) {
+      throw new HttpError(403, 'Недостаточно прав для отключения почты этого сотрудника');
+    }
+    db.run('DELETE FROM user_mail_accounts WHERE user_id = ?', uid);
+    clearUserMailCaches(uid);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.admin_disconnected',
+      targetType: 'user',
+      targetId: String(uid),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true };
+  });
+}

@@ -28,7 +28,7 @@ const EXACT = new Set([
   'REQUIRE_MFA_FOR_PRIVILEGED', 'ACCESS_TOKEN_TTL_SEC', 'REFRESH_TOKEN_DAYS', 'SESSION_IDLE_HOURS',
   'HOSTING_DISK_QUOTA_BYTES', 'ANDROID_STORE_URL', 'IOS_STORE_URL',
 ]);
-const PREFIXES = ['SMTP_', 'BACKUP_RETENTION_', 'NEXTCLOUD_', 'GOOGLE_'];
+const PREFIXES = ['SMTP_', 'MAIL_IMAP_', 'BACKUP_RETENTION_', 'NEXTCLOUD_', 'GOOGLE_'];
 
 export const removedEnv = [];
 for (const name of Object.keys(process.env)) {

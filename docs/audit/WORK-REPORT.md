@@ -1006,3 +1006,20 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 - On `v2.2.5` (`d532b82`), `mobile`, `browser`, `mysql-staging`, and `189/190` server tests passed on CI; `hosting` failed on Apache `.htaccess` (`LimitRequestFields`, `LimitRequestFieldSize`, and `RequestReadTimeout` are invalid outside `server config` / `<VirtualHost>`) and `server` had 1 failure in `tests/security/security-v132.test.mjs:620` because `clearLoginProtection()` cleared `reset:pub:` after consuming one reset token.
 - Moved server-config-only directives into comments in `deploy/cpanel-security.htaccess` (keeping `LimitRequestBody 67108864`), removed `reset:pub:`/`reset:admin:` deletion from `clearLoginProtection()` in `src/auth/auth.mjs`, added `.htaccess` regression assertion in `tests/security/security-v225.test.mjs`, and advanced cleanly to **`v2.2.6`** (Schema unchanged at **`031`**; never force-moved pushed tag `v2.2.5`).
+
+---
+
+## 55. 2026-12-31 — Antigravity: `v2.2.7` Built-In Corporate Webmail (`IMAP/SMTP TLS`, Auto & Manual Flows, Schema `032`)
+
+- **Worker identity:** Antigravity (Google DeepMind agent) · **Worker log:** [Antigravity v2.2.7 Corporate Webmail log](worklogs/antigravity/antigravity-2026-12-31-v227-corporate-webmail.md)
+- **Base / Version:** `a1e6a0d` (`v2.2.6`) → **`v2.2.7`** (Schema **`032`**; zero runtime npm dependencies added)
+- **Implemented:**
+  1. **Zero-Dependency Backend Webmail (`src/webmail/webmail-{mime,imap,store,routes}.mjs`, `src/mail/mail.mjs`, `src/routes/routes.mjs`, `src/core/{config,http}.mjs`):**
+     - Pure Node `tls`/`net` IMAP4rev1 client (`993 TLS` / `STARTTLS`) supporting `{N}` binary literals, Modified UTF-7 folder names, `SPECIAL-USE` roles, search, pagination, on-demand message reads (`25 MiB` cap), flag/move/expunge, and auto-`APPEND` to `Sent`.
+     - Multi-charset (`UTF-8`/`Windows-1251`/`KOI8-R`) MIME parser & HTML XSS/tracker sanitizer; isolated `<iframe sandbox="">` rendering served with `X-Frame-Options: SAMEORIGIN` and scoped CSP so parent SPA keeps `style-src 'self'`.
+     - Per-user AES-256-GCM credential encryption (`user-webmail-v1` subkey), DNS-pinned SSRF checks (`resolvePinned` + `isPrivateOrReservedIp`), bounded LRU metadata caches (zero email content persisted in DB), email-to-task import (`file_blobs`), and Super Admin / Admin **Auto** (`admin_preconfigured` + optional `cPanel UAPI` mailbox auto-creation) and **Manual** connection modes (`mail.smarttechllc.am`).
+  2. **Schema `032` & Security Lifecycle (`migrations/032_webmail.sql`, `src/db/{mysql-schema,mysql-migrate,sqlite-backup}.mjs`, `src/auth/{key-validation,user-deletion}.mjs`, `version.json`):**
+     - Additive tables `mail_system_settings` and `user_mail_accounts`, preserving `001..031` checksums; backup/restore parity; key validation & user deletion wipe (`status = 'revoked'`, `password_enc = NULL`).
+  3. **Modular Frontend (`public/js/features/webmail/webmail-{viewer,compose,ui}.js`, `public/index.html`, `public/sw.js`, `public/styles/app.css`, `public/js/core/{app,i18n}.js`, `workspace-customizer.js`, `settings-routes.mjs`):**
+     - Full 3-pane `#mail` workspace, Compose/Reply/Reply-All/Forward modal with local & PM file attachments + unsaved draft guard, `SmartTechFilePreview.open` attachment viewer, Task-from-Email dialog, Settings -> Integrations card, Super Admin panel in System Settings, Admin Employee Mail modal in Team menu, full HY/RU/EN translations (`0` duplicates), light/dark themes, and mobile layout (`0px` overflow).
+- **Verification (local):** Added `tests/features/webmail.test.mjs`; rebuilt bundle (`npm run build` + `npm run release`); ran Playwright Chromium checks (`browser-ui-local.mjs`, `verify-webmail-browser.mjs`) and offline unit/security/migration suites cleanly. Live MySQL & cross-browser matrix verified via GitHub Actions 9/9 CI upon push.

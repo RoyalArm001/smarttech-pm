@@ -711,6 +711,16 @@ export function loadConfig(env = process.env, { allowSetupMode = false, lenientS
     hostingDiskQuotaBytes,
     simulatedDiskStats,
     smtp: loadSmtpConfig(env, { lenient: Boolean(lenientSmtp || allowSetupMode) }),
+    mailImapHost: String(env.MAIL_IMAP_HOST || '').trim(),
+    mailImapPort: Math.max(1, Math.min(65535, Number(env.MAIL_IMAP_PORT) || 993)),
+    mailImapSecurity: ['tls', 'starttls', 'plain'].includes(String(env.MAIL_IMAP_SECURITY || '').trim().toLowerCase())
+      ? String(env.MAIL_IMAP_SECURITY).trim().toLowerCase()
+      : 'tls',
+    mailCa: (() => {
+      const caPath = stripWrappingQuotes(env.MAIL_CA_FILE || env.SMTP_CA_FILE || '');
+      if (!caPath) return '';
+      try { return fs.readFileSync(path.resolve(caPath), 'utf8'); } catch { return ''; }
+    })(),
     integrations: loadIntegrationsConfig(env, { nodeEnv, appOrigin }),
     webPush: (() => {
       const wp = {

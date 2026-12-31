@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.2.7 — 2026-12-31
+
+**Built-In Corporate Webmail (`IMAP 993 / SMTP 465` TLS, Auto & Manual Setup, Task Conversion & cPanel Auto-Provisioning, Schema `032`)**
+
+- **Zero-Dependency Backend Modules (`src/webmail/webmail-{mime,imap,store,routes}.mjs`, `src/mail/mail.mjs`, `src/routes/routes.mjs`, `src/core/{config,http}.mjs`):**
+  - Implemented pure `node:tls`/`node:net` IMAP4rev1 (`webmail-imap.mjs`) supporting implicit TLS (`993`), `STARTTLS`, literal `{N}` framing, Modified UTF-7 folder names (`INBOX`, `Sent`, `Drafts`, `Trash`, Cyrillic/Armenian folders), `SPECIAL-USE` classification, `UID SEARCH`, bounded paginated headers (`<= 50`), on-demand message fetches (`25 MiB` cap), `\Seen`/`\Flagged` updates, safe `MOVE`/`COPY`/`EXPUNGE`, and automatic `APPEND` to `Sent` on outbound mail.
+  - Added full RFC 2047/5322/2045 MIME parser & strict XSS sanitizer (`webmail-mime.mjs`) supporting UTF-8/Windows-1251/KOI8-R charsets, `quoted-printable`/`base64`, nested multipart trees, inline `cid:` data-URI substitution, active tag/script/event/CSS-exfil stripping, external tracker image blocking by default (`Показать изображения` opt-in reload), and blocked executable attachment filtering.
+  - Extended `src/mail/mail.mjs` (`buildWebmailMessage`, `verifySmtpConnectionWithConfig`, `sendMailWithSmtp`) with `To`/`Cc`, `In-Reply-To`/`References` threading, per-user TLS SMTP auth, and raw RFC 5322 output for `Sent` archiving.
+  - Implemented DNS-pinned SSRF checks (`resolvePinned` + `isPrivateOrReservedIp`), bounded LRU metadata caches (`TtlLruCache`, zero email bodies stored in SQL), AES-256-GCM per-user password + optional cPanel API token encryption (`user-webmail-v1` subkey), RBAC + per-employee isolation, and `SENSITIVE_API_RE` rate limits on `/connect` and `/test`.
+  - Served email HTML bodies exclusively via `/api/v1/webmail/messages/:uid/html` (`RAW_RESPONSE`, `X-Frame-Options: SAMEORIGIN`, scoped CSP `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'`) rendered inside `<iframe sandbox="">` without relaxing parent SPA CSP (`style-src 'self'`).
+  - Added 1-click email-to-task workflow (`POST /api/v1/webmail/messages/:uid/prepare-task`) importing selected attachments directly into encrypted SmartTech storage (`file_blobs`) and prefilling `editTask`.
+  - Added Super Admin & Admin control endpoints (`/api/v1/admin/webmail/{settings,users/:id,users/:id/provision,users/:id/test}`) supporting both **Automatic** (`admin_preconfigured` credentials or 1-click `cPanel UAPI /execute/Email/add_pop`) and **Manual** employee connection flows.
+- **Database Schema `032` (`migrations/032_webmail.sql`, `src/db/{mysql-schema,mysql-migrate,sqlite-backup}.mjs`, `src/auth/{key-validation,user-deletion}.mjs`, `version.json`):**
+  - Additive migration `032` introduces `mail_system_settings` (default `mail.smarttechllc.am`, `993/tls`, `465/tls`, `auto_and_manual`) and `user_mail_accounts`, preserving all historical migrations `001..031`.
+  - Integrated Webmail encrypted secrets into `key-validation.mjs`, SQLite backup/restore parity (`sqlite-backup.mjs`, `mysql-migrate.mjs`), and complete credential wipe (`status='revoked'`, `password_enc=NULL`) on employee deletion (`user-deletion.mjs`).
+- **Modular Frontend UI (`public/js/features/webmail/webmail-{viewer,compose,ui}.js`, `public/index.html`, `public/sw.js`, `public/styles/app.css`, `public/js/core/{app,i18n}.js`, `workspace-customizer.js`, `settings-routes.mjs`):**
+  - Added dedicated **Mail (`#mail`)** section in navigation (desktop sidebar, mobile dock/drawer, workspace customizer, default landing page), 3-pane workspace with folder tree, search & pagination, sandboxed HTML/Text viewer with `SmartTechFilePreview.open` attachment preview, Compose/Reply/Reply-All/Forward modal with PC & PM Files attachments and unsaved draft guard, task creation modal, `Настройки -> Интеграции` card, Super Admin panel in System Settings, and Admin employee mailbox configurator in Team menu.
+  - Added full HY/RU/EN translations (`0` duplicates), strict zero-inline-style CSP compliance, dark/light theme support, and responsive mobile (`0px` overflow) layout.
+- **Verification:** Added `tests/features/webmail.test.mjs` (MIME/XSS/UTF-7 + full TLS IMAPS/SMTPS + cPanel mock + encrypted key validation + user deletion + SSRF suite), updated schema `032` regression assertions across database/security/MCP tests, and verified Playwright Chromium desktop & mobile UX (`0` errors, `0` CSP violations, `0px` mobile overflow).
+
 ## 2.2.6 — 2026-12-31
 
 **cPanel `.htaccess` Compatibility & Password-Reset Rate-Limit Fix (`v2.2.5` Follow-Up, Schema `031`)**

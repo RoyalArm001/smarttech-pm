@@ -165,6 +165,122 @@ export function buildMessage({ from, to, subject, text, html = '', date = new Da
   ].join('\r\n');
 }
 
+const WEBMAIL_BLOCKED_EXTS = new Set([
+  '.html', '.htm', '.xhtml', '.svg', '.js', '.mjs', '.cjs', '.php', '.phtml',
+  '.exe', '.dll', '.so', '.dylib', '.bat', '.cmd', '.ps1', '.vbs', '.sh',
+  '.py', '.jar', '.msi', '.com', '.scr', '.hta',
+]);
+
+function normalizeRcptList(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw || '').split(/[,;]+/);
+  const out = [];
+  for (const item of list) {
+    const addr = extractAddress(String(item || '')).trim();
+    if (!addr) continue;
+    if (!ADDRESS_RE.test(addr)) throw new Error(`Invalid recipient address: ${addr}`);
+    if (!out.includes(addr)) out.push(addr);
+  }
+  return out;
+}
+
+/** Builds a corporate Webmail MIME message (supports To/Cc lists, In-Reply-To/References threading, and file attachments). */
+export function buildWebmailMessage({
+  from,
+  to,
+  cc = '',
+  subject = '',
+  text = '',
+  html = '',
+  inReplyTo = '',
+  references = '',
+  date = new Date(),
+  attachments = [],
+}) {
+  const toList = normalizeRcptList(to);
+  const ccList = normalizeRcptList(cc);
+  const allRcpts = [...new Set([...toList, ...ccList])];
+  if (!allRcpts.length) throw new Error('At least one valid recipient is required');
+  if (allRcpts.length > 50) throw new Error('Too many recipients');
+
+  const senderAddr = extractAddress(from);
+  const domain = senderAddr.split('@')[1] || 'localhost';
+  const msgId = `<${crypto.randomUUID()}@${domain}>`;
+  const cleanHeaderToken = v => String(v || '').replace(/[\r\n]+/g, ' ').trim();
+  const headers = [
+    `From: ${formatFrom(from)}`,
+    ...(toList.length ? [`To: ${toList.map(a => `<${a}>`).join(', ')}`] : []),
+    ...(ccList.length ? [`Cc: ${ccList.map(a => `<${a}>`).join(', ')}`] : []),
+    `Subject: ${encodeHeaderWord(subject || '(без темы)')}`,
+    `Date: ${date.toUTCString()}`,
+    `Message-ID: ${msgId}`,
+    ...(cleanHeaderToken(inReplyTo) ? [`In-Reply-To: ${cleanHeaderToken(inReplyTo)}`] : []),
+    ...(cleanHeaderToken(references) ? [`References: ${cleanHeaderToken(references)}`] : []),
+    'MIME-Version: 1.0',
+  ];
+
+  const bodyPart = html
+    ? (() => {
+        const altB = `----=_Part_${crypto.randomBytes(12).toString('hex')}`;
+        return [
+          `Content-Type: multipart/alternative; boundary="${altB}"`,
+          '',
+          `--${altB}`,
+          'Content-Type: text/plain; charset=UTF-8',
+          'Content-Transfer-Encoding: base64',
+          '',
+          encodeBase64Body(text),
+          `--${altB}`,
+          'Content-Type: text/html; charset=UTF-8',
+          'Content-Transfer-Encoding: base64',
+          '',
+          encodeBase64Body(html),
+          `--${altB}--`,
+          '',
+        ].join('\r\n');
+      })()
+    : [
+        'Content-Type: text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+        '',
+        encodeBase64Body(text),
+      ].join('\r\n');
+
+  if (!attachments.length) {
+    return {
+      recipients: allRcpts,
+      messageId: msgId,
+      raw: [...headers, bodyPart].join('\r\n'),
+    };
+  }
+
+  const boundary = `----=_Mixed_${crypto.randomBytes(12).toString('hex')}`;
+  const parts = [bodyPart];
+  for (const att of attachments) {
+    if (!Buffer.isBuffer(att?.content)) throw new Error('Invalid attachment buffer');
+    const cleanName = String(att.filename || 'attachment').replace(/[\r\n\0/\\]/g, '_').slice(0, 180) || 'attachment';
+    const dotIdx = cleanName.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? cleanName.slice(dotIdx).toLowerCase() : '';
+    if (ext && WEBMAIL_BLOCKED_EXTS.has(ext)) {
+      throw new Error(`Blocked attachment extension: ${ext}`);
+    }
+    const ctype = String(att.contentType || 'application/octet-stream').replace(/[\r\n;]/g, '').trim() || 'application/octet-stream';
+    const encName = encodeURIComponent(cleanName).replace(/'/g, '%27');
+    parts.push([
+      `Content-Type: ${ctype}`,
+      `Content-Disposition: attachment; filename*=UTF-8''${encName}`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      att.content.toString('base64').replace(/.{1,76}/g, '$&\r\n'),
+    ].join('\r\n'));
+  }
+
+  return {
+    recipients: allRcpts,
+    messageId: msgId,
+    raw: [...headers, `Content-Type: multipart/mixed; boundary="${boundary}"`, '', ...parts.flatMap(p => [`--${boundary}`, p]), `--${boundary}--`, ''].join('\r\n'),
+  };
+}
+
 /** TLS options used for both implicit TLS and STARTTLS. Exported for regression tests. */
 export function tlsOptionsFor(smtp, socket = undefined) {
   const opts = {
@@ -328,18 +444,46 @@ async function openAuthenticatedSmtp(conn, smtp) {
   }
 }
 
-/** Tests SMTP connectivity, TLS/STARTTLS handshake, and authentication without sending email. */
-export async function verifySmtpConnection(cfg) {
-  const smtp = resolveLiveSmtpConfig(cfg)?.smtp;
+/** Tests SMTP connectivity, TLS/STARTTLS handshake, and authentication using an explicit SMTP settings object. */
+export async function verifySmtpConnectionWithConfig(smtp) {
   if (!smtp?.host || smtp.configured === false) {
     throw new MailNotConfiguredError();
   }
-  const conn = new SmtpConnection(smtp);
+  const conn = new SmtpConnection({ timeoutMs: 15_000, ...smtp });
   try {
-    await openAuthenticatedSmtp(conn, smtp);
+    await openAuthenticatedSmtp(conn, conn.smtp);
     await conn.cmd('NOOP', 250, 'NOOP');
     try { conn.socket.write('QUIT\r\n'); } catch { /* ignore */ }
-    return { ok: true, host: smtp.host, port: smtp.port, security: smtp.security };
+    return { ok: true, host: smtp.host, port: Number(smtp.port), security: smtp.security };
+  } finally {
+    conn.close();
+  }
+}
+
+/** Tests SMTP connectivity, TLS/STARTTLS handshake, and authentication without sending email. */
+export async function verifySmtpConnection(cfg) {
+  const smtp = resolveLiveSmtpConfig(cfg)?.smtp;
+  return verifySmtpConnectionWithConfig(smtp);
+}
+
+/** Sends a prebuilt corporate email using explicit per-user SMTP credentials and returns the raw RFC 5322 message. */
+export async function sendMailWithSmtp(smtp, payload) {
+  if (!smtp?.host || smtp.configured === false) throw new MailNotConfiguredError();
+  const sender = extractAddress(smtp.from || smtp.user);
+  if (!ADDRESS_RE.test(sender)) throw new Error('Invalid sender address');
+  const built = buildWebmailMessage({ from: smtp.from || `<${sender}>`, ...payload });
+  const conn = new SmtpConnection({ timeoutMs: 25_000, ...smtp });
+  try {
+    await openAuthenticatedSmtp(conn, conn.smtp);
+    await conn.cmd(`MAIL FROM:<${sender}>`, 250, 'MAIL FROM');
+    for (const rcpt of built.recipients) {
+      await conn.cmd(`RCPT TO:<${rcpt}>`, [250, 251], 'RCPT TO');
+    }
+    await conn.cmd('DATA', 354, 'DATA');
+    const stuffed = built.raw.replace(/(^|\r\n)\./g, '$1..');
+    await conn.cmd(`${stuffed}\r\n.`, 250, 'message');
+    try { conn.socket.write('QUIT\r\n'); } catch { /* ignore */ }
+    return { ok: true, messageId: built.messageId, rawMessage: built.raw, recipients: built.recipients };
   } finally {
     conn.close();
   }

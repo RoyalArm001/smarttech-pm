@@ -104,6 +104,8 @@ export function inspectEncryptedRecords(db, cfg = null) {
     oauthStates: 0,
     pushSubscriptions: 0,
     systemSettings: 0,
+    mailSystem: 0,
+    mailAccounts: 0,
     documents: 0,
     files: 0,
     documentsOnDisk: 0,
@@ -149,6 +151,14 @@ export function inspectEncryptedRecords(db, cfg = null) {
       );
     }
   }
+  const mailSystem = safeCount(
+    'mail_system_settings',
+    "SELECT COUNT(*) AS n FROM mail_system_settings WHERE cpanel_token_enc LIKE 'enc:v1:%'"
+  );
+  const mailAccounts = safeCount(
+    'user_mail_accounts',
+    "SELECT COUNT(*) AS n FROM user_mail_accounts WHERE password_enc LIKE 'enc:v1:%'"
+  );
   const documents = safeCount('documents', 'SELECT COUNT(*) AS n FROM documents');
   const files = safeCount('files', "SELECT COUNT(*) AS n FROM files WHERE status = 'active'");
 
@@ -171,7 +181,7 @@ export function inspectEncryptedRecords(db, cfg = null) {
 
   const any = (
     profiles + mfaUsers + integrations + oauthStates + pushSubscriptions + systemSettings
-    + documentsOnDisk + blobsOnDisk
+    + mailSystem + mailAccounts + documentsOnDisk + blobsOnDisk
   ) > 0;
 
   return {
@@ -182,6 +192,8 @@ export function inspectEncryptedRecords(db, cfg = null) {
     oauthStates,
     pushSubscriptions,
     systemSettings,
+    mailSystem,
+    mailAccounts,
     documents,
     files,
     documentsOnDisk,
@@ -275,6 +287,24 @@ export function validateDataKeyAgainstEncryptedStore(db, cfg, { sampleOnly = fal
         decryptField(row.value, key, aad);
         mark(`system_settings.${col}`);
       }
+    }
+  }
+
+  // 5b. Built-in Webmail encrypted credentials (IMAP/SMTP passwords + optional cPanel API token)
+  if (tableExists(db, 'mail_system_settings') && columnExists(db, 'mail_system_settings', 'cpanel_token_enc')) {
+    const key = deriveSubkey(cfg.dataKey, 'user-webmail-v1');
+    const rows = db.all(`SELECT cpanel_token_enc AS value FROM mail_system_settings WHERE cpanel_token_enc LIKE 'enc:v1:%'${limitSql}`);
+    for (const row of rows) {
+      decryptField(row.value, key, 'webmail:system:cpanel_token');
+      mark('mail_system_settings.cpanel_token_enc');
+    }
+  }
+  if (tableExists(db, 'user_mail_accounts') && columnExists(db, 'user_mail_accounts', 'password_enc')) {
+    const key = deriveSubkey(cfg.dataKey, 'user-webmail-v1');
+    const rows = db.all(`SELECT user_id, password_enc AS value FROM user_mail_accounts WHERE password_enc LIKE 'enc:v1:%'${limitSql}`);
+    for (const row of rows) {
+      decryptField(row.value, key, `webmail:${Number(row.user_id)}:password`);
+      mark('user_mail_accounts.password_enc');
     }
   }
 

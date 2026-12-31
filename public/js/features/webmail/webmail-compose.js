@@ -1,0 +1,319 @@
+'use strict';
+/* Smart Tech PM — Built-in Corporate Webmail Compose / Reply / Forward Modal */
+(function initSmartTechWebmailCompose() {
+  const MAX_ATTACHMENTS = 10;
+  const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+
+  function fmtAddr(a) {
+    if (!a) return '';
+    const email = String(a.address || '').trim();
+    const name = String(a.name || '').trim();
+    if (!email) return '';
+    return name ? `${name} <${email}>` : email;
+  }
+
+  function normEmail(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    const m = s.match(/<([^<>@\s]+@[^<>@\s]+)>/);
+    return m ? m[1] : s;
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const str = String(reader.result || '');
+        const comma = str.indexOf(',');
+        resolve(comma >= 0 ? str.slice(comma + 1) : str);
+      };
+      reader.onerror = () => reject(new Error('File read error'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function buildInitialDraft(opts, tr) {
+    const { mode = 'new', message: msg = null, myEmail = '' } = opts || {};
+    const myNorm = normEmail(myEmail);
+    let to = '';
+    let cc = '';
+    let subject = '';
+    let text = '';
+    let inReplyTo = '';
+    let references = '';
+
+    if (msg && (mode === 'reply' || mode === 'replyAll')) {
+      const replyTargets = (Array.isArray(msg.replyTo) && msg.replyTo.length ? msg.replyTo : msg.from) || [];
+      to = replyTargets.map(fmtAddr).filter(Boolean).join(', ');
+      if (mode === 'replyAll') {
+        const seen = new Set(replyTargets.map(a => normEmail(a.address)));
+        if (myNorm) seen.add(myNorm);
+        const ccList = [];
+        for (const a of [...(msg.to || []), ...(msg.cc || [])]) {
+          const e = normEmail(a.address);
+          if (e && !seen.has(e)) {
+            seen.add(e);
+            ccList.push(fmtAddr(a));
+          }
+        }
+        cc = ccList.join(', ');
+      }
+      const rawSubj = String(msg.subject || '').trim();
+      subject = rawSubj && !/^re:/i.test(rawSubj) ? `Re: ${rawSubj}` : (rawSubj || 'Re:');
+      inReplyTo = String(msg.messageId || '').trim();
+      references = [msg.references, msg.messageId].filter(Boolean).join(' ').trim();
+      const fromLbl = (msg.from || []).map(fmtAddr).filter(Boolean).join(', ');
+      const dateLbl = msg.dateIso ? msg.dateIso.replace('T', ' ').slice(0, 16) : '';
+      const quote = String(msg.text || '')
+        .split(/\r?\n/)
+        .slice(0, 120)
+        .map(line => `> ${line}`)
+        .join('\n');
+      text = `\n\n---\n${dateLbl}${fromLbl ? ` · ${fromLbl}` : ''}:\n${quote}`;
+    } else if (msg && mode === 'forward') {
+      const rawSubj = String(msg.subject || '').trim();
+      subject = rawSubj && !/^fwd?:/i.test(rawSubj) ? `Fwd: ${rawSubj}` : (rawSubj || 'Fwd:');
+      const fromLbl = (msg.from || []).map(fmtAddr).filter(Boolean).join(', ');
+      const toLbl = (msg.to || []).map(fmtAddr).filter(Boolean).join(', ');
+      text = `\n\n---------- ${tr('Пересылаемое сообщение')} ----------\n`
+        + `${tr('От')}: ${fromLbl}\n`
+        + `${tr('Кому')}: ${toLbl}\n`
+        + `${tr('Тема')}: ${rawSubj}\n\n`
+        + `${String(msg.text || '').slice(0, 40000)}`;
+    }
+
+    return { to, cc, subject, text, inReplyTo, references };
+  }
+
+  function openComposeModal(opts, ctx) {
+    const { api, toast, esc, tr, fmtBytes, openPlatformFilePickerModal } = ctx;
+    const init = buildInitialDraft(opts, tr);
+    const localFiles = []; // { filename, contentType, sizeBytes, dataBase64 }
+    const platformFiles = []; // { id, name, mimeType, sizeBytes }
+
+    const dlg = document.createElement('dialog');
+    dlg.className = 'wm-dlg wm-compose-dlg';
+
+    const totalSize = () => localFiles.reduce((s, f) => s + Number(f.sizeBytes || 0), 0)
+      + platformFiles.reduce((s, f) => s + Number(f.sizeBytes || 0), 0);
+    const totalCount = () => localFiles.length + platformFiles.length;
+
+    const renderAttachmentsHtml = () => {
+      if (!totalCount()) {
+        return `<div class="sub" id="wmComposeAttEmpty">${esc(tr('Нет прикреплённых файлов'))}</div>`;
+      }
+      const items = [
+        ...localFiles.map((f, idx) => `
+          <span class="wm-compose-chip">
+            <span data-no-translate>${esc(f.filename)}</span>
+            <span class="sub">${esc(fmtBytes(f.sizeBytes))}</span>
+            <button type="button" class="wm-chip-del" data-rm-local="${idx}" title="${esc(tr('Удалить'))}">×</button>
+          </span>
+        `),
+        ...platformFiles.map((f, idx) => `
+          <span class="wm-compose-chip is-platform">
+            <span>📁 <span data-no-translate>${esc(f.name)}</span></span>
+            <span class="sub">${esc(fmtBytes(f.sizeBytes))}</span>
+            <button type="button" class="wm-chip-del" data-rm-pm="${idx}" title="${esc(tr('Удалить'))}">×</button>
+          </span>
+        `),
+      ].join('');
+      return `
+        <div class="wm-compose-chips">${items}</div>
+        <div class="sub mt-4">${esc(tr('Общий размер вложений'))}: <b>${esc(fmtBytes(totalSize()))}</b> / 12 MB</div>
+      `;
+    };
+
+    const heading = opts?.mode === 'reply'
+      ? tr('Ответить на письмо')
+      : (opts?.mode === 'replyAll'
+        ? tr('Ответить всем')
+        : (opts?.mode === 'forward' ? tr('Переслать письмо') : tr('Новое письмо')));
+
+    dlg.innerHTML = `
+      <form class="wm-modal-form" id="wmComposeForm" novalidate>
+        <h2>${esc(heading)}</h2>
+        <div class="wm-compose-fields">
+          <label>${esc(tr('Кому'))} *
+            <input type="text" id="wmCompTo" value="${esc(init.to)}" placeholder="colleague@smarttechllc.am" autocomplete="off" required>
+          </label>
+          <div class="wm-compose-cc-wrap" id="wmCompCcWrap" ${init.cc ? '' : 'hidden'}>
+            <label>${esc(tr('Копия (Cc)'))}
+              <input type="text" id="wmCompCc" value="${esc(init.cc)}" placeholder="manager@smarttechllc.am" autocomplete="off">
+            </label>
+          </div>
+          ${init.cc ? '' : `<div class="wm-cc-toggle-row"><button type="button" class="link-btn" id="wmBtnShowCc">+ ${esc(tr('Добавить копию (Cc)'))}</button></div>`}
+          <label>${esc(tr('Тема'))} *
+            <input type="text" id="wmCompSubject" value="${esc(init.subject)}" maxlength="300" required>
+          </label>
+          <label>${esc(tr('Сообщение'))} *
+            <textarea id="wmCompText" rows="10" required></textarea>
+          </label>
+        </div>
+
+        <div class="wm-compose-att-bar">
+          <div class="wm-compose-att-actions">
+            <input type="file" id="wmCompFileInput" multiple hidden>
+            <button type="button" class="btn sm" id="wmBtnPickLocal">📎 ${esc(tr('Прикрепить с устройства'))}</button>
+            ${typeof openPlatformFilePickerModal === 'function' ? `<button type="button" class="btn sm" id="wmBtnPickPm">📁 ${esc(tr('Из файлов PM'))}</button>` : ''}
+          </div>
+          <div id="wmComposeAttList" class="mt-8">${renderAttachmentsHtml()}</div>
+        </div>
+
+        <div class="actions mt-12">
+          <button type="button" class="btn" id="wmBtnComposeCancel">${esc(tr('Отмена'))}</button>
+          <button type="submit" class="btn primary" id="wmBtnComposeSend">✉ ${esc(tr('Отправить письмо'))}</button>
+        </div>
+      </form>
+    `;
+
+    document.body.appendChild(dlg);
+    const textEl = dlg.querySelector('#wmCompText');
+    textEl.value = init.text;
+    if (opts?.mode === 'reply' || opts?.mode === 'replyAll') {
+      textEl.setSelectionRange?.(0, 0);
+    }
+
+    const syncAttList = () => {
+      const box = dlg.querySelector('#wmComposeAttList');
+      if (!box) return;
+      box.innerHTML = renderAttachmentsHtml();
+      box.querySelectorAll('[data-rm-local]').forEach(btn => {
+        btn.onclick = () => {
+          localFiles.splice(Number(btn.dataset.rmLocal), 1);
+          syncAttList();
+        };
+      });
+      box.querySelectorAll('[data-rm-pm]').forEach(btn => {
+        btn.onclick = () => {
+          platformFiles.splice(Number(btn.dataset.rmPm), 1);
+          syncAttList();
+        };
+      });
+    };
+
+    const isDirty = () => {
+      if (dlg.querySelector('#wmCompTo').value.trim() !== init.to.trim()) return true;
+      if ((dlg.querySelector('#wmCompCc')?.value || '').trim() !== init.cc.trim()) return true;
+      if (dlg.querySelector('#wmCompSubject').value.trim() !== init.subject.trim()) return true;
+      if (textEl.value !== init.text) return true;
+      return totalCount() > 0;
+    };
+
+    let sending = false;
+    dlg._requestClose = () => {
+      if (sending) return;
+      if (isDirty() && !window.confirm(tr('Закрыть окно и отменить черновик?'))) return;
+      dlg.close();
+    };
+    dlg.addEventListener('close', () => dlg.remove());
+    window.SmartTechDialog?.ensureCloseButton(dlg);
+
+    dlg.querySelector('#wmBtnComposeCancel').onclick = () => dlg._requestClose();
+    dlg.querySelector('#wmBtnShowCc')?.addEventListener('click', ev => {
+      dlg.querySelector('#wmCompCcWrap').hidden = false;
+      ev.currentTarget.remove();
+      dlg.querySelector('#wmCompCc')?.focus();
+    });
+
+    const fileInput = dlg.querySelector('#wmCompFileInput');
+    dlg.querySelector('#wmBtnPickLocal').onclick = () => fileInput.click();
+    fileInput.onchange = async () => {
+      const picked = Array.from(fileInput.files || []);
+      fileInput.value = '';
+      for (const file of picked) {
+        if (totalCount() >= MAX_ATTACHMENTS) {
+          toast(tr('Можно прикрепить не более 10 файлов к одному письму'), true);
+          break;
+        }
+        if (totalSize() + file.size > MAX_TOTAL_BYTES) {
+          toast(tr('Суммарный размер вложений не может превышать 12 МБ'), true);
+          continue;
+        }
+        try {
+          const dataBase64 = await readFileAsBase64(file);
+          localFiles.push({
+            filename: file.name || 'attachment',
+            contentType: file.type || 'application/octet-stream',
+            sizeBytes: file.size,
+            dataBase64,
+          });
+        } catch {
+          toast(tr('Не удалось прочитать файл'), true);
+        }
+      }
+      syncAttList();
+    };
+
+    dlg.querySelector('#wmBtnPickPm')?.addEventListener('click', () => {
+      openPlatformFilePickerModal({
+        excludeIds: platformFiles.map(f => f.id),
+        onPick: chosen => {
+          for (const f of chosen || []) {
+            if (totalCount() >= MAX_ATTACHMENTS) {
+              toast(tr('Можно прикрепить не более 10 файлов к одному письму'), true);
+              break;
+            }
+            if (totalSize() + Number(f.sizeBytes || 0) > MAX_TOTAL_BYTES) {
+              toast(tr('Суммарный размер вложений не может превышать 12 МБ'), true);
+              continue;
+            }
+            platformFiles.push({
+              id: Number(f.id || f.fileId),
+              name: f.originalName || f.name || 'file',
+              mimeType: f.mimeType || 'application/octet-stream',
+              sizeBytes: Number(f.sizeBytes || 0),
+            });
+          }
+          syncAttList();
+        },
+      });
+    });
+
+    dlg.querySelector('#wmComposeForm').onsubmit = async ev => {
+      ev.preventDefault();
+      if (sending) return;
+      const to = dlg.querySelector('#wmCompTo').value.trim();
+      const cc = (dlg.querySelector('#wmCompCc')?.value || '').trim();
+      const subject = dlg.querySelector('#wmCompSubject').value.trim();
+      const text = textEl.value;
+      if (!to) { toast(tr('Укажите получателя письма'), true); return; }
+      if (!subject) { toast(tr('Укажите тему письма'), true); return; }
+      if (!text.trim()) { toast(tr('Введите текст письма'), true); return; }
+
+      sending = true;
+      const sendBtn = dlg.querySelector('#wmBtnComposeSend');
+      const origTxt = sendBtn.textContent;
+      sendBtn.disabled = true;
+      sendBtn.textContent = tr('Отправка…');
+      try {
+        const res = await api('POST', '/api/webmail/send', {
+          to,
+          ...(cc ? { cc } : {}),
+          subject,
+          text,
+          ...(init.inReplyTo ? { inReplyTo: init.inReplyTo } : {}),
+          ...(init.references ? { references: init.references } : {}),
+          ...(localFiles.length ? { attachments: localFiles } : {}),
+          ...(platformFiles.length ? { fileIds: platformFiles.map(f => f.id) } : {}),
+        });
+        toast(res?.savedSentCopy
+          ? tr('Письмо отправлено и сохранено в «Отправленные»')
+          : tr('Письмо отправлено'));
+        sending = false;
+        dlg.close();
+        if (typeof opts?.onSent === 'function') opts.onSent(res);
+      } catch (err) {
+        sending = false;
+        sendBtn.disabled = false;
+        sendBtn.textContent = origTxt;
+        toast(err.message || tr('Не удалось отправить письмо'), true);
+      }
+    };
+
+    dlg.showModal();
+  }
+
+  window.SmartTechWebmailCompose = Object.freeze({
+    openComposeModal,
+  });
+})();

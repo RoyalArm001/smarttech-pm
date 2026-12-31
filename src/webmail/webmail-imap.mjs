@@ -1,0 +1,714 @@
+// Pure zero-dependency IMAP4rev1 TCP/TLS client for corporate Webmail.
+// Handles literal {N}\r\n framing cleanly in binary buffers, Modified UTF-7 folder names,
+// RFC 6154 SPECIAL-USE folder roles, DNS-pinned SSRF checks, and safe bounded fetches.
+import net from 'node:net';
+import tls from 'node:tls';
+import { isPrivateOrReservedIp, resolvePinned } from '../integrations/integrations-net.mjs';
+import { HttpError } from '../core/validation.mjs';
+import { decodeHeaderWords, parseAddressList } from './webmail-mime.mjs';
+
+const DEFAULT_MAX_RESPONSE_BYTES = 25 * 1024 * 1024; // 25 MiB cap per IMAP command
+
+export function decodeModifiedUtf7(input) {
+  const s = String(input || '');
+  if (!s.includes('&')) return s;
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '&') {
+      out += s[i];
+      continue;
+    }
+    const end = s.indexOf('-', i + 1);
+    if (end === -1) {
+      out += s.slice(i);
+      break;
+    }
+    const token = s.slice(i + 1, end);
+    if (token === '') {
+      out += '&';
+    } else {
+      try {
+        const b64 = token.replace(/,/g, '/');
+        const raw = Buffer.from(b64, 'base64');
+        // IMAP Modified UTF-7 is UTF-16BE
+        for (let j = 0; j + 1 < raw.length; j += 2) {
+          out += String.fromCharCode((raw[j] << 8) | raw[j + 1]);
+        }
+      } catch {
+        out += `&${token}-`;
+      }
+    }
+    i = end;
+  }
+  return out;
+}
+
+export function encodeModifiedUtf7(input) {
+  const s = String(input || '');
+  let out = '';
+  let nonAscii = '';
+  const flushNonAscii = () => {
+    if (!nonAscii) return;
+    const be = Buffer.alloc(nonAscii.length * 2);
+    for (let i = 0; i < nonAscii.length; i++) {
+      be.writeUInt16BE(nonAscii.charCodeAt(i), i * 2);
+    }
+    out += `&${be.toString('base64').replace(/=+$/, '').replace(/\//g, ',')}-`;
+    nonAscii = '';
+  };
+  for (const ch of s) {
+    const code = ch.charCodeAt(0);
+    if (code === 0x26) {
+      flushNonAscii();
+      out += '&-';
+    } else if (code >= 0x20 && code <= 0x7e) {
+      flushNonAscii();
+      out += ch;
+    } else {
+      nonAscii += ch;
+    }
+  }
+  flushNonAscii();
+  return out;
+}
+
+function imapAtomOrString(val) {
+  const s = String(val ?? '').replace(/[\r\n\0]/g, '');
+  const escaped = s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+function sanitizeSearchTerm(val) {
+  return String(val || '').replace(/[\r\n\0]/g, ' ').trim().slice(0, 180);
+}
+
+/** Parses one IMAP response buffer into segments: lines of { text, literals: Buffer[] }. */
+function findCompleteLineOrLiteral(buf) {
+  const crlf = buf.indexOf(Buffer.from('\r\n'));
+  if (crlf === -1) return null;
+  return crlf;
+}
+
+class ImapConnection {
+  constructor(opts) {
+    this.host = String(opts.host || '').trim();
+    this.port = Number(opts.port) || 993;
+    this.security = String(opts.security || 'tls').toLowerCase();
+    this.user = String(opts.user || '').replace(/[\r\n\0]/g, '');
+    this.password = String(opts.password || '').replace(/[\r\n\0]/g, '');
+    this.ca = opts.ca || '';
+    this.timeoutMs = Math.max(3000, Number(opts.timeoutMs) || 20_000);
+    this.allowLocalInTest = Boolean(opts.allowLocalInTest);
+    this.socket = null;
+    this.rawBuf = Buffer.alloc(0);
+    this.tagSeq = 0;
+    this.pending = null;
+    this.closed = false;
+    this.capabilities = new Set();
+    this.maxBytes = opts.maxBytes || DEFAULT_MAX_RESPONSE_BYTES;
+    this.accumulatedBytes = 0;
+    this.curResponse = { lines: [], literals: [] };
+    this.needLiteralBytes = 0;
+    this.waitingGreeting = false;
+    this.waitingTag = '';
+    this.waitingContinuation = false;
+  }
+
+  _tlsOptions(pinnedIp, sock = undefined) {
+    const o = {
+      host: pinnedIp || this.host,
+      port: this.port,
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: true,
+    };
+    if (!net.isIP(this.host)) o.servername = this.host;
+    if (this.ca) o.ca = [...tls.rootCertificates, this.ca];
+    if (sock) o.socket = sock;
+    return o;
+  }
+
+  _attach(sock) {
+    this.socket = sock;
+    sock.setTimeout(this.timeoutMs, () => this._fail(new HttpError(504, 'Превышено время ожидания почтового сервера IMAP', 'IMAP_TIMEOUT')));
+    sock.on('data', chunk => this._onData(chunk));
+    sock.on('error', err => this._fail(err));
+    sock.on('close', () => {
+      if (!this.closed) this._fail(new Error('IMAP connection closed unexpectedly'));
+    });
+  }
+
+  _fail(err) {
+    if (this.pending) {
+      const p = this.pending;
+      this.pending = null;
+      p.reject(err);
+    }
+    this.close();
+  }
+
+  _onData(chunk) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    this.accumulatedBytes += buf.length;
+    if (this.accumulatedBytes > this.maxBytes) {
+      this._fail(new HttpError(413, 'Ответ IMAP-сервера превышает допустимый лимит размера', 'IMAP_TOO_LARGE'));
+      return;
+    }
+    this.rawBuf = this.rawBuf.length ? Buffer.concat([this.rawBuf, buf]) : buf;
+    this._drain();
+  }
+
+  _drain() {
+    while (this.rawBuf.length > 0 && this.pending) {
+      if (this.needLiteralBytes > 0) {
+        if (this.rawBuf.length < this.needLiteralBytes) return;
+        const lit = this.rawBuf.subarray(0, this.needLiteralBytes);
+        this.rawBuf = this.rawBuf.subarray(this.needLiteralBytes);
+        this.needLiteralBytes = 0;
+        this.curResponse.literals.push(lit);
+        continue;
+      }
+      const eol = findCompleteLineOrLiteral(this.rawBuf);
+      if (eol === -1 || eol === null) return;
+      const lineBuf = this.rawBuf.subarray(0, eol);
+      this.rawBuf = this.rawBuf.subarray(eol + 2);
+      const line = lineBuf.toString('latin1');
+
+      if (this.waitingContinuation && line.startsWith('+')) {
+        const p = this.pending;
+        this.pending = null;
+        this.waitingContinuation = false;
+        p.resolve(line);
+        return;
+      }
+
+      // Check for trailing literal marker {123} or {123+}
+      const litM = /\{(\d+)\+?\}$/.exec(line);
+      this.curResponse.lines.push(line);
+      if (litM) {
+        this.needLiteralBytes = Number(litM[1]);
+        continue;
+      }
+
+      if (this.waitingGreeting && line.startsWith('* ')) {
+        if (line.toUpperCase().startsWith('* PREAUTH') || line.toUpperCase().startsWith('* OK')) {
+          const capM = /\[CAPABILITY ([^\]]+)\]/i.exec(line);
+          if (capM) {
+            for (const c of capM[1].split(/\s+/)) this.capabilities.add(c.toUpperCase());
+          }
+          const p = this.pending;
+          this.pending = null;
+          this.waitingGreeting = false;
+          p.resolve(line);
+          return;
+        }
+        this._fail(new HttpError(502, `IMAP rejected connection: ${line.slice(0, 120)}`, 'IMAP_REJECTED'));
+        return;
+      }
+
+      if (this.waitingTag && line.startsWith(`${this.waitingTag} `)) {
+        const rest = line.slice(this.waitingTag.length + 1).trim();
+        const spaceIdx = rest.indexOf(' ');
+        const statusWord = (spaceIdx === -1 ? rest : rest.slice(0, spaceIdx)).toUpperCase();
+        const msgText = spaceIdx === -1 ? '' : rest.slice(spaceIdx + 1).trim();
+        const res = {
+          status: statusWord,
+          message: msgText,
+          lines: this.curResponse.lines,
+          literals: this.curResponse.literals,
+        };
+        this.curResponse = { lines: [], literals: [] };
+        this.waitingTag = '';
+        const p = this.pending;
+        this.pending = null;
+        if (statusWord === 'OK') {
+          p.resolve(res);
+        } else {
+          const err = new HttpError(statusWord === 'NO' ? 401 : 502, msgText || `IMAP ${statusWord}`, `IMAP_${statusWord}`);
+          p.reject(err);
+        }
+        return;
+      }
+    }
+  }
+
+  async connect() {
+    if (!this.host) throw new HttpError(400, 'IMAP хост не настроен');
+    const isLoop = ['127.0.0.1', '::1', 'localhost'].includes(this.host.toLowerCase());
+    if (this.security === 'plain' && !(this.allowLocalInTest && isLoop)) {
+      throw new HttpError(400, 'Незашифрованный IMAP разрешён только для локального теста; используйте TLS или STARTTLS');
+    }
+    const pinned = await resolvePinned(
+      this.host,
+      { isTest: this.allowLocalInTest, integrations: { allowLocalInTest: this.allowLocalInTest } },
+      { allowTestLoopback: this.allowLocalInTest }
+    );
+    const pinnedIp = pinned.address;
+    if (isPrivateOrReservedIp(pinnedIp) && !(this.allowLocalInTest && isLoop)) {
+      throw new HttpError(403, 'Запрещено подключение к внутреннему адресу IMAP (SSRF)');
+    }
+
+    await new Promise((resolve, reject) => {
+      this.pending = { resolve, reject };
+      this.waitingGreeting = true;
+      const onConnectErr = err => this._fail(err);
+      if (this.security === 'tls') {
+        const sock = tls.connect(this._tlsOptions(pinnedIp), () => { sock.off('error', onConnectErr); });
+        sock.once('error', onConnectErr);
+        this._attach(sock);
+      } else {
+        const sock = net.connect({ host: pinnedIp, port: this.port }, () => { sock.off('error', onConnectErr); });
+        sock.once('error', onConnectErr);
+        this._attach(sock);
+      }
+    });
+
+    if (this.capabilities.size === 0) {
+      await this._refreshCapabilities();
+    }
+    if (this.security === 'starttls') {
+      if (!this.capabilities.has('STARTTLS')) {
+        throw new HttpError(502, 'IMAP-сервер не поддерживает STARTTLS', 'IMAP_NO_STARTTLS');
+      }
+      await this.cmd('STARTTLS');
+      await new Promise((resolve, reject) => {
+        const plain = this.socket;
+        plain.removeAllListeners('data');
+        plain.removeAllListeners('close');
+        plain.removeAllListeners('error');
+        plain.removeAllListeners('timeout');
+        plain.setTimeout(0);
+        const onErr = err => reject(err);
+        const sec = tls.connect(this._tlsOptions(pinnedIp, plain), () => {
+          sec.off('error', onErr);
+          resolve();
+        });
+        sec.once('error', onErr);
+        this._attach(sec);
+      });
+      await this._refreshCapabilities();
+    }
+  }
+
+  async _refreshCapabilities() {
+    const res = await this.cmd('CAPABILITY');
+    this.capabilities.clear();
+    for (const ln of res.lines) {
+      if (ln.toUpperCase().startsWith('* CAPABILITY ')) {
+        for (const c of ln.slice(13).trim().split(/\s+/)) {
+          if (c) this.capabilities.add(c.toUpperCase());
+        }
+      }
+    }
+  }
+
+  cmd(commandStr) {
+    if (this.closed || !this.socket) return Promise.reject(new Error('IMAP socket is not open'));
+    this.accumulatedBytes = 0;
+    this.curResponse = { lines: [], literals: [] };
+    const tag = `A${String(++this.tagSeq).padStart(4, '0')}`;
+    return new Promise((resolve, reject) => {
+      this.pending = { resolve, reject };
+      this.waitingTag = tag;
+      this.socket.write(`${tag} ${commandStr}\r\n`);
+    });
+  }
+
+  async login() {
+    const uBuf = Buffer.from(this.user, 'utf8');
+    const pBuf = Buffer.from(this.password, 'utf8');
+    const needsLiteral = /[\x00-\x1f\x7f-\xff"\\]/.test(this.user) || /[\x00-\x1f\x7f-\xff"\\]/.test(this.password);
+    if (!needsLiteral) {
+      try {
+        const res = await this.cmd(`LOGIN ${imapAtomOrString(this.user)} ${imapAtomOrString(this.password)}`);
+        const capM = /\[CAPABILITY ([^\]]+)\]/i.exec(res.message || '');
+        if (capM) {
+          this.capabilities.clear();
+          for (const c of capM[1].split(/\s+/)) this.capabilities.add(c.toUpperCase());
+        }
+        return res;
+      } catch (err) {
+        if (err?.code === 'IMAP_NO') {
+          throw new HttpError(401, 'Неверный логин или пароль почтового ящика', 'MAIL_AUTH_FAILED');
+        }
+        throw err;
+      }
+    }
+
+    // Literal LOGIN for Unicode passwords / special chars
+    const tag = `A${String(++this.tagSeq).padStart(4, '0')}`;
+    this.accumulatedBytes = 0;
+    this.curResponse = { lines: [], literals: [] };
+    try {
+      await new Promise((resolve, reject) => {
+        this.pending = { resolve, reject };
+        this.waitingContinuation = true;
+        this.socket.write(`${tag} LOGIN {${uBuf.length}}\r\n`);
+      });
+      await new Promise((resolve, reject) => {
+        this.pending = { resolve, reject };
+        this.waitingContinuation = true;
+        this.socket.write(Buffer.concat([uBuf, Buffer.from(` {${pBuf.length}}\r\n`)]));
+      });
+      return await new Promise((resolve, reject) => {
+        this.pending = { resolve, reject };
+        this.waitingTag = tag;
+        this.socket.write(Buffer.concat([pBuf, Buffer.from('\r\n')]));
+      });
+    } catch (err) {
+      if (err?.code === 'IMAP_NO') {
+        throw new HttpError(401, 'Неверный логин или пароль почтового ящика', 'MAIL_AUTH_FAILED');
+      }
+      throw err;
+    }
+  }
+
+  async appendMessage(mailbox, rawMimeStr, flags = ['\\Seen']) {
+    const mboxAtom = imapAtomOrString(encodeModifiedUtf7(mailbox));
+    const buf = Buffer.from(String(rawMimeStr || ''), 'utf8');
+    const tag = `A${String(++this.tagSeq).padStart(4, '0')}`;
+    this.accumulatedBytes = 0;
+    this.curResponse = { lines: [], literals: [] };
+    await new Promise((resolve, reject) => {
+      this.pending = { resolve, reject };
+      this.waitingContinuation = true;
+      this.socket.write(`${tag} APPEND ${mboxAtom} (${flags.join(' ')}) {${buf.length}}\r\n`);
+    });
+    return await new Promise((resolve, reject) => {
+      this.pending = { resolve, reject };
+      this.waitingTag = tag;
+      this.socket.write(Buffer.concat([buf, Buffer.from('\r\n')]));
+    });
+  }
+
+  async logoutAndClose() {
+    if (!this.closed && this.socket) {
+      try {
+        this.pending = null;
+        this.socket.write(`A${String(++this.tagSeq).padStart(4, '0')} LOGOUT\r\n`);
+      } catch { /* ignore */ }
+    }
+    this.close();
+  }
+
+  close() {
+    this.closed = true;
+    try { this.socket?.end(); } catch { /* ignore */ }
+    try { this.socket?.destroy(); } catch { /* ignore */ }
+    this.socket = null;
+  }
+}
+
+function classifyFolderRole(rawName, attrs = []) {
+  const upperAttrs = attrs.map(a => a.toUpperCase());
+  if (upperAttrs.includes('\\NOSELECT')) return 'noselect';
+  if (upperAttrs.includes('\\SENT')) return 'sent';
+  if (upperAttrs.includes('\\DRAFTS')) return 'drafts';
+  if (upperAttrs.includes('\\TRASH')) return 'trash';
+  if (upperAttrs.includes('\\JUNK')) return 'junk';
+  if (upperAttrs.includes('\\ARCHIVE')) return 'archive';
+
+  const clean = decodeModifiedUtf7(rawName).toLowerCase();
+  const leaf = clean.split(/[./]/).pop() || clean;
+  if (clean === 'inbox') return 'inbox';
+  if (['sent', 'sent items', 'sent messages', 'отправленные'].includes(leaf)) return 'sent';
+  if (['drafts', 'draft', 'черновики'].includes(leaf)) return 'drafts';
+  if (['trash', 'deleted', 'deleted items', 'корзина', 'bin'].includes(leaf)) return 'trash';
+  if (['junk', 'spam', 'junk e-mail', 'спам'].includes(leaf)) return 'junk';
+  if (['archive', 'all mail', 'архив'].includes(leaf)) return 'archive';
+  return 'other';
+}
+
+function parseListLine(line) {
+  const m = /^\*\s+LIST\s+\(([^)]*)\)\s+(?:"([^"]*)"|NIL)\s+(.*)$/i.exec(line);
+  if (!m) return null;
+  const attrs = m[1].split(/\s+/).filter(Boolean);
+  const delim = m[2] ?? '/';
+  let namePart = m[3].trim();
+  if (namePart.startsWith('"') && namePart.endsWith('"')) {
+    namePart = namePart.slice(1, -1).replace(/\\(.)/g, '$1');
+  }
+  return { rawName: namePart, displayName: decodeModifiedUtf7(namePart), delimiter: delim, attrs };
+}
+
+function parseImapStatus(lines) {
+  for (const ln of lines) {
+    const m = /^\*\s+STATUS\s+.+\(([^)]+)\)\s*$/i.exec(ln);
+    if (!m) continue;
+    const tokens = m[1].trim().split(/\s+/);
+    const info = {};
+    for (let i = 0; i + 1 < tokens.length; i += 2) {
+      info[tokens[i].toUpperCase()] = Number(tokens[i + 1]);
+    }
+    return { total: Number(info.MESSAGES || 0), unseen: Number(info.UNSEEN || 0) };
+  }
+  return { total: 0, unseen: 0 };
+}
+
+function parseQuotedOrRawHeaderSnippet(snippet) {
+  const map = Object.create(null);
+  const unfolded = String(snippet || '').replace(/\r?\n([ \t]+)/g, ' ');
+  for (const line of unfolded.split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    const k = line.slice(0, idx).trim().toLowerCase();
+    if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    map[k] = line.slice(idx + 1).trim();
+  }
+  return map;
+}
+
+export async function testImapConnection(connOpts) {
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    const listRes = await client.cmd('LIST "" "*"');
+    const stRes = await client.cmd('STATUS "INBOX" (MESSAGES UNSEEN)').catch(() => ({ lines: [] }));
+    const st = parseImapStatus(stRes.lines);
+    const folderCount = listRes.lines.filter(l => /^\*\s+LIST\s+/i.test(l)).length;
+    return { ok: true, inboxTotal: st.total, inboxUnseen: st.unseen, folderCount };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+export async function listImapMailboxes(connOpts) {
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    const res = await client.cmd('LIST "" "*"');
+    const rawFolders = res.lines.map(parseListLine).filter(Boolean);
+    const out = [];
+    for (const f of rawFolders) {
+      const role = classifyFolderRole(f.rawName, f.attrs);
+      if (role === 'noselect') continue;
+      let status = { total: 0, unseen: 0 };
+      try {
+        const stRes = await client.cmd(`STATUS ${imapAtomOrString(f.rawName)} (MESSAGES UNSEEN)`);
+        status = parseImapStatus(stRes.lines);
+      } catch { /* some virtual folders deny STATUS */ }
+      out.push({
+        id: f.rawName,
+        path: f.displayName,
+        name: f.displayName,
+        displayName: f.displayName,
+        role,
+        total: status.total,
+        unseen: status.unseen,
+      });
+    }
+    const order = { inbox: 0, sent: 1, drafts: 2, archive: 3, junk: 4, trash: 5, other: 6 };
+    out.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name));
+    return out;
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+export async function listImapMessages(connOpts, { mailbox = 'INBOX', page = 1, pageSize = 25, query = '' } = {}) {
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    const mbox = encodeModifiedUtf7(mailbox || 'INBOX');
+    await client.cmd(`EXAMINE ${imapAtomOrString(mbox)}`);
+
+    const q = sanitizeSearchTerm(query);
+    let searchCmd = 'UID SEARCH ALL';
+    if (q) {
+      const qAtom = imapAtomOrString(q);
+      searchCmd = /[^\x20-\x7e]/.test(q)
+        ? `UID SEARCH CHARSET UTF-8 OR OR SUBJECT ${qAtom} FROM ${qAtom} BODY ${qAtom}`
+        : `UID SEARCH OR OR SUBJECT ${qAtom} FROM ${qAtom} BODY ${qAtom}`;
+    }
+    let searchRes;
+    try {
+      searchRes = await client.cmd(searchCmd);
+    } catch {
+      searchRes = await client.cmd(q ? `UID SEARCH SUBJECT ${imapAtomOrString(q)}` : 'UID SEARCH ALL');
+    }
+
+    const uids = [];
+    for (const ln of searchRes.lines) {
+      if (/^\*\s+SEARCH\b/i.test(ln)) {
+        for (const tok of ln.slice(8).trim().split(/\s+/)) {
+          const n = Number(tok);
+          if (Number.isInteger(n) && n > 0) uids.push(n);
+        }
+      }
+    }
+    uids.sort((a, b) => a - b);
+
+    const total = uids.length;
+    const safePageSize = Math.min(50, Math.max(5, Math.trunc(Number(pageSize) || 25)));
+    const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+    const safePage = Math.min(totalPages, Math.max(1, Math.trunc(Number(page) || 1)));
+
+    const endOffset = total - (safePage - 1) * safePageSize;
+    const startOffset = Math.max(0, endOffset - safePageSize);
+    const sliceUids = uids.slice(startOffset, endOffset).reverse();
+    if (!sliceUids.length) {
+      return { mailbox, page: safePage, pageSize: safePageSize, total, totalPages, items: [], messages: [] };
+    }
+
+    const fetchRes = await client.cmd(
+      `UID FETCH ${sliceUids.join(',')} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] BODYSTRUCTURE)`
+    );
+
+    const parsedItems = [];
+    let litCursor = 0;
+    let currentMsg = null;
+
+    for (const ln of fetchRes.lines) {
+      const headM = /^\*\s+\d+\s+FETCH\s+\((.*)$/i.exec(ln);
+      if (headM) {
+        currentMsg = { metaLine: ln, headerBuf: Buffer.alloc(0) };
+      } else if (currentMsg) {
+        currentMsg.metaLine += ` ${ln}`;
+      }
+      if (/\{\d+\+?\}$/.test(ln) && litCursor < fetchRes.literals.length) {
+        if (currentMsg) currentMsg.headerBuf = fetchRes.literals[litCursor];
+        litCursor++;
+      }
+      if (currentMsg && ln.trimEnd().endsWith(')') && !/\{\d+\+?\}$/.test(ln)) {
+        const meta = currentMsg.metaLine;
+        const uidM = /\bUID\s+(\d+)/i.exec(meta);
+        const uid = uidM ? Number(uidM[1]) : 0;
+        const flagsM = /\bFLAGS\s+\(([^)]*)\)/i.exec(meta);
+        const flags = flagsM ? flagsM[1].split(/\s+/).filter(Boolean).map(f => f.toLowerCase()) : [];
+        const sizeM = /\bRFC822\.SIZE\s+(\d+)/i.exec(meta);
+        const sizeBytes = sizeM ? Number(sizeM[1]) : 0;
+        const dateM = /\bINTERNALDATE\s+"([^"]+)"/i.exec(meta);
+        const hdrs = parseQuotedOrRawHeaderSnippet(currentMsg.headerBuf.toString('latin1'));
+        const ctRaw = String(hdrs['content-type'] || '').toLowerCase();
+        const hasAttachments = ctRaw.includes('multipart/mixed') || /\("attachment"/i.test(meta);
+        const parsedDateMs = hdrs.date ? Date.parse(hdrs.date) : (dateM ? Date.parse(dateM[1]) : NaN);
+        parsedItems.push({
+          uid,
+          seen: flags.includes('\\seen'),
+          flagged: flags.includes('\\flagged'),
+          answered: flags.includes('\\answered'),
+          sizeBytes,
+          hasAttachments,
+          subject: decodeHeaderWords(hdrs.subject || '') || '(без темы)',
+          from: parseAddressList(hdrs.from),
+          to: parseAddressList(hdrs.to),
+          dateIso: Number.isFinite(parsedDateMs) ? new Date(parsedDateMs).toISOString() : null,
+          messageId: String(hdrs['message-id'] || '').trim(),
+        });
+        currentMsg = null;
+      }
+    }
+
+    // Keep newest-first order matching sliceUids
+    const byUid = new Map(parsedItems.map(x => [x.uid, x]));
+    const ordered = sliceUids.map(id => byUid.get(id)).filter(Boolean);
+    return { mailbox, page: safePage, pageSize: safePageSize, total, totalPages, items: ordered, messages: ordered };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+export async function fetchImapRawMessage(connOpts, { mailbox = 'INBOX', uid, markSeen = false } = {}) {
+  const safeUid = Number(uid);
+  if (!Number.isInteger(safeUid) || safeUid <= 0) throw new HttpError(400, 'Некорректный UID письма');
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    const mbox = encodeModifiedUtf7(mailbox || 'INBOX');
+    if (markSeen) await client.cmd(`SELECT ${imapAtomOrString(mbox)}`);
+    else await client.cmd(`EXAMINE ${imapAtomOrString(mbox)}`);
+
+    const res = await client.cmd(`UID FETCH ${safeUid} (UID FLAGS INTERNALDATE BODY.PEEK[])`);
+    if (!res.literals.length) throw new HttpError(404, 'Письмо не найдено');
+    const meta = res.lines.join(' ');
+    const flagsM = /\bFLAGS\s+\(([^)]*)\)/i.exec(meta);
+    const flags = flagsM ? flagsM[1].split(/\s+/).filter(Boolean).map(f => f.toLowerCase()) : [];
+
+    if (markSeen && !flags.includes('\\seen')) {
+      try {
+        await client.cmd(`UID STORE ${safeUid} +FLAGS.SILENT (\\Seen)`);
+        flags.push('\\seen');
+      } catch { /* non-fatal on read-only mailbox */ }
+    }
+    return {
+      uid: safeUid,
+      seen: flags.includes('\\seen'),
+      flagged: flags.includes('\\flagged'),
+      answered: flags.includes('\\answered'),
+      rawBuffer: res.literals[0],
+    };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+export async function setImapMessageFlags(connOpts, { mailbox = 'INBOX', uid, seen, flagged } = {}) {
+  const safeUid = Number(uid);
+  if (!Number.isInteger(safeUid) || safeUid <= 0) throw new HttpError(400, 'Некорректный UID письма');
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    await client.cmd(`SELECT ${imapAtomOrString(encodeModifiedUtf7(mailbox || 'INBOX'))}`);
+    if (typeof seen === 'boolean') {
+      await client.cmd(`UID STORE ${safeUid} ${seen ? '+FLAGS.SILENT' : '-FLAGS.SILENT'} (\\Seen)`);
+    }
+    if (typeof flagged === 'boolean') {
+      await client.cmd(`UID STORE ${safeUid} ${flagged ? '+FLAGS.SILENT' : '-FLAGS.SILENT'} (\\Flagged)`);
+    }
+    return { ok: true };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+export async function moveOrDeleteImapMessage(connOpts, { mailbox = 'INBOX', uid, targetMailbox = '', expunge = false } = {}) {
+  const safeUid = Number(uid);
+  if (!Number.isInteger(safeUid) || safeUid <= 0) throw new HttpError(400, 'Некорректный UID письма');
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    const srcMbox = encodeModifiedUtf7(mailbox || 'INBOX');
+    await client.cmd(`SELECT ${imapAtomOrString(srcMbox)}`);
+    if (targetMailbox && targetMailbox !== mailbox) {
+      const dstMbox = encodeModifiedUtf7(targetMailbox);
+      if (client.capabilities.has('MOVE')) {
+        await client.cmd(`UID MOVE ${safeUid} ${imapAtomOrString(dstMbox)}`);
+      } else {
+        await client.cmd(`UID COPY ${safeUid} ${imapAtomOrString(dstMbox)}`);
+        await client.cmd(`UID STORE ${safeUid} +FLAGS.SILENT (\\Deleted)`);
+        await client.cmd(client.capabilities.has('UIDPLUS') ? `UID EXPUNGE ${safeUid}` : 'EXPUNGE');
+      }
+      return { ok: true, movedTo: targetMailbox };
+    }
+    if (expunge) {
+      await client.cmd(`UID STORE ${safeUid} +FLAGS.SILENT (\\Deleted)`);
+      await client.cmd(client.capabilities.has('UIDPLUS') ? `UID EXPUNGE ${safeUid}` : 'EXPUNGE');
+    }
+    return { ok: true };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+export async function saveImapSentCopy(connOpts, rawMimeStr) {
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    const res = await client.cmd('LIST "" "*"');
+    const folders = res.lines.map(parseListLine).filter(Boolean);
+    const sent = folders.find(f => classifyFolderRole(f.rawName, f.attrs) === 'sent');
+    if (!sent) return { saved: false };
+    await client.appendMessage(sent.displayName, rawMimeStr, ['\\Seen']);
+    return { saved: true, mailbox: sent.displayName };
+  } catch {
+    return { saved: false };
+  } finally {
+    await client.logoutAndClose();
+  }
+}

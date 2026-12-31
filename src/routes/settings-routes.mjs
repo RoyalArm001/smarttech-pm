@@ -34,7 +34,7 @@ const ENUMS = {
   language: ['ru', 'en', 'am'],
   density: ['comfortable', 'compact'],
   contentWidth: ['full', 'centered'],
-  startView: ['dashboard', 'mine', 'board', 'projects', 'worklogs', 'files'],
+  startView: ['dashboard', 'mine', 'board', 'projects', 'worklogs', 'files', 'mail'],
 };
 const DASHBOARD_KEYS = ['stats', 'projects', 'deadlines', 'team', 'mineOnly'];
 const WORKSPACE_ENUMS = { boardAssignee: ['all', 'me'], projectsStatus: ['', 'planning', 'active', 'hold', 'done'] };
@@ -61,7 +61,7 @@ export const SOLID_COLOR_PRESETS = Object.freeze([
   '#f4f6fa', '#eef2ff', '#ecfdf5', '#fef9c3', '#fff1f2', '#f1f5f9', '#0f172a', '#111827',
 ]);
 export const NAV_SECTION_IDS = Object.freeze([
-  'dashboard', 'projects', 'board', 'mine', 'archive', 'worklogs', 'files', 'chat', 'team', 'support',
+  'dashboard', 'projects', 'board', 'mine', 'archive', 'worklogs', 'files', 'chat', 'mail', 'team', 'support',
 ]);
 export const LOCKED_NAV_SECTIONS = Object.freeze(['settings', 'help']);
 export const WIDGET_IDS = Object.freeze([
@@ -75,7 +75,7 @@ export const ONBOARDING_STEP_IDS = Object.freeze([
 ]);
 
 const SHORTCUT_TARGETS = Object.freeze([
-  'dashboard', 'mine', 'board', 'projects', 'archive', 'worklogs', 'files', 'chat', 'team', 'support',
+  'dashboard', 'mine', 'board', 'projects', 'archive', 'worklogs', 'files', 'chat', 'mail', 'team', 'support',
   'settings/profile', 'settings/workspace', 'settings/notifications', 'settings/security',
   'action:new-task', 'action:new-ticket', 'action:new-support',
 ]);
@@ -127,7 +127,7 @@ export const WORKSPACE_TEMPLATES = Object.freeze({
     startView: 'mine',
     sidebarMode: 'expanded',
     density: 'comfortable',
-    navOrder: ['mine', 'board', 'dashboard', 'files', 'chat', 'support', 'worklogs', 'projects', 'archive', 'team'],
+    navOrder: ['mine', 'board', 'dashboard', 'files', 'chat', 'mail', 'support', 'worklogs', 'projects', 'archive', 'team'],
     navHidden: ['archive'],
     navPinned: ['mine', 'board', 'files'],
     widgets: defaultWidgets(['my_tasks', 'overdue_tasks', 'quick_actions', 'notifications', 'recent_files', 'calendar', 'support_requests']),
@@ -140,7 +140,7 @@ export const WORKSPACE_TEMPLATES = Object.freeze({
     startView: 'board',
     sidebarMode: 'expanded',
     density: 'compact',
-    navOrder: ['dashboard', 'projects', 'board', 'mine', 'worklogs', 'team', 'files', 'chat', 'archive', 'support'],
+    navOrder: ['dashboard', 'projects', 'board', 'mine', 'worklogs', 'team', 'files', 'chat', 'mail', 'archive', 'support'],
     navHidden: [],
     navPinned: ['projects', 'board', 'team'],
     widgets: defaultWidgets(['stats', 'awaiting_review', 'overdue_tasks', 'projects', 'created_by_me', 'team_presence', 'calendar', 'recent_activity']),
@@ -153,7 +153,7 @@ export const WORKSPACE_TEMPLATES = Object.freeze({
     startView: 'dashboard',
     sidebarMode: 'expanded',
     density: 'comfortable',
-    navOrder: ['dashboard', 'projects', 'board', 'team', 'worklogs', 'mine', 'files', 'chat', 'support', 'archive'],
+    navOrder: ['dashboard', 'projects', 'board', 'team', 'worklogs', 'mine', 'files', 'chat', 'mail', 'support', 'archive'],
     navHidden: [],
     navPinned: ['dashboard', 'projects', 'team'],
     widgets: defaultWidgets(['stats', 'awaiting_review', 'projects', 'team_presence', 'overdue_tasks', 'notifications', 'support_requests', 'recent_activity']),
@@ -166,7 +166,7 @@ export const WORKSPACE_TEMPLATES = Object.freeze({
     startView: 'mine',
     sidebarMode: 'compact',
     density: 'compact',
-    navOrder: ['mine', 'board', 'files', 'chat', 'support', 'dashboard', 'projects', 'archive', 'worklogs', 'team'],
+    navOrder: ['mine', 'board', 'files', 'chat', 'mail', 'support', 'dashboard', 'projects', 'archive', 'worklogs', 'team'],
     navHidden: ['archive', 'worklogs', 'team'],
     navPinned: ['mine', 'board'],
     widgets: defaultWidgets(['my_tasks', 'overdue_tasks', 'quick_actions', 'notifications']),

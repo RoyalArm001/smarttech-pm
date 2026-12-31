@@ -1353,7 +1353,21 @@
           ${personalTokenHtml}
           ${adminMcpHtml}
         </section>`;
-      })() : ''}`);
+      })() : ''}
+      <div id="webmailPersonalSettingsMount"></div>`);
+
+    window.SmartTechWebmail?.mountPersonalSettingsCard?.(
+      document.getElementById('webmailPersonalSettingsMount'),
+      {
+        api: ctx.api,
+        toast: ctx.toast,
+        esc: ctx.esc,
+        tr: ctx.tr,
+        go: ctx.go,
+        isAdmin: () => ['admin', 'super_admin'].includes(ctx.getMe?.()?.access),
+        S: { me: ctx.getMe?.() },
+      }
+    );
 
     flushOAuthNotice();
 

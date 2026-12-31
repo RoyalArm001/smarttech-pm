@@ -1,0 +1,689 @@
+import '../helpers/isolated-env.mjs';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import tls from 'node:tls';
+import zlib from 'node:zlib';
+import { once } from 'node:events';
+import test from 'node:test';
+
+import { makeSelfSignedCert } from '../helpers/tls-fixture.mjs';
+import { startFakeSmtp } from '../helpers/smtp-fake.mjs';
+import { hashPasswordSync } from '../../src/auth/crypto.mjs';
+import { validateDataKeyAgainstEncryptedStore, inspectEncryptedRecords } from '../../src/auth/key-validation.mjs';
+import { loadConfig } from '../../src/core/config.mjs';
+import { createRequestHandler } from '../../src/core/http.mjs';
+import { openDatabase } from '../../src/db/db.mjs';
+import { runMigrations } from '../../src/db/migrate.mjs';
+import { createRoutes } from '../../src/routes/routes.mjs';
+import { decodeModifiedUtf7, encodeModifiedUtf7 } from '../../src/webmail/webmail-imap.mjs';
+import { parseMimeMessage, sanitizeEmailHtml } from '../../src/webmail/webmail-mime.mjs';
+import { assertAllowedMailHost } from '../../src/webmail/webmail-store.mjs';
+
+function makeTinyPng() {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = buf => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const raw = Buffer.from([0, 20, 130, 210]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** Minimal RFC 3501/9051 IMAPS mock server for testing pure-TLS IMAP logic. */
+async function startFakeImaps({ cert, key, validUsers, initialMailboxes }) {
+  const sockets = new Set();
+  const mailboxes = new Map();
+  for (const [name, list] of Object.entries(initialMailboxes || {})) {
+    mailboxes.set(name, list.map(item => ({ ...item, flags: new Set(item.flags || []) })));
+  }
+
+  function unquoteImap(token) {
+    const s = String(token || '').trim();
+    if (s.startsWith('"') && s.endsWith('"')) return s.slice(1, -1).replace(/\\(.)/g, '$1');
+    return s;
+  }
+
+  const server = tls.createServer({ key, cert }, socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+
+    let rawBuf = Buffer.alloc(0);
+    let authedUser = '';
+    let selectedBox = 'INBOX';
+    let appendPending = null; // { tag, mailbox, flags, expectedBytes, chunks, collected }
+
+    const writeStr = s => socket.write(s);
+    writeStr('* OK SmartTech Fake IMAPS ready\r\n');
+
+    const handleCommand = line => {
+      const m = /^(\S+)\s+(.+)$/.exec(line);
+      if (!m) {
+        writeStr('* BAD Syntax\r\n');
+        return;
+      }
+      const tag = m[1];
+      const rest = m[2].trim();
+      const upper = rest.toUpperCase();
+
+      if (upper === 'CAPABILITY') {
+        writeStr('* CAPABILITY IMAP4rev1 AUTH=PLAIN MOVE UIDPLUS\r\n');
+        writeStr(`${tag} OK CAPABILITY completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('LOGIN ')) {
+        const args = rest.slice(6).match(/"(?:\\.|[^"])*"|\S+/g) || [];
+        const user = unquoteImap(args[0] || '').toLowerCase();
+        const pass = unquoteImap(args[1] || '');
+        if (validUsers[user] && validUsers[user] === pass) {
+          authedUser = user;
+          writeStr(`${tag} OK LOGIN completed\r\n`);
+        } else {
+          writeStr(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
+        }
+        return;
+      }
+      if (upper === 'LOGOUT') {
+        writeStr('* BYE Logging out\r\n');
+        writeStr(`${tag} OK LOGOUT completed\r\n`);
+        socket.end();
+        return;
+      }
+      if (!authedUser) {
+        writeStr(`${tag} NO Authenticate first\r\n`);
+        return;
+      }
+      if (upper.startsWith('LIST ')) {
+        for (const name of mailboxes.keys()) {
+          writeStr(`* LIST () "/" "${name}"\r\n`);
+        }
+        writeStr(`${tag} OK LIST completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('STATUS ')) {
+        const args = rest.slice(7).match(/"(?:\\.|[^"])*"|\S+/g) || [];
+        const box = unquoteImap(args[0] || 'INBOX');
+        const list = mailboxes.get(box) || [];
+        const unseen = list.filter(x => !x.flags.has('\\Seen')).length;
+        writeStr(`* STATUS "${box}" (MESSAGES ${list.length} UNSEEN ${unseen})\r\n`);
+        writeStr(`${tag} OK STATUS completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('SELECT ') || upper.startsWith('EXAMINE ')) {
+        const arg = rest.replace(/^(SELECT|EXAMINE)\s+/i, '').trim();
+        selectedBox = unquoteImap(arg) || 'INBOX';
+        const list = mailboxes.get(selectedBox) || [];
+        writeStr(`* ${list.length} EXISTS\r\n`);
+        writeStr(`* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n`);
+        writeStr(`${tag} OK [READ-WRITE] SELECT completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('UID SEARCH ')) {
+        const list = mailboxes.get(selectedBox) || [];
+        const qMatch = /"((?:\\.|[^"])*)"/i.exec(rest);
+        const needle = qMatch ? qMatch[1].toLowerCase() : '';
+        const uids = list
+          .filter(x => !needle || x.raw.toString('utf8').toLowerCase().includes(needle))
+          .map(x => x.uid);
+        writeStr(`* SEARCH${uids.length ? ' ' + uids.join(' ') : ''}\r\n`);
+        writeStr(`${tag} OK UID SEARCH completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('UID FETCH ')) {
+        const bodyMatch = /^UID FETCH\s+(\S+)\s+\((.+)\)$/i.exec(rest);
+        if (!bodyMatch) {
+          writeStr(`${tag} BAD Bad UID FETCH\r\n`);
+          return;
+        }
+        const seqSpec = bodyMatch[1];
+        const attrs = bodyMatch[2].toUpperCase();
+        const wanted = new Set(seqSpec.split(',').map(Number).filter(Boolean));
+        const list = (mailboxes.get(selectedBox) || []).filter(x => wanted.has(x.uid));
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          if (attrs.includes('BODY[]') && !attrs.includes('BODY.PEEK')) {
+            item.flags.add('\\Seen');
+          }
+          const flagsStr = [...item.flags].join(' ');
+          if (attrs.includes('BODY.PEEK[HEADER.FIELDS')) {
+            const rawStr = item.raw.toString('utf8');
+            const hdrEnd = rawStr.indexOf('\r\n\r\n');
+            const hdrBuf = Buffer.from((hdrEnd >= 0 ? rawStr.slice(0, hdrEnd + 2) : rawStr) + '\r\n', 'utf8');
+            writeStr(`* ${i + 1} FETCH (UID ${item.uid} FLAGS (${flagsStr}) RFC822.SIZE ${item.raw.length} INTERNALDATE "${item.date}" BODY[HEADER.FIELDS (FROM TO SUBJECT DATE MESSAGE-ID)] {${hdrBuf.length}}\r\n`);
+            socket.write(hdrBuf);
+            writeStr(`)\r\n`);
+          } else {
+            writeStr(`* ${i + 1} FETCH (UID ${item.uid} FLAGS (${flagsStr}) INTERNALDATE "${item.date}" BODY[] {${item.raw.length}}\r\n`);
+            socket.write(item.raw);
+            writeStr(`)\r\n`);
+          }
+        }
+        writeStr(`${tag} OK UID FETCH completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('UID STORE ')) {
+        const sm = /^UID STORE\s+(\d+)\s+([+-]FLAGS(?:\.SILENT)?)\s+\(([^)]*)\)/i.exec(rest);
+        if (sm) {
+          const uid = Number(sm[1]);
+          const op = sm[2].startsWith('-') ? '-' : '+';
+          const fl = sm[3].split(/\s+/).filter(Boolean);
+          const item = (mailboxes.get(selectedBox) || []).find(x => x.uid === uid);
+          if (item) {
+            for (const f of fl) {
+              if (op === '+') item.flags.add(f);
+              else item.flags.delete(f);
+            }
+          }
+        }
+        writeStr(`${tag} OK UID STORE completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('UID MOVE ') || upper.startsWith('UID COPY ')) {
+        const cm = /^UID (?:MOVE|COPY)\s+(\d+)\s+(.+)$/i.exec(rest);
+        if (cm) {
+          const uid = Number(cm[1]);
+          const target = unquoteImap(cm[2]);
+          const srcList = mailboxes.get(selectedBox) || [];
+          const idx = srcList.findIndex(x => x.uid === uid);
+          if (idx >= 0) {
+            const copy = { ...srcList[idx], uid: Date.now() % 100000, flags: new Set(srcList[idx].flags) };
+            if (!mailboxes.has(target)) mailboxes.set(target, []);
+            mailboxes.get(target).push(copy);
+            if (upper.startsWith('UID MOVE ')) srcList.splice(idx, 1);
+          }
+        }
+        writeStr(`${tag} OK UID MOVE/COPY completed\r\n`);
+        return;
+      }
+      if (upper === 'EXPUNGE' || upper === 'CLOSE') {
+        const list = mailboxes.get(selectedBox) || [];
+        mailboxes.set(selectedBox, list.filter(x => !x.flags.has('\\Deleted')));
+        writeStr(`${tag} OK ${upper} completed\r\n`);
+        return;
+      }
+      if (upper.startsWith('APPEND ')) {
+        const am = /^APPEND\s+(\S+)\s+(?:\(([^)]*)\)\s+)?\{(\d+)\}$/i.exec(rest);
+        if (!am) {
+          writeStr(`${tag} BAD Bad APPEND\r\n`);
+          return;
+        }
+        appendPending = {
+          tag,
+          mailbox: unquoteImap(am[1]),
+          flags: am[2] ? am[2].split(/\s+/).filter(Boolean) : ['\\Seen'],
+          expectedBytes: Number(am[3]),
+          chunks: [],
+          collected: 0,
+        };
+        writeStr('+ Ready for literal data\r\n');
+        return;
+      }
+      writeStr(`${tag} BAD Unsupported command\r\n`);
+    };
+
+    socket.on('data', chunk => {
+      rawBuf = Buffer.concat([rawBuf, Buffer.from(chunk)]);
+      while (rawBuf.length > 0) {
+        if (appendPending) {
+          const need = appendPending.expectedBytes - appendPending.collected;
+          if (rawBuf.length < need) {
+            appendPending.chunks.push(rawBuf);
+            appendPending.collected += rawBuf.length;
+            rawBuf = Buffer.alloc(0);
+            break;
+          }
+          appendPending.chunks.push(rawBuf.subarray(0, need));
+          rawBuf = rawBuf.subarray(need);
+          const idx = rawBuf.indexOf('\r\n');
+          if (idx === -1) break;
+          rawBuf = rawBuf.subarray(idx + 2);
+          const fullMsg = Buffer.concat(appendPending.chunks);
+          if (!mailboxes.has(appendPending.mailbox)) mailboxes.set(appendPending.mailbox, []);
+          mailboxes.get(appendPending.mailbox).push({
+            uid: 500 + mailboxes.get(appendPending.mailbox).length,
+            flags: new Set(appendPending.flags),
+            date: '31-Dec-2026 12:00:00 +0000',
+            raw: fullMsg,
+          });
+          const doneTag = appendPending.tag;
+          appendPending = null;
+          writeStr(`${doneTag} OK APPEND completed\r\n`);
+          continue;
+        }
+        const nl = rawBuf.indexOf('\r\n');
+        if (nl === -1) break;
+        const line = rawBuf.subarray(0, nl).toString('utf8');
+        rawBuf = rawBuf.subarray(nl + 2);
+        if (line) handleCommand(line);
+      }
+    });
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    port: server.address().port,
+    mailboxes,
+    async close() {
+      for (const s of sockets) s.destroy();
+      await new Promise(r => server.close(r));
+    },
+  };
+}
+
+function buildSampleMimeEmail() {
+  const pngB64 = makeTinyPng().toString('base64');
+  const txtB64 = Buffer.from('Contract Draft Armenia & SmartTech PM', 'utf8').toString('base64');
+  const rawSubject = '=?UTF-8?B?' + Buffer.from('Коммерческое предложение — SmartTech PM', 'utf8').toString('base64') + '?=';
+  const rawFrom = '=?UTF-8?B?' + Buffer.from('Арам Клиент', 'utf8').toString('base64') + '?= <client@example.org>';
+  return Buffer.from([
+    `From: ${rawFrom}`,
+    'To: alice@mail.smarttechllc.am',
+    'Cc: lead@mail.smarttechllc.am',
+    `Subject: ${rawSubject}`,
+    'Message-ID: <msg-101@example.org>',
+    'Date: Thu, 31 Dec 2026 10:15:00 +0400',
+    'MIME-Version: 1.0',
+    'Content-Type: multipart/mixed; boundary="MIX_BND"',
+    '',
+    '--MIX_BND',
+    'Content-Type: multipart/related; boundary="REL_BND"',
+    '',
+    '--REL_BND',
+    'Content-Type: multipart/alternative; boundary="ALT_BND"',
+    '',
+    '--ALT_BND',
+    'Content-Type: text/plain; charset="utf-8"',
+    'Content-Transfer-Encoding: quoted-printable',
+    '',
+    '=D0=9F=D1=80=D0=B8=D0=B2=D0=B5=D1=82! Check the attached quote.',
+    '',
+    '--ALT_BND',
+    'Content-Type: text/html; charset="utf-8"',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    '<div><h2>Commercial Proposal</h2><img src="cid:logo-1"><img src="https://tracker.evil.example/open.gif"><script>alert(1)</script><a href="javascript:alert(2)" onclick="steal()">Bad Link</a><p>Approved amount: 250,000 AMD</p></div>',
+    '',
+    '--ALT_BND--',
+    '--REL_BND',
+    'Content-Type: image/png; name="logo.png"',
+    'Content-Disposition: inline; filename="logo.png"',
+    'Content-ID: <logo-1>',
+    'Content-Transfer-Encoding: base64',
+    '',
+    pngB64,
+    '',
+    '--REL_BND--',
+    '--MIX_BND',
+    'Content-Type: application/pdf; name="proposal.pdf"',
+    'Content-Disposition: attachment; filename="proposal.pdf"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    Buffer.from('%PDF-1.4\n%sample', 'utf8').toString('base64'),
+    '',
+    '--MIX_BND',
+    'Content-Type: text/plain; name="notes.txt"',
+    'Content-Disposition: attachment; filename="notes.txt"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    txtB64,
+    '',
+    '--MIX_BND--',
+    '',
+  ].join('\r\n'), 'utf8');
+}
+
+test('Webmail MIME decoder, Modified UTF-7, and HTML sanitizer enforce strong XSS & tracker blocking', () => {
+  for (const label of ['Отправленные', 'Входящие', 'Трак', 'Փոստ']) {
+    const encoded = encodeModifiedUtf7(label);
+    assert.equal(decodeModifiedUtf7(encoded), label);
+  }
+
+  const raw = buildSampleMimeEmail();
+  const safe = parseMimeMessage(raw, { allowExternalImages: false });
+  assert.equal(safe.subject, 'Коммерческое предложение — SmartTech PM');
+  assert.equal(safe.from[0].name, 'Арам Клиент');
+  assert.equal(safe.from[0].address, 'client@example.org');
+  assert.match(safe.text, /Привет! Check the attached quote/);
+  assert.equal(safe.blockedImages, 1);
+  assert.ok(safe.html.includes('data:image/png;base64,'));
+  assert.ok(!safe.html.includes('tracker.evil.example'));
+  assert.ok(!safe.html.includes('<script'));
+  assert.ok(!safe.html.includes('javascript:'));
+  assert.ok(!safe.html.includes('onclick='));
+
+  const withRemote = sanitizeEmailHtml(
+    '<p onclick="x()">Hi</p><img src="https://cdn.example/banner.jpg"><iframe src="https://evil.test"></iframe>',
+    { allowExternalImages: true }
+  );
+  assert.equal(withRemote.blockedImages, 0);
+  assert.ok(withRemote.html.includes('https://cdn.example/banner.jpg'));
+  assert.ok(!withRemote.html.includes('<iframe'));
+  assert.ok(!withRemote.html.includes('onclick'));
+});
+
+test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto & Manual connect, attachments, task import, cPanel UAPI & isolation', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-webmail-'));
+  const tlsDir = path.join(dir, 'tls');
+  fs.mkdirSync(tlsDir, { recursive: true });
+  const { key: keyPath, cert: certPath } = makeSelfSignedCert(tlsDir);
+  const key = fs.readFileSync(keyPath, 'utf8');
+  const cert = fs.readFileSync(certPath, 'utf8');
+
+  const dbPath = path.join(dir, 'webmail.db');
+  const dataKey = crypto.randomBytes(32).toString('hex');
+  const authSecret = crypto.randomBytes(32).toString('hex');
+  const backupKey = crypto.randomBytes(32).toString('hex');
+
+  fs.writeFileSync(path.join(dir, '.env'), 'NODE_ENV=test\n', 'utf8');
+  const cfg = loadConfig({
+    NODE_ENV: 'test',
+    DB_PATH: dbPath,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3306',
+    DB_NAME: 'webmail_test',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-db-password',
+    SETUP_LOCKED: '1',
+    SHARED_DIR: dir,
+    APP_URL: 'https://bebest.am',
+    DATA_ENCRYPTION_KEY: dataKey,
+    AUTH_TOKEN_SECRET: authSecret,
+    BACKUP_ENCRYPTION_KEY: backupKey,
+    SMARTTECH_TEST_ALLOW_LOCAL_INTEGRATIONS: '1',
+    SMTP_CA_FILE: certPath,
+  });
+
+  const db = openDatabase(dbPath);
+  const migRes = runMigrations(db, cfg, { skipBackup: true });
+  assert.equal(migRes.currentVersion, '032');
+
+  const cyrFolder = encodeModifiedUtf7('Архив-Тест');
+  const imaps = await startFakeImaps({
+    cert,
+    key,
+    validUsers: {
+      'alice@mail.smarttechllc.am': 'AliceMail#2026!',
+      'bob@mail.smarttechllc.am': 'BobMail#2026!',
+    },
+    initialMailboxes: {
+      INBOX: [{
+        uid: 101,
+        flags: [],
+        date: '31-Dec-2026 06:15:00 +0000',
+        raw: buildSampleMimeEmail(),
+      }],
+      Sent: [],
+      Trash: [],
+      [cyrFolder]: [],
+    },
+  });
+  const smtps = await startFakeSmtp({
+    implicitTls: { key, cert },
+    requireAuth: true,
+  });
+
+  // Mock cPanel UAPI server
+  const cpanelCalls = [];
+  const cpServer = http.createServer((req, res) => {
+    cpanelCalls.push({ url: req.url, auth: req.headers.authorization || '' });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 1, errors: null, data: { ok: true } }));
+  });
+  cpServer.listen(0, '127.0.0.1');
+  await once(cpServer, 'listening');
+  const cpUrl = `http://127.0.0.1:${cpServer.address().port}`;
+
+  // Seed users + permissions directly for full HTTP router testing
+  const pw = 'TestPass#2026!';
+  const pwHash = hashPasswordSync(pw);
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, account_status, must_change_password) VALUES (1, 'Super Admin', 'CEO', 'admin@mail.smarttechllc.am', ?, 'super_admin', 'active', 0)",
+    pwHash
+  );
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, permissions_json, account_status, must_change_password) VALUES (2, 'Alice', 'PM', 'alice@mail.smarttechllc.am', ?, 'employee', ?, 'active', 0)",
+    pwHash,
+    JSON.stringify(['dashboard', 'projects', 'board', 'files', 'tasks_manage'])
+  );
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, account_status, must_change_password) VALUES (3, 'Bob', 'Dev', 'bob@mail.smarttechllc.am', ?, 'employee', 'active', 0)",
+    pwHash
+  );
+
+  const routes = createRoutes(db, cfg);
+  const handler = createRequestHandler({ db, cfg, routes });
+  const srv = http.createServer((req, res) => handler(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+
+  t.after(async () => {
+    srv.closeAllConnections?.();
+    cpServer.closeAllConnections?.();
+    await new Promise(r => srv.close(r));
+    await imaps.close();
+    await smtps.close();
+    await new Promise(r => cpServer.close(r));
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function apiReq(routePath, method = 'GET', body = undefined, { cookie = '', csrf = '' } = {}) {
+    const headers = { Host: 'bebest.am', 'X-Forwarded-Proto': 'https', 'X-Requested-With': 'fetch' };
+    if (cookie) headers.Cookie = cookie;
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const r = await fetch(`${baseUrl}${routePath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const ct = r.headers.get('content-type') || '';
+    const text = await r.text();
+    return {
+      status: r.status,
+      headers: r.headers,
+      json: ct.includes('application/json') ? JSON.parse(text) : null,
+      text,
+    };
+  }
+
+  async function loginAs(email) {
+    const r = await apiReq('/api/v1/login', 'POST', { email, password: pw });
+    assert.equal(r.status, 200, r.text);
+    const cookie = r.headers.getSetCookie().map(s => s.split(';')[0]).join('; ');
+    return { cookie, csrf: r.json.csrfToken };
+  }
+
+  const adminSess = await loginAs('admin@mail.smarttechllc.am');
+  const aliceSess = await loginAs('alice@mail.smarttechllc.am');
+  const bobSess = await loginAs('bob@mail.smarttechllc.am');
+
+  // 1. SSRF check blocks private metadata IPs
+  await assert.rejects(
+    () => assertAllowedMailHost('169.254.169.254', { allowCustomHost: true, allowedHosts: [] }, { isTest: false, integrations: {} }),
+    err => err?.status === 403
+  );
+
+  // 2. Employee cannot read/write Admin webmail system settings
+  assert.equal((await apiReq('/api/v1/admin/webmail/settings', 'GET', undefined, aliceSess)).status, 403);
+
+  // 3. Super Admin configures localhost TLS IMAPS/SMTPS + cPanel UAPI
+  const sysSave = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    enabled: true,
+    imapHost: '127.0.0.1',
+    imapPort: imaps.port,
+    imapSecurity: 'tls',
+    smtpHost: '127.0.0.1',
+    smtpPort: smtps.port,
+    smtpSecurity: 'tls',
+    allowedHosts: '127.0.0.1,localhost,mail.smarttechllc.am',
+    autoMode: 'auto_and_manual',
+    cpanelUrl: cpUrl,
+    cpanelUser: 'cpadmin',
+    cpanelToken: 'CPANEL_SECRET_API_TOKEN_999',
+  }, adminSess);
+  assert.equal(sysSave.status, 200, sysSave.text);
+  assert.equal(sysSave.json.settings.cpanelTokenConfigured, true);
+  assert.ok(!sysSave.text.includes('CPANEL_SECRET_API_TOKEN_999'));
+
+  // 4. Admin pre-configures Alice automatically -> Alice logs in already connected!
+  const preAlice = await apiReq('/api/v1/admin/webmail/users/2', 'PUT', {
+    email: 'alice@mail.smarttechllc.am',
+    password: 'AliceMail#2026!',
+    verifyNow: true,
+  }, adminSess);
+  assert.equal(preAlice.status, 200, preAlice.text);
+  assert.equal(preAlice.json.verified, true, preAlice.text);
+
+  const stAlice = await apiReq('/api/v1/webmail/status', 'GET', undefined, aliceSess);
+  assert.equal(stAlice.status, 200);
+  assert.equal(stAlice.json.account.readyForAutoConnect, true);
+
+  // 5. Alice lists folders (verifies UTF-7 Cyrillic decoding + unseen count) and messages
+  const foldersRes = await apiReq('/api/v1/webmail/folders', 'GET', undefined, aliceSess);
+  assert.equal(foldersRes.status, 200, foldersRes.text);
+  const inboxFolder = foldersRes.json.folders.find(f => f.path === 'INBOX');
+  assert.equal(inboxFolder.unseen, 1);
+  assert.ok(foldersRes.json.folders.some(f => f.displayName === 'Архив-Тест'));
+
+  const listRes = await apiReq('/api/v1/webmail/messages?mailbox=INBOX&page=1', 'GET', undefined, aliceSess);
+  assert.equal(listRes.status, 200, listRes.text);
+  assert.equal(listRes.json.total, 1);
+  assert.equal(listRes.json.messages[0].subject, 'Коммерческое предложение — SmartTech PM');
+
+  // 6. Alice reads message 101 + sandboxed HTML response security headers + inline vs attachment download
+  const msgRes = await apiReq('/api/v1/webmail/messages/101?mailbox=INBOX', 'GET', undefined, aliceSess);
+  assert.equal(msgRes.status, 200, msgRes.text);
+  assert.equal(msgRes.json.hasHtml, true);
+  assert.equal(msgRes.json.blockedImages, 1);
+  assert.ok(msgRes.json.attachments.some(a => a.filename === 'proposal.pdf'));
+
+  const htmlRes = await apiReq(msgRes.json.htmlUrl, 'GET', undefined, aliceSess);
+  assert.equal(htmlRes.status, 200);
+  assert.equal(htmlRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+  assert.match(htmlRes.headers.get('content-security-policy'), /frame-ancestors 'self'/);
+  assert.ok(!htmlRes.text.includes('<script'));
+
+  const pdfAtt = msgRes.json.attachments.find(a => a.filename === 'proposal.pdf');
+  const dlInline = await apiReq(`${pdfAtt.downloadUrl}&inline=1`, 'GET', undefined, aliceSess);
+  assert.equal(dlInline.status, 200);
+  assert.match(dlInline.headers.get('content-disposition'), /^inline;/);
+
+  // 7. Alice converts email + proposal.pdf to a PM task draft -> stored encrypted in file_blobs
+  const prepRes = await apiReq('/api/v1/webmail/messages/101/prepare-task', 'POST', {
+    mailbox: 'INBOX',
+    attachmentIndexes: [pdfAtt.index],
+  }, aliceSess);
+  assert.equal(prepRes.status, 200, prepRes.text);
+  assert.equal(prepRes.json.files.length, 1);
+  assert.equal(prepRes.json.files[0].originalName, 'proposal.pdf');
+  // Bob cannot download Alice's newly imported email file or access Alice's mail
+  assert.equal((await apiReq(`/api/v1/files/${prepRes.json.files[0].id}/download`, 'GET', undefined, bobSess)).status, 403);
+  assert.equal((await apiReq('/api/v1/webmail/messages?mailbox=INBOX', 'GET', undefined, bobSess)).status, 400);
+
+  // 8. Alice sends reply via SMTPS -> verify delivered AND APPENDed to IMAP Sent
+  const sendRes = await apiReq('/api/v1/webmail/send', 'POST', {
+    to: 'client@example.org',
+    subject: 'Re: Коммерческое предложение',
+    text: 'Thank you! Task created in SmartTech PM.',
+    inReplyTo: '<msg-101@example.org>',
+    fileIds: [prepRes.json.files[0].id],
+  }, aliceSess);
+  assert.equal(sendRes.status, 200, sendRes.text);
+  assert.equal(sendRes.json.savedSentCopy, true);
+  assert.equal(smtps.messages.length, 1);
+  assert.equal(imaps.mailboxes.get('Sent').length, 1);
+
+  // 9. Manual setup for Bob: wrong password -> 401; valid password -> 200 -> connect -> disconnect
+  const badTest = await apiReq('/api/v1/webmail/test', 'POST', {
+    password: 'WrongPassword1!',
+  }, bobSess);
+  assert.equal(badTest.status, 401);
+
+  const bobConn = await apiReq('/api/v1/webmail/connect', 'POST', {
+    password: 'BobMail#2026!',
+  }, bobSess);
+  assert.equal(bobConn.status, 200, bobConn.text);
+  assert.equal(bobConn.json.account.connected, true);
+
+  // 10. Verify encrypted store & DATA_ENCRYPTION_KEY validation cover mail tables cleanly
+  const inv = inspectEncryptedRecords(db, cfg);
+  assert.equal(inv.mailSystem, 1);
+  assert.equal(inv.mailAccounts, 2);
+  const keyCheck = validateDataKeyAgainstEncryptedStore(db, cfg, { sampleOnly: false, checkFilesDisk: false });
+  assert.ok(keyCheck.categories.includes('mail_system_settings.cpanel_token_enc'));
+  assert.ok(keyCheck.categories.includes('user_mail_accounts.password_enc'));
+
+  // 11. Super Admin auto-provisions Bob via cPanel UAPI mock
+  const provRes = await apiReq('/api/v1/admin/webmail/users/3/provision', 'POST', {
+    email: 'bob@mail.smarttechllc.am',
+    quotaMb: 2048,
+  }, adminSess);
+  assert.equal(provRes.status, 200, provRes.text);
+  assert.equal(provRes.json.account.authMode, 'auto_cpanel');
+  assert.equal(cpanelCalls.length, 1);
+  assert.equal(cpanelCalls[0].auth, 'cpanel cpadmin:CPANEL_SECRET_API_TOKEN_999');
+
+  // 12. Flagging & moving messages (including to Cyrillic IMAP folder)
+  const flagRes = await apiReq('/api/v1/webmail/messages/101/flags', 'POST', {
+    mailbox: 'INBOX',
+    flagged: true,
+    seen: true,
+  }, aliceSess);
+  assert.equal(flagRes.status, 200, flagRes.text);
+  assert.equal(imaps.mailboxes.get('INBOX')[0].flags.has('\\Flagged'), true);
+
+  const moveRes = await apiReq('/api/v1/webmail/messages/101/move', 'POST', {
+    mailbox: 'INBOX',
+    targetMailbox: 'Архив-Тест',
+  }, aliceSess);
+  assert.equal(moveRes.status, 200, moveRes.text);
+  assert.equal(imaps.mailboxes.get('INBOX').length, 0);
+  assert.equal(imaps.mailboxes.get(cyrFolder).length, 1);
+
+  // 13. Disconnect wipes password
+  const discRes = await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, bobSess);
+  assert.equal(discRes.status, 200);
+  const bobAfter = db.get('SELECT status, password_enc FROM user_mail_accounts WHERE user_id = 3');
+  assert.equal(bobAfter.status, 'revoked');
+  assert.equal(bobAfter.password_enc, null);
+
+  // 14. Soft-deleting employee revokes & wipes corporate mail credentials
+  db.run('CREATE TABLE IF NOT EXISTS push_subscriptions (user_id INTEGER)');
+  const delAlice = await apiReq('/api/v1/users/2', 'DELETE', { confirm: true }, adminSess);
+  assert.equal(delAlice.status, 200, delAlice.text);
+  const aliceAfter = db.get('SELECT status, password_enc, last_error FROM user_mail_accounts WHERE user_id = 2');
+  assert.equal(aliceAfter.status, 'revoked');
+  assert.equal(aliceAfter.password_enc, null);
+  assert.equal(aliceAfter.last_error, 'user_deleted');
+});

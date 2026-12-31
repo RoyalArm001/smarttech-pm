@@ -710,6 +710,16 @@ export function softDeleteEmployee(db, cfg, {
       nowSql, uid
     );
     db.run('DELETE FROM integration_oauth_states WHERE user_id = ?', uid);
+    try {
+      db.run(
+        `UPDATE user_mail_accounts
+         SET status = 'revoked', password_enc = NULL, last_error = 'user_deleted', updated_at = ?
+         WHERE user_id = ?`,
+        nowSql, uid
+      );
+    } catch (mailErr) {
+      if (!isMissingSchemaError(mailErr)) throw mailErr;
+    }
     db.run('DELETE FROM file_shares WHERE shared_with = ?', uid);
 
     if (typeof _beforeCommitHook === 'function') {
