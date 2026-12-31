@@ -4426,6 +4426,30 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
   align-items:stretch;
   overflow:hidden;
 }
+.wm-workspace.is-folders-collapsed{
+  grid-template-columns:minmax(290px,380px) minmax(0,1fr);
+}
+.wm-workspace.is-folders-collapsed .wm-sidebar{display:none}
+.wm-rail-close-btn:hover{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 50%,var(--line))}
+.wm-collapsed-bar{
+  padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel-alt);flex:0 0 auto;
+}
+.wm-open-folders-btn{
+  width:100%;display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:9px;
+  border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;
+  font-size:13px;text-align:left;transition:border-color .14s ease,background .14s ease;
+}
+.wm-open-folders-btn:hover{border-color:var(--accent);background:var(--accent-weak);color:var(--accent)}
+.wm-open-folders-lbl{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wm-open-chev{font-size:16px;line-height:1;font-weight:700;opacity:.7;flex:0 0 auto}
+.wm-extra-folders-toggle{
+  display:flex;align-items:center;gap:6px;width:100%;margin-top:4px;padding:6px 10px;
+  border:0;border-top:1px dashed var(--line);background:transparent;color:var(--muted);
+  font-size:12px;font-weight:600;text-align:left;cursor:pointer;
+}
+.wm-extra-folders-toggle:hover{color:var(--text)}
+.wm-folder-sub{padding-left:16px;font-size:12.5px}
+.wm-folder-count-muted{background:var(--line);color:var(--text)}
 .wm-sidebar,.wm-list-pane,.wm-view-pane{
   background:var(--panel);
   border:1px solid var(--line);
@@ -4738,6 +4762,7 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
 
 @media(max-width:1024px){
   .wm-workspace{grid-template-columns:196px minmax(230px,280px) minmax(0,1fr)}
+  .wm-workspace.is-folders-collapsed{grid-template-columns:minmax(240px,310px) minmax(0,1fr)}
 }
 @media(max-width:860px){
   #app[data-view="mail"]:has(.wm-workspace),

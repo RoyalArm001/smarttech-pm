@@ -16,10 +16,94 @@
     viewMode: 'html',
     expandedReader: false,
     mobilePane: 'list',
+    foldersCollapsed: false,
+    extraFoldersOpen: false,
+    _prefLoadedForUser: null,
     loadingMsg: false,
     unreadInboxCount: 0,
     lastAuthError: '',
   };
+
+  function collapsedPrefKey(userId) {
+    return `smarttech_wm_folders_collapsed_${Number(userId || 0) || 'default'}`;
+  }
+
+  function readCollapsedPref(userId) {
+    try { return window.localStorage?.getItem(collapsedPrefKey(userId)) === '1'; } catch { return false; }
+  }
+
+  function writeCollapsedPref(userId, collapsed) {
+    try {
+      if (collapsed) window.localStorage?.setItem(collapsedPrefKey(userId), '1');
+      else window.localStorage?.removeItem(collapsedPrefKey(userId));
+    } catch { /* ignore storage limits */ }
+  }
+
+  function partitionFolders(rawFolders, activeMailbox) {
+    const list = Array.isArray(rawFolders) ? rawFolders : [];
+    const specialRoles = new Set(['inbox', 'sent', 'drafts', 'archive', 'junk', 'trash']);
+    const canonicalLeafPref = {
+      inbox: ['inbox'],
+      sent: ['sent', 'sent items', 'sent messages', 'отправленные'],
+      drafts: ['drafts', 'draft', 'черновики'],
+      trash: ['trash', 'deleted', 'deleted items', 'deleted messages', 'корзина', 'bin'],
+      junk: ['junk', 'spam', 'junk email', 'junk e-mail', 'спам'],
+      archive: ['archive', 'archives', 'all mail', 'архив'],
+    };
+    const roleGroups = new Map();
+    const custom = [];
+
+    for (const f of list) {
+      const role = String(f?.role || 'other').toLowerCase();
+      if (!specialRoles.has(role)) {
+        custom.push(f);
+        continue;
+      }
+      const arr = roleGroups.get(role) || [];
+      arr.push(f);
+      roleGroups.set(role, arr);
+    }
+
+    const score = f => {
+      const path = String(f?.path || f?.name || '').toLowerCase();
+      const leaf = path.split(/[./]/).pop() || path;
+      const pref = canonicalLeafPref[String(f?.role || '').toLowerCase()] || [];
+      const leafIdx = pref.indexOf(leaf);
+      return [
+        f?.isSecondaryAlias ? 0 : 1,
+        Number(f?.unseen || 0) > 0 ? 1 : 0,
+        Number(f?.total || 0) > 0 ? 1 : 0,
+        f?.hasSpecialAttr ? 1 : 0,
+        leafIdx === -1 ? 0 : (pref.length - leafIdx),
+        /^inbox[./]/i.test(path) ? 0 : 1,
+        -path.length,
+      ];
+    };
+
+    const primary = [];
+    const extraAliases = [];
+    for (const [, arr] of roleGroups.entries()) {
+      arr.sort((a, b) => {
+        const sa = score(a);
+        const sb = score(b);
+        for (let i = 0; i < sa.length; i++) {
+          if (sb[i] !== sa[i]) return sb[i] - sa[i];
+        }
+        return String(a.path || '').localeCompare(String(b.path || ''));
+      });
+      primary.push(arr[0]);
+      for (let i = 1; i < arr.length; i++) {
+        const dup = arr[i];
+        const hasMail = Number(dup.total || 0) > 0 || Number(dup.unseen || 0) > 0 || dup.path === activeMailbox;
+        if (hasMail) extraAliases.push({ ...dup, isSecondaryAlias: true });
+      }
+    }
+
+    const order = { inbox: 0, sent: 1, drafts: 2, archive: 3, junk: 4, trash: 5, other: 6 };
+    primary.push(...custom);
+    primary.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || String(a.path || '').localeCompare(String(b.path || '')));
+    return { primary, extraAliases, visibleFolders: [...primary, ...extraAliases] };
+  }
 
   function clearState() {
     state.status = null;
@@ -35,6 +119,9 @@
     state.viewMode = 'html';
     state.expandedReader = false;
     state.mobilePane = 'list';
+    state.foldersCollapsed = false;
+    state.extraFoldersOpen = false;
+    state._prefLoadedForUser = null;
     state.loadingMsg = false;
     state.unreadInboxCount = 0;
     state.lastAuthError = '';
@@ -875,6 +962,11 @@
     if (!isCurrent()) return;
     if (state.status?.account?.email && state.status.account.email !== statusResp.account?.email) clearState();
     const acct = statusResp.account || {};
+    const currentUserId = Number(baseCtx?.getMe?.()?.id || acct.userId || 0) || 0;
+    if (state._prefLoadedForUser !== currentUserId) {
+      state.foldersCollapsed = readCollapsedPref(currentUserId);
+      state._prefLoadedForUser = currentUserId;
+    }
     if (state.status?.account?.status === 'needs_reauth' && acct.status !== 'needs_reauth') state.lastAuthError = '';
     state.status = statusResp;
     const accounts = (statusResp.accounts || []).filter(a => a.configured);
@@ -976,7 +1068,11 @@
       const startNum = state.total ? ((state.page - 1) * state.pageSize + 1) : 0;
       const endNum = Math.min(state.total, state.page * state.pageSize);
       const displayFolder = window.SmartTechWebmailViewer?.folderDisplayName || (f => (typeof f === 'object' ? f.path : f));
-      const activeFolderObj = (state.folders || []).find(f => f.path === state.mailbox) || state.mailbox;
+      const { primary: primaryFolders, extraAliases, visibleFolders } = partitionFolders(state.folders, state.mailbox);
+      const activeFolderObj = visibleFolders.find(f => f.path === state.mailbox) || state.mailbox;
+      const activeUnseen = typeof activeFolderObj === 'object' ? Number(activeFolderObj.unseen || 0) : 0;
+      const extraHasActive = extraAliases.some(f => f.path === state.mailbox);
+      const showExtraFolders = state.extraFoldersOpen || extraHasActive;
 
       const rawMsgs = Array.isArray(state.messages) ? state.messages : [];
       const shownMsgs = rawMsgs.filter(m => {
@@ -988,29 +1084,55 @@
       const starredLoaded = rawMsgs.filter(m => m.flagged).length;
 
       viewEl.innerHTML = `
-        <div class="wm-workspace ${state.mobilePane === 'view' && state.selectedUid ? 'is-mobile-view' : ''}">
+        <div class="wm-workspace ${state.mobilePane === 'view' && state.selectedUid ? 'is-mobile-view' : ''} ${state.foldersCollapsed ? 'is-folders-collapsed' : ''}">
           <div class="wm-sidebar" role="region" aria-label="${esc(tr('Папки почты'))}">
             <div class="wm-acct-pill">
               <div class="wm-acct-top">
                 <span class="wm-inline-dot is-active" title="${esc(tr('Корпоративная почта активна'))}" aria-hidden="true"></span>
                 ${picker || `<div class="wm-acct-email" data-no-translate title="${esc(acct.email || '')}">${esc(acct.email || '')}</div>`}
                 <button type="button" class="wm-rail-icon-btn" id="wmRailTestBtn" title="${esc(tr('Проверить подключение'))}" aria-label="${esc(tr('Проверить подключение'))}">↻</button>
+                <button type="button" class="wm-rail-icon-btn wm-rail-close-btn" id="wmBtnCloseFolders" title="${esc(tr('Скрыть панель папок'))}" aria-label="${esc(tr('Скрыть панель папок'))}" aria-expanded="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
               </div>
               <div class="wm-acct-host sub" data-no-translate>${esc(acct.imapHost || statusResp.defaults?.imapHost || '')}</div>
               <button type="button" class="btn primary wm-rail-compose" id="wmRailCompose">+ ${esc(tr('Написать письмо'))}</button>
             </div>
             <nav class="wm-folders" aria-label="${esc(tr('Папки почты'))}">
-              ${(state.folders || []).map(f => `
+              ${primaryFolders.map(f => `
                 <button type="button" class="wm-folder-btn ${f.path === state.mailbox ? 'is-active' : ''}" data-wm-folder="${esc(f.path)}">
                   <span class="wm-folder-ico">${folderSvg(f)}</span>
-                  <span class="wm-folder-name">${esc(displayFolder(f, tr, state.folders))}</span>
+                  <span class="wm-folder-name">${esc(displayFolder(f, tr, primaryFolders))}</span>
                   ${Number(f.unseen || 0) > 0 ? `<span class="wm-folder-count">${Number(f.unseen)}</span>` : ''}
                 </button>
               `).join('')}
+              ${extraAliases.length ? `
+                <button type="button" class="wm-extra-folders-toggle" id="wmExtraFoldersToggle" aria-expanded="${showExtraFolders ? 'true' : 'false'}">
+                  <span aria-hidden="true">${showExtraFolders ? '▾' : '▸'}</span>
+                  <span>${esc(tr('Доп. папки'))} (${extraAliases.length})</span>
+                </button>
+                ${showExtraFolders ? extraAliases.map(f => `
+                  <button type="button" class="wm-folder-btn wm-folder-sub ${f.path === state.mailbox ? 'is-active' : ''}" data-wm-folder="${esc(f.path)}">
+                    <span class="wm-folder-ico">${folderSvg(f)}</span>
+                    <span class="wm-folder-name">${esc(displayFolder(f, tr, visibleFolders))}</span>
+                    <span class="wm-folder-count wm-folder-count-muted">${Number(f.unseen || f.total || 0)}</span>
+                  </button>
+                `).join('') : ''}
+              ` : ''}
             </nav>
           </div>
 
           <section class="wm-list-pane" aria-label="${esc(tr('Список писем'))}">
+            ${state.foldersCollapsed ? `
+              <div class="wm-collapsed-bar">
+                <button type="button" class="wm-open-folders-btn" id="wmBtnOpenFolders" title="${esc(tr('Показать панель папок'))}" aria-expanded="false">
+                  <span class="wm-folder-ico">${folderSvg(activeFolderObj)}</span>
+                  <span class="wm-open-folders-lbl">${esc(tr('Папки'))}: <b>${esc(displayFolder(activeFolderObj, tr, primaryFolders))}</b></span>
+                  ${activeUnseen > 0 ? `<span class="wm-folder-count">${activeUnseen}</span>` : ''}
+                  <span class="wm-open-chev" aria-hidden="true">›</span>
+                </button>
+              </div>
+            ` : ''}
             <form class="wm-search-bar" id="wmSearchForm">
               <input type="search" id="wmSearchInput" value="${esc(state.q)}" placeholder="${esc(tr('Поиск по теме или отправителю…'))}">
               <button type="submit" class="btn sm">${esc(tr('Найти'))}</button>
@@ -1068,6 +1190,22 @@
 
       wirePicker();
       viewEl.querySelector('#wmRailCompose')?.addEventListener('click', () => openCompose({ mode: 'new' }));
+      viewEl.querySelector('#wmBtnCloseFolders')?.addEventListener('click', () => {
+        state.foldersCollapsed = true;
+        writeCollapsedPref(currentUserId, true);
+        drawWorkspace();
+        viewEl.querySelector('#wmBtnOpenFolders')?.focus();
+      });
+      viewEl.querySelector('#wmBtnOpenFolders')?.addEventListener('click', () => {
+        state.foldersCollapsed = false;
+        writeCollapsedPref(currentUserId, false);
+        drawWorkspace();
+        viewEl.querySelector('#wmBtnCloseFolders')?.focus();
+      });
+      viewEl.querySelector('#wmExtraFoldersToggle')?.addEventListener('click', () => {
+        state.extraFoldersOpen = !showExtraFolders;
+        drawWorkspace();
+      });
 
       viewEl.querySelectorAll('[data-wm-lfilter]').forEach(btn => {
         btn.onclick = () => {
@@ -1142,10 +1280,11 @@
     const renderViewerPane = () => {
       const host = document.getElementById('wmViewPane');
       if (!host || !window.SmartTechWebmailViewer) return;
+      const { visibleFolders } = partitionFolders(state.folders, state.mailbox);
       window.SmartTechWebmailViewer.renderMessage(host, {
         message: state.activeMessage,
         mailbox: state.mailbox,
-        folders: state.folders,
+        folders: visibleFolders,
         viewMode: state.viewMode,
         expanded: state.expandedReader,
         loading: state.loadingMsg,

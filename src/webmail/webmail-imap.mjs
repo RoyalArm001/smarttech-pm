@@ -398,6 +398,92 @@ class ImapConnection {
   }
 }
 
+const CANONICAL_LEAF_PRIORITY = {
+  inbox: ['inbox'],
+  sent: ['sent', 'sent items', 'sent messages', 'отправленные'],
+  drafts: ['drafts', 'draft', 'черновики'],
+  trash: ['trash', 'deleted', 'deleted items', 'deleted messages', 'корзина', 'bin'],
+  junk: ['junk', 'spam', 'junk email', 'junk e-mail', 'спам'],
+  archive: ['archive', 'archives', 'all mail', 'архив'],
+};
+
+const SPECIAL_ATTR_BY_ROLE = {
+  sent: '\\SENT',
+  drafts: '\\DRAFTS',
+  trash: '\\TRASH',
+  junk: '\\JUNK',
+  archive: '\\ARCHIVE',
+};
+
+function hasMatchingSpecialAttr(role, attrs = []) {
+  const expected = SPECIAL_ATTR_BY_ROLE[role];
+  return Boolean(expected && attrs.some(a => String(a).toUpperCase() === expected));
+}
+
+function rankSpecialFolderCandidate(item) {
+  const clean = decodeModifiedUtf7(item.id || item.rawName || item.path || '').toLowerCase();
+  const leaf = clean.split(/[./]/).pop() || clean;
+  const prefList = CANONICAL_LEAF_PRIORITY[item.role] || [];
+  const leafIdx = prefList.indexOf(leaf);
+  const leafScore = leafIdx === -1 ? 0 : (prefList.length - leafIdx);
+  const nestedScore = /^inbox[./]/i.test(clean) ? 0 : 1;
+  return [
+    Number(item.unseen || 0) > 0 ? 1 : 0,
+    Number(item.total || 0) > 0 ? 1 : 0,
+    item.hasSpecialAttr ? 1 : 0,
+    leafScore,
+    nestedScore,
+    -clean.length,
+  ];
+}
+
+function compareSpecialCandidates(a, b) {
+  const ra = rankSpecialFolderCandidate(a);
+  const rb = rankSpecialFolderCandidate(b);
+  for (let i = 0; i < ra.length; i++) {
+    if (rb[i] !== ra[i]) return rb[i] - ra[i];
+  }
+  return String(a.name || a.displayName || '').localeCompare(String(b.name || b.displayName || ''));
+}
+
+export function deduplicateImapMailboxes(items) {
+  const list = Array.isArray(items) ? items : [];
+  const byRole = new Map();
+  const custom = [];
+
+  for (const item of list) {
+    if (!item || item.role === 'other') {
+      custom.push({ ...item, isSecondaryAlias: false });
+      continue;
+    }
+    const group = byRole.get(item.role) || [];
+    group.push(item);
+    byRole.set(item.role, group);
+  }
+
+  const primary = [];
+  const nonEmptyAliases = [];
+  for (const [, group] of byRole.entries()) {
+    group.sort(compareSpecialCandidates);
+    const [canonical, ...dups] = group;
+    primary.push({ ...canonical, isSecondaryAlias: false });
+    for (const dup of dups) {
+      if (Number(dup.total || 0) > 0 || Number(dup.unseen || 0) > 0) {
+        nonEmptyAliases.push({ ...dup, isSecondaryAlias: true, primaryPath: canonical.path });
+      }
+    }
+  }
+
+  const order = { inbox: 0, sent: 1, drafts: 2, archive: 3, junk: 4, trash: 5, other: 6 };
+  const merged = [...primary, ...custom, ...nonEmptyAliases];
+  merged.sort((a, b) => {
+    const aliasDiff = Number(Boolean(a.isSecondaryAlias)) - Number(Boolean(b.isSecondaryAlias));
+    if (aliasDiff !== 0) return aliasDiff;
+    return (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name);
+  });
+  return merged;
+}
+
 function classifyFolderRole(rawName, attrs = []) {
   const upperAttrs = attrs.map(a => a.toUpperCase());
   if (upperAttrs.includes('\\NOSELECT')) return 'noselect';
@@ -494,13 +580,12 @@ export async function listImapMailboxes(connOpts) {
         name: f.displayName,
         displayName: f.displayName,
         role,
+        hasSpecialAttr: hasMatchingSpecialAttr(role, f.attrs),
         total: status.total,
         unseen: status.unseen,
       });
     }
-    const order = { inbox: 0, sent: 1, drafts: 2, archive: 3, junk: 4, trash: 5, other: 6 };
-    out.sort((a, b) => (order[a.role] ?? 9) - (order[b.role] ?? 9) || a.name.localeCompare(b.name));
-    return out;
+    return deduplicateImapMailboxes(out);
   } finally {
     await client.logoutAndClose();
   }
@@ -701,8 +786,19 @@ export async function saveImapSentCopy(connOpts, rawMimeStr) {
     await client.connect();
     await client.login();
     const res = await client.cmd('LIST "" "*"');
-    const folders = res.lines.map(parseListLine).filter(Boolean);
-    const sent = folders.find(f => classifyFolderRole(f.rawName, f.attrs) === 'sent');
+    const candidates = res.lines
+      .map(parseListLine)
+      .filter(Boolean)
+      .map(f => ({
+        ...f,
+        role: classifyFolderRole(f.rawName, f.attrs),
+        hasSpecialAttr: hasMatchingSpecialAttr('sent', f.attrs),
+        total: 0,
+        unseen: 0,
+      }))
+      .filter(f => f.role === 'sent');
+    candidates.sort(compareSpecialCandidates);
+    const sent = candidates[0];
     if (!sent) return { saved: false };
     await client.appendMessage(sent.displayName, rawMimeStr, ['\\Seen']);
     return { saved: true, mailbox: sent.displayName };

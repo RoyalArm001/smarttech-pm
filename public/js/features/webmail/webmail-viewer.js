@@ -75,12 +75,19 @@
     if (role === 'other' || !Array.isArray(allFolders) || allFolders.length < 2) {
       return baseLabel;
     }
+    if (folderOrPath && typeof folderOrPath === 'object' && folderOrPath.isSecondaryAlias) {
+      const suffix = shortMailboxSuffix(raw);
+      return suffix && suffix.toLowerCase() !== baseLabel.toLowerCase() ? `${baseLabel} · ${suffix}` : `${baseLabel} · ${raw}`;
+    }
 
     const peers = allFolders.filter(item => canonicalFolderRole(item) === role);
     if (peers.length <= 1) return baseLabel;
 
-    // Pick a single canonical primary folder per role (shortest clean path first)
+    // Pick a single canonical primary folder per role (shortest non-nested path first)
     const ranked = [...peers].sort((a, b) => {
+      const aSec = Number(Boolean(typeof a === 'object' && a.isSecondaryAlias));
+      const bSec = Number(Boolean(typeof b === 'object' && b.isSecondaryAlias));
+      if (aSec !== bSec) return aSec - bSec;
       const pa = String(typeof a === 'object' ? (a.path || '') : a);
       const pb = String(typeof b === 'object' ? (b.path || '') : b);
       const aNested = /^inbox[./]/i.test(pa) ? 1 : 0;

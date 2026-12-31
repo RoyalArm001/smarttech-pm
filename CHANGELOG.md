@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.5 — 2026-12-31
+
+**Deduplicated Special IMAP Folders & Closable Folder Panel (Schema `035`)**
+
+- **Deduplicate Special IMAP Folders (`src/webmail/webmail-imap.mjs`, `public/js/features/webmail/webmail-{ui,viewer}.js`):**
+  - Added canonical ranking (`rankSpecialFolderCandidate`, `deduplicateImapMailboxes`) across special roles (`inbox`, `sent`, `drafts`, `archive`, `junk`, `trash`) preferring non-empty folders, matching RFC 6154 `\SpecialUse` flags, and standard folder names while also improving Sent copy folder selection (`saveImapSentCopy`).
+  - Automatically hides empty duplicate folders (`spam`, `INBOX.Junk`, `INBOX.Archive` when `total === 0 && unseen === 0`) so users never see multiple Spam or Archive folders; non-empty secondary aliases remain accessible cleanly inside a collapsible **`Доп. папки`** section.
+- **Closable / Collapsible Mail Folder Panel (`public/js/features/webmail/webmail-ui.js`, `public/styles/app.css`, `public/js/core/i18n.js`):**
+  - Added a visible close **`×`** button (`#wmBtnCloseFolders`) in the folder rail header to hide the left folder pane on desktop, tablet, and mobile (`is-folders-collapsed`, per-user `localStorage` persistence), expanding the email list and reader width and providing a crisp one-click reopen bar (`#wmBtnOpenFolders`).
+  - Added regression assertions across `tests/features/webmail.test.mjs` and `tests/browser/browser-webmail-connection.mjs`.
+
 ## 2.4.4 — 2026-12-31
 
 **`openEmpActionMenu` Isolated-Slice Guard Fix, Sidebar UI Refresh & Winter Mode (Schema `035`)**

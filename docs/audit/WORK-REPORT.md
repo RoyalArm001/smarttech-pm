@@ -1078,3 +1078,10 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 - On `4406932` (`v2.4.3`), `server` (`4/4` Node matrices), `mobile`, `hosting`, and `mysql-staging` all passed CI while `browser` failed in `tests/browser/browser-file-preview.mjs` (`ReferenceError: canManageTargetSecurity is not defined` inside `openEmpActionMenu()` when `browser-file-preview.mjs` evaluates the `closeEmpActionMenu..inviteModeLabel` slice).
 - Restored `typeof canManageTargetSecurity !== 'function' ||` guard inside `openEmpActionMenu()` in `public/js/core/app.js`, preserved concurrent sidebar SVG refresh + winter snow mode ([Codex Sidebar Snow log](worklogs/codex/codex-2026-12-31-sidebar-snow.md), `tests/browser/browser-sidebar-snow.mjs`), rebuilt bundles (`2.4.4`), verified full regression + Playwright browser suites, and bumped cleanly to **`v2.4.4`** (Schema `035`).
+
+### 55.10 `v2.4.5` — Deduplicated IMAP Special Folders & Closable Mail Folder Sidebar (2026-12-31)
+
+- **Root causes fixed:**
+  - cPanel/Dovecot accounts with multiple aliases per special role (`INBOX.Junk`, `Junk`, `spam`, `INBOX.Archive`, `Archive`) rendered duplicate top-level `Սպամ` and `Արխիվ` entries in the mail folder rail and move menu. Added `deduplicateImapMailboxes()` (`src/webmail/webmail-imap.mjs`) + frontend `partitionFolders()` (`public/js/features/webmail/webmail-ui.js`) suppressing empty special-role duplicates and tucking any non-empty secondary aliases behind **`Доп. папки`**.
+  - Added close/collapse button (`#wmBtnCloseFolders`) and reopen bar (`#wmBtnOpenFolders`) on `.wm-sidebar` (`.wm-workspace.is-folders-collapsed`) with per-user persistence and full HY/RU/EN translations (`public/styles/app.css`, `public/js/core/i18n.js`).
+- Added targeted regression coverage in `tests/features/webmail.test.mjs` and `tests/browser/browser-webmail-connection.mjs`.

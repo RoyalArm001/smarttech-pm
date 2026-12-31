@@ -50,7 +50,18 @@ try {
       return route.fulfill({ status: 404, json: { code: 'MAIL_ACCOUNT_MISSING' } });
     }
     if (path === '/webmail/status') return ok({ enabled, account, accounts, autoMode: 'auto_and_manual', defaults });
-    if (path === '/webmail/folders') return ok({ folders: [{ path: 'INBOX', name: 'INBOX' }] });
+    if (path === '/webmail/folders') return ok({
+      folders: [
+        { path: 'INBOX', name: 'INBOX', role: 'inbox', total: 1, unseen: 1 },
+        { path: 'Sent', name: 'Sent', role: 'sent', total: 0, unseen: 0 },
+        { path: 'Archive', name: 'Archive', role: 'archive', total: 0, unseen: 0 },
+        { path: 'INBOX.Archive', name: 'INBOX.Archive', role: 'archive', total: 0, unseen: 0 },
+        { path: 'INBOX.Junk', name: 'INBOX.Junk', role: 'junk', hasSpecialAttr: true, total: 0, unseen: 0 },
+        { path: 'Junk', name: 'Junk', role: 'junk', total: 0, unseen: 0 },
+        { path: 'spam', name: 'spam', role: 'junk', total: 0, unseen: 0 },
+        { path: 'Trash', name: 'Trash', role: 'trash', total: 0, unseen: 0 },
+      ],
+    });
     if (path === '/webmail/messages') {
       if (authFailure) return route.fulfill({ status: 401, json: { code: 'MAIL_AUTH_FAILED', error: 'Mail authentication failed' } });
       return ok({ messages: [] });
@@ -82,6 +93,13 @@ try {
   await nav.click();
   await page.locator('.wm-workspace').waitFor();
   assert.equal(await forbidden.count(), 0);
+  // Duplicate Spam/Archive folders collapse to 1 each, and folder panel closes/reopens via X / Open buttons
+  assert.equal(await page.locator('[data-wm-folder]').count(), 5);
+  await page.locator('#wmBtnCloseFolders').click();
+  await page.locator('.wm-workspace.is-folders-collapsed').waitFor();
+  assert.equal(await page.locator('.wm-sidebar').isVisible(), false);
+  await page.locator('#wmBtnOpenFolders').click();
+  await page.locator('.wm-sidebar').waitFor({ state: 'visible' });
   await page.locator('.wm-mail-picker').selectOption('second');
   await page.locator('.wm-workspace').waitFor();
   assert.ok(requests.some(r => r.path === '/webmail/messages' && r.id === 'second'));

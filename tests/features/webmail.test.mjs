@@ -20,7 +20,7 @@ import { openDatabase } from '../../src/db/db.mjs';
 import { runMigrations } from '../../src/db/migrate.mjs';
 import { createRoutes } from '../../src/routes/routes.mjs';
 import { verifySmtpConnection, sendMailWithSmtp } from '../../src/mail/mail.mjs';
-import { decodeModifiedUtf7, encodeModifiedUtf7 } from '../../src/webmail/webmail-imap.mjs';
+import { decodeModifiedUtf7, encodeModifiedUtf7, deduplicateImapMailboxes } from '../../src/webmail/webmail-imap.mjs';
 import { parseMimeMessage, sanitizeEmailHtml } from '../../src/webmail/webmail-mime.mjs';
 import { assertAllowedMailHost } from '../../src/webmail/webmail-store.mjs';
 
@@ -443,6 +443,11 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
         raw: buildSampleMimeEmail(),
       }],
       Sent: [],
+      'INBOX.Archive': [],
+      Archive: [],
+      'INBOX.Junk': [],
+      Junk: [],
+      spam: [],
       Trash: [],
       [cyrFolder]: [],
     },
@@ -616,6 +621,20 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
   const inboxFolder = foldersRes.json.folders.find(f => f.path === 'INBOX');
   assert.equal(inboxFolder.unseen, 1);
   assert.ok(foldersRes.json.folders.some(f => f.displayName === 'Архив-Тест'));
+  assert.equal(foldersRes.json.folders.filter(f => f.role === 'junk').length, 1, 'Empty duplicate Spam/Junk folders must be deduplicated');
+  assert.equal(foldersRes.json.folders.filter(f => f.role === 'archive').length, 1, 'Empty duplicate Archive folders must be deduplicated');
+
+  // Verify non-empty secondary special-role alias is kept cleanly as isSecondaryAlias while empty aliases are suppressed
+  const dedupedMixed = deduplicateImapMailboxes([
+    { id: 'INBOX', path: 'INBOX', name: 'INBOX', displayName: 'INBOX', role: 'inbox', total: 1, unseen: 0 },
+    { id: 'INBOX.Junk', path: 'INBOX.Junk', name: 'INBOX.Junk', displayName: 'INBOX.Junk', role: 'junk', hasSpecialAttr: true, total: 3, unseen: 1 },
+    { id: 'Junk', path: 'Junk', name: 'Junk', displayName: 'Junk', role: 'junk', hasSpecialAttr: false, total: 0, unseen: 0 },
+    { id: 'spam', path: 'spam', name: 'spam', displayName: 'spam', role: 'junk', hasSpecialAttr: false, total: 2, unseen: 0 },
+  ]);
+  assert.equal(dedupedMixed.filter(f => f.role === 'junk' && !f.isSecondaryAlias).length, 1);
+  assert.equal(dedupedMixed.find(f => f.role === 'junk' && !f.isSecondaryAlias).path, 'INBOX.Junk');
+  assert.equal(dedupedMixed.find(f => f.path === 'spam')?.isSecondaryAlias, true);
+  assert.equal(dedupedMixed.some(f => f.path === 'Junk'), false);
 
   const listRes = await apiReq('/api/v1/webmail/messages?mailbox=INBOX&page=1', 'GET', undefined, aliceSess);
   assert.equal(listRes.status, 200, listRes.text);
