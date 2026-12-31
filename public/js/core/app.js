@@ -2946,6 +2946,7 @@ function bindSmtpAndIntegrationsHandlers({ isCurrent }) {
       isSuperAdmin,
       isCurrent,
       canActorManageSecurity: canManageTargetSecurity,
+      go,
     });
   }
   if ($('#btnTestAllIntegrations')) {

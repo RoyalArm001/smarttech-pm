@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.1 — 2026-12-31
+
+**Setup Panel `#users/mail` Navigation Prop & Mobile UI CI Race Guard (`v2.3.0` Follow-Up, Schema `033`)**
+
+- **`public/js/core/app.js`:** Passed `go` callback to `SmartTechWebmail.mountAdminPanel()` inside `bindSmtpAndIntegrationsHandlers()` so clicking **`Почта сотрудников`** inside **System Setup (`#setup`)** directly navigates to `#users/mail`.
+- **`tests/browser/browser-mobile-ui.mjs`:** Eliminated async `hashchange` timing races in `open(page, view)` by awaiting `#app[data-view]` update before checking `aria-busy`/`networkidle`, and ensured `<dialog>` closure settles cleanly before dispatching `visibilitychange` (keeping `main` and release CI green deterministically).
+
 ## 2.3.0 — 2026-12-31
 
 **Centralized Admin-Only Corporate Mail Mode Default, Strict Credential Lock & Zero-N+1 `/api/state` (Schema `033`)**

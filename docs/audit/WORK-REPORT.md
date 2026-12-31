@@ -1046,3 +1046,8 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - Additive migration `033_webmail_admin_managed_default.sql` setting default `mail_system_settings.auto_mode = 'auto_only'` (mirrored in `mysql-schema.mjs`, `sqlite-backup.mjs`, `webmail-store.mjs`) so employees cannot manually type/edit/disconnect corporate mail logins or passwords (`403` enforced on `POST /connect`, `POST /test` overrides, and `DELETE/POST /disconnect`).
   - Frontend `#mail`, `#settings/integrations`, `#admin`, `#setup` updated for strict read-only status UX for non-admins (`0` password inputs) and instant navigation to **`#users/mail` («Почта сотрудников»)** for admins.
   - Folded `me.webmail` into `routes.mjs` `sql032` `LEFT JOIN user_mail_accounts` (`buildLightWebmailFromRow`) keeping `/api/state` at `<= 8` constant SQL queries (`tests/security/security-v132.test.mjs`).
+
+### 55.4 `v2.3.1` — Setup `#users/mail` `go` Prop & `browser-mobile-ui.mjs` Async `hashchange` Guard (2026-12-31)
+
+- On `5c0ec54` (`v2.3.0`), tag CI passed **9/9** (`52981286482`) while `main` `browser` (`52981286515`) hit an intermittent 7s failure in `tests/browser/browser-mobile-ui.mjs` where `open(page, view)` evaluated `!document.querySelector('#view [aria-busy=true]')` before asynchronous `hashchange` flipped `#app[data-view]`.
+- Fixed `open(page, view)` in `tests/browser/browser-mobile-ui.mjs` to await `#app[data-view]` activation and `<dialog>` settle before `visibilitychange`, passed missing `go` callback to `SmartTechWebmail.mountAdminPanel` in `public/js/core/app.js`, and advanced cleanly to **`v2.3.1`** (Schema `033`).

@@ -1,6 +1,6 @@
 {
-  "version": "2.3.0",
-  "releaseTitle": "v2.3.0 — Admin-Only Mail Provisioning Default, #users/mail Card & Zero-N+1 /api/state (Schema 033)",
+  "version": "2.3.1",
+  "releaseTitle": "v2.3.1 — Setup Users-Mail Routing & Mobile UI CI Race Guard (Schema 033)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

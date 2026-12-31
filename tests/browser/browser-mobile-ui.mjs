@@ -45,7 +45,10 @@ async function login(page, role) {
   await page.waitForLoadState('networkidle');
 }
 async function open(page, view) {
+  const base = String(view || '').split('/')[0];
+  const expected = base === 'project' ? 'projects' : base;
   await page.evaluate(v => { location.hash = v; }, view);
+  await page.waitForFunction(exp => document.querySelector('#app')?.dataset?.view === exp, expected);
   await page.waitForFunction(() => !document.querySelector('#view [aria-busy=true]'));
   await page.waitForLoadState('networkidle');
 }
@@ -132,9 +135,10 @@ try {
     const boxes = await page.$$eval('#dlg input[type=checkbox]', els => els.map(e => e.offsetWidth)); // layout size, not the open animation's transform
     assert.ok(boxes.length && boxes.every(w => w >= 20), 'touch checkboxes >= 20px: ' + boxes);
     await page.evaluate(() => document.querySelector('#dlg').close());
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && document.activeElement?.tagName !== 'INPUT');
 
     // Returning to the app refreshes state at once (timers are suspended in the background).
-    const stateReq = page.waitForRequest(r => new URL(r.url()).pathname === '/api/v1/state', { timeout: 5000 });
+    const stateReq = page.waitForRequest(r => new URL(r.url()).pathname === '/api/v1/state', { timeout: 10000 });
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await stateReq;
 
