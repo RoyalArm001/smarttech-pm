@@ -412,9 +412,9 @@
                 <button type="button" class="emp-ico-btn emp-int-pill tone-${integrationTone(gdSt)}" data-card-tab="integrations" data-emp-id="${u.id}" title="Google Drive: ${esc(integrationLabel(gdSt))}" aria-label="Google Drive: ${esc(integrationLabel(gdSt))}">
                   <span class="emp-int-dot" aria-hidden="true"></span><span>GD</span>
                 </button>
-                <button type="button" class="emp-ico-btn emp-int-pill tone-${integrationTone(wmSt)}" data-card-tab="mail" data-emp-id="${u.id}" title="${esc(tr('Почта'))}: ${esc(integrationLabel(wmSt))}" aria-label="${esc(tr('Почта'))}: ${esc(integrationLabel(wmSt))}">
+                ${S.me?.access === 'super_admin' ? `<button type="button" class="emp-ico-btn emp-int-pill tone-${integrationTone(wmSt)}" data-card-tab="mail" data-emp-id="${u.id}" title="${esc(tr('Почта'))}: ${esc(integrationLabel(wmSt))}" aria-label="${esc(tr('Почта'))}: ${esc(integrationLabel(wmSt))}">
                   <span class="emp-int-dot" aria-hidden="true"></span><span>Mail</span>
-                </button>
+                </button>` : ''}
                 ${canManageThis ? `<button type="button" class="emp-ico-btn" data-act="edit-user" data-id="${u.id}" title="${esc(tr('Изменить'))}" aria-label="${esc(tr('Изменить'))}">✎</button><button type="button" class="emp-ico-btn" data-card-menu="${u.id}" title="${esc(tr('Действия и письма'))}" aria-label="${esc(tr('Действия и письма'))}">⋯</button>` : ''}
               </div>
             ` : `
@@ -560,7 +560,7 @@
     const isAdminUser = isSA || S.me?.access === 'admin';
     const canEditGeneral = ['super_admin', 'admin', 'hr'].includes(S.me?.access);
     const state = {
-      tab: initialTab || 'overview',
+      tab: initialTab === 'mail' && !isSA ? 'overview' : initialTab || 'overview',
       overview: null,
       integrations: null,
       supportItems: [],
@@ -579,7 +579,7 @@
           ['support', `${tr('Обращения в поддержку')}${ov?.supportSummary?.unresolved ? ` (${ov.supportSummary.unresolved})` : ''}`],
           ['archive', tr('Архив обращений')],
           ['integrations', tr('Статус интеграций')],
-          ['mail', tr('Почта')],
+          ...(isSA ? [['mail', tr('Почта')]] : []),
           ['incidents', `${tr('Проблемы и логи')}${ov?.incidentSummary?.unresolved ? ` (${ov.incidentSummary.unresolved})` : ''}`],
         ] : []),
       ];
@@ -685,7 +685,7 @@
           ? `<details class="sec-expand mt-12"><summary>${esc(tr('Решённые и в архиве'))} (${closedIncs.length})</summary><div class="inc-list mt-8">${closedIncs.map(inc => renderIncidentRowHtml(inc, { canEdit: isSA })).join('')}</div></details>`
           : '';
         bodyHtml = `${activeHtml}${closedHtml}`;
-      } else if (state.tab === 'mail') {
+      } else if (state.tab === 'mail' && isSA) {
         bodyHtml = '<div id="ecMailTabMount" class="mt-12"></div>';
       }
 
@@ -735,7 +735,7 @@
         };
       });
       bindIncidentActions(dlg, () => loadTabData(), state.incidents);
-      if (state.tab === 'mail') {
+      if (state.tab === 'mail' && isSA) {
         const mailMount = dlg.querySelector('#ecMailTabMount');
         if (mailMount && window.SmartTechWebmail?.renderEmployeeCardMailTab) {
           window.SmartTechWebmail.renderEmployeeCardMailTab(mailMount, u, {

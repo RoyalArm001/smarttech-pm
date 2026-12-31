@@ -4369,46 +4369,12 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
   width:min(100%,680px);margin:clamp(12px,5vh,56px) auto 20px;padding:clamp(16px,2.4vw,28px);
   display:grid;gap:18px;box-shadow:var(--shadow-md);overflow-wrap:anywhere;
 }
-.wm-connect-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.wm-connect-head h2{flex:1 1 200px;font-size:17px;line-height:1.4;margin:0}
-.wm-connect-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--accent-weak);color:var(--accent)}
-.wm-connect-icon svg{width:24px;height:24px}
-.wm-connect-head .badge{margin-left:auto}
-.wm-connect-form{display:grid;gap:15px;min-width:0;padding:0}
-.wm-connect-card label{min-width:0;margin:0;font-size:13px}
-.wm-connect-identity,.wm-protocol{display:grid;gap:14px;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
-.wm-connect-card input:not([type=checkbox]),.wm-connect-card select{min-width:0;min-height:40px;width:100%;font-size:14px}
-.wm-connect-form .pw-wrap,.wm-connect-card label>input,.wm-connect-card label>select{margin-top:7px}
-.wm-connect-form .pw-toggle{display:grid;place-items:center;min-height:34px}
-.wm-connect-form [aria-pressed=false] .wm-eye-slash{display:none}
-.wm-connect-servers{display:grid;gap:10px;padding:14px;background:var(--panel-alt);border:1px solid var(--line);border-radius:10px;min-width:0}
-.wm-connect-servers .wm-auto-label{display:flex;align-items:center;gap:9px;color:var(--text);cursor:pointer}
-.wm-connect-servers .wm-auto-label input{margin:0;flex:0 0 16px;width:16px;height:16px;accent-color:var(--accent)}
-.wm-connect-servers [data-mail-hint]:empty{display:none}
-.wm-server-summary,[data-mail-hint]{display:flex;gap:5px 18px;flex-wrap:wrap;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
-.wm-protocol{grid-template-columns:minmax(0,1fr) 84px minmax(125px,.55fr);gap:10px}
-.wm-protocol + .wm-protocol{margin-top:10px}
-.wm-connect-card .actions,.wm-connect-admin{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.wm-connect-admin{border-top:1px solid var(--line);padding-top:14px;justify-content:space-between}
-.wm-connect-card .actions .btn{min-height:40px}
-.wm-account-dlg .wm-connect-card{padding:0;margin:0;border:none;box-shadow:none;overflow:visible}
-.wm-account-dlg .wm-connect-head{padding-right:36px}
-.wm-account-dlg .wm-connect-form{padding:0}
-@media(max-width:640px){
-  .panel.wm-connect-card{margin-top:0;gap:15px}
-  .wm-connect-identity{grid-template-columns:minmax(0,1fr)}
-  .wm-protocol{grid-template-columns:minmax(0,1fr) minmax(0,1.4fr)}
-  .wm-protocol label:first-child{grid-column:1/-1}
-  .wm-connect-card .actions .btn,.wm-connect-admin .btn{flex:1 1 165px;justify-content:center;white-space:normal}
-  .wm-connect-head h2{font-size:15px;flex-basis:140px}
-  .wm-connect-head .badge{margin-left:0}
-  .wm-connect-card input:not([type=checkbox]),.wm-connect-card select{font-size:16px}
-}
+.wm-connect-card .actions{flex-wrap:wrap}
+[data-mail-hint]{display:flex;gap:5px 18px;flex-wrap:wrap;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
 .wm-port-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .wm-check-row{display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--panel-alt);cursor:pointer;margin-bottom:6px;font-size:13px;color:var(--text)}
 .wm-check-row input[type="checkbox"]{width:16px;height:16px;min-width:16px;margin:0;flex:0 0 auto}
 .wm-check-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wm-account-disconnect-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 
 /* Expanded full-viewport Outlook / BlueMail layout when Corporate Webmail workspace is active */
 #app[data-view="mail"]:has(.wm-workspace){

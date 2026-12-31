@@ -1,103 +1,149 @@
-// Personal webmail setup regression, synthetic accounts and intercepted requests only.
+// Load the real application with local static assets and synthetic API responses.
+import http from 'node:http';
+import { serveStaticFile } from '../../src/core/http.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { chromium } from 'playwright';
 
 const chrome = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const browser = await chromium.launch({ headless: true, ...(fs.existsSync(chrome) ? { executablePath: chrome } : {}) });
+const server = http.createServer((req, res) => {
+  try {
+    serveStaticFile({ publicDir: 'public' }, req, res, new URL(req.url, 'http://localhost'));
+  } catch (err) {
+    res.writeHead(err.status || 500).end();
+  }
+});
 try {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 740 } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const page = await browser.newPage({ viewport: { width: 1350, height: 800 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
-  await page.route('**/*', route => route.fulfill({
-    contentType: 'text/html',
-    body: '<!doctype html><meta charset="utf-8"><div id="app" data-view="mail"><main><div id="view"></div></main></div>',
-  }));
-  await page.goto('http://localhost/fixture');
-  await page.addStyleTag({ path: 'public/styles/app.css' });
-  await page.addScriptTag({ path: 'public/js/core/i18n.js' });
-  await page.addScriptTag({ path: 'public/js/features/webmail/webmail-ui.js' });
-  await page.evaluate(async () => {
-    AppI18n.setLanguage('am');
-    AppI18n.setTheme('dark');
-    const defaults = {
-      imapHost: 'imap.example.org', imapPort: 993, imapSecurity: 'tls',
-      smtpHost: 'smtp.example.org', smtpPort: 465, smtpSecurity: 'tls',
-    };
-    const accounts = [];
-    window.requests = [];
-    window.admin = true;
-    window.ctx = {
-      isAdmin: () => admin, isCurrent: () => true, esc: String, tr: AppI18n.translate,
-      S: { me: { name: 'Example', id: 1 } }, setHeader() {}, toast() {},
-      api: async (method, url, body) => {
-        requests.push({ method, url, body });
-        if (url.endsWith('/discover')) {
-          if (body.email.endsWith('@unknown.test')) throw new Error('Серверы не найдены или не разрешены. Укажите их вручную.');
-          return defaults;
-        }
-        if (url.includes('/connect')) {
-          const account = { ...defaults, configured: true, status: 'connected', email: body.email, accountId: accounts.length ? 'second' : '' };
-          accounts.push(account);
-          return { account };
-        }
-        if (url.includes('/status')) return {
-          enabled: true, autoMode: 'auto_only', defaults, suggestedEmail: 'one@example.org',
-          accounts: [...accounts], account: accounts.find(a => a.accountId === (new URL(url, location.href).searchParams.get('accountId') || '')) || {},
-        };
-        if (url.includes('/folders')) return { folders: [{ path: 'INBOX' }] };
-        if (url.includes('/messages')) return { messages: [] };
-        return { ok: true };
-      },
-    };
-    await SmartTechWebmail.render('', ctx);
+  const requests = [];
+  const defaults = {
+    imapHost: 'imap.example.org', imapPort: 993, imapSecurity: 'tls',
+    smtpHost: 'smtp.example.org', smtpPort: 465, smtpSecurity: 'tls',
+  };
+  const primary = { ...defaults, configured: true, status: 'connected', email: 'one@example.org', accountId: '' };
+  const extra = { ...primary, email: 'two@example.org', accountId: 'second' };
+  let accounts = [];
+  let enabled = true;
+  let authFailure = false;
+  const employee = { id: 2, name: 'Example', email: primary.email, access: 'employee', permissions: { dashboard: true } };
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const { pathname, searchParams, origin: host } = new URL(req.url());
+    if (host !== origin) return route.abort();
+    if (!pathname.startsWith('/api/')) return route.continue();
+    const path = pathname.replace(/^\/api\/(v1\/)?/, '/');
+    const id = searchParams.get('accountId') || '';
+    requests.push({ path, id });
+    const account = accounts.find(a => a.accountId === id) || {};
+    const ok = json => route.fulfill({ json });
+    if (path === '/state') return ok({
+      me: { ...employee, webmail: { enabled, configured: accounts.length > 0, email: accounts[0]?.email } },
+      users: [employee], projects: [], tasks: [], workLogs: [], notifications: [], departments: [], positions: [],
+    });
+    if (path === '/webmail/status' && id && !account.configured) {
+      return route.fulfill({ status: 404, json: { code: 'MAIL_ACCOUNT_MISSING' } });
+    }
+    if (path === '/webmail/status') return ok({ enabled, account, accounts, autoMode: 'auto_and_manual', defaults });
+    if (path === '/webmail/folders') return ok({ folders: [{ path: 'INBOX', name: 'INBOX' }] });
+    if (path === '/webmail/messages') {
+      if (authFailure) return route.fulfill({ status: 401, json: { code: 'MAIL_AUTH_FAILED', error: 'Mail authentication failed' } });
+      return ok({ messages: [] });
+    }
+    if (path === '/admin/webmail/users/2') return ok({ user: employee, defaults, accounts: [primary], account: primary });
+    if (path.endsWith('/discover')) {
+      requests.at(-1).body = req.postDataJSON();
+      return ok(defaults);
+    }
+    return ok({});
   });
-  const form = page.locator('#wmConnectForm');
-  const field = name => form.locator(`[name="${name}"]`);
-  await form.getByText(/imap.example.org/).waitFor();
-  assert.equal(await page.locator('.wm-status-strip').count(), 0);
-  assert.equal(await page.locator('.wm-connect-card .badge').count(), 1);
-  assert.equal(await field('email').isEditable(), true);
-  assert.deepEqual(await page.evaluate(() => requests.at(-1).body), { email: 'one@example.org' });
-  await field('password').fill('fixture');
-  await form.locator('[data-mail-reveal]').click();
-  assert.equal(await field('password').getAttribute('type'), 'text');
-  await form.locator('[data-mail-reveal]').click();
-  if (process.env.MAIL_PREVIEW) await page.screenshot({ path: process.env.MAIL_PREVIEW + '-desktop.png' });
-  await page.setViewportSize({ width: 360, height: 780 });
-  await field('email').fill('other@unknown.test');
-  await field('imapHost').waitFor();
-  assert.equal(await field('autoServer').isChecked(), false);
-  assert.equal(await field('password').inputValue(), 'fixture');
-  await field('smtpSecurity').selectOption('starttls');
-  assert.equal(await field('smtpPort').inputValue(), '587');
-  if (process.env.MAIL_PREVIEW) await page.screenshot({ path: process.env.MAIL_PREVIEW + '-mobile.png', fullPage: true });
-  assert.ok(await page.locator('.wm-connect-card').evaluate(el => el.scrollWidth <= el.clientWidth));
-  await field('email').fill('first@example.org');
-  await field('autoServer').check();
-  await form.locator('#wmBtnTestConn').click();
-  await form.locator('.alert-ok').waitFor();
-  assert.equal(await page.evaluate(() => requests.at(-1).body.smtpHost), 'smtp.example.org');
-  await form.locator('#wmBtnSaveConn').click();
-  await page.locator('[data-wm-add]').click();
-  assert.equal(await field('email').inputValue(), '');
-  assert.equal(await field('password').inputValue(), '');
-  await field('email').fill('another@example.org');
-  await field('password').fill('other-fixture');
-  await form.locator('#wmBtnSaveConn').click();
-  await page.waitForFunction(() => requests.some(r => r.url.includes('/messages?') && r.url.includes('accountId=second')));
+  const nav = page.locator('#nav [data-view="mail"]');
+  const forbidden = page.locator('#view input[type=password], .wm-dlg input[type=password], #wmConnectForm, [data-wm-add], #wmSetConfig');
+  const refreshState = () => page.evaluate(() => refresh({ background: true }));
+  await page.goto(origin + '/#mail');
+  await page.waitForFunction(() => location.hash === '#dashboard' && !document.querySelector('#app').hidden);
+  assert.equal(await nav.isVisible(), false);
+  assert.equal(requests.some(r => r.path.startsWith('/webmail/')), false);
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.locator('#mobileMenuBtn').click();
+  assert.equal(await page.locator('#mobileSheet [data-view="mail"], #mobileDock [data-view="mail"]').count(), 0);
+  await page.evaluate(() => closeMobileSheet());
+  accounts = [primary, extra];
+  await refreshState();
+  await page.locator('#mobileMenuBtn').click();
+  await page.locator('#mobileSheet [data-view="mail"]').waitFor();
+  await page.evaluate(() => closeMobileSheet());
+  await page.setViewportSize({ width: 1350, height: 800 });
+  await nav.click();
+  await page.locator('.wm-workspace').waitFor();
+  assert.equal(await forbidden.count(), 0);
+  await page.locator('.wm-mail-picker').selectOption('second');
+  await page.locator('.wm-workspace').waitFor();
+  assert.ok(requests.some(r => r.path === '/webmail/messages' && r.id === 'second'));
+  await refreshState();
+  await page.locator('.wm-workspace').waitFor();
   assert.equal(await page.locator('.wm-mail-picker').inputValue(), 'second');
-  assert.ok(await page.evaluate(() => requests.some(r => r.url.endsWith('/connect?accountId=new'))));
-  await page.evaluate(async () => {
-    window.admin = false;
-    ctx.api = async () => ({ enabled: true, autoMode: 'auto_only', account: {}, accounts: [] });
-    await SmartTechWebmail.render('', ctx);
-  });
-  assert.equal(await page.locator('input, [data-wm-add]').count(), 0);
-  assert.equal(await page.locator('#wmBtnReloadStatus').count(), 1);
+  await page.locator('#wmBtnSettings').click();
+  await page.locator('[data-wm-stab="connection"]').click();
+  assert.equal(await forbidden.count(), 0);
+  assert.equal(await page.locator('[data-wm-stab="employees"]').count(), 0);
+  await page.evaluate(() => document.querySelector('.wm-settings-dlg').close());
+  accounts = [primary];
+  await refreshState();
+  await page.locator('.wm-workspace').waitFor();
+  assert.equal(requests.filter(r => r.path === '/webmail/messages').at(-1).id, '');
+  accounts = [extra];
+  await refreshState();
+  await page.locator('.wm-workspace').waitFor();
+  assert.equal(requests.filter(r => r.path === '/webmail/messages').at(-1).id, 'second');
+  authFailure = true;
+  await page.locator('#wmBtnRefresh').click();
+  await page.locator('#wmStripTestBtn').waitFor();
+  assert.equal(await page.locator('#login').isVisible(), false);
+  assert.equal(await forbidden.count(), 0);
+  authFailure = false;
+  await page.locator('#wmStripTestBtn').click();
+  await page.locator('.wm-workspace').waitFor();
+  accounts = [];
+  await refreshState();
+  assert.equal(await nav.isVisible(), false);
+  assert.equal(new URL(page.url()).hash, '#dashboard');
+  assert.equal(await page.locator('.wm-workspace').count(), 0);
+  accounts = [{ ...primary, status: 'needs_reauth' }, extra];
+  await refreshState();
+  await nav.click();
+  await page.locator('.wm-workspace').waitFor();
+  assert.equal(await page.locator('.wm-mail-picker').inputValue(), 'second');
+  enabled = false;
+  accounts = [primary];
+  await refreshState();
+  assert.equal(await nav.isVisible(), false);
+  assert.ok(!requests.some(r => /\/webmail\/(connect|disconnect|discover)$/.test(r.path)));
+
+  // Only the super admin editor may show credentials or discover a server.
+  const editor = role => page.evaluate(async access => {
+    S.me.access = access;
+    const ctx = { api, esc, tr: s => AppI18n.translate(s), isSuperAdmin, isAdmin, toast, S };
+    await SmartTechWebmail.renderEmployeeCardMailTab(document.querySelector('#view'), { id: 2 }, ctx);
+    return canOpenView('users/mail');
+  }, role);
+  assert.equal(await editor('admin'), false);
+  assert.equal(await forbidden.count(), 0);
+  assert.equal(await editor('super_admin'), true);
+  await page.locator('[data-add-mail]').click();
+  const form = page.locator('#wmAdmEmpForm');
+  assert.equal(await form.locator('[name=password]').inputValue(), '');
+  await form.locator('[name=email]').fill(extra.email);
+  await form.getByText(/imap.example.org/).waitFor();
+  assert.deepEqual(requests.find(r => r.path.endsWith('/discover')).body, { email: extra.email });
   assert.deepEqual(errors, []);
-  console.log('Personal mail connection and mailbox switch passed.');
+  console.log('Managed Mail navigation, inboxes, recovery and super admin editor passed.');
 } finally {
+  server.close();
   await browser.close();
 }

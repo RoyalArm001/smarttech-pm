@@ -390,7 +390,7 @@ test('Webmail MIME decoder, Modified UTF-7, and HTML sanitizer enforce strong XS
   assert.ok(!withRemote.html.includes('onclick'));
 });
 
-test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto & Manual connect, attachments, task import, cPanel UAPI & isolation', async t => {
+test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mailboxes, attachments, task import, cPanel UAPI & isolation', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-webmail-'));
   const tlsDir = path.join(dir, 'tls');
   fs.mkdirSync(tlsDir, { recursive: true });
@@ -480,6 +480,11 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
     pwHash
   );
 
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, account_status, must_change_password) VALUES (4, 'Manager', 'Dev', 'manager@mail.smarttechllc.am', ?, 'admin', 'active', 0)",
+    pwHash
+  );
+
   const routes = createRoutes(db, cfg);
   const handler = createRequestHandler({ db, cfg, routes });
   const srv = http.createServer((req, res) => handler(req, res));
@@ -529,6 +534,11 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   const aliceSess = await loginAs('alice@mail.smarttechllc.am');
   const bobSess = await loginAs('bob@mail.smarttechllc.am');
 
+  const manager = await loginAs('manager@mail.smarttechllc.am');
+  assert.equal((await apiReq('/api/v1/admin/webmail/settings', 'GET', undefined, manager)).status, 403);
+  assert.equal((await apiReq('/api/v1/admin/webmail/users/2', 'PUT', { password: 'blocked' }, manager)).status, 403);
+  assert.equal((await apiReq('/api/v1/state', 'GET', undefined, bobSess)).json.me.webmail.configured, false);
+
   // 1. SSRF check blocks private metadata IPs
   await assert.rejects(
     () => assertAllowedMailHost('169.254.169.254', { allowCustomHost: true, allowedHosts: [] }, { isTest: false, integrations: {} }),
@@ -542,14 +552,10 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   const initAliceSt = await apiReq('/api/v1/webmail/status', 'GET', undefined, aliceSess);
   assert.equal(initAliceSt.status, 200);
   assert.equal(initAliceSt.json.autoMode, 'auto_only');
-  const blockedConnect = await apiReq('/api/v1/webmail/connect', 'POST', { password: 'AliceMail#2026!' }, bobSess);
-  assert.equal(blockedConnect.status, 403);
-  const blockedTestOverride = await apiReq('/api/v1/webmail/test', 'POST', { password: 'AliceMail#2026!' }, bobSess);
-  assert.equal(blockedTestOverride.status, 403);
   const blockedDisconnect = await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, bobSess);
   assert.equal(blockedDisconnect.status, 403);
 
-  // 3. Super Admin configures localhost TLS IMAPS/SMTPS + cPanel UAPI (switch to auto_and_manual to also exercise manual flow in step 9)
+  // 3. Super Admin configures localhost TLS IMAPS/SMTPS + cPanel UAPI (simulate legacy manual settings)
   const sysSave = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
     enabled: true,
     imapHost: '127.0.0.1',
@@ -584,24 +590,25 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal(preAlice.json.verified, true, preAlice.text);
   assert.equal((await apiReq('/api/v1/webmail/test', 'POST', {}, aliceSess)).status, 200);
   assert.equal((await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, aliceSess)).status, 403);
-  // Personal setup may detect a server without credentials. Employees stay managed under auto_only.
-  const discoverSelf = '/api/v1/webmail/discover';
+  // Only the super admin can discover servers in the employee editor.
+  const discoverForAlice = '/api/v1/admin/webmail/users/2/discover';
   const lookup = { email: 'inbox@127.0.0.1' };
-  assert.equal((await apiReq(discoverSelf, 'POST', lookup, aliceSess)).status, 403);
-  assert.equal((await apiReq(discoverSelf, 'POST', { ...lookup, password: 'not-accepted' }, adminSess)).status, 400);
-  const discovery = await apiReq(discoverSelf, 'POST', lookup, adminSess);
+  assert.equal((await apiReq(discoverForAlice, 'POST', lookup, aliceSess)).status, 403);
+  assert.equal((await apiReq(discoverForAlice, 'POST', { ...lookup, password: 'not-accepted' }, adminSess)).status, 400);
+  const discovery = await apiReq(discoverForAlice, 'POST', lookup, adminSess);
   assert.equal(discovery.status, 200, discovery.text);
   assert.deepEqual(discovery.json, {
     imapHost: '127.0.0.1', imapPort: imaps.port, imapSecurity: 'tls',
     smtpHost: '127.0.0.1', smtpPort: smtps.port, smtpSecurity: 'tls',
   });
-  assert.equal((await apiReq('/api/v1/webmail/connect?accountId=new', 'POST', {}, aliceSess)).status, 403);
-  // Restore auto_and_manual for step 9 manual-setup coverage below
-  await apiReq('/api/v1/admin/webmail/settings', 'PUT', { autoMode: 'auto_and_manual' }, adminSess);
+  // Legacy settings must never re-enable self-service.
+  assert.equal(sysSave.json.settings.autoMode, 'auto_only');
+  db.run("UPDATE mail_system_settings SET auto_mode = 'auto_and_manual', allow_custom_email = 1 WHERE id = 1");
 
   const stAlice = await apiReq('/api/v1/webmail/status', 'GET', undefined, aliceSess);
   assert.equal(stAlice.status, 200);
   assert.equal(stAlice.json.account.readyForAutoConnect, true);
+  assert.equal(stAlice.json.allowCustomEmail, false);
 
   // 5. Alice lists folders (verifies UTF-7 Cyrillic decoding + unseen count) and messages
   const foldersRes = await apiReq('/api/v1/webmail/folders', 'GET', undefined, aliceSess);
@@ -663,15 +670,18 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.ok(sentParsed1.attachments.some(a => a.inline === true && a.mimeType === 'image/png'), 'CID image marked inline=true');
   assert.ok(sentParsed1.attachments.some(a => !a.inline && a.filename === 'proposal.pdf'), 'Attached PDF kept non-inline');
 
-  // 9. Manual setup for Bob: wrong password -> 401; valid password -> 200 -> connect -> disconnect
-  const badTest = await apiReq('/api/v1/webmail/test', 'POST', {
-    password: 'WrongPassword1!',
-  }, bobSess);
-  assert.equal(badTest.status, 401);
-
-  const bobConn = await apiReq('/api/v1/webmail/connect', 'POST', {
-    password: 'BobMail#2026!',
-  }, bobSess);
+  // 9. Only the employee editor may set credentials, even under a legacy manual policy.
+  const bobBox = '/api/v1/admin/webmail/users/3';
+  const bobData = { email: 'bob@mail.smarttechllc.am', password: 'BobMail#2026!', verifyNow: true };
+  assert.equal(stAlice.json.autoMode, 'auto_only');
+  assert.equal((await apiReq('/api/v1/webmail/test', 'POST', bobData, bobSess)).status, 403);
+  assert.equal((await apiReq('/api/v1/webmail/connect', 'POST', bobData, bobSess)).status, 403);
+  const invalid = await apiReq(bobBox, 'PUT', { ...bobData, password: 'WrongPassword1!', verifyNow: false }, adminSess);
+  assert.equal(invalid.status, 200, invalid.text);
+  const badTest = await apiReq('/api/v1/webmail/test', 'POST', {}, bobSess);
+  assert.equal(badTest.status, 401, badTest.text);
+  assert.equal(badTest.json.code, 'MAIL_AUTH_FAILED');
+  const bobConn = await apiReq(bobBox, 'PUT', bobData, adminSess);
   assert.equal(bobConn.status, 200, bobConn.text);
   assert.equal(bobConn.json.account.connected, true);
 
@@ -928,39 +938,9 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal((await apiReq(adminBox + '?accountId=new', 'PUT', { ...second, verifyNow: false }, adminSess)).status, 200);
   assert.equal(db.get('SELECT COUNT(*) AS n FROM user_mail_extras WHERE user_id = 2').n, 1);
 
-  // Personal admin connection and new mailbox do not overwrite each other or the saved status on failed tests.
-  const selfPath = '/api/v1/webmail/';
-  const own = { email: 'alice@mail.smarttechllc.am', password: 'AliceMail#2026!' };
-  const firstSelf = await apiReq(selfPath + 'connect', 'POST', own, adminSess);
-  assert.equal(firstSelf.status, 200, firstSelf.text);
-  assert.equal(firstSelf.json.account.email, own.email);
-  assert.equal((await apiReq(selfPath + 'test', 'POST', { email: second.email }, adminSess)).status, 400);
-  assert.equal((await apiReq(selfPath + 'test', 'POST', { imapPort: 65536 }, adminSess)).status, 400);
-  for (const path of ['test', 'connect']) {
-    const failed = await apiReq(selfPath + path, 'POST', { ...own, password: 'incorrect' }, adminSess);
-    assert.equal(failed.status, 401);
-    assert.equal(failed.json.code, 'MAIL_AUTH_FAILED');
-  }
-  const testNew = await apiReq(selfPath + 'test?accountId=new', 'POST', second, adminSess);
-  assert.equal(testNew.status, 200, testNew.text);
-  const unchanged = await apiReq(selfPath + 'status', 'GET', undefined, adminSess);
-  assert.equal(unchanged.json.account.status, 'connected');
-  assert.equal(unchanged.json.accounts.length, 1);
-  assert.equal((await apiReq(selfPath + 'connect?accountId=new', 'POST', second, aliceSess)).status, 403);
-  const extraSelf = await apiReq(selfPath + 'connect?accountId=new', 'POST', second, adminSess);
-  assert.equal(extraSelf.status, 200, extraSelf.text);
-  assert.equal(extraSelf.json.account.email, second.email);
-  assert.ok(extraSelf.json.account.accountId);
-  const both = await apiReq(selfPath + 'status', 'GET', undefined, adminSess);
-  assert.equal(both.json.accounts.length, 2);
-  assert.equal(both.json.account.email, own.email);
-  assert.equal((await apiReq(selfPath + 'connect?accountId=new', 'POST', second, adminSess)).status, 409);
-
-  const disconnected = await apiReq(selfPath + 'disconnect?accountId=' + extraSelf.json.account.accountId, 'DELETE', undefined, adminSess);
-  assert.equal(disconnected.status, 200);
-  const reconnected = await apiReq(selfPath + 'connect?accountId=new', 'POST', second, adminSess);
-  assert.equal(reconnected.status, 200, reconnected.text);
-  assert.equal(reconnected.json.account.accountId, extraSelf.json.account.accountId);
+  // Super admins also use the employee editor for their own mailbox.
+  assert.equal((await apiReq('/api/v1/webmail/connect', 'POST', second, adminSess)).status, 403);
+  assert.equal((await apiReq('/api/v1/webmail/disconnect', 'POST', {}, adminSess)).status, 403);
 
   // 12. Flagging & moving messages (including to Cyrillic IMAP folder)
   const flagRes = await apiReq('/api/v1/webmail/messages/101/flags', 'POST', {
@@ -979,12 +959,19 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal(imaps.mailboxes.get('INBOX').length, 0);
   assert.equal(imaps.mailboxes.get(cyrFolder).length, 1);
 
-  // 13. Disconnect wipes password
-  const discRes = await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, bobSess);
-  assert.equal(discRes.status, 200);
-  const bobAfter = db.get('SELECT status, password_enc FROM user_mail_accounts WHERE user_id = 3');
-  assert.equal(bobAfter.status, 'revoked');
-  assert.equal(bobAfter.password_enc, null);
+  // 13. Only removal of the last assigned account hides Mail.
+  assert.equal((await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, bobSess)).status, 403);
+  const bobExtra = await apiReq(bobBox + '?accountId=new', 'PUT', second, adminSess);
+  assert.equal(bobExtra.status, 200, bobExtra.text);
+  const extraQuery = '?accountId=' + bobExtra.json.account.accountId;
+  assert.equal((await apiReq(bobBox, 'DELETE', undefined, adminSess)).status, 200);
+  const extraOnly = (await apiReq('/api/v1/state', 'GET', undefined, bobSess)).json.me.webmail;
+  assert.equal(extraOnly.configured, true);
+  assert.equal(extraOnly.email, second.email);
+  assert.equal((await apiReq('/api/v1/webmail/folders' + extraQuery, 'GET', undefined, bobSess)).status, 200);
+  assert.equal((await apiReq(bobBox + extraQuery, 'DELETE', undefined, manager)).status, 403);
+  assert.equal((await apiReq(bobBox + extraQuery, 'DELETE', undefined, adminSess)).status, 200);
+  assert.equal((await apiReq('/api/v1/state', 'GET', undefined, bobSess)).json.me.webmail.configured, false);
 
   // 14. Soft-deleting employee revokes & wipes corporate mail credentials
   db.run('CREATE TABLE IF NOT EXISTS push_subscriptions (user_id INTEGER)');

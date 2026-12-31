@@ -749,7 +749,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
 
   /* ==================== Super Admin / Admin Mail Policy & Auto-Provisioning ==================== */
 
-  route('GET', '/api/admin/webmail/settings', { roles: ['super_admin'] }, ({ user }) => {
+  route('GET', '/api/admin/webmail/settings', { roles: ['super_admin'] }, () => {
     const settings = getMailSystemSettings(db, cfg);
     const allUsers = db.all(
       `SELECT u.id, u.name, u.email, u.access, u.active, u.deleted_at,
@@ -760,7 +760,6 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     );
     const accounts = [];
     for (const u of allUsers) {
-      if (!isSuperAdmin(user) && u.access === 'super_admin') continue;
       const acct = getPublicMailAccount(db, u.id, settings);
       accounts.push({
         userId: Number(u.id),
@@ -774,26 +773,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     }
     const logoUrl = `/api/v1/webmail/signature/logo?v=${settings.signatureCustomLogo ? 'custom' : 'default'}`;
     return {
-      settings: isSuperAdmin(user)
-        ? { ...settings, signatureLogoUrl: logoUrl }
-        : {
-            enabled: settings.enabled,
-            imapHost: settings.imapHost,
-            imapPort: settings.imapPort,
-            imapSecurity: settings.imapSecurity,
-            smtpHost: settings.smtpHost,
-            smtpPort: settings.smtpPort,
-            smtpSecurity: settings.smtpSecurity,
-            autoMode: settings.autoMode,
-            allowCustomHost: settings.allowCustomHost,
-            allowCustomEmail: settings.allowCustomEmail,
-            cpanelTokenConfigured: false,
-            signatureEnabled: settings.signatureEnabled,
-            signatureDefaultLang: settings.signatureDefaultLang,
-            signatures: settings.signatures,
-            signatureCustomLogo: settings.signatureCustomLogo,
-            signatureLogoUrl: logoUrl,
-          },
+      settings: { ...settings, signatureLogoUrl: logoUrl },
       accounts,
     };
   });

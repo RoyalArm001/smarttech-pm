@@ -1682,6 +1682,7 @@ function hasBlockingUiInteraction() {
 }
 
 async function refresh({ background = false } = {}) {
+  const hadMail = canOpenView('mail');
   const prevPrefs = S.me?.preferences, seqAtStart = prefsWriteSeq;
   const nextState = await api('GET', '/api/state');
   for (const key of Object.keys(S)) delete S[key];
@@ -1714,7 +1715,15 @@ async function refresh({ background = false } = {}) {
   }
   const curBase = String(view || '').split('/')[0];
   const skipBackgroundRender = background && (hasBlockingUiInteraction() || BACKGROUND_PRESERVE_DOM_VIEWS.has(curBase));
-  if (!skipBackgroundRender) render();
+  const hasMail = canOpenView('mail');
+  if (hadMail && !hasMail) window.SmartTechWebmail?.clearState?.();
+  if (!skipBackgroundRender || (curBase === 'mail' && !hasMail)) render();
+  else if (hadMail !== hasMail) {
+    const mailCard = $('#webmailPersonalSettingsMount');
+    if (mailCard) window.SmartTechWebmail?.mountPersonalSettingsCard?.(mailCard, { S, esc, tr: s => AppI18n.translate(s), go });
+    syncNavigation();
+    renderMobileNavigation();
+  }
   if (!inSetup && S.me.mustChangePassword) {
     changePassword(true);
   }
@@ -2532,7 +2541,11 @@ function canOpenView(name) {
   if (base === 'task') return hasPerm('board') || hasPerm('projects');
   if (base === 'archive') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
-  if (base === 'mail') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm) || isAdmin();
+  if (base === 'mail') {
+    const mail = S.me?.webmail;
+    return Boolean(mail?.enabled && mail.configured && (isAdmin() || ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm)));
+  }
+  if (base === 'users' && name.split('/')[1] === 'mail') return isSuperAdmin();
   if (base === 'system') {
     const sub = name.split('/')[1] || '';
     if (['backups', 'logs'].includes(sub)) return isAdmin();
@@ -2815,7 +2828,7 @@ function renderAdmin() {
   setHeader('Админ-панель');
   const cards = [
     ['users', '👥', 'Сотрудники и доступ', 'Учётные записи, роли и HR-профили'],
-    ...(isAdmin() ? [['users/mail', '✉', 'Почта сотрудников', 'Удалённое добавление логинов, паролей и ремонт подключений']] : []),
+    ...(isSuperAdmin() ? [['users/mail', '✉', 'Почта сотрудников', 'Удалённое добавление логинов, паролей и ремонт подключений']] : []),
     ['worktime', '⏱', 'Рабочее время на платформе', 'Автоматический учёт часов присутствия сотрудников (только Super Admin)'],
     ['problems', '🚨', 'Проблемы сотрудников', 'Инциденты, интеграции и заявки'],
     ['support', '💬', 'Поддержка сотрудников', 'Обращения и архив заявок'],
@@ -4979,7 +4992,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="history">🕘 <span>${esc(tr('История отправок'))}</span></button>
     <div class="emp-action-divider" aria-hidden="true"></div>
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="edit">✏ <span>${esc(tr('Изменить'))}</span></button>
-    ${typeof canManageTargetSecurity === 'function' && canManageTargetSecurity(targetUser) ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="mail">📬 <span>${esc(tr('Почтовый ящик'))}</span></button>` : ''}
+    ${isSuperAdmin() && canManageTargetSecurity(targetUser) ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="mail">📬 <span>${esc(tr('Почтовый ящик'))}</span></button>` : ''}
     ${allowHr ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="hr">🪪 <span>${esc(tr('HR-профиль'))}</span></button>` : ''}
 
   `;
@@ -5463,7 +5476,7 @@ function renderTeam() {
   const isCurrent = beginPageLoad(view);
   const managing = view.split('/')[0] === 'users' && canManageUsers();
   const teamSub = view.split('/')[1] || '';
-  const isMailSub = managing && teamSub === 'mail' && isAdmin();
+  const isMailSub = managing && teamSub === 'mail' && isSuperAdmin();
   const tr = s => esc(AppI18n.translate(s));
   if (isMailSub && window.SmartTechWebmail?.renderAdminDirectoryPage) {
     setHeader('Почта сотрудников', `
@@ -5488,7 +5501,7 @@ function renderTeam() {
     return;
   }
   setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing
-    ? `<div class="hdr-actions">${isAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="users/mail">✉ ${tr('Почта сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="problems">${tr('Проблемы сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="support">${tr('Поддержка и архив')}</button>` : ''}<button type="button" class="btn sm" id="btnManageDepartments">${tr('Отделы')}</button><button type="button" class="btn sm" id="btnManagePositions">${tr('Должности')}</button><button class="btn primary" data-act="new-user">+ ${tr('Сотрудник')}</button></div>`
+    ? `<div class="hdr-actions">${isSuperAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="users/mail">✉ ${tr('Почта сотрудников')}</button>` : ''}${isAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="problems">${tr('Проблемы сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="support">${tr('Поддержка и архив')}</button>` : ''}<button type="button" class="btn sm" id="btnManageDepartments">${tr('Отделы')}</button><button type="button" class="btn sm" id="btnManagePositions">${tr('Должности')}</button><button class="btn primary" data-act="new-user">+ ${tr('Сотрудник')}</button></div>`
     : '');
   if (window.SmartTechDirectory) {
     $('#view').innerHTML = '<div id="empDirHost"></div>';

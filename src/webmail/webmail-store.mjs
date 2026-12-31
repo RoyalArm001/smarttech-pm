@@ -65,8 +65,9 @@ export function getMailSystemSettings(db, cfg) {
   const smtpSecurity = VALID_SECURITIES.has(String(rawSmtpSec)) ? String(rawSmtpSec) : 'tls';
 
   const allowCustomHost = row ? Boolean(Number(row.allow_custom_host)) : false;
-  const allowCustomEmail = row ? Boolean(Number(row.allow_custom_email)) : false;
-  const autoMode = VALID_AUTO_MODES.has(String(row?.auto_mode || '')) ? String(row.auto_mode) : 'auto_only';
+  // Legacy self-service settings remain readable on disk but cannot enable credential entry.
+  const allowCustomEmail = false;
+  const autoMode = 'auto_only';
 
   let allowedHosts = parseAllowedMailHosts(row?.allowed_hosts || '');
   if (!allowedHosts.length) {
@@ -125,9 +126,8 @@ export function saveMailSystemSettings(db, cfg, actor, patch) {
   if (!VALID_SECURITIES.has(smtpSecurity)) throw new HttpError(400, 'Некорректный режим защиты SMTP (tls / starttls)');
 
   const allowCustomHost = patch.allowCustomHost !== undefined ? Boolean(patch.allowCustomHost) : cur.allowCustomHost;
-  const allowCustomEmail = patch.allowCustomEmail !== undefined ? Boolean(patch.allowCustomEmail) : cur.allowCustomEmail;
-  const autoMode = patch.autoMode !== undefined ? String(patch.autoMode) : cur.autoMode;
-  if (!VALID_AUTO_MODES.has(autoMode)) throw new HttpError(400, 'Некорректный режим подключения почты');
+  const { allowCustomEmail, autoMode } = cur;
+  if (patch.autoMode !== undefined && !VALID_AUTO_MODES.has(String(patch.autoMode))) throw new HttpError(400, 'Некорректный режим подключения почты');
 
   let allowedList = patch.allowedHosts !== undefined
     ? parseAllowedMailHosts(Array.isArray(patch.allowedHosts) ? patch.allowedHosts.join(',') : patch.allowedHosts)

@@ -1049,7 +1049,7 @@
 
     const paint = () => {
       const accents = [['blue', 'Синий'], ['violet', 'Фиолетовый'], ['green', 'Зелёный'], ['teal', 'Бирюзовый'], ['orange', 'Оранжевый'], ['rose', 'Малиновый']];
-      const allowedNav = data.availableNavSections || Object.keys(NAV_LABELS);
+      const allowedNav = (data.availableNavSections || Object.keys(NAV_LABELS)).filter(key => key !== 'mail' || canOpenView('mail'));
       const allowedWidgets = data.availableWidgets || Object.keys(WIDGET_META);
       const visibleNav = draftWs.navigation.order.filter(id => allowedNav.includes(id) && !draftWs.navigation.hidden.includes(id));
       const hiddenNav = draftWs.navigation.order.filter(id => allowedNav.includes(id) && draftWs.navigation.hidden.includes(id));
@@ -1206,7 +1206,7 @@
               </div>`).join('')}
             </div>
             ${draftWs.shortcuts.length < 8 ? `<div class="ws-sc-add">
-              <select id="wsScTarget">${SHORTCUT_OPTIONS.map(([k, l]) => `<option value="${k}">${esc(tr(l))}</option>`).join('')}</select>
+              <select id="wsScTarget">${SHORTCUT_OPTIONS.filter(([k]) => k !== 'mail' || canOpenView('mail')).map(([k, l]) => `<option value="${k}">${esc(tr(l))}</option>`).join('')}</select>
               <input id="wsScLabel" maxlength="40" placeholder="${esc(tr('Название ярлыка…'))}">
               <button type="button" class="btn sm primary" id="wsScAddBtn">+ ${esc(tr('Добавить'))}</button>
             </div>` : ''}

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.4.3 — 2026-12-31
+
+**Clean Mail Header, Unified Settings Modal & Super-Admin Managed Mailbox Access (Schema `035`)**
+
+- **Unified Settings & Clean Workspace (`public/js/features/webmail/webmail-ui.js`, `public/styles/app.css`, `public/js/core/i18n.js`):**
+  - Removed all scattered settings-related controls (`✒ Подпись`, `✉ Почта сотрудников`, `⚙ Подключение`) from the `#mail` header bar and folder rail footer, consolidating them inside a single tabbed **`⚙ Настройки`** (`openMailSettingsModal`) dialog (`Подпись`, `Подключение и ящики`, `Почта сотрудников`, `Шаблон и логотип`).
+- **Managed Mailboxes & Access Control (`src/webmail/webmail-{routes,store}.mjs`, `src/routes/routes.mjs`, `public/index.html`, `public/js/core/app.js`, `public/js/admin/employee-monitoring.js`, `public/js/features/workspace-customizer.js`, `tests/features/webmail.test.mjs`, `tests/browser/browser-webmail-connection.mjs`):**
+  - Restricted self-service credential entry globally (`auto_only`), hid unassigned Mail navigation entries cleanly until Super Admin assigns a mailbox (`#users/mail`), kept Mail credential/server management scoped strictly to `super_admin`, and aligned `webmail.test.mjs` + `browser-webmail-connection.mjs` cleanly for full CI verification.
+
 ## 2.4.2 — 2026-12-31
 
 **Unified Webmail Settings Modal & Clean Header Bar (`v2.4.1` UX Follow-Up, Schema `035`)**

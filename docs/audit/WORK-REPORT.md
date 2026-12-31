@@ -1069,3 +1069,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 ### 55.7 `v2.4.2` — Unified Mail Settings Modal & Clean Webmail Header (2026-12-31)
 
 - Removed separate settings-related buttons (`Подпись`, `Почта сотрудников`, `Подключение`) from the `#mail` header bar and folder rail footer, consolidating them into a single tabbed **`⚙ Настройки`** (`openMailSettingsModal`) dialog with role-appropriate tabs (`Подпись`, `Подключение и ящики`, `Почта сотрудников`, `Шаблон и логотип`).
+
+### 55.8 `v2.4.3` — Final Merge of Unified Mail Settings & Super-Admin Managed Webmail Policy (2026-12-31)
+
+- Preserved concurrent developer updates ([Codex Personal Mail log](worklogs/codex/codex-2026-12-31-personal-mail.md)) enforcing `super_admin`-only mailbox credential management and hidden unassigned Mail nav entries (`public/index.html`, `src/routes/routes.mjs`, `src/webmail/webmail-{routes,store}.mjs`, `tests/browser/browser-webmail-connection.mjs`) cleanly alongside our unified **`⚙ Настройки`** modal and Outlook/BlueMail 3-language signature UI.
