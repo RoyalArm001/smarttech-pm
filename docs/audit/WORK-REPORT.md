@@ -1065,3 +1065,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 - On `83fc32c` (`v2.4.0`), `browser`, `hosting`, `mysql-staging`, and `mobile` all passed CI while `server (22/24)` failed `tests/database/dual-db.test.mjs:593` (`'035' !== null`) because `has033` inside `upgradeMysqlSchema()` omitted `Boolean(currentMain) ||`.
 - Added `Boolean(currentMain) ||` to `has033` in `src/db/mysql-schema.mjs` (matching `has026`/`has029`/`has030`) and bumped cleanly to **`v2.4.1`** (Schema `035`).
+
+### 55.7 `v2.4.2` — Unified Mail Settings Modal & Clean Webmail Header (2026-12-31)
+
+- Removed separate settings-related buttons (`Подпись`, `Почта сотрудников`, `Подключение`) from the `#mail` header bar and folder rail footer, consolidating them into a single tabbed **`⚙ Настройки`** (`openMailSettingsModal`) dialog with role-appropriate tabs (`Подпись`, `Подключение и ящики`, `Почта сотрудников`, `Шаблон и логотип`).

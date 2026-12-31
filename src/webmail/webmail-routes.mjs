@@ -241,9 +241,9 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     const account = getPublicMailAccount(db, user.id, settings, accountId);
     return {
       enabled: settings.enabled,
-      autoMode: settings.autoMode,
-      allowCustomHost: settings.allowCustomHost,
-      allowCustomEmail: settings.allowCustomEmail,
+      autoMode: 'auto_only',
+      allowCustomHost: false,
+      allowCustomEmail: false,
       suggestedEmail: user.email || '',
       defaults: {
         imapHost: settings.imapHost,
@@ -333,211 +333,28 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     return RAW_RESPONSE;
   });
 
-  async function resolveSubmittedConnection(user, body, settings, existingRow = null) {
-    const rawEmail = body?.email !== undefined ? str(body.email, 'Email', { required: false, max: 180 }).trim() : '';
-    const assignedEmail = existingRow?.account_id ? existingRow.email : user.email;
-    const email = !settings.allowCustomEmail && assignedEmail
-      ? String(assignedEmail).trim().toLowerCase()
-      : emailStr(rawEmail || existingRow?.email || user.email);
-
-    const displayName = body?.displayName !== undefined
-      ? str(body.displayName, 'Отображаемое имя', { max: 120 }).trim()
-      : (existingRow?.display_name || user.name || '');
-
-    const imapHost = settings.allowCustomHost && body?.imapHost
-      ? normalizeMailHostname(body.imapHost)
-      : (existingRow?.imap_host || settings.imapHost);
-    const smtpHost = settings.allowCustomHost && body?.smtpHost
-      ? normalizeMailHostname(body.smtpHost)
-      : (existingRow?.smtp_host || settings.smtpHost || imapHost);
-
-    const imapPort = body?.imapPort !== undefined && settings.allowCustomHost
-      ? Number(body.imapPort)
-      : Number(existingRow?.imap_port || settings.imapPort || 993);
-    const smtpPort = body?.smtpPort !== undefined && settings.allowCustomHost
-      ? Number(body.smtpPort)
-      : Number(existingRow?.smtp_port || settings.smtpPort || 465);
-
-    const imapSecurity = body?.imapSecurity !== undefined && settings.allowCustomHost
-      ? oneOf(body.imapSecurity, ['tls', 'starttls', 'plain'], settings.imapSecurity, 'Защита IMAP')
-      : (existingRow?.imap_security || settings.imapSecurity || 'tls');
-    const smtpSecurity = body?.smtpSecurity !== undefined && settings.allowCustomHost
-      ? oneOf(body.smtpSecurity, ['tls', 'starttls', 'plain'], settings.smtpSecurity, 'Защита SMTP')
-      : (existingRow?.smtp_security || settings.smtpSecurity || 'tls');
-
-    await assertAllowedMailHost(imapHost, settings, cfg);
-    await assertAllowedMailHost(smtpHost, settings, cfg);
-
-    return {
-      email,
-      displayName,
-      imapHost,
-      imapPort,
-      imapSecurity,
-      smtpHost,
-      smtpPort,
-      smtpSecurity,
-    };
-  }
-
-  route('POST', '/api/webmail/connect', { maxBodyBytes: 16 * 1024 }, async ({ accountId, user, body, ip, userAgent }) => {
-    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
-    const settings = getMailSystemSettings(db, cfg);
-    if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
-    if (settings.autoMode === 'auto_only' && !isAdminOrAbove(user)) {
-      throw new HttpError(403, 'Подключение почтового ящика выполняется администратором');
-    }
-
-    rejectUnknownFields(body || {}, ['email', 'displayName', 'password', 'imapHost', 'imapPort', 'imapSecurity', 'smtpHost', 'smtpPort', 'smtpSecurity']);
-    const existingRow = readMailRow(db, user.id, accountId);
-    const params = await resolveSubmittedConnection(user, body, settings, existingRow);
-
-    let password = typeof body?.password === 'string' ? body.password : '';
-    if (!password && existingRow?.password_enc) {
-      requireSameMailTarget(existingRow, params.email, params.imapHost, params.smtpHost);
-      password = getDecryptedMailCredentials(db, cfg, user, settings, accountId).password;
-    }
-    if (!password) {
-      throw new HttpError(400, 'Введите пароль почтового ящика');
-    }
-
-    const allowLocalInTest = Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest);
-    try {
-      await testImapConnection({
-        host: params.imapHost,
-        port: params.imapPort,
-        security: params.imapSecurity,
-        user: params.email,
-        password,
-        ca: cfg?.mailCa || cfg?.smtp?.ca || '',
-        allowLocalInTest,
-      });
-      await verifySmtpConnectionWithConfig({
-        host: params.smtpHost,
-        port: params.smtpPort,
-        security: params.smtpSecurity,
-        user: params.email,
-        password,
-        from: params.email,
-        ca: cfg?.mailCa || cfg?.smtp?.ca || '',
-      });
-    } catch (err) {
-      throw mapMailError(db, user.id, err, accountId);
-    }
-
-    saveUserMailAccount(db, cfg, {
-      accountId,
-      userId: user.id,
-      actorId: user.id,
-      ...params,
-      password,
-      authMode: 'manual',
-      status: 'connected',
-      lastError: '',
-      touchConnected: true,
-      touchChecked: true,
-    });
-    clearUserMailCaches(user.id);
-    db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
-      action: 'webmail.connected',
-      targetType: 'user',
-      targetId: String(user.id),
-      status: 'success',
-      ipAddress: ip,
-      userAgent,
-      details: { imapHost: params.imapHost, smtpHost: params.smtpHost, authMode: 'manual' },
-    });
-
-    return { ok: true, account: getPublicMailAccount(db, user.id, settings, accountId) };
-  });
+  // Credential changes go through the super-admin user editor, including for the administrator's own mailbox.
+  // Older clients may still expose the personal setup wizard.
+  const managedOnly = () => {
+    throw new HttpError(403, 'Подключение почтового ящика выполняется администратором', 'MAIL_ADMIN_MANAGED');
+  };
+  route('POST', '/api/webmail/connect', {}, managedOnly);
+  route('POST', '/api/webmail/disconnect', {}, managedOnly);
+  route('DELETE', '/api/webmail/disconnect', {}, managedOnly);
 
   route('POST', '/api/webmail/test', { maxBodyBytes: 16 * 1024 }, async ({ accountId, user, body }) => {
-    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    if (body && Object.keys(body).length) return managedOnly();
     const settings = getMailSystemSettings(db, cfg);
-    if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
-    rejectUnknownFields(body || {}, ['email', 'password', 'imapHost', 'imapPort', 'imapSecurity', 'smtpHost', 'smtpPort', 'smtpSecurity']);
-    const hasManualOverride = Boolean(body && Object.keys(body).length > 0);
-    if (settings.autoMode === 'auto_only' && hasManualOverride && !isAdminOrAbove(user)) {
-      throw new HttpError(403, 'Подключение почтового ящика выполняется администратором');
-    }
-
-    let creds;
-    if (body && typeof body.password === 'string' && body.password.length > 0) {
-      const existingRow = readMailRow(db, user.id, accountId);
-      const params = await resolveSubmittedConnection(user, body, settings, existingRow);
-      creds = {
-        imap: {
-          host: params.imapHost, port: params.imapPort, security: params.imapSecurity,
-          user: params.email, password: body.password, ca: cfg?.mailCa || cfg?.smtp?.ca || '',
-          allowLocalInTest: Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest),
-        },
-        smtp: {
-          host: params.smtpHost, port: params.smtpPort, security: params.smtpSecurity,
-          user: params.email, password: body.password, from: params.email, ca: cfg?.mailCa || cfg?.smtp?.ca || '',
-        },
-      };
-    } else {
-      creds = getDecryptedMailCredentials(db, cfg, user, settings, accountId);
-      await assertAllowedMailHost(creds.imap.host, settings, cfg);
-      await assertAllowedMailHost(creds.smtp.host, settings, cfg);
-    }
-
+    const creds = await requireReadyCredentials(user, settings, accountId);
     try {
       const imapRes = await testImapConnection(creds.imap);
       const smtpRes = await verifySmtpConnectionWithConfig(creds.smtp);
-      if (readMailRow(db, user.id, accountId)) {
-        updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true }, accountId);
-      }
-      return { ok: true, imap: imapRes, smtp: smtpRes };
+      updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true }, accountId);
+      return { ok: true, imap: imapRes, smtp: smtpRes, account: getPublicMailAccount(db, user.id, settings, accountId) };
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
   });
-
-  const disconnectHandler = ({ accountId, user, ip, userAgent }) => {
-    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
-    const settings = getMailSystemSettings(db, cfg);
-    if (settings.autoMode === 'auto_only' && !isAdminOrAbove(user)) {
-      throw new HttpError(403, 'Управление почтовым ящиком выполняется только администратором');
-    }
-    const existing = readMailRow(db, user.id, accountId);
-    if (existing) {
-      saveUserMailAccount(db, cfg, {
-        accountId,
-        userId: user.id,
-        actorId: user.id,
-        email: existing.email || user.email || '',
-        displayName: existing.display_name || user.name || '',
-        imapHost: existing.imap_host || settings.imapHost,
-        imapPort: Number(existing.imap_port || settings.imapPort),
-        imapSecurity: existing.imap_security || settings.imapSecurity,
-        smtpHost: existing.smtp_host || settings.smtpHost,
-        smtpPort: Number(existing.smtp_port || settings.smtpPort),
-        smtpSecurity: existing.smtp_security || settings.smtpSecurity,
-        password: '',
-        authMode: 'manual',
-        status: 'revoked',
-        lastError: '',
-        touchChecked: true,
-      });
-    }
-    clearUserMailCaches(user.id);
-    db.appendAuditLog({
-      actorUserId: user.id,
-      actorRole: user.access,
-      action: 'webmail.disconnected',
-      targetType: 'user',
-      targetId: String(user.id),
-      status: 'success',
-      ipAddress: ip,
-      userAgent,
-    });
-    return { ok: true };
-  };
-  route('POST', '/api/webmail/disconnect', {}, disconnectHandler);
-  route('DELETE', '/api/webmail/disconnect', {}, disconnectHandler);
 
   /* ==================== Folders, Messages & Reading ==================== */
 
@@ -932,7 +749,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
 
   /* ==================== Super Admin / Admin Mail Policy & Auto-Provisioning ==================== */
 
-  route('GET', '/api/admin/webmail/settings', { roles: ['super_admin', 'admin'] }, ({ user }) => {
+  route('GET', '/api/admin/webmail/settings', { roles: ['super_admin'] }, ({ user }) => {
     const settings = getMailSystemSettings(db, cfg);
     const allUsers = db.all(
       `SELECT u.id, u.name, u.email, u.access, u.active, u.deleted_at,
@@ -1012,7 +829,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     return { ok: true, settings: updated };
   });
 
-  route('POST', '/api/admin/webmail/users/:id/discover', { roles: ['super_admin', 'admin'], maxBodyBytes: 1024 }, async ({ user, params, body }) => {
+  route('POST', '/api/admin/webmail/users/:id/discover', { roles: ['super_admin'], maxBodyBytes: 1024 }, async ({ user, params, body }) => {
     const uid = Number(params.id);
     const target = db.get('SELECT id, access, deleted_at FROM users WHERE id = ?', uid);
     if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
@@ -1021,7 +838,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     return discoverMailServers(body?.email, getMailSystemSettings(db, cfg), cfg);
   });
 
-  route('PUT', '/api/admin/webmail/users/:id', { roles: ['super_admin', 'admin'], maxBodyBytes: 16 * 1024 }, async ({ accountId, createExtra, user, params, body, ip, userAgent }) => {
+  route('PUT', '/api/admin/webmail/users/:id', { roles: ['super_admin'], maxBodyBytes: 16 * 1024 }, async ({ accountId, createExtra, user, params, body, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
     const target = db.get("SELECT id, name, email, access, active, deleted_at, COALESCE(account_status, 'active') AS account_status FROM users WHERE id = ?", uid);
@@ -1184,7 +1001,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     return { ok: true, account: getPublicMailAccount(db, uid, settings, accountId) };
   });
 
-  route('POST', '/api/admin/webmail/users/:id/test', { roles: ['super_admin', 'admin'] }, async ({ accountId, user, params }) => {
+  route('POST', '/api/admin/webmail/users/:id/test', { roles: ['super_admin'] }, async ({ accountId, user, params }) => {
     const uid = Number(params.id);
     const target = db.get('SELECT id, name, email, access, deleted_at FROM users WHERE id = ?', uid);
     if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
@@ -1205,7 +1022,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     }
   });
 
-  route('GET', '/api/admin/webmail/users/:id', { roles: ['super_admin', 'admin'] }, ({ accountId, user, params }) => {
+  route('GET', '/api/admin/webmail/users/:id', { roles: ['super_admin'] }, ({ accountId, user, params }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
     const target = db.get("SELECT id, name, email, access, active, deleted_at, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id = ?", uid);
@@ -1239,7 +1056,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     };
   });
 
-  route('POST', '/api/admin/webmail/users/:id/repair', { roles: ['super_admin', 'admin'], maxBodyBytes: 16 * 1024 }, async ({ accountId, user, params, body, ip, userAgent }) => {
+  route('POST', '/api/admin/webmail/users/:id/repair', { roles: ['super_admin'], maxBodyBytes: 16 * 1024 }, async ({ accountId, user, params, body, ip, userAgent }) => {
     const uid = Number(params.id);
     if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
     const target = db.get('SELECT id, name, email, access, active, deleted_at FROM users WHERE id = ?', uid);
@@ -1420,7 +1237,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     };
   });
 
-  route('DELETE', '/api/admin/webmail/users/:id', { roles: ['super_admin', 'admin'] }, ({ accountId, user, params, ip, userAgent }) => {
+  route('DELETE', '/api/admin/webmail/users/:id', { roles: ['super_admin'] }, ({ accountId, user, params, ip, userAgent }) => {
     const uid = Number(params.id);
     const target = db.get('SELECT id, access, deleted_at FROM users WHERE id = ?', uid);
     if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');

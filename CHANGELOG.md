@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.2 — 2026-12-31
+
+**Unified Webmail Settings Modal & Clean Header Bar (`v2.4.1` UX Follow-Up, Schema `035`)**
+
+- **`public/js/features/webmail/webmail-ui.js`, `public/styles/app.css`, `public/js/core/i18n.js`:**
+  - Removed all scattered settings/configuration buttons from the Corporate Mail top header (`✒ Подпись`, `✉ Почта сотрудников`, `⚙ Подключение`) and the bottom folder rail signature button, replacing them with a single unified **`⚙ Настройки`** (`#wmBtnSettings`) button alongside `↻ Обновить` and `+ Написать письмо`.
+  - Added tabbed **`openMailSettingsModal()`** consolidating **`✒ Подпись`** (3-language preview & phone/language selection), **`⚙ Подключение и ящики`** (connection parameters, multi-mailbox add/disconnect or read-only check under `auto_only`), **`✉ Почта сотрудников`** (admin KPI overview + one-click link to `#users/mail`), and **`🎨 Шаблон и логотип`** (Super Admin 3-language corporate signature & SmartTech logo studio).
+
 ## 2.4.1 — 2026-12-31
 
 **Idempotent `upgradeMysqlSchema` `has033` Guard (`v2.4.0` Follow-Up, Schema `035`)**

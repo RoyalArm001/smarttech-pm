@@ -584,6 +584,18 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal(preAlice.json.verified, true, preAlice.text);
   assert.equal((await apiReq('/api/v1/webmail/test', 'POST', {}, aliceSess)).status, 200);
   assert.equal((await apiReq('/api/v1/webmail/disconnect', 'DELETE', undefined, aliceSess)).status, 403);
+  // Personal setup may detect a server without credentials. Employees stay managed under auto_only.
+  const discoverSelf = '/api/v1/webmail/discover';
+  const lookup = { email: 'inbox@127.0.0.1' };
+  assert.equal((await apiReq(discoverSelf, 'POST', lookup, aliceSess)).status, 403);
+  assert.equal((await apiReq(discoverSelf, 'POST', { ...lookup, password: 'not-accepted' }, adminSess)).status, 400);
+  const discovery = await apiReq(discoverSelf, 'POST', lookup, adminSess);
+  assert.equal(discovery.status, 200, discovery.text);
+  assert.deepEqual(discovery.json, {
+    imapHost: '127.0.0.1', imapPort: imaps.port, imapSecurity: 'tls',
+    smtpHost: '127.0.0.1', smtpPort: smtps.port, smtpSecurity: 'tls',
+  });
+  assert.equal((await apiReq('/api/v1/webmail/connect?accountId=new', 'POST', {}, aliceSess)).status, 403);
   // Restore auto_and_manual for step 9 manual-setup coverage below
   await apiReq('/api/v1/admin/webmail/settings', 'PUT', { autoMode: 'auto_and_manual' }, adminSess);
 
@@ -915,6 +927,40 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal((await apiReq(adminBox, 'GET', undefined, adminSess)).json.account.email, 'alice@mail.smarttechllc.am');
   assert.equal((await apiReq(adminBox + '?accountId=new', 'PUT', { ...second, verifyNow: false }, adminSess)).status, 200);
   assert.equal(db.get('SELECT COUNT(*) AS n FROM user_mail_extras WHERE user_id = 2').n, 1);
+
+  // Personal admin connection and new mailbox do not overwrite each other or the saved status on failed tests.
+  const selfPath = '/api/v1/webmail/';
+  const own = { email: 'alice@mail.smarttechllc.am', password: 'AliceMail#2026!' };
+  const firstSelf = await apiReq(selfPath + 'connect', 'POST', own, adminSess);
+  assert.equal(firstSelf.status, 200, firstSelf.text);
+  assert.equal(firstSelf.json.account.email, own.email);
+  assert.equal((await apiReq(selfPath + 'test', 'POST', { email: second.email }, adminSess)).status, 400);
+  assert.equal((await apiReq(selfPath + 'test', 'POST', { imapPort: 65536 }, adminSess)).status, 400);
+  for (const path of ['test', 'connect']) {
+    const failed = await apiReq(selfPath + path, 'POST', { ...own, password: 'incorrect' }, adminSess);
+    assert.equal(failed.status, 401);
+    assert.equal(failed.json.code, 'MAIL_AUTH_FAILED');
+  }
+  const testNew = await apiReq(selfPath + 'test?accountId=new', 'POST', second, adminSess);
+  assert.equal(testNew.status, 200, testNew.text);
+  const unchanged = await apiReq(selfPath + 'status', 'GET', undefined, adminSess);
+  assert.equal(unchanged.json.account.status, 'connected');
+  assert.equal(unchanged.json.accounts.length, 1);
+  assert.equal((await apiReq(selfPath + 'connect?accountId=new', 'POST', second, aliceSess)).status, 403);
+  const extraSelf = await apiReq(selfPath + 'connect?accountId=new', 'POST', second, adminSess);
+  assert.equal(extraSelf.status, 200, extraSelf.text);
+  assert.equal(extraSelf.json.account.email, second.email);
+  assert.ok(extraSelf.json.account.accountId);
+  const both = await apiReq(selfPath + 'status', 'GET', undefined, adminSess);
+  assert.equal(both.json.accounts.length, 2);
+  assert.equal(both.json.account.email, own.email);
+  assert.equal((await apiReq(selfPath + 'connect?accountId=new', 'POST', second, adminSess)).status, 409);
+
+  const disconnected = await apiReq(selfPath + 'disconnect?accountId=' + extraSelf.json.account.accountId, 'DELETE', undefined, adminSess);
+  assert.equal(disconnected.status, 200);
+  const reconnected = await apiReq(selfPath + 'connect?accountId=new', 'POST', second, adminSess);
+  assert.equal(reconnected.status, 200, reconnected.text);
+  assert.equal(reconnected.json.account.accountId, extraSelf.json.account.accountId);
 
   // 12. Flagging & moving messages (including to Cyrillic IMAP folder)
   const flagRes = await apiReq('/api/v1/webmail/messages/101/flags', 'POST', {

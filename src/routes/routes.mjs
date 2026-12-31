@@ -14,7 +14,7 @@ import { registerWorkspaceCustomizationRoutes, normalizeAdminDefaults, normalize
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from '../integrations/integrations-routes.mjs';
 import { registerWebmailRoutes } from '../webmail/webmail-routes.mjs';
-import { buildLightWebmailFromRow, getLightWebmailSummary } from '../webmail/webmail-store.mjs';
+import { buildLightWebmailFromRow, getLightWebmailSummary, MAILBOX_SUMMARY_SQL } from '../webmail/webmail-store.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from '../integrations/nextcloud-control.mjs';
 import { registerDiagnosticsRoutes } from '../diagnostics/diagnostics-routes.mjs';
 import { buildPresenceSummary, getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
@@ -1979,10 +1979,10 @@ export function createRoutes(db, cfg, opts = {}) {
     let extras = true;
     let includesArchived = false;
     try {
-      const sql032 = userSql
-        .replace('{X}', ", u.position_id AS positionId, u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id, COALESCE(uwb.version, 0) AS bg_version, uos.status AS onb_status, uos.current_step AS onb_step, (SELECT onboarding_enabled FROM workspace_admin_defaults WHERE id = 1) AS wad_onb_enabled, (SELECT enabled FROM mail_system_settings WHERE id = 1) AS wm_enabled, (SELECT auto_mode FROM mail_system_settings WHERE id = 1) AS wm_auto_mode, (SELECT imap_host FROM mail_system_settings WHERE id = 1) AS wm_def_host, uma.email AS wm_email, uma.imap_host AS wm_host, uma.status AS wm_status, uma.last_error AS wm_last_error, uma.last_checked_at AS wm_checked_at, uma.connected_at AS wm_connected_at, CASE WHEN uma.password_enc IS NOT NULL AND uma.password_enc != '' THEN 1 ELSE 0 END AS wm_has_pw")
-        .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ? LEFT JOIN user_workspace_backgrounds uwb ON uwb.user_id = u.id AND uwb.user_id = ? LEFT JOIN user_onboarding_state uos ON uos.user_id = u.id AND uos.user_id = ? LEFT JOIN user_mail_accounts uma ON uma.user_id = u.id AND uma.user_id = ?');
-      rawUsers = workDb.all(sql032, ...placeholders(sql032));
+      const sql035 = userSql
+        .replace('{X}', ", u.position_id AS positionId, u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id, COALESCE(uwb.version, 0) AS bg_version, uos.status AS onb_status, uos.current_step AS onb_step, (SELECT onboarding_enabled FROM workspace_admin_defaults WHERE id = 1) AS wad_onb_enabled, (SELECT enabled FROM mail_system_settings WHERE id = 1) AS wm_enabled, (SELECT auto_mode FROM mail_system_settings WHERE id = 1) AS wm_auto_mode, (SELECT imap_host FROM mail_system_settings WHERE id = 1) AS wm_def_host, uma.email AS wm_email, uma.imap_host AS wm_host, uma.status AS wm_status, uma.last_error AS wm_last_error, uma.last_checked_at AS wm_checked_at, uma.connected_at AS wm_connected_at, uma.has_pw AS wm_has_pw")
+        .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ? LEFT JOIN user_workspace_backgrounds uwb ON uwb.user_id = u.id AND uwb.user_id = ? LEFT JOIN user_onboarding_state uos ON uos.user_id = u.id AND uos.user_id = ? LEFT JOIN (' + MAILBOX_SUMMARY_SQL + ') uma ON uma.user_id = u.id');
+      rawUsers = workDb.all(sql035, ...placeholders(sql035));
       includesArchived = fullUsers || allowTeam;
     } catch {
     try {

@@ -487,6 +487,21 @@ export function updateMailAccountStatus(db, userId, { status, lastError = '', to
   );
 }
 
+// Both placeholders are the signed-in user. Keep /state to one joined row even with many mailboxes.
+export const MAILBOX_SUMMARY_SQL = `
+  SELECT user_id, email, imap_host, status, last_error, last_checked_at, connected_at, 1 AS has_pw
+  FROM (
+    SELECT user_id, email, imap_host, status, last_error, last_checked_at, connected_at, 0 AS is_extra
+    FROM user_mail_accounts
+    WHERE user_id = ? AND status <> 'revoked' AND password_enc IS NOT NULL AND password_enc <> ''
+    UNION ALL
+    SELECT user_id, email, imap_host, status, last_error, last_checked_at, connected_at, 1 AS is_extra
+    FROM user_mail_extras
+    WHERE user_id = ? AND status <> 'revoked' AND password_enc IS NOT NULL AND password_enc <> ''
+  ) AS assigned_mail
+  ORDER BY CASE WHEN status IN ('connected', 'admin_preconfigured') THEN 0 ELSE 1 END, is_extra, email
+  LIMIT 1`;
+
 export function buildLightWebmailFromRow(row, cfg) {
   if (!row || !('wm_enabled' in row)) {
     return {
@@ -504,8 +519,6 @@ export function buildLightWebmailFromRow(row, cfg) {
     };
   }
   const enabled = row.wm_enabled === null || row.wm_enabled === undefined ? true : Boolean(Number(row.wm_enabled));
-  const rawMode = String(row.wm_auto_mode || '');
-  const autoMode = VALID_AUTO_MODES.has(rawMode) ? rawMode : 'auto_only';
   const defHost = normalizeMailHostname(row.wm_def_host)
     || normalizeMailHostname(cfg?.mailImapHost || cfg?.smtp?.host || 'mail.smarttechllc.am')
     || 'mail.smarttechllc.am';
@@ -514,7 +527,7 @@ export function buildLightWebmailFromRow(row, cfg) {
   const active = configured && ['connected', 'admin_preconfigured'].includes(rawStatus);
   return {
     enabled,
-    autoMode,
+    autoMode: 'auto_only',
     configured,
     active,
     connected: configured && rawStatus === 'connected',
@@ -530,18 +543,13 @@ export function buildLightWebmailFromRow(row, cfg) {
 export function getLightWebmailSummary(db, cfg, userId) {
   try {
     const settings = getMailSystemSettings(db, cfg);
-    const row = db.get(
-      `SELECT email, imap_host, status, last_error, last_checked_at, connected_at,
-              CASE WHEN password_enc IS NOT NULL AND password_enc != '' THEN 1 ELSE 0 END AS has_pw
-       FROM user_mail_accounts WHERE user_id = ?`,
-      userId
-    );
+    const row = db.get(MAILBOX_SUMMARY_SQL, userId, userId);
     const rawStatus = row?.status || 'not_connected';
     const configured = Boolean(row && row.has_pw && rawStatus !== 'revoked');
     const active = configured && ['connected', 'admin_preconfigured'].includes(rawStatus);
     return {
       enabled: settings.enabled,
-      autoMode: settings.autoMode,
+      autoMode: 'auto_only',
       configured,
       active,
       connected: configured && rawStatus === 'connected',

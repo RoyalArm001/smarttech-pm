@@ -122,7 +122,8 @@ async function api(method, url, body) {
     throw stale;
   }
   // External account credentials are independent of the current SmartTech session.
-  const integrationAuthFailure = data?.code === 'INTEGRATION_REAUTH_REQUIRED';
+  const integrationAuthFailure = data?.code === 'INTEGRATION_REAUTH_REQUIRED'
+    || (data?.code === 'MAIL_AUTH_FAILED' && /^\/api\/(?:admin\/)?webmail\//.test(url));
   if (res.status === 401 && !integrationAuthFailure && url !== '/api/login' && url !== '/api/auth/mfa/verify' && url !== '/api/setup/bootstrap' && url !== '/api/setup/status') {
     showLogin();
     throw new Error('Сессия истекла, войдите снова');
