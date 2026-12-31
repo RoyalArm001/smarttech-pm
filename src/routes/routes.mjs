@@ -14,6 +14,7 @@ import { registerWorkspaceCustomizationRoutes, normalizeAdminDefaults, normalize
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from '../integrations/integrations-routes.mjs';
 import { registerWebmailRoutes } from '../webmail/webmail-routes.mjs';
+import { getLightWebmailSummary } from '../webmail/webmail-store.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from '../integrations/nextcloud-control.mjs';
 import { registerDiagnosticsRoutes } from '../diagnostics/diagnostics-routes.mjs';
 import { buildPresenceSummary, getClientPresencePolicy, markPresenceSessionEnded, registerPresenceRoutes } from './presence.mjs';
@@ -2178,6 +2179,7 @@ export function createRoutes(db, cfg, opts = {}) {
           gender: meRow?.gender || 'unspecified',
           nationality: meRow?.nationality || '',
           preferredLanguage: meRow?.preferredLanguage || '',
+          webmail: getLightWebmailSummary(db, cfg, user.id),
         },
         users,
         archivedUsers,

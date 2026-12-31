@@ -655,6 +655,68 @@ test('Webmail v2.2.7 full backend workflow: migration 032, TLS IMAPS/SMTPS, Auto
   assert.equal(cpanelCalls.length, 1);
   assert.equal(cpanelCalls[0].auth, 'cpanel cpadmin:CPANEL_SECRET_API_TOKEN_999');
 
+  // 11b. Lightweight /api/state me.webmail + /api/employees/directory + per-user admin detail + remote repair & RBAC
+  const aliceState = await apiReq('/api/v1/state', 'GET', undefined, aliceSess);
+  assert.equal(aliceState.status, 200, aliceState.text);
+  assert.equal(aliceState.json.me?.webmail?.configured, true);
+  assert.equal(aliceState.json.me?.webmail?.active, true);
+  assert.equal(aliceState.json.me?.webmail?.status, 'connected');
+  assert.equal(aliceState.json.me?.webmail?.email, 'alice@mail.smarttechllc.am');
+
+  const dirRes = await apiReq('/api/v1/employees/directory?integrationStatus=connected', 'GET', undefined, adminSess);
+  assert.equal(dirRes.status, 200, dirRes.text);
+  const aliceDirCard = (dirRes.json.items || []).find(u => Number(u.id) === 2);
+  assert.ok(aliceDirCard);
+  assert.equal(aliceDirCard.webmail?.status, 'connected');
+  assert.equal(aliceDirCard.webmail?.email, 'alice@mail.smarttechllc.am');
+
+  // Employee blocked from admin per-user webmail inspection & remote repair
+  assert.equal((await apiReq('/api/v1/admin/webmail/users/2', 'GET', undefined, aliceSess)).status, 403);
+  assert.equal((await apiReq('/api/v1/admin/webmail/users/2/repair', 'POST', { mode: 'auto' }, aliceSess)).status, 403);
+
+  const admDetailRes = await apiReq('/api/v1/admin/webmail/users/2', 'GET', undefined, adminSess);
+  assert.equal(admDetailRes.status, 200, admDetailRes.text);
+  assert.equal(admDetailRes.json.account?.email, 'alice@mail.smarttechllc.am');
+  assert.equal(admDetailRes.json.canCpanel, true);
+
+  // Break Alice's stored port/status in DB, verify /api/state reports inactive, then remotely auto-repair
+  db.run("UPDATE user_mail_accounts SET imap_port = 14399, smtp_port = 58799, status = 'error', last_error = 'Simulated connection timeout' WHERE user_id = 2");
+  const brokenState = await apiReq('/api/v1/state', 'GET', undefined, aliceSess);
+  assert.equal(brokenState.json.me?.webmail?.active, false);
+  assert.equal(brokenState.json.me?.webmail?.status, 'error');
+  assert.equal(brokenState.json.me?.webmail?.lastError, 'Simulated connection timeout');
+
+  const autoRepairRes = await apiReq('/api/v1/admin/webmail/users/2/repair', 'POST', { mode: 'auto' }, adminSess);
+  assert.equal(autoRepairRes.status, 200, autoRepairRes.text);
+  assert.equal(autoRepairRes.json.repaired, true);
+  assert.equal(autoRepairRes.json.account?.status, 'connected');
+  assert.equal(autoRepairRes.json.account?.lastError, '');
+  assert.ok(Array.isArray(autoRepairRes.json.steps) && autoRepairRes.json.steps.some(s => s.stage === 'probe' && s.ok));
+
+  // Wrong password in remote repair reports MAIL_AUTH_FAILED cleanly & updates needs_reauth
+  const badRepairRes = await apiReq('/api/v1/admin/webmail/users/2/repair', 'POST', {
+    mode: 'auto',
+    password: 'DefinitelyWrongPassword!',
+  }, adminSess);
+  assert.equal(badRepairRes.status, 200, badRepairRes.text);
+  assert.equal(badRepairRes.json.repaired, false);
+  assert.equal(badRepairRes.json.errorCode, 'MAIL_AUTH_FAILED');
+  assert.equal(badRepairRes.json.account?.status, 'needs_reauth');
+
+  // Admin syncs/restores valid password via cpanel_sync_password -> calls passwd_pop & restores active status
+  const cpSyncRes = await apiReq('/api/v1/admin/webmail/users/2/repair', 'POST', {
+    mode: 'cpanel_sync_password',
+    password: 'AliceMail#2026!',
+  }, adminSess);
+  assert.equal(cpSyncRes.status, 200, cpSyncRes.text);
+  assert.equal(cpSyncRes.json.repaired, true);
+  assert.equal(cpSyncRes.json.account?.status, 'connected');
+  assert.ok(cpanelCalls.some(c => c.url.includes('/execute/Email/passwd_pop')));
+  assert.ok(cpSyncRes.json.steps.some(s => s.stage === 'cpanel' && s.ok));
+
+  const healedState = await apiReq('/api/v1/state', 'GET', undefined, aliceSess);
+  assert.equal(healedState.json.me?.webmail?.active, true);
+
   // 12. Flagging & moving messages (including to Cyrillic IMAP folder)
   const flagRes = await apiReq('/api/v1/webmail/messages/101/flags', 'POST', {
     mailbox: 'INBOX',

@@ -401,8 +401,49 @@ export function updateMailAccountStatus(db, userId, { status, lastError = '', to
   } catch { /* ignore on partial test mocks */ }
 }
 
-/** Creates a cPanel mailbox via UAPI (/execute/Email/add_pop) when Super Admin configured cPanel credentials. */
-export async function provisionMailboxViaCpanel(db, cfg, { email, password, quotaMb = 1024 }) {
+export function getLightWebmailSummary(db, cfg, userId) {
+  try {
+    const settings = getMailSystemSettings(db, cfg);
+    const row = db.get(
+      `SELECT email, imap_host, status, last_error, last_checked_at, connected_at,
+              CASE WHEN password_enc IS NOT NULL AND password_enc != '' THEN 1 ELSE 0 END AS has_pw
+       FROM user_mail_accounts WHERE user_id = ?`,
+      userId
+    );
+    const rawStatus = row?.status || 'not_connected';
+    const configured = Boolean(row && row.has_pw && rawStatus !== 'revoked');
+    const active = configured && ['connected', 'admin_preconfigured'].includes(rawStatus);
+    return {
+      enabled: settings.enabled,
+      autoMode: settings.autoMode,
+      configured,
+      active,
+      connected: configured && rawStatus === 'connected',
+      status: rawStatus,
+      email: row?.email || '',
+      imapHost: row?.imap_host || settings.imapHost,
+      lastError: row?.last_error || '',
+      lastCheckedAt: row?.last_checked_at || null,
+      connectedAt: row?.connected_at || null,
+    };
+  } catch {
+    return {
+      enabled: false,
+      autoMode: 'auto_and_manual',
+      configured: false,
+      active: false,
+      connected: false,
+      status: 'not_connected',
+      email: '',
+      imapHost: '',
+      lastError: '',
+      lastCheckedAt: null,
+      connectedAt: null,
+    };
+  }
+}
+
+function getCpanelConfigOrThrow(db, cfg, email) {
   const settings = getMailSystemSettings(db, cfg);
   if (!settings.cpanelUrl || !settings.cpanelUser || !settings.cpanelTokenConfigured) {
     throw new HttpError(400, 'Автосоздание через cPanel UAPI не настроено в системных параметрах почты');
@@ -415,20 +456,21 @@ export async function provisionMailboxViaCpanel(db, cfg, { email, password, quot
     throw new HttpError(500, 'Не удалось расшифровать токен cPanel UAPI');
   }
   const atIdx = String(email || '').lastIndexOf('@');
-  if (atIdx <= 0) throw new HttpError(400, 'Некорректный email для создания ящика');
-  const localPart = email.slice(0, atIdx);
-  const domainPart = email.slice(atIdx + 1);
+  if (atIdx <= 0) throw new HttpError(400, 'Некорректный email почтового ящика');
+  return {
+    settings,
+    cpanelToken,
+    localPart: email.slice(0, atIdx),
+    domainPart: email.slice(atIdx + 1),
+  };
+}
 
-  const qs = new URLSearchParams({
-    email: localPart,
-    domain: domainPart,
-    password,
-    quota: String(Math.min(50_000, Math.max(50, Math.trunc(Number(quotaMb) || 1024)))),
-  });
-  const res = await safeOutboundRequest(`${settings.cpanelUrl}/execute/Email/add_pop?${qs.toString()}`, cfg, {
+async function callCpanelMailUapi(cfg, cp, endpoint, queryParams, errLabel) {
+  const qs = new URLSearchParams(queryParams);
+  const res = await safeOutboundRequest(`${cp.settings.cpanelUrl}/execute/Email/${endpoint}?${qs.toString()}`, cfg, {
     method: 'GET',
     headers: {
-      Authorization: `cpanel ${settings.cpanelUser}:${cpanelToken}`,
+      Authorization: `cpanel ${cp.cpanelUser || cp.settings.cpanelUser}:${cp.cpanelToken}`,
       Accept: 'application/json',
     },
     maxRedirects: 0,
@@ -443,7 +485,30 @@ export async function provisionMailboxViaCpanel(db, cfg, { email, password, quot
     const errTxt = Array.isArray(parsed?.errors) && parsed.errors.length
       ? String(parsed.errors[0]).slice(0, 180)
       : `HTTP ${res?.status || 502}`;
-    throw new HttpError(502, `cPanel UAPI ошибка создания ящика: ${errTxt}`, 'CPANEL_PROVISION_FAILED');
+    throw new HttpError(502, `${errLabel}: ${errTxt}`, 'CPANEL_PROVISION_FAILED');
   }
+  return parsed;
+}
+
+/** Creates a cPanel mailbox via UAPI (/execute/Email/add_pop) when Super Admin configured cPanel credentials. */
+export async function provisionMailboxViaCpanel(db, cfg, { email, password, quotaMb = 1024 }) {
+  const cp = getCpanelConfigOrThrow(db, cfg, email);
+  await callCpanelMailUapi(cfg, cp, 'add_pop', {
+    email: cp.localPart,
+    domain: cp.domainPart,
+    password,
+    quota: String(Math.min(50_000, Math.max(50, Math.trunc(Number(quotaMb) || 1024)))),
+  }, 'cPanel UAPI ошибка создания ящика');
+  return { ok: true, email };
+}
+
+/** Remotely updates a mailbox password in cPanel UAPI (/execute/Email/passwd_pop) for recovery/resync. */
+export async function syncMailboxPasswordViaCpanel(db, cfg, { email, password }) {
+  const cp = getCpanelConfigOrThrow(db, cfg, email);
+  await callCpanelMailUapi(cfg, cp, 'passwd_pop', {
+    email: cp.localPart,
+    domain: cp.domainPart,
+    password,
+  }, 'cPanel UAPI ошибка смены пароля');
   return { ok: true, email };
 }

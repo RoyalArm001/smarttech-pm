@@ -83,6 +83,69 @@
     return `<span class="badge b-bad">${esc(tr('Ошибка подключения'))}</span>`;
   }
 
+  function toLightSummary(statusResp, override = {}) {
+    const acct = statusResp?.account || {};
+    const status = override.status ?? (acct.status || 'disconnected');
+    const configured = override.configured ?? Boolean(acct.configured);
+    const active = override.active ?? (configured && ['connected', 'admin_preconfigured'].includes(status));
+    const connected = override.connected ?? (configured && status === 'connected');
+    return {
+      enabled: statusResp?.enabled !== false,
+      autoMode: statusResp?.autoMode || 'auto_and_manual',
+      configured,
+      active,
+      connected,
+      status,
+      email: acct.email || statusResp?.suggestedEmail || '',
+      imapHost: acct.imapHost || statusResp?.defaults?.imapHost || '',
+      lastError: override.lastError !== undefined ? override.lastError : (acct.lastError || ''),
+      lastCheckedAt: override.lastCheckedAt || acct.lastCheckedAt || null,
+      connectedAt: acct.connectedAt || null,
+    };
+  }
+
+  function notifyMailStatusChange(ctx, statusResp, override = {}) {
+    ctx?.onMailStatusChange?.(toLightSummary(statusResp, override));
+  }
+
+  function renderStatusStripHtml(statusResp, ctx, { showTest = true, showConfig = false, lastErrorOverride = '' } = {}) {
+    const { esc, tr, fmtDateTime } = ctx;
+    const acct = statusResp?.account || {};
+    const def = statusResp?.defaults || {};
+    const errTxt = lastErrorOverride || acct.lastError || '';
+    const ready = Boolean(acct.configured && ['connected', 'admin_preconfigured'].includes(acct.status) && !errTxt);
+    const toneCls = !acct.configured ? 'is-off' : (ready ? 'is-active' : (acct.status === 'needs_reauth' ? 'is-warn' : 'is-bad'));
+    const stateTitle = !acct.configured
+      ? tr('Корпоративная почта не подключена')
+      : (ready
+        ? tr('Корпоративная почта активна')
+        : (acct.status === 'needs_reauth' ? tr('Требуется обновление пароля почты') : tr('Проблема подключения к корпоративной почте')));
+    const checkedLbl = acct.lastCheckedAt && fmtDateTime ? ` · ${esc(tr('Проверка'))}: ${esc(fmtDateTime(acct.lastCheckedAt))}` : '';
+    const hostPort = `${acct.imapHost || def.imapHost || 'mail.smarttechllc.am'}:${Number(acct.imapPort || def.imapPort || 993)}`;
+    return `
+      <div class="wm-status-strip ${toneCls}" role="status">
+        <div class="wm-status-main">
+          <span class="wm-status-dot ${toneCls}" aria-hidden="true"></span>
+          <div class="wm-status-text">
+            <div class="wm-status-title-row">
+              <strong>${esc(stateTitle)}</strong>
+              ${statusBadgeHtml(errTxt && ready ? { ...acct, status: 'error' } : acct, esc, tr)}
+            </div>
+            <div class="sub wm-status-meta">
+              <span data-no-translate>${esc(acct.email || statusResp?.suggestedEmail || '—')}</span>
+              <span data-no-translate> · ${esc(hostPort)}</span>${checkedLbl}
+            </div>
+            ${errTxt ? `<div class="wm-status-err">${esc(tr(errTxt))}</div>` : ''}
+          </div>
+        </div>
+        <div class="wm-status-actions">
+          ${(showTest && acct.configured) ? `<button type="button" class="btn sm" id="wmStripTestBtn">↻ ${esc(tr('Проверить подключение'))}</button>` : ''}
+          ${showConfig ? `<button type="button" class="btn sm" id="wmStripCfgBtn">⚙ ${esc(tr('Настройки'))}</button>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
   function renderConnectWizardHtml(statusResp, ctx, { errorBanner = '' } = {}) {
     const { esc, tr } = ctx;
     const def = statusResp?.defaults || {};
@@ -117,7 +180,12 @@
           ${statusBadgeHtml(acct, esc, tr)}
         </div>
 
-        ${banner ? `<div class="alert-banner alert-warn mt-12">${esc(tr(banner))}</div>` : ''}
+        ${banner ? `
+          <div class="alert-banner alert-warn mt-12">
+            <div>${esc(tr(banner))}</div>
+            <div class="sub mt-4">${esc(tr('Вы можете обновить пароль ниже или обратиться к администратору для удалённого восстановления подключения.'))}</div>
+          </div>
+        ` : ''}
 
         ${showAutoOnlyNotice ? `
           <div class="alert-banner mt-12">
@@ -333,6 +401,7 @@
     }
     if (!isCurrent()) return;
     state.status = statusResp;
+    notifyMailStatusChange(ctx, statusResp);
 
     if (!statusResp.enabled) {
       viewEl.innerHTML = `
@@ -347,9 +416,29 @@
     const acct = statusResp.account || {};
     const ready = acct.configured && ['connected', 'admin_preconfigured'].includes(acct.status);
     if (!ready || state.lastAuthError) {
-      viewEl.innerHTML = renderConnectWizardHtml(statusResp, ctx, { errorBanner: state.lastAuthError });
+      viewEl.innerHTML = `${renderStatusStripHtml(statusResp, ctx, { showTest: Boolean(acct.configured), showConfig: false, lastErrorOverride: state.lastAuthError })}<div class="mt-12">${renderConnectWizardHtml(statusResp, ctx, { errorBanner: state.lastAuthError })}</div>`;
+      viewEl.querySelector('#wmStripTestBtn')?.addEventListener('click', async () => {
+        const b = viewEl.querySelector('#wmStripTestBtn');
+        if (b) b.disabled = true;
+        try {
+          const testRes = await api('POST', '/api/webmail/test', {});
+          state.lastAuthError = '';
+          state.status = { ...(state.status || {}), account: testRes.account || { ...(state.status?.account || {}), status: 'connected', lastError: '' } };
+          notifyMailStatusChange(ctx, state.status, { status: 'connected', active: true, connected: true, lastError: '' });
+          toast(tr('Соединение с корпоративной почтой успешно проверено'));
+          render(arg, ctx);
+        } catch (err) {
+          toast(err.message, true);
+          notifyMailStatusChange(ctx, state.status, { status: err.status === 401 ? 'needs_reauth' : 'error', active: false, connected: false, lastError: err.message });
+        } finally {
+          if (b) b.disabled = false;
+        }
+      });
       wireConnectForm(viewEl, statusResp, ctx, {
-        onConnected: () => render(arg, ctx),
+        onConnected: res => {
+          notifyMailStatusChange(ctx, { ...(state.status || statusResp), account: res?.account || acct }, { status: 'connected', active: true, connected: true, lastError: '' });
+          render(arg, ctx);
+        },
       });
       return;
     }
@@ -384,6 +473,7 @@
       const displayFolder = window.SmartTechWebmailViewer?.folderDisplayName || (p => p);
 
       viewEl.innerHTML = `
+        ${renderStatusStripHtml(state.status, ctx, { showTest: true, showConfig: false })}
         <div class="wm-workspace ${state.mobilePane === 'view' && state.selectedUid ? 'is-mobile-view' : ''}">
           <div class="wm-sidebar" role="region" aria-label="${esc(tr('Папки почты'))}">
             <div class="wm-acct-pill">
@@ -470,6 +560,27 @@
 
       viewEl.querySelectorAll('[data-wm-uid]').forEach(btn => {
         btn.onclick = () => openMessage(Number(btn.dataset.wmUid), { allowImages: false });
+      });
+
+      viewEl.querySelector('#wmStripTestBtn')?.addEventListener('click', async () => {
+        const b = viewEl.querySelector('#wmStripTestBtn');
+        if (b) b.disabled = true;
+        try {
+          const testRes = await api('POST', '/api/webmail/test', {});
+          state.status = { ...(state.status || {}), account: testRes.account || acct };
+          notifyMailStatusChange(ctx, state.status, { status: 'connected', active: true, connected: true, lastError: '' });
+          toast(tr('IMAP и SMTP серверы успешно ответили и приняли авторизацию.'));
+          drawWorkspace();
+        } catch (err) {
+          toast(err.message, true);
+          notifyMailStatusChange(ctx, state.status, { status: err.status === 401 ? 'needs_reauth' : 'error', active: false, connected: false, lastError: err.message });
+          if (err.status === 401) {
+            state.lastAuthError = err.message;
+            render(arg, ctx);
+          }
+        } finally {
+          if (b) b.disabled = false;
+        }
       });
 
       renderViewerPane();
@@ -609,6 +720,7 @@
         ]);
         if (!isCurrent()) return;
         state.lastAuthError = '';
+        notifyMailStatusChange(ctx, state.status, { status: 'connected', active: true, connected: true, lastError: '' });
         state.folders = Array.isArray(fResp?.folders) ? fResp.folders : [];
         const inbox = state.folders.find(f => String(f.path || f.name || '').toLowerCase() === 'inbox');
         state.unreadInboxCount = Number(inbox?.unseen || 0);
@@ -618,6 +730,8 @@
         drawWorkspace();
       } catch (err) {
         if (!isCurrent()) return;
+        const stCode = err.status === 401 ? 'needs_reauth' : 'error';
+        notifyMailStatusChange(ctx, state.status, { status: stCode, active: false, connected: false, lastError: err.message });
         if (err.status === 401) {
           state.lastAuthError = err.message;
           render(arg, ctx);
@@ -625,9 +739,11 @@
         }
         toast(err.message, true);
         viewEl.innerHTML = `
-          <section class="panel wm-connect-card">
+          ${renderStatusStripHtml(state.status, ctx, { showTest: false, showConfig: false, lastErrorOverride: err.message })}
+          <section class="panel wm-connect-card mt-12">
             <h3>${esc(tr('Не удалось загрузить почтовый ящик'))}</h3>
             <div class="alert-banner alert-bad mt-8">${esc(err.message)}</div>
+            <div class="sub mt-8">${esc(tr('Администратор может удалённо проверить и восстановить параметры подключения для вашей учётной записи.'))}</div>
             <div class="actions mt-12">
               <button type="button" class="btn" id="wmErrRetry">↻ ${esc(tr('Повторить'))}</button>
               <button type="button" class="btn primary" id="wmErrSettings">⚙ ${esc(tr('Проверить подключение'))}</button>
@@ -693,8 +809,260 @@
     }
   }
 
+  function renderRepairStepsHtml(steps, esc, tr) {
+    if (!Array.isArray(steps) || !steps.length) return '';
+    return `
+      <div class="wm-repair-steps mt-8">
+        ${steps.map(s => `
+          <div class="wm-repair-step ${s.ok ? 'is-ok' : 'is-fail'}">
+            <span class="wm-step-mark" aria-hidden="true">${s.ok ? '✓' : '✕'}</span>
+            <span class="wm-step-stage" data-no-translate>${esc(s.stage || '')}</span>
+            <span class="wm-step-detail">${esc(s.detail || '')}</span>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function buildEmployeeMailEditorHtml({ targetUser, account, defaults, canCpanel, canManage }, ctx) {
+    const { esc, tr, fmtDateTime } = ctx;
+    const row = account || {};
+    const sys = defaults || {};
+    const imapSec = row.imapSecurity || sys.imapSecurity || 'tls';
+    const smtpSec = row.smtpSecurity || sys.smtpSecurity || 'tls';
+    const checkedAt = row.lastCheckedAt && fmtDateTime ? fmtDateTime(row.lastCheckedAt) : '';
+
+    return `
+      <form class="wm-emp-editor" id="wmAdmEmpForm" novalidate>
+        <div class="wm-emp-head">
+          <div>
+            <b data-no-translate>${esc(targetUser.name || targetUser.pmEmail || targetUser.email || '')}</b>
+            ${targetUser.pmEmail || targetUser.email ? `<span class="sub" data-no-translate> · ${esc(targetUser.pmEmail || targetUser.email)}</span>` : ''}
+            ${checkedAt ? `<div class="sub">${esc(tr('Последняя проверка'))}: ${esc(checkedAt)}</div>` : ''}
+          </div>
+          ${statusBadgeHtml(row, esc, tr)}
+        </div>
+        ${row.lastError ? `<div class="alert-banner alert-warn mt-8">${esc(tr(row.lastError))}</div>` : ''}
+        <div class="fgrid mt-12">
+          <label class="full">${esc(tr('Почтовый адрес'))} *
+            <input type="email" name="email" value="${esc(row.email || targetUser.pmEmail || targetUser.email || '')}" ${canManage ? '' : 'readonly aria-readonly="true" class="ro-input"'} required>
+          </label>
+          <label class="full">${esc(row.configured ? tr('Пароль почтового ящика (оставьте пустым, чтобы не менять)') : tr('Пароль почтового ящика'))} ${row.configured ? '' : '*'}
+            <input type="password" name="password" value="" ${canManage ? '' : 'disabled'} autocomplete="new-password" placeholder="${esc(tr('Пароль от почты на mail.smarttechllc.am'))}">
+          </label>
+          <label>IMAP ${esc(tr('Сервер'))}
+            <input type="text" name="imapHost" value="${esc(row.imapHost || sys.imapHost || 'mail.smarttechllc.am')}" ${canManage ? '' : 'readonly aria-readonly="true"'}>
+          </label>
+          <div class="wm-port-pair">
+            <label>IMAP ${esc(tr('Порт'))}
+              <input type="number" name="imapPort" value="${Number(row.imapPort || sys.imapPort || 993)}" ${canManage ? '' : 'readonly aria-readonly="true"'}>
+            </label>
+            <label>${esc(tr('Защита'))}
+              <select name="imapSecurity" ${canManage ? '' : 'disabled'}>
+                <option value="tls" ${imapSec === 'tls' ? 'selected' : ''}>TLS (993)</option>
+                <option value="starttls" ${imapSec === 'starttls' ? 'selected' : ''}>STARTTLS (143)</option>
+              </select>
+            </label>
+          </div>
+          <label>SMTP ${esc(tr('Сервер'))}
+            <input type="text" name="smtpHost" value="${esc(row.smtpHost || sys.smtpHost || 'mail.smarttechllc.am')}" ${canManage ? '' : 'readonly aria-readonly="true"'}>
+          </label>
+          <div class="wm-port-pair">
+            <label>SMTP ${esc(tr('Порт'))}
+              <input type="number" name="smtpPort" value="${Number(row.smtpPort || sys.smtpPort || 465)}" ${canManage ? '' : 'readonly aria-readonly="true"'}>
+            </label>
+            <label>${esc(tr('Защита'))}
+              <select name="smtpSecurity" ${canManage ? '' : 'disabled'}>
+                <option value="tls" ${smtpSec === 'tls' ? 'selected' : ''}>TLS (465)</option>
+                <option value="starttls" ${smtpSec === 'starttls' ? 'selected' : ''}>STARTTLS (587)</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        ${canManage ? `
+          <label class="wm-check-row mt-8">
+            <input type="checkbox" name="verifyNow" checked>
+            <span>${esc(tr('Сразу проверить подключение к IMAP/SMTP'))}</span>
+          </label>
+          <div class="wm-repair-box mt-12">
+            <div class="wm-repair-head">
+              <strong>🔧 ${esc(tr('Удалённое исправление и диагностика'))}</strong>
+              <span class="sub">${esc(tr('Восстановление соединения сотрудника без его участия'))}</span>
+            </div>
+            <div class="actions mt-8">
+              <button type="button" class="btn sm" id="wmAdmEmpTest" ${row.configured ? '' : 'disabled'}>↻ ${esc(tr('Проверить'))}</button>
+              <button type="button" class="btn sm" id="wmAdmEmpAutoFix">🛠 ${esc(tr('Исправить удалённо'))}</button>
+              <button type="button" class="btn sm" id="wmAdmEmpSyncDef">${esc(tr('Сбросить на сервер компании'))}</button>
+              ${canCpanel ? `<button type="button" class="btn sm" id="wmAdmEmpSyncCp">🔑 ${esc(tr('Синхронизировать пароль с cPanel'))}</button>` : ''}
+              ${canCpanel ? `<button type="button" class="btn sm" id="wmAdmEmpCpanel">⚡ ${esc(tr('Создать в cPanel'))}</button>` : ''}
+            </div>
+            <div id="wmEmpRepairLog" class="mt-8" hidden></div>
+          </div>
+          <div class="actions mt-12">
+            ${row.configured ? `<button type="button" class="btn danger-outline left" id="wmAdmEmpDel">${esc(tr('Отключить'))}</button>` : ''}
+            <button type="submit" class="btn primary" id="wmAdmEmpSave">${esc(tr('Сохранить и подключить'))}</button>
+          </div>
+        ` : `<div class="sub mt-12">${esc(tr('Изменение учётных данных почты этой роли ограничено политикой безопасности.'))}</div>`}
+      </form>
+    `;
+  }
+
+  function wireEmployeeMailEditor(host, targetUser, detailData, ctx, { onUpdated } = {}) {
+    const { api, toast, esc, tr } = ctx;
+    const uid = Number(targetUser.id);
+    const form = host.querySelector('#wmAdmEmpForm');
+    if (!form) return;
+
+    const collectFields = () => ({
+      email: form.email.value.trim(),
+      imapHost: form.imapHost.value.trim(),
+      imapPort: Number(form.imapPort.value) || 993,
+      imapSecurity: form.imapSecurity?.value || 'tls',
+      smtpHost: form.smtpHost.value.trim(),
+      smtpPort: Number(form.smtpPort.value) || 465,
+      smtpSecurity: form.smtpSecurity?.value || 'tls',
+      ...(form.password?.value ? { password: form.password.value } : {}),
+    });
+
+    const showRepairResult = (ok, headline, steps = []) => {
+      const box = host.querySelector('#wmEmpRepairLog');
+      if (!box) return;
+      box.hidden = false;
+      box.className = `alert-banner mt-8 ${ok ? 'alert-ok' : 'alert-bad'}`;
+      box.innerHTML = `<div><b>${esc(headline)}</b></div>${renderRepairStepsHtml(steps, esc, tr)}`;
+    };
+
+    const setBusy = busy => {
+      form.querySelectorAll('button').forEach(b => { b.disabled = busy; });
+      if (!busy && !detailData?.account?.configured) {
+        const tBtn = form.querySelector('#wmAdmEmpTest');
+        if (tBtn) tBtn.disabled = true;
+      }
+    };
+
+    form.onsubmit = async ev => {
+      ev.preventDefault();
+      setBusy(true);
+      try {
+        const payload = {
+          ...collectFields(),
+          verifyNow: Boolean(form.verifyNow?.checked),
+        };
+        const res = await api('PUT', `/api/admin/webmail/users/${uid}`, payload);
+        toast(res.verified ? tr('Почта сотрудника настроена и проверена') : tr('Почта сотрудника сохранена (предварительная настройка)'));
+        onUpdated?.(res);
+      } catch (err) {
+        toast(err.message, true);
+        showRepairResult(false, err.message || tr('Ошибка подключения'), []);
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    const runRepair = async mode => {
+      setBusy(true);
+      try {
+        const res = await api('POST', `/api/admin/webmail/users/${uid}/repair`, {
+          mode,
+          ...collectFields(),
+        });
+        if (res.repaired) {
+          toast(tr('Подключение сотрудника удалённо восстановлено'));
+          showRepairResult(true, tr('Удалённое восстановление выполнено: IMAP и SMTP активны'), res.steps);
+          onUpdated?.(res);
+        } else {
+          const reason = res.reason || tr('Не удалось восстановить соединение автоматически');
+          toast(reason, true);
+          showRepairResult(false, reason, res.steps);
+        }
+      } catch (err) {
+        toast(err.message, true);
+        showRepairResult(false, err.message || tr('Ошибка удалённого исправления'), []);
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    form.querySelector('#wmAdmEmpTest')?.addEventListener('click', async () => {
+      setBusy(true);
+      try {
+        const res = await api('POST', `/api/admin/webmail/users/${uid}/test`, {});
+        toast(tr('Почта сотрудника проверена: IMAP и SMTP работают'));
+        showRepairResult(true, tr('Почта сотрудника проверена: IMAP и SMTP работают'), []);
+        onUpdated?.(res);
+      } catch (err) {
+        toast(err.message, true);
+        showRepairResult(false, err.message || tr('Ошибка проверки соединения'), []);
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    form.querySelector('#wmAdmEmpAutoFix')?.addEventListener('click', () => runRepair('auto'));
+    form.querySelector('#wmAdmEmpSyncDef')?.addEventListener('click', () => runRepair('sync_defaults'));
+    form.querySelector('#wmAdmEmpSyncCp')?.addEventListener('click', () => runRepair('cpanel_sync_password'));
+
+    form.querySelector('#wmAdmEmpDel')?.addEventListener('click', async () => {
+      if (!window.confirm(tr('Отключить почту этого сотрудника?'))) return;
+      setBusy(true);
+      try {
+        await api('DELETE', `/api/admin/webmail/users/${uid}`);
+        toast(tr('Почта сотрудника отключена'));
+        onUpdated?.({ disconnected: true });
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    form.querySelector('#wmAdmEmpCpanel')?.addEventListener('click', async () => {
+      setBusy(true);
+      try {
+        const res = await api('POST', `/api/admin/webmail/users/${uid}/provision`, {
+          email: form.email.value.trim(),
+          ...(form.password?.value ? { password: form.password.value } : {}),
+        });
+        toast(tr('Почтовый ящик автоматически создан в cPanel и подключён'));
+        onUpdated?.(res);
+      } catch (err) {
+        toast(err.message, true);
+      } finally {
+        setBusy(false);
+      }
+    });
+  }
+
+  async function renderEmployeeCardMailTab(host, targetUser, ctx) {
+    if (!host || !targetUser) return;
+    const { api, esc, tr, isAdmin, canActorManageSecurity } = ctx;
+    if (!isAdmin?.()) {
+      return mountPersonalSettingsCard(host, ctx);
+    }
+    host.innerHTML = `<div class="empty" aria-busy="true">${esc(tr('Загрузка…'))}</div>`;
+    try {
+      const data = await api('GET', `/api/admin/webmail/users/${Number(targetUser.id)}`);
+      const canManage = !canActorManageSecurity || canActorManageSecurity({ id: Number(targetUser.id), access: data.user?.access || targetUser.access });
+      host.innerHTML = buildEmployeeMailEditorHtml({
+        targetUser: data.user || targetUser,
+        account: data.account,
+        defaults: data.defaults,
+        canCpanel: Boolean(data.canCpanel),
+        canManage,
+      }, ctx);
+      wireEmployeeMailEditor(host, data.user || targetUser, data, ctx, {
+        onUpdated: async () => {
+          await renderEmployeeCardMailTab(host, targetUser, ctx);
+          ctx.onUpdated?.();
+        },
+      });
+    } catch (err) {
+      host.innerHTML = `<div class="alert-banner alert-bad">${esc(err.message)}</div>`;
+    }
+  }
+
   function openAdminEmployeeMailModal(targetUser, ctx, { onSaved } = {}) {
-    const { api, toast, esc, tr, isSuperAdmin } = ctx;
+    const { api, esc, tr, canActorManageSecurity } = ctx;
     const dlg = document.createElement('dialog');
     dlg.className = 'wm-dlg wm-admin-emp-dlg';
     dlg.innerHTML = `<div class="wm-modal-form"><div class="empty" aria-busy="true">${esc(tr('Загрузка…'))}</div></div>`;
@@ -703,100 +1071,349 @@
     window.SmartTechDialog?.ensureCloseButton(dlg);
     dlg.showModal();
 
-    api('GET', '/api/admin/webmail/settings').then(data => {
+    api('GET', `/api/admin/webmail/users/${Number(targetUser.id)}`).then(data => {
       if (!dlg.isConnected) return;
-      const sys = data.settings || {};
-      const row = (data.accounts || []).find(a => Number(a.userId) === Number(targetUser.id)) || {};
-      const canCpanel = Boolean(isSuperAdmin?.() && sys.cpanelUrl && sys.cpanelUser && sys.cpanelTokenConfigured);
+      const canManage = !canActorManageSecurity || canActorManageSecurity({ id: Number(targetUser.id), access: data.user?.access || targetUser.access });
       dlg.innerHTML = `
-        <form class="wm-modal-form" id="wmAdmEmpForm" novalidate>
+        <div class="wm-modal-form">
           <h2>✉ ${esc(tr('Корпоративная почта сотрудника'))}</h2>
-          <div class="sub mb-8"><b data-no-translate>${esc(targetUser.name || targetUser.email)}</b> · ${statusBadgeHtml(row, esc, tr)}</div>
-          <div class="fgrid">
-            <label class="full">${esc(tr('Почтовый адрес'))} *
-              <input type="email" name="email" value="${esc(row.email || targetUser.email || '')}" required>
-            </label>
-            <label class="full">${esc(row.configured ? tr('Пароль почтового ящика (оставьте пустым, чтобы не менять)') : tr('Пароль почтового ящика'))} ${row.configured ? '' : '*'}
-              <input type="password" name="password" value="" autocomplete="new-password" placeholder="${esc(tr('Пароль от почты на mail.smarttechllc.am'))}">
-            </label>
-            <label>IMAP ${esc(tr('Сервер'))}
-              <input type="text" name="imapHost" value="${esc(row.imapHost || sys.imapHost || 'mail.smarttechllc.am')}">
-            </label>
-            <label>IMAP ${esc(tr('Порт'))}
-              <input type="number" name="imapPort" value="${Number(row.imapPort || sys.imapPort || 993)}">
-            </label>
-            <label>SMTP ${esc(tr('Сервер'))}
-              <input type="text" name="smtpHost" value="${esc(row.smtpHost || sys.smtpHost || 'mail.smarttechllc.am')}">
-            </label>
-            <label>SMTP ${esc(tr('Порт'))}
-              <input type="number" name="smtpPort" value="${Number(row.smtpPort || sys.smtpPort || 465)}">
-            </label>
-          </div>
-          <label class="wm-check-row mt-8">
-            <input type="checkbox" name="verifyNow" checked>
-            <span>${esc(tr('Сразу проверить подключение к IMAP/SMTP'))}</span>
-          </label>
-          <div class="actions mt-12">
-            ${row.configured ? `<button type="button" class="btn danger-outline left" id="wmAdmEmpDel">${esc(tr('Отключить'))}</button>` : ''}
-            ${canCpanel ? `<button type="button" class="btn" id="wmAdmEmpCpanel">⚡ ${esc(tr('Создать в cPanel'))}</button>` : ''}
-            <button type="submit" class="btn primary" id="wmAdmEmpSave">${esc(tr('Сохранить и подключить'))}</button>
-          </div>
-        </form>
+          <div id="wmAdmModalMount"></div>
+        </div>
       `;
-      const form = dlg.querySelector('#wmAdmEmpForm');
-      form.onsubmit = async ev => {
-        ev.preventDefault();
-        const btn = dlg.querySelector('#wmAdmEmpSave');
-        btn.disabled = true;
-        try {
-          const payload = {
-            email: form.email.value.trim(),
-            imapHost: form.imapHost.value.trim(),
-            imapPort: Number(form.imapPort.value) || 993,
-            smtpHost: form.smtpHost.value.trim(),
-            smtpPort: Number(form.smtpPort.value) || 465,
-            verifyNow: Boolean(form.verifyNow.checked),
-          };
-          if (form.password.value) payload.password = form.password.value;
-          const res = await api('PUT', `/api/admin/webmail/users/${Number(targetUser.id)}`, payload);
-          toast(res.verified ? tr('Почта сотрудника настроена и проверена') : tr('Почта сотрудника сохранена (предварительная настройка)'));
-          dlg.close();
+      const mount = dlg.querySelector('#wmAdmModalMount');
+      mount.innerHTML = buildEmployeeMailEditorHtml({
+        targetUser: data.user || targetUser,
+        account: data.account,
+        defaults: data.defaults,
+        canCpanel: Boolean(data.canCpanel),
+        canManage,
+      }, ctx);
+      wireEmployeeMailEditor(mount, data.user || targetUser, data, ctx, {
+        onUpdated: res => {
+          if (res?.repaired === false) return;
+          if (dlg.open) dlg.close();
           onSaved?.();
-        } catch (err) {
-          toast(err.message, true);
-        } finally {
-          btn.disabled = false;
-        }
-      };
-      dlg.querySelector('#wmAdmEmpDel')?.addEventListener('click', async () => {
-        if (!window.confirm(tr('Отключить почту этого сотрудника?'))) return;
-        try {
-          await api('DELETE', `/api/admin/webmail/users/${Number(targetUser.id)}`);
-          toast(tr('Почта сотрудника отключена'));
-          dlg.close();
-          onSaved?.();
-        } catch (err) { toast(err.message, true); }
-      });
-      dlg.querySelector('#wmAdmEmpCpanel')?.addEventListener('click', async () => {
-        const btn = dlg.querySelector('#wmAdmEmpCpanel');
-        btn.disabled = true;
-        try {
-          await api('POST', `/api/admin/webmail/users/${Number(targetUser.id)}/provision`, {
-            email: form.email.value.trim(),
-            ...(form.password.value ? { password: form.password.value } : {}),
-          });
-          toast(tr('Почтовый ящик автоматически создан в cPanel и подключён'));
-          dlg.close();
-          onSaved?.();
-        } catch (err) {
-          toast(err.message, true);
-        } finally {
-          btn.disabled = false;
-        }
+        },
       });
     }).catch(err => {
       dlg.innerHTML = `<div class="wm-modal-form"><div class="empty">${esc(err.message)}</div></div>`;
     });
+  }
+
+  async function renderAdminDirectoryPage(host, ctx) {
+    if (!host) return;
+    const { api, toast, esc, tr, fmtDateTime, isCurrent, canActorManageSecurity, go } = ctx;
+    if (!ctx.isAdmin?.()) {
+      host.innerHTML = `<section class="panel empty">${esc(tr('Недостаточно прав доступа'))}</section>`;
+      return;
+    }
+
+    const dirFilter = { q: '', status: 'all', lastReport: null };
+
+    const paint = data => {
+      if (typeof isCurrent === 'function' && !isCurrent()) return;
+      const sys = data.settings || {};
+      const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+      const activeCnt = accounts.filter(a => a.configured && ['connected', 'admin_preconfigured'].includes(a.status)).length;
+      const issueCnt = accounts.filter(a => a.configured && !['connected', 'admin_preconfigured', 'revoked'].includes(a.status)).length;
+      const unconfCnt = accounts.filter(a => !a.configured || a.status === 'revoked').length;
+
+      const filtered = accounts.filter(a => {
+        const isAct = a.configured && ['connected', 'admin_preconfigured'].includes(a.status);
+        const isIss = a.configured && !['connected', 'admin_preconfigured', 'revoked'].includes(a.status);
+        if (dirFilter.status === 'active' && !isAct) return false;
+        if (dirFilter.status === 'issue' && !isIss) return false;
+        if (dirFilter.status === 'unconfigured' && (isAct || isIss)) return false;
+        if (dirFilter.q) {
+          const hay = `${a.name || ''} ${a.pmEmail || ''} ${a.email || ''} ${a.lastError || ''}`.toLowerCase();
+          if (!hay.includes(dirFilter.q.toLowerCase())) return false;
+        }
+        return true;
+      });
+
+      host.innerHTML = `
+        <div class="wm-adm-dir-shell" id="wmAdminDirectoryPage">
+          <section class="panel wm-adm-dir-kpi-bar">
+            <div class="wm-adm-dir-summary">
+              <div>
+                <h2>✉ ${esc(tr('Управление корпоративной почтой сотрудников'))}</h2>
+                <p class="sub">${esc(tr('Назначайте логины и пароли, отслеживайте активность подключения и удалённо исправляйте ошибки.'))} · <code data-no-translate>${esc(sys.imapHost || 'mail.smarttechllc.am')}:${Number(sys.imapPort || 993)} / ${esc(sys.smtpHost || 'mail.smarttechllc.am')}:${Number(sys.smtpPort || 465)}</code></p>
+              </div>
+              <div class="wm-adm-kpi-pills">
+                <button type="button" class="wm-kpi-pill ${dirFilter.status === 'all' ? 'is-selected' : ''}" data-wm-kfilter="all"><span>${esc(tr('Всего'))}</span><b>${accounts.length}</b></button>
+                <button type="button" class="wm-kpi-pill tone-ok ${dirFilter.status === 'active' ? 'is-selected' : ''}" data-wm-kfilter="active"><span>${esc(tr('Активны'))}</span><b>${activeCnt}</b></button>
+                <button type="button" class="wm-kpi-pill tone-bad ${dirFilter.status === 'issue' ? 'is-selected' : ''}" data-wm-kfilter="issue"><span>${esc(tr('С ошибкой'))}</span><b>${issueCnt}</b></button>
+                <button type="button" class="wm-kpi-pill tone-mute ${dirFilter.status === 'unconfigured' ? 'is-selected' : ''}" data-wm-kfilter="unconfigured"><span>${esc(tr('Не настроены'))}</span><b>${unconfCnt}</b></button>
+              </div>
+            </div>
+
+            <div class="wm-adm-dir-toolbar mt-12">
+              <input type="search" id="wmDirSearch" value="${esc(dirFilter.q)}" placeholder="${esc(tr('Поиск по сотруднику, email или ошибке…'))}" aria-label="${esc(tr('Поиск'))}">
+              <select id="wmDirStatusSel" aria-label="${esc(tr('Фильтр статуса'))}">
+                <option value="all" ${dirFilter.status === 'all' ? 'selected' : ''}>${esc(tr('Все сотрудники'))}</option>
+                <option value="active" ${dirFilter.status === 'active' ? 'selected' : ''}>${esc(tr('Активные ящики'))}</option>
+                <option value="issue" ${dirFilter.status === 'issue' ? 'selected' : ''}>${esc(tr('Требуют исправления'))}</option>
+                <option value="unconfigured" ${dirFilter.status === 'unconfigured' ? 'selected' : ''}>${esc(tr('Не настроены'))}</option>
+              </select>
+              <div class="hdr-actions">
+                <button type="button" class="btn sm" id="wmDirTestAll" ${accounts.some(a => a.configured) ? '' : 'disabled'}>↻ ${esc(tr('Проверить все'))}</button>
+                <button type="button" class="btn sm" id="wmDirFixIssues" ${issueCnt > 0 ? '' : 'disabled'}>🛠 ${esc(tr('Исправить проблемные'))}</button>
+              </div>
+            </div>
+          </section>
+
+          ${dirFilter.lastReport ? `
+            <section class="panel alert-banner ${dirFilter.lastReport.ok ? 'alert-ok' : 'alert-bad'} mt-12" id="wmDirReportBox">
+              <div class="wm-report-head">
+                <strong>${esc(dirFilter.lastReport.title)}</strong>
+                <button type="button" class="btn sm" id="wmDirCloseReport">×</button>
+              </div>
+              ${renderRepairStepsHtml(dirFilter.lastReport.steps, esc, tr)}
+            </section>
+          ` : ''}
+
+          <section class="panel mt-12">
+            <div class="table-wrap">
+              <table class="wm-adm-dir-table">
+                <thead>
+                  <tr>
+                    <th>${esc(tr('Сотрудник'))}</th>
+                    <th>${esc(tr('Статус'))}</th>
+                    <th>${esc(tr('Логин / Email почты'))}</th>
+                    <th>${esc(tr('Новый пароль'))}</th>
+                    <th>${esc(tr('Действия и ремонт'))}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filtered.length ? filtered.map(a => {
+                    const editable = !canActorManageSecurity || canActorManageSecurity({ id: a.userId, access: a.access });
+                    const rowEmail = a.email || a.pmEmail || '';
+                    return `
+                      <tr data-wm-row="${Number(a.userId)}">
+                        <td>
+                          <button type="button" class="link-btn wm-emp-link" data-wm-card="${Number(a.userId)}" data-no-translate>${esc(a.name || a.pmEmail)}</button>
+                          <div class="sub" data-no-translate>${esc(a.pmEmail)}${a.lastCheckedAt && fmtDateTime ? ` · ${esc(fmtDateTime(a.lastCheckedAt))}` : ''}</div>
+                        </td>
+                        <td>
+                          ${statusBadgeHtml(a, esc, tr)}
+                          ${a.lastError ? `<div class="wm-status-err mt-4">${esc(tr(a.lastError))}</div>` : ''}
+                        </td>
+                        <td>
+                          <input type="email" class="wm-tbl-input" data-wm-email="${Number(a.userId)}" value="${esc(rowEmail)}" ${editable ? '' : 'readonly aria-readonly="true"'} aria-label="Email ${esc(a.name || a.pmEmail)}">
+                        </td>
+                        <td>
+                          <input type="password" class="wm-tbl-input" data-wm-pass="${Number(a.userId)}" value="" placeholder="${esc(a.configured ? tr('•••••••• (сохранён)') : tr('Пароль от почты'))}" ${editable ? '' : 'disabled'} autocomplete="new-password" aria-label="${esc(tr('Пароль'))} ${esc(a.name || a.pmEmail)}">
+                        </td>
+                        <td>
+                          <div class="wm-row-actions">
+                            ${editable ? `
+                              <button type="button" class="btn sm primary" data-wm-row-save="${Number(a.userId)}">${esc(tr('Сохранить'))}</button>
+                              <button type="button" class="btn sm" data-wm-row-test="${Number(a.userId)}" ${a.configured ? '' : 'disabled'}>↻ ${esc(tr('Проверить'))}</button>
+                              <button type="button" class="btn sm" data-wm-row-repair="${Number(a.userId)}" title="${esc(tr('Удалённое автоисправление портов, TLS и настроек сервера'))}">🛠 ${esc(tr('Исправить'))}</button>
+                              <button type="button" class="btn sm" data-wm-row-adv="${Number(a.userId)}" title="${esc(tr('Расширенные параметры IMAP/SMTP и cPanel'))}" aria-label="${esc(tr('Настройки'))}">⚙</button>
+                            ` : `<span class="sub">${esc(tr('Только просмотр'))}</span>`}
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('') : `<tr><td colspan="5" class="empty">${esc(tr('По заданному фильтру сотрудники не найдены'))}</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+      `;
+
+      host.querySelectorAll('[data-wm-kfilter]').forEach(b => {
+        b.onclick = () => {
+          dirFilter.status = b.dataset.wmKfilter;
+          paint(data);
+        };
+      });
+      host.querySelector('#wmDirSearch')?.addEventListener('input', ev => {
+        dirFilter.q = ev.target.value;
+        paint(data);
+        const inp = host.querySelector('#wmDirSearch');
+        if (inp) { inp.focus(); inp.setSelectionRange(dirFilter.q.length, dirFilter.q.length); }
+      });
+      host.querySelector('#wmDirStatusSel')?.addEventListener('change', ev => {
+        dirFilter.status = ev.target.value;
+        paint(data);
+      });
+      host.querySelector('#wmDirCloseReport')?.addEventListener('click', () => {
+        dirFilter.lastReport = null;
+        paint(data);
+      });
+
+      host.querySelectorAll('[data-wm-card]').forEach(btn => {
+        btn.onclick = () => go?.(`users/${Number(btn.dataset.wmCard)}/mail`);
+      });
+
+      const reload = async () => {
+        const fresh = await api('GET', '/api/admin/webmail/settings');
+        paint(fresh);
+      };
+
+      host.querySelectorAll('[data-wm-row-save]').forEach(btn => {
+        btn.onclick = async () => {
+          const uid = Number(btn.dataset.wmRowSave);
+          const emailEl = host.querySelector(`[data-wm-email="${uid}"]`);
+          const passEl = host.querySelector(`[data-wm-pass="${uid}"]`);
+          const a = accounts.find(x => Number(x.userId) === uid) || {};
+          btn.disabled = true;
+          try {
+            const payload = {
+              email: String(emailEl?.value || '').trim(),
+              imapHost: a.imapHost || sys.imapHost || 'mail.smarttechllc.am',
+              imapPort: Number(a.imapPort || sys.imapPort || 993),
+              imapSecurity: a.imapSecurity || sys.imapSecurity || 'tls',
+              smtpHost: a.smtpHost || sys.smtpHost || 'mail.smarttechllc.am',
+              smtpPort: Number(a.smtpPort || sys.smtpPort || 465),
+              smtpSecurity: a.smtpSecurity || sys.smtpSecurity || 'tls',
+              verifyNow: Boolean(passEl?.value || a.configured),
+            };
+            if (passEl?.value) payload.password = passEl.value;
+            const res = await api('PUT', `/api/admin/webmail/users/${uid}`, payload);
+            toast(res.verified ? tr('Почта сотрудника настроена и проверена') : tr('Почта сотрудника сохранена (предварительная настройка)'));
+            dirFilter.lastReport = {
+              ok: true,
+              title: `${a.name || a.pmEmail}: ${res.verified ? tr('Почта подключена и активна') : tr('Учётные данные сохранены')}`,
+              steps: [],
+            };
+            await reload();
+          } catch (err) {
+            toast(err.message, true);
+            dirFilter.lastReport = { ok: false, title: `${a.name || a.pmEmail}: ${err.message}`, steps: [] };
+            await reload().catch(() => {});
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
+
+      host.querySelectorAll('[data-wm-row-test]').forEach(btn => {
+        btn.onclick = async () => {
+          const uid = Number(btn.dataset.wmRowTest);
+          const a = accounts.find(x => Number(x.userId) === uid) || {};
+          btn.disabled = true;
+          try {
+            await api('POST', `/api/admin/webmail/users/${uid}/test`, {});
+            toast(tr('Почта сотрудника проверена: IMAP и SMTP работают'));
+            dirFilter.lastReport = { ok: true, title: `${a.name || a.pmEmail}: ${tr('IMAP и SMTP активны')}`, steps: [] };
+            await reload();
+          } catch (err) {
+            toast(err.message, true);
+            dirFilter.lastReport = { ok: false, title: `${a.name || a.pmEmail}: ${err.message}`, steps: [] };
+            await reload().catch(() => {});
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
+
+      host.querySelectorAll('[data-wm-row-repair]').forEach(btn => {
+        btn.onclick = async () => {
+          const uid = Number(btn.dataset.wmRowRepair);
+          const a = accounts.find(x => Number(x.userId) === uid) || {};
+          const emailEl = host.querySelector(`[data-wm-email="${uid}"]`);
+          const passEl = host.querySelector(`[data-wm-pass="${uid}"]`);
+          btn.disabled = true;
+          try {
+            const res = await api('POST', `/api/admin/webmail/users/${uid}/repair`, {
+              mode: 'auto',
+              ...(emailEl?.value ? { email: emailEl.value.trim() } : {}),
+              ...(passEl?.value ? { password: passEl.value } : {}),
+            });
+            dirFilter.lastReport = {
+              ok: Boolean(res.repaired),
+              title: `${a.name || a.pmEmail}: ${res.repaired ? tr('Удалённое восстановление выполнено: IMAP и SMTP активны') : (res.reason || tr('Не удалось восстановить соединение автоматически'))}`,
+              steps: res.steps || [],
+            };
+            toast(res.repaired ? tr('Подключение сотрудника удалённо восстановлено') : (res.reason || tr('Не удалось восстановить соединение автоматически')), !res.repaired);
+            await reload();
+          } catch (err) {
+            toast(err.message, true);
+            dirFilter.lastReport = { ok: false, title: `${a.name || a.pmEmail}: ${err.message}`, steps: [] };
+            await reload().catch(() => {});
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
+
+      host.querySelectorAll('[data-wm-row-adv]').forEach(btn => {
+        btn.onclick = () => {
+          const uid = Number(btn.dataset.wmRowAdv);
+          const row = accounts.find(x => Number(x.userId) === uid);
+          if (!row) return;
+          openAdminEmployeeMailModal({ id: row.userId, name: row.name, pmEmail: row.pmEmail, email: row.email, access: row.access }, ctx, {
+            onSaved: () => reload(),
+          });
+        };
+      });
+
+      host.querySelector('#wmDirTestAll')?.addEventListener('click', async () => {
+        const targets = accounts.filter(a => a.configured && (!canActorManageSecurity || canActorManageSecurity({ id: a.userId, access: a.access })));
+        if (!targets.length) return;
+        const btn = host.querySelector('#wmDirTestAll');
+        btn.disabled = true;
+        const steps = [];
+        let okN = 0;
+        for (const a of targets) {
+          try {
+            await api('POST', `/api/admin/webmail/users/${Number(a.userId)}/test`, {});
+            okN++;
+            steps.push({ stage: a.name || a.pmEmail, ok: true, detail: tr('IMAP и SMTP активны') });
+          } catch (err) {
+            steps.push({ stage: a.name || a.pmEmail, ok: false, detail: err.message });
+          }
+        }
+        dirFilter.lastReport = {
+          ok: okN === targets.length,
+          title: `${tr('Массовая проверка')}: ${okN} / ${targets.length}`,
+          steps,
+        };
+        toast(dirFilter.lastReport.title, okN < targets.length);
+        await reload().catch(() => { btn.disabled = false; });
+      });
+
+      host.querySelector('#wmDirFixIssues')?.addEventListener('click', async () => {
+        const targets = accounts.filter(a => a.configured && !['connected', 'admin_preconfigured', 'revoked'].includes(a.status) && (!canActorManageSecurity || canActorManageSecurity({ id: a.userId, access: a.access })));
+        if (!targets.length) return;
+        const btn = host.querySelector('#wmDirFixIssues');
+        btn.disabled = true;
+        const steps = [];
+        let fixedN = 0;
+        for (const a of targets) {
+          try {
+            const res = await api('POST', `/api/admin/webmail/users/${Number(a.userId)}/repair`, { mode: 'auto' });
+            if (res.repaired) fixedN++;
+            steps.push({
+              stage: a.name || a.pmEmail,
+              ok: Boolean(res.repaired),
+              detail: res.repaired ? tr('Восстановлено автоматически') : (res.reason || tr('Требуется новый пароль')),
+            });
+          } catch (err) {
+            steps.push({ stage: a.name || a.pmEmail, ok: false, detail: err.message });
+          }
+        }
+        dirFilter.lastReport = {
+          ok: fixedN === targets.length,
+          title: `${tr('Удалённое автоисправление')}: ${fixedN} / ${targets.length}`,
+          steps,
+        };
+        toast(dirFilter.lastReport.title, fixedN < targets.length);
+        await reload().catch(() => { btn.disabled = false; });
+      });
+    };
+
+    host.innerHTML = `<section class="panel"><div class="empty" aria-busy="true">${esc(tr('Загрузка…'))}</div></section>`;
+    try {
+      const data = await api('GET', '/api/admin/webmail/settings');
+      paint(data);
+    } catch (err) {
+      host.innerHTML = `<section class="panel"><div class="empty">${esc(err.message)}</div></section>`;
+    }
   }
 
   async function mountAdminPanel(host, ctx) {
@@ -998,5 +1615,7 @@
     mountPersonalSettingsCard,
     mountAdminPanel,
     openAdminEmployeeMailModal,
+    renderEmployeeCardMailTab,
+    renderAdminDirectoryPage,
   });
 })();

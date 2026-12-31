@@ -1670,8 +1670,8 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       if (!isMissingSchemaError(err)) throw err;
       users = workDb.all(
         `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
-                COALESCE(u.gender, 'unspecified') AS gender,
-                COALESCE(u.nationality, '') AS nationality,
+                'unspecified' AS gender,
+                '' AS nationality,
                 COALESCE(u.account_status, 'active') AS accountStatus,
                 u.position_id AS positionId, COALESCE(u.department, '') AS department,
                 u.manager_id AS managerId, u.director_id AS directorId,
@@ -1761,6 +1761,29 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
             };
           }
         } catch { /* fallback if pre-018 */ }
+        try {
+          for (const mr of db.all(
+            `SELECT user_id AS userId, email, status, last_error AS lastError, last_checked_at AS lastCheckedAt,
+                    CASE WHEN password_enc IS NOT NULL AND password_enc != '' THEN 1 ELSE 0 END AS hasCreds
+             FROM user_mail_accounts`
+          )) {
+            const uid = Number(mr.userId);
+            if (!intByUid.has(uid)) intByUid.set(uid, {});
+            const rawSt = String(mr.status || '');
+            const normSt = !mr.hasCreds || rawSt === 'revoked'
+              ? 'disconnected'
+              : (['connected', 'admin_preconfigured'].includes(rawSt)
+                ? 'connected'
+                : (rawSt === 'needs_reauth' ? 'needs_reauth' : 'error'));
+            intByUid.get(uid).webmail = {
+              status: normSt,
+              rawStatus: rawSt,
+              email: mr.email || '',
+              lastError: mr.lastError || '',
+              lastCheckedAt: mr.lastCheckedAt || null,
+            };
+          }
+        } catch { /* fallback if pre-032 */ }
       }
     }
 
@@ -1785,6 +1808,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
       const ints = intByUid.get(uid) || {};
       const nc = ints.nextcloud || { status: 'disconnected', filesStatus: 'disconnected', talkStatus: 'disconnected' };
       const gd = ints.google_drive || { status: 'disconnected' };
+      const wm = ints.webmail || { status: 'disconnected', rawStatus: 'not_connected', email: '', lastError: '', lastCheckedAt: null };
       return {
         id: uid,
         name: u.name,
@@ -1824,6 +1848,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
         criticalIncidentCount: canSeeSupportAndIncidents ? inc.critical : 0,
         nextcloud: canSeeSupportAndIncidents ? nc : null,
         googleDrive: canSeeSupportAndIncidents ? gd : null,
+        webmail: canSeeSupportAndIncidents ? wm : null,
       };
     }).filter(card => {
       if (filterUnread && card.unreadSupportCount <= 0) return false;
@@ -1835,7 +1860,7 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
         if (card.presenceStatus !== presenceStatusFilter) return false;
       }
       if (integrationStatusFilter && canSeeSupportAndIncidents) {
-        const statuses = [card.nextcloud?.status, card.googleDrive?.status];
+        const statuses = [card.nextcloud?.status, card.googleDrive?.status, card.webmail?.status];
         if (!statuses.includes(integrationStatusFilter)) return false;
       }
       return true;
@@ -1863,22 +1888,41 @@ export function registerMonitoringAndIncidentRoutes(route, { db, workDb, cfg, no
     if (!canReadEmployeeAdminDetails(user, uid)) {
       throw new HttpError(403, 'Недостаточно прав для просмотра данных сотрудника');
     }
-    const target = workDb.get(
-      `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
-              COALESCE(u.account_status, 'active') AS accountStatus,
-              COALESCE(u.gender, 'unspecified') AS gender,
-              COALESCE(u.nationality, '') AS nationality,
-              u.position_id AS positionId, COALESCE(jp.name, '') AS positionName,
-              u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
-              u.manager_id AS managerId, u.director_id AS directorId,
-              COALESCE(ua.version, 0) AS avatarVersion
-       FROM users u
-       LEFT JOIN job_positions jp ON jp.id = u.position_id
-       LEFT JOIN departments d ON d.id = u.department_id
-       LEFT JOIN user_avatars ua ON ua.user_id = u.id
-       WHERE u.id = ?`,
-      uid
-    );
+    let target = null;
+    try {
+      target = workDb.get(
+        `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
+                COALESCE(u.account_status, 'active') AS accountStatus,
+                COALESCE(u.gender, 'unspecified') AS gender,
+                COALESCE(u.nationality, '') AS nationality,
+                u.position_id AS positionId, COALESCE(jp.name, '') AS positionName,
+                u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
+                u.manager_id AS managerId, u.director_id AS directorId,
+                COALESCE(ua.version, 0) AS avatarVersion
+         FROM users u
+         LEFT JOIN job_positions jp ON jp.id = u.position_id
+         LEFT JOIN departments d ON d.id = u.department_id
+         LEFT JOIN user_avatars ua ON ua.user_id = u.id
+         WHERE u.id = ?`,
+        uid
+      );
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+      target = workDb.get(
+        `SELECT u.id, u.name, u.title, u.email, u.access, u.active,
+                COALESCE(u.account_status, 'active') AS accountStatus,
+                'unspecified' AS gender,
+                '' AS nationality,
+                u.position_id AS positionId, '' AS positionName,
+                u.department_id AS departmentId, COALESCE(u.department, '') AS department,
+                u.manager_id AS managerId, u.director_id AS directorId,
+                COALESCE(ua.version, 0) AS avatarVersion
+         FROM users u
+         LEFT JOIN user_avatars ua ON ua.user_id = u.id
+         WHERE u.id = ?`,
+        uid
+      );
+    }
     if (!target) throw new HttpError(404, 'Сотрудник не найден');
 
     const nowMs = Date.now();

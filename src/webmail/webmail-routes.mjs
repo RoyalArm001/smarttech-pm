@@ -26,6 +26,7 @@ import {
   provisionMailboxViaCpanel,
   saveMailSystemSettings,
   saveUserMailAccount,
+  syncMailboxPasswordViaCpanel,
   updateMailAccountStatus,
 } from './webmail-store.mjs';
 
@@ -949,6 +950,210 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     } catch (err) {
       throw mapMailError(db, uid, err);
     }
+  });
+
+  route('GET', '/api/admin/webmail/users/:id', { roles: ['super_admin', 'admin'] }, ({ user, params }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
+    const target = db.get("SELECT id, name, email, access, active, deleted_at, COALESCE(account_status, 'active') AS accountStatus FROM users WHERE id = ?", uid);
+    if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
+    if (uid !== user.id && !canActorManageSecurity(user, target)) {
+      throw new HttpError(403, 'Недостаточно прав для просмотра почты этого сотрудника');
+    }
+    const settings = getMailSystemSettings(db, cfg);
+    const account = getPublicMailAccount(db, uid, settings);
+    return {
+      user: {
+        id: Number(target.id),
+        name: target.name || '',
+        pmEmail: target.email || '',
+        access: target.access,
+        active: Boolean(target.active),
+        accountStatus: target.accountStatus,
+      },
+      account,
+      defaults: {
+        imapHost: settings.imapHost,
+        imapPort: settings.imapPort,
+        imapSecurity: settings.imapSecurity,
+        smtpHost: settings.smtpHost,
+        smtpPort: settings.smtpPort,
+        smtpSecurity: settings.smtpSecurity,
+      },
+      canCpanel: Boolean(isSuperAdmin(user) && settings.cpanelUrl && settings.cpanelUser && settings.cpanelTokenConfigured),
+    };
+  });
+
+  route('POST', '/api/admin/webmail/users/:id/repair', { roles: ['super_admin', 'admin'], maxBodyBytes: 16 * 1024 }, async ({ user, params, body, ip, userAgent }) => {
+    const uid = Number(params.id);
+    if (!Number.isInteger(uid) || uid <= 0) throw new HttpError(400, 'Некорректный ID сотрудника');
+    const target = db.get('SELECT id, name, email, access, active, deleted_at FROM users WHERE id = ?', uid);
+    if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
+    if (uid !== user.id && !canActorManageSecurity(user, target)) {
+      throw new HttpError(403, 'Недостаточно прав для диагностики почты этого сотрудника');
+    }
+    rejectUnknownFields(body || {}, ['mode', 'email', 'password', 'imapHost', 'imapPort', 'imapSecurity', 'smtpHost', 'smtpPort', 'smtpSecurity']);
+
+    const settings = getMailSystemSettings(db, cfg);
+    const existingRow = db.get('SELECT * FROM user_mail_accounts WHERE user_id = ?', uid);
+    const mode = oneOf(body?.mode, ['auto', 'sync_defaults', 'cpanel_sync_password'], 'auto', 'Режим восстановления');
+    const steps = [];
+    const email = emailStr(body?.email || existingRow?.email || target.email);
+    const displayName = existingRow?.display_name || target.name || '';
+    let password = typeof body?.password === 'string' && body.password.length > 0 ? body.password : '';
+    if (!password && existingRow?.password_enc) {
+      try {
+        password = getDecryptedMailCredentials(db, cfg, target, settings).password;
+        steps.push({ stage: 'decrypt', ok: true, detail: 'Пароль почты расшифрован из хранилища' });
+      } catch (decErr) {
+        steps.push({ stage: 'decrypt', ok: false, detail: decErr.message });
+      }
+    }
+    if (!password) {
+      updateMailAccountStatus(db, uid, { status: 'needs_reauth', lastError: 'Не задан пароль почтового ящика', touchChecked: true });
+      return {
+        ok: false,
+        repaired: false,
+        errorCode: 'PASSWORD_REQUIRED',
+        reason: 'Укажите новый пароль почтового ящика для удалённого восстановления',
+        steps,
+        account: getPublicMailAccount(db, uid, settings),
+      };
+    }
+
+    if (mode === 'cpanel_sync_password') {
+      if (!isSuperAdmin(user)) throw new HttpError(403, 'Синхронизация пароля через cPanel доступна только Super Admin');
+      try {
+        await syncMailboxPasswordViaCpanel(db, cfg, { email, password });
+        steps.push({ stage: 'cpanel', ok: true, detail: `Пароль ящика ${email} обновлён на сервере через cPanel UAPI` });
+      } catch (cpErr) {
+        steps.push({ stage: 'cpanel', ok: false, detail: cpErr.message });
+        updateMailAccountStatus(db, uid, { status: 'error', lastError: cpErr.message, touchChecked: true });
+        return {
+          ok: false,
+          repaired: false,
+          errorCode: cpErr.code || 'CPANEL_SYNC_FAILED',
+          reason: cpErr.message,
+          steps,
+          account: getPublicMailAccount(db, uid, settings),
+        };
+      }
+    }
+
+    const allowLocalInTest = Boolean(cfg?.integrations?.allowLocalInTest || cfg?.isTest);
+    const curImapHost = normalizeMailHostname(body?.imapHost || existingRow?.imap_host || settings.imapHost);
+    const curSmtpHost = normalizeMailHostname(body?.smtpHost || existingRow?.smtp_host || settings.smtpHost || curImapHost);
+    const curImapPort = Number(body?.imapPort || existingRow?.imap_port || settings.imapPort || 993);
+    const curSmtpPort = Number(body?.smtpPort || existingRow?.smtp_port || settings.smtpPort || 465);
+    const curImapSec = oneOf(body?.imapSecurity || existingRow?.imap_security || settings.imapSecurity, ['tls', 'starttls', 'plain'], settings.imapSecurity, 'Защита IMAP');
+    const curSmtpSec = oneOf(body?.smtpSecurity || existingRow?.smtp_security || settings.smtpSecurity, ['tls', 'starttls', 'plain'], settings.smtpSecurity, 'Защита SMTP');
+
+    const candidatePairs = [];
+    const pushPair = (ih, ipPort, isec, sh, spPort, ssec, label) => {
+      if (!ih || !sh) return;
+      const key = `${ih}:${ipPort}:${isec}|${sh}:${spPort}:${ssec}`;
+      if (!candidatePairs.some(x => x.key === key)) {
+        candidatePairs.push({ key, imapHost: ih, imapPort: ipPort, imapSecurity: isec, smtpHost: sh, smtpPort: spPort, smtpSecurity: ssec, label });
+      }
+    };
+
+    if (mode !== 'sync_defaults') {
+      pushPair(curImapHost, curImapPort, curImapSec, curSmtpHost, curSmtpPort, curSmtpSec, 'Текущие параметры ящика');
+    }
+    pushPair(settings.imapHost, settings.imapPort, settings.imapSecurity, settings.smtpHost, settings.smtpPort, settings.smtpSecurity, 'Системные параметры по умолчанию');
+    pushPair(settings.imapHost, 993, 'tls', settings.smtpHost, 465, 'tls', 'Стандартный TLS (993 / 465)');
+    pushPair(settings.imapHost, 143, 'starttls', settings.smtpHost, 587, 'starttls', 'Резервный STARTTLS (143 / 587)');
+
+    let winning = null;
+    let lastFailReason = '';
+    let lastFailCode = 'MAIL_UPSTREAM_ERROR';
+    for (const cand of candidatePairs) {
+      try {
+        await assertAllowedMailHost(cand.imapHost, settings, cfg, { enforceAllowList: !isSuperAdmin(user) });
+        await assertAllowedMailHost(cand.smtpHost, settings, cfg, { enforceAllowList: !isSuperAdmin(user) });
+        await testImapConnection({
+          host: cand.imapHost, port: cand.imapPort, security: cand.imapSecurity,
+          user: email, password, ca: cfg?.mailCa || cfg?.smtp?.ca || '', allowLocalInTest,
+        });
+        await verifySmtpConnectionWithConfig({
+          host: cand.smtpHost, port: cand.smtpPort, security: cand.smtpSecurity,
+          user: email, password, from: email, ca: cfg?.mailCa || cfg?.smtp?.ca || '',
+        });
+        steps.push({ stage: 'probe', ok: true, detail: `${cand.label}: IMAP ${cand.imapHost}:${cand.imapPort} (${cand.imapSecurity}) + SMTP ${cand.smtpHost}:${cand.smtpPort} (${cand.smtpSecurity}) — OK` });
+        winning = cand;
+        break;
+      } catch (err) {
+        const msg = String(err?.message || 'Ошибка соединения').slice(0, 180);
+        lastFailReason = msg;
+        const isAuthFail = err?.code === 'MAIL_AUTH_FAILED' || /535|authentication failed|invalid credentials/i.test(msg);
+        lastFailCode = isAuthFail ? 'MAIL_AUTH_FAILED' : (err?.code || 'MAIL_UPSTREAM_ERROR');
+        steps.push({ stage: 'probe', ok: false, detail: `${cand.label} (${cand.imapHost}:${cand.imapPort}/${cand.smtpHost}:${cand.smtpPort}): ${msg}` });
+        if (isAuthFail) break;
+      }
+    }
+
+    if (!winning) {
+      const nextStatus = lastFailCode === 'MAIL_AUTH_FAILED' ? 'needs_reauth' : 'error';
+      updateMailAccountStatus(db, uid, { status: nextStatus, lastError: lastFailReason, touchChecked: true });
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'webmail.admin_repair_failed',
+        targetType: 'user',
+        targetId: String(uid),
+        status: 'failure',
+        ipAddress: ip,
+        userAgent,
+        details: { mode, reason: lastFailReason, errorCode: lastFailCode },
+      });
+      return {
+        ok: false,
+        repaired: false,
+        errorCode: lastFailCode,
+        reason: lastFailReason,
+        steps,
+        account: getPublicMailAccount(db, uid, settings),
+      };
+    }
+
+    saveUserMailAccount(db, cfg, {
+      userId: uid,
+      actorId: user.id,
+      email,
+      displayName,
+      imapHost: winning.imapHost,
+      imapPort: winning.imapPort,
+      imapSecurity: winning.imapSecurity,
+      smtpHost: winning.smtpHost,
+      smtpPort: winning.smtpPort,
+      smtpSecurity: winning.smtpSecurity,
+      password,
+      authMode: existingRow?.auth_mode === 'auto_cpanel' ? 'auto_cpanel' : 'admin_preconfigured',
+      status: 'connected',
+      lastError: '',
+      touchConnected: true,
+      touchChecked: true,
+    });
+    clearUserMailCaches(uid);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.admin_repaired',
+      targetType: 'user',
+      targetId: String(uid),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { mode, imapHost: winning.imapHost, imapPort: winning.imapPort, smtpHost: winning.smtpHost, smtpPort: winning.smtpPort },
+    });
+
+    return {
+      ok: true,
+      repaired: true,
+      mode,
+      steps,
+      account: getPublicMailAccount(db, uid, settings),
+    };
   });
 
   route('DELETE', '/api/admin/webmail/users/:id', { roles: ['super_admin', 'admin'] }, ({ user, params, ip, userAgent }) => {

@@ -364,6 +364,7 @@
           if (u.activeSessionsCount > 0) pTitleParts.push(`${tr('Сессий')}: ${u.activeSessionsCount}`);
           const ncSt = u.nextcloud?.status || 'disconnected';
           const gdSt = u.googleDrive?.status || 'disconnected';
+          const wmSt = u.webmail?.status || 'disconnected';
           const hasUnresolved = Number(u.unresolvedSupportCount || 0) > 0;
           const hasUnread = Number(u.unreadSupportCount || 0) > 0;
           const hasInc = Number(u.unresolvedIncidentCount || 0) > 0;
@@ -410,6 +411,9 @@
                 </button>
                 <button type="button" class="emp-ico-btn emp-int-pill tone-${integrationTone(gdSt)}" data-card-tab="integrations" data-emp-id="${u.id}" title="Google Drive: ${esc(integrationLabel(gdSt))}" aria-label="Google Drive: ${esc(integrationLabel(gdSt))}">
                   <span class="emp-int-dot" aria-hidden="true"></span><span>GD</span>
+                </button>
+                <button type="button" class="emp-ico-btn emp-int-pill tone-${integrationTone(wmSt)}" data-card-tab="mail" data-emp-id="${u.id}" title="${esc(tr('Почта'))}: ${esc(integrationLabel(wmSt))}" aria-label="${esc(tr('Почта'))}: ${esc(integrationLabel(wmSt))}">
+                  <span class="emp-int-dot" aria-hidden="true"></span><span>Mail</span>
                 </button>
                 ${canManageThis ? `<button type="button" class="emp-ico-btn" data-act="edit-user" data-id="${u.id}" title="${esc(tr('Изменить'))}" aria-label="${esc(tr('Изменить'))}">✎</button><button type="button" class="emp-ico-btn" data-card-menu="${u.id}" title="${esc(tr('Действия и письма'))}" aria-label="${esc(tr('Действия и письма'))}">⋯</button>` : ''}
               </div>
@@ -575,6 +579,7 @@
           ['support', `${tr('Обращения в поддержку')}${ov?.supportSummary?.unresolved ? ` (${ov.supportSummary.unresolved})` : ''}`],
           ['archive', tr('Архив обращений')],
           ['integrations', tr('Статус интеграций')],
+          ['mail', tr('Почта')],
           ['incidents', `${tr('Проблемы и логи')}${ov?.incidentSummary?.unresolved ? ` (${ov.incidentSummary.unresolved})` : ''}`],
         ] : []),
       ];
@@ -680,6 +685,8 @@
           ? `<details class="sec-expand mt-12"><summary>${esc(tr('Решённые и в архиве'))} (${closedIncs.length})</summary><div class="inc-list mt-8">${closedIncs.map(inc => renderIncidentRowHtml(inc, { canEdit: isSA })).join('')}</div></details>`
           : '';
         bodyHtml = `${activeHtml}${closedHtml}`;
+      } else if (state.tab === 'mail') {
+        bodyHtml = '<div id="ecMailTabMount" class="mt-12"></div>';
       }
 
       dlg.innerHTML = `<div class="emp-center-wrap">
@@ -728,6 +735,27 @@
         };
       });
       bindIncidentActions(dlg, () => loadTabData(), state.incidents);
+      if (state.tab === 'mail') {
+        const mailMount = dlg.querySelector('#ecMailTabMount');
+        if (mailMount && window.SmartTechWebmail?.renderEmployeeCardMailTab) {
+          window.SmartTechWebmail.renderEmployeeCardMailTab(mailMount, u, {
+            api,
+            S,
+            toast,
+            esc,
+            tr,
+            fmtDateTime: ctx().fmtDateTime,
+            isAdmin: () => isAdminUser,
+            isSuperAdmin: () => isSA,
+            canActorManageSecurity: ctx().canManageTargetSecurity,
+            go: ctx().go,
+            onUpdated: () => {
+              state.overview = null;
+              ctx().refresh?.();
+            },
+          });
+        }
+      }
     };
 
     let tabLoadSeq = 0;

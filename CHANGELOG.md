@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.2.9 — 2026-12-31
+
+**Employee Mail Directory (`#users/mail`), Live Mail Status Indicators & Remote Connection Repair (Schema `032`)**
+
+- **Admin Employee Mail Directory & Remote Repair (`src/webmail/webmail-{store,routes}.mjs`, `public/js/features/webmail/webmail-ui.js`, `public/js/core/app.js`):**
+  - Added dedicated **`#users/mail` («Почта сотрудников»)** management subpage accessible directly from **Users (`#users`)** for Super Admin / Admin (`canActorManageSecurity`-enforced), with live KPI filters (`Всего`, `Активны`, `С ошибкой`, `Не настроены`), search, inline per-employee corporate email & password assignment/update, individual & bulk live verification (`Проверить все`), and 1-click **Remote Auto-Repair (`Исправить`)** / **`Исправить проблемные`**.
+  - Added **`GET /api/admin/webmail/users/:id`** and **`POST /api/admin/webmail/users/:id/repair`** (`mode: 'auto' | 'sync_defaults' | 'cpanel_sync_password'`) enabling administrators to remotely diagnose, recover mismatched IMAP/SMTP host/port/TLS (`993/465` TLS ↔ `143/587` STARTTLS) configurations, optionally sync mailbox passwords via cPanel UAPI `/execute/Email/passwd_pop`, persist healed credentials (`status = 'connected'`), clear user caches, and record `webmail.admin_repaired` / `webmail.admin_repair_failed` audit events with step-by-step trace output.
+- **Employee Card `Почта` Tab & Directory Pill (`src/diagnostics/monitoring-and-incidents.mjs`, `public/js/admin/employee-monitoring.js`, `public/styles/app.css`):**
+  - Exposed lightweight `webmail` integration status on `GET /api/employees/directory` (supporting `?integrationStatus=...` filtering) and added a crisp **`Mail` status pill** on employee cards plus a dedicated **`Почта`** tab inside `openEmployeeCenterModal` (`#users/<id>/mail`) sharing the unified `buildEmployeeMailEditorHtml` / `wireEmployeeMailEditor` component with full remote diagnostics & repair.
+  - Fixed `dialog.emp-center-dlg` background/text CSS variables (`--panel`/`--text`) and added missing-column `users` schema fallbacks (`gender`/`nationality`) in `GET /api/employees/directory` & `GET /api/employees/:id/overview`.
+- **Zero-Polling Employee Live Mail Status (`src/routes/routes.mjs`, `public/index.html`, `public/js/core/{app,i18n}.js`, `public/js/features/webmail/webmail-ui.js`):**
+  - Added lightweight `me.webmail` summary inside `GET /api/state` (`getLightWebmailSummary`: `active`, `connected`, `status`, `email`, `lastError`) without opening IMAP connections on page load.
+  - Added a live green/red status indicator dot (`#navMailStatusDot`) on the sidebar **`Почта`** button (expanded & collapsed rail) and top **`wm-status-strip`** inside `#mail` with 1-click connection test and instant reflection of remote admin fixes; added 46 new HY/RU/EN translation tuples (`0` duplicate keys added).
+
 ## 2.2.8 — 2026-12-31
 
 **Webmail Release CI & SMTP Non-Enumerable Password Fix (`v2.2.7` Follow-Up, Schema `032`)**

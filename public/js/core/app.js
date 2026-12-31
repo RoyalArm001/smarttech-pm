@@ -2232,6 +2232,29 @@ function updateChatUnreadIndicators() {
   }
 }
 
+function updateMailStatusIndicators() {
+  const wm = S.me?.webmail || null;
+  const dotEl = $('#navMailStatusDot');
+  const mailBtn = document.querySelector('#nav button[data-view="mail"]');
+  if (dotEl && mailBtn) {
+    if (!wm || wm.enabled === false || !wm.configured) {
+      dotEl.hidden = true;
+      dotEl.className = 'wm-nav-status';
+      mailBtn.title = AppI18n.translate('Почта');
+    } else if (wm.active) {
+      dotEl.hidden = false;
+      dotEl.className = 'wm-nav-status is-active';
+      const emailPart = wm.email ? ` (${wm.email})` : '';
+      mailBtn.title = `${AppI18n.translate('Корпоративная почта активна')}${emailPart}`;
+    } else {
+      dotEl.hidden = false;
+      dotEl.className = 'wm-nav-status is-issue';
+      const errPart = wm.lastError ? `: ${AppI18n.translate(wm.lastError)}` : '';
+      mailBtn.title = `${AppI18n.translate('Проблема подключения к корпоративной почте')}${errPart}`;
+    }
+  }
+}
+
 function renderMobileNavigation() {
   const dock = $('#mobileDock');
   if (!dock || !S.me) return;
@@ -2369,6 +2392,7 @@ function openMobileSheet({ preserveScroll = false } = {}) {
           active: curBase === 'mail',
           count: Number(window.SmartTechWebmail?.getUnreadCount?.() || 0),
           countTone: 'accent',
+          dot: Boolean(S.me?.webmail?.configured),
         },
       ].filter(Boolean),
     },
@@ -2566,6 +2590,7 @@ function applySidebarState(collapsed, { persist = false } = {}) {
     try { localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0'); } catch { /* ignore */ }
   }
   syncSidebarTooltips();
+  updateMailStatusIndicators();
 }
 try { applySidebarState(localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'); } catch { /* ignore */ }
 
@@ -2615,6 +2640,7 @@ function syncNavigation() {
     if (base === 'settings') settingsBtn.setAttribute('aria-current', 'page'); else settingsBtn.removeAttribute('aria-current');
   }
   syncSidebarTooltips();
+  updateMailStatusIndicators();
 }
 function go(v) { closeMobileSheet(); closeTopProfilePopover(); closeEmpActionMenu(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); if (window.scrollY > 0) window.scrollTo(0, 0); syncTopBarScrollState(); }
 function onLocationRouteChange() {
@@ -2740,6 +2766,10 @@ function render() {
       isSuperAdmin,
       canManageUsers,
       canActorManageSecurity: canManageTargetSecurity,
+      onMailStatusChange: info => {
+        if (S.me) S.me.webmail = info;
+        updateMailStatusIndicators();
+      },
       setHeader,
       hasPerm,
       openPlatformFilePickerModal,
@@ -2773,7 +2803,7 @@ function render() {
     });
   }
   ({dashboard:renderDashboard, projects:renderProjects, board:renderBoard, mine:renderMine, archive:renderArchive, worklogs:renderWorkLogs, files:renderFiles, team:renderTeam, users:renderTeam, storage:renderStorage}[base] || renderDashboard)();
-  if (base === 'users' && arg && window.SmartTechDirectory) {
+  if (base === 'users' && arg && arg !== 'mail' && window.SmartTechDirectory) {
     const [targetUid, targetTab] = view.split('/').slice(1);
     if (Number(targetUid) > 0) {
       window.SmartTechDirectory.openEmployeeCenterModal(Number(targetUid), { initialTab: targetTab || 'overview' });
@@ -5429,9 +5459,33 @@ function renderTeam() {
   closeEmpActionMenu();
   const isCurrent = beginPageLoad(view);
   const managing = view.split('/')[0] === 'users' && canManageUsers();
+  const teamSub = view.split('/')[1] || '';
+  const isMailSub = managing && teamSub === 'mail' && isAdmin();
   const tr = s => esc(AppI18n.translate(s));
+  if (isMailSub && window.SmartTechWebmail?.renderAdminDirectoryPage) {
+    setHeader('Почта сотрудников', `
+      <div class="hdr-actions">
+        <button type="button" class="btn sm" data-act="nav" data-view="users">← ${tr('Сотрудники и доступ')}</button>
+        ${isSuperAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="system">⚙ ${tr('Настройки почты')}</button>` : ''}
+      </div>
+    `);
+    window.SmartTechWebmail.renderAdminDirectoryPage($('#view'), {
+      api,
+      S,
+      toast,
+      esc,
+      tr: text => AppI18n.translate(text),
+      fmtDateTime,
+      isAdmin,
+      isSuperAdmin,
+      isCurrent,
+      canActorManageSecurity: canManageTargetSecurity,
+      go,
+    });
+    return;
+  }
   setHeader(managing ? 'Сотрудники и доступ' : 'Команда', managing
-    ? `<div class="hdr-actions">${isAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="problems">${tr('Проблемы сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="support">${tr('Поддержка и архив')}</button>` : ''}<button type="button" class="btn sm" id="btnManageDepartments">${tr('Отделы')}</button><button type="button" class="btn sm" id="btnManagePositions">${tr('Должности')}</button><button class="btn primary" data-act="new-user">+ ${tr('Сотрудник')}</button></div>`
+    ? `<div class="hdr-actions">${isAdmin() ? `<button type="button" class="btn sm" data-act="nav" data-view="users/mail">✉ ${tr('Почта сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="problems">${tr('Проблемы сотрудников')}</button><button type="button" class="btn sm" data-act="nav" data-view="support">${tr('Поддержка и архив')}</button>` : ''}<button type="button" class="btn sm" id="btnManageDepartments">${tr('Отделы')}</button><button type="button" class="btn sm" id="btnManagePositions">${tr('Должности')}</button><button class="btn primary" data-act="new-user">+ ${tr('Сотрудник')}</button></div>`
     : '');
   if (window.SmartTechDirectory) {
     $('#view').innerHTML = '<div id="empDirHost"></div>';
@@ -8834,6 +8888,7 @@ function renderMe() {
   syncTopProfileButtonUi();
   if (topProfilePopoverOpen) renderTopProfilePopover();
   syncSidebarTooltips();
+  updateMailStatusIndicators();
 }
 
 /** Square 256×256 JPEG from the chosen picture (centre crop); never uploads the original file. */
@@ -10025,6 +10080,7 @@ window.SmartTechDirectory?.init({
   editUser,
   openEmpActionMenu,
   openPositionsDirectoryModal,
+  canManageTargetSecurity,
   dlg: $('#dlg'),
   dlgForm: $('#dlgForm'),
 });
