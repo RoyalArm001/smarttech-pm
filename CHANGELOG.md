@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.1 — 2026-12-31
+
+**Idempotent `upgradeMysqlSchema` `has033` Guard (`v2.4.0` Follow-Up, Schema `035`)**
+
+- **`src/db/mysql-schema.mjs`:** Added missing `Boolean(currentMain) ||` guard to `has033` inside `upgradeMysqlSchema()` (matching `has026`, `has029`, and `has030`), preventing the `033` `auto_mode` backfill check from returning non-null on subsequent idempotent passes once schema advances past `033` (`tests/database/dual-db.test.mjs`).
+
 ## 2.4.0 — 2026-12-31
 
 **Outlook / BlueMail Webmail Workspace Redesign, Duplicate IMAP Folder Fix, 3-Language Corporate Signatures & Multi-Mailbox Auto-Discovery (Schema `035`: `034` + `035`)**

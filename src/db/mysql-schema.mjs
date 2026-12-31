@@ -2176,8 +2176,10 @@ export function upgradeMysqlSchema(db) {
     }
   }
 
-  const has033 = mysqlTableExists(db, 'schema_migrations')
-    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '033'));
+  const has033 = Boolean(currentMain) || (
+    mysqlTableExists(db, 'schema_migrations')
+    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '033'))
+  );
   if (!has033 && mysqlTableExists(db, 'mail_system_settings')) {
     try {
       db.run("UPDATE mail_system_settings SET auto_mode = 'auto_only' WHERE id = 1 AND auto_mode = 'auto_and_manual'");
@@ -2232,28 +2234,6 @@ export function initializeMysqlSchema(db, dbName = '') {
     db.raw.query("INSERT IGNORE INTO workspace_admin_defaults (id, onboarding_enabled, role_templates_json, default_visible_sections_json, enabled_backgrounds_json, onboarding_steps_json, mandatory_steps_json, feature_hints_version) VALUES (1, 1, '{}', '[]', '[]', '[]', '[]', 1)");
 
     upgradeMysqlSchema(db);
-    const has033 = mysqlTableExists(db, 'schema_migrations')
-    && Boolean(db.get('SELECT version FROM schema_migrations WHERE version = ?', '033'));
-  if (!has033 && mysqlTableExists(db, 'mail_system_settings')) {
-    try {
-      db.run("UPDATE mail_system_settings SET auto_mode = 'auto_only' WHERE id = 1 AND auto_mode = 'auto_and_manual'");
-    } catch { /* non-fatal on newly initialized schemas */ }
-    changed = true;
-  }
-  if (mysqlTableExists(db, 'mail_system_settings')) {
-    if (ensureColumn(db, 'mail_system_settings', 'signature_enabled', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
-    if (ensureColumn(db, 'mail_system_settings', 'signature_default_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
-    if (ensureColumn(db, 'mail_system_settings', 'signatures_json', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
-    if (ensureColumn(db, 'mail_system_settings', 'signature_logo_mime', "VARCHAR(40) NOT NULL DEFAULT ''")) changed = true;
-    if (ensureColumn(db, 'mail_system_settings', 'signature_logo_b64', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
-  }
-  if (mysqlTableExists(db, 'user_mail_accounts')) {
-    if (ensureColumn(db, 'user_mail_accounts', 'signature_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
-    if (ensureColumn(db, 'user_mail_accounts', 'signature_phone', "VARCHAR(64) NOT NULL DEFAULT ''")) changed = true;
-    if (ensureColumn(db, 'user_mail_accounts', 'signature_title', "VARCHAR(120) NOT NULL DEFAULT ''")) changed = true;
-  }
-
-  verifyAndRecordMysqlLedgerChecksums(db);
 
     try {
       db.run(

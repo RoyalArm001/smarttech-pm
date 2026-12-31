@@ -1,6 +1,6 @@
 {
-  "version": "2.4.0",
-  "releaseTitle": "v2.4.0 — Outlook/BlueMail Webmail Redesign & 3-Language Corporate Signatures (Schema 035)",
+  "version": "2.4.1",
+  "releaseTitle": "v2.4.1 — Outlook/BlueMail Webmail, 3-Language Signatures & Multi-Mailbox (Schema 035)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
