@@ -1241,6 +1241,7 @@ function showLogin() {
   closeEmpActionMenu();
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
   window.SmartTechWebmail?.clearState?.();
+  window.SmartTechWorkspace?.snow?.useAccount(null);
   window.SmartTechSystemAdmin?.stopPolling?.();
   window.SmartTechPresence?.stop?.();
   window.SmartTechWorkspace?.clearSessionCache?.();
@@ -2129,24 +2130,30 @@ function dockSvg(inner) {
   return `<svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 }
 const DOCK_ICONS = {
-  dashboard: '<path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V19a2 2 0 0 0 2 2h3.5v-6h3v6H17a2 2 0 0 0 2-2V9.5"/>',
+  overview: '<path d="M4 3v16a1 1 0 0 0 1 1h16M9 15v-4m5 4V5m5 10V8"/>',
+  onboarding: '<circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/>',
+  pulse: '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
+  cloud: '<path d="M6 18a4.5 4.5 0 1 1-.4-9A6 6 0 0 1 17 8a5 5 0 1 1 1 10H6z"/>',
+  recovery: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8l-3-3m3 3-3 3"/>',
+  logs: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 4h8m-8 4h4"/>',
+  dashboard: '<rect x="3" y="3" width="7" height="10" rx="2"/><rect x="14" y="3" width="7" height="6" rx="2"/><rect x="14" y="13" width="7" height="8" rx="2"/><rect x="3" y="17" width="7" height="4" rx="2"/>',
   projects: '<path d="M3 7a2 2 0 0 1 2-2h4.2l2 2.2H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M3 10.5h18"/>',
-  board: '<rect x="3" y="3.5" width="5" height="16.5" rx="1.7"/><rect x="9.5" y="3.5" width="5" height="11.5" rx="1.7"/><rect x="16" y="3.5" width="5" height="14" rx="1.7"/>',
+  board: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8v8m4-8v5m4-5v3"/>',
   mine: '<rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/><path d="M8.5 12.2l2.5 2.5 4.7-5.1"/>',
   archive: '<rect x="3" y="4" width="18" height="4.5" rx="1.8"/><path d="M4.5 8.5v9.5a2.5 2.5 0 0 0 2.5 2.5h10a2.5 2.5 0 0 0 2.5-2.5V8.5"/><path d="M10 13h4"/>',
-  worklogs: '<circle cx="12" cy="12" r="8.8"/><path d="M12 7.5v4.8l3.2 2"/>',
+  worklogs: '<circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m6 2 2-2m-8 8 3-3"/>',
   files: '<path d="M14 3H7.2A2.2 2.2 0 0 0 5 5.2v13.6A2.2 2.2 0 0 0 7.2 21h9.6a2.2 2.2 0 0 0 2.2-2.2V8L14 3z"/><path d="M14 3v4.5a1 1 0 0 0 1 1h4"/><path d="M8.8 13.2h6.4"/><path d="M8.8 16.7h4.2"/>',
   chat: '<path d="M20.5 11.8c0 4.3-3.8 7.7-8.5 7.7-1.4 0-2.7-.3-3.9-.8L3.5 20l1.2-3.9a7.2 7.2 0 0 1-1.2-4.3c0-4.3 3.8-7.8 8.5-7.8s8.5 3.5 8.5 7.8z"/><circle cx="8.8" cy="11.8" r=".8" fill="currentColor" stroke="none"/><circle cx="12" cy="11.8" r=".8" fill="currentColor" stroke="none"/><circle cx="15.2" cy="11.8" r=".8" fill="currentColor" stroke="none"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7l8.5 6 8.5-6"/>',
   team: '<circle cx="9.2" cy="7.8" r="3.4"/><path d="M3.2 19.6v-1.2a4.2 4.2 0 0 1 4.2-4.2h3.6a4.2 4.2 0 0 1 4.2 4.2v1.2"/><path d="M16.2 6.1a2.9 2.9 0 0 1 0 5.5"/><path d="M18.3 14.4a3.7 3.7 0 0 1 2.5 3.5v1.7"/>',
-  admin: '<path d="M12 2.8l7.4 3.1v5.6c0 4.8-3.1 8.5-7.4 9.7-4.3-1.2-7.4-4.9-7.4-9.7V5.9L12 2.8z"/><path d="M9 12.1l2.1 2.1 4-4.1"/>',
+  admin: '<path d="M12 2.5 20 6v5c0 5.5-4.3 9-8 10.5C8.3 20 4 16.5 4 11V6zM8.6 12l2.3 2.3 4.6-4.8"/>',
   users: '<path d="M15.5 20.5v-1.8a3.7 3.7 0 0 0-3.7-3.7H6.7A3.7 3.7 0 0 0 3 18.7v1.8"/><circle cx="9.2" cy="7.5" r="3.5"/><path d="M19 8v6"/><path d="M16 11h6"/>',
   worktime: '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>',
   storage: '<ellipse cx="12" cy="5.5" rx="8.5" ry="3"/><path d="M3.5 5.5v13c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3v-13"/><path d="M3.5 12c0 1.7 3.8 3 8.5 3s8.5-1.3 8.5-3"/>',
-  security: '<rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.8" r="1.2"/>',
-  mcp: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
-  setup: '<path d="M4 20v-6"/><path d="M4 10V4"/><path d="M12 20v-8"/><path d="M12 8V4"/><path d="M20 20v-4"/><path d="M20 12V4"/><circle cx="4" cy="12" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="20" cy="14" r="2"/>',
-  system: '<path d="M20.5 4.5v5h-5"/><path d="M3.5 19.5v-5h5"/><path d="M19.8 14a8 8 0 0 1-14 2.5L3.5 14.5"/><path d="M4.2 10a8 8 0 0 1 14-2.5l2.3 2"/>',
+  security: '<rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
+  mcp: '<rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1.5"/><path d="M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+  setup: '<path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
+  system: '<path d="M21 4v6h-6M3 20v-6h6m11.5-4a8.7 8.7 0 0 0-16-2m-1 6a8.7 8.7 0 0 0 16 2"/>',
   support: '<path d="M4.5 13v-1.5a7.5 7.5 0 0 1 15 0V13"/><rect x="3" y="13" width="3.5" height="6" rx="1.6"/><rect x="17.5" y="13" width="3.5" height="6" rx="1.6"/><path d="M19.2 19a3 3 0 0 1-3 2.2H13.5"/>',
   problems: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   notifications: '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
@@ -2158,7 +2165,14 @@ const DOCK_ICONS = {
   help: '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   switchArea: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
   menu: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><rect x="14" y="14" width="6" height="6" rx="2"/>',
+  workspace: '<rect x="2.5" y="7" width="19" height="13.5" rx="2.5"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12h18m-9 0v2"/>',
+  snow: '<path d="M12 2v20M3.34 7l17.32 10M3.34 17 20.66 7M9 4l3 3 3-3M9 20l3-3 3 3M3.6 10.6l4.1-1.1-1.1-4.1m10.8 13.2-1.1-4.1 4.1-1.1M3.6 13.4l4.1 1.1-1.1 4.1M17.4 5.4l-1.1 4.1 4.1 1.1"/>',
 };
+
+// Share the artwork between sidebar, dock and mobile menu.
+document.querySelectorAll('#sidebar svg[data-nav-icon]').forEach(icon => {
+  icon.innerHTML = DOCK_ICONS[icon.dataset.navIcon];
+});
 
 let mobileSheetCloseTimer = null;
 
@@ -2412,7 +2426,7 @@ function openMobileSheet({ preserveScroll = false } = {}) {
         canOpenView('admin') && { key: 'admin', label: 'Админ-панель', icon: 'admin', active: curBase === 'admin' },
         canOpenView('users') && { key: 'users', label: 'Сотрудники и доступ', icon: 'users', active: curBase === 'users' },
         canOpenView('worktime') && { key: 'worktime', label: 'Рабочее время', icon: 'worktime', active: curBase === 'worktime' },
-        canOpenView('problems') && { key: 'problems', label: 'Проблемы сотрудников', icon: 'problems', active: curBase === 'problems' },
+        canOpenView('problems') && { key: 'problems', label: 'Проблемы команды', icon: 'problems', active: curBase === 'problems' },
         canOpenView('storage') && { key: 'storage', label: 'Хранилище', icon: 'storage', active: curBase === 'storage' },
         canOpenView('security') && { key: 'security', label: 'Безопасность', icon: 'security', active: curBase === 'security' },
         canOpenView('mcp') && { key: 'mcp', label: 'Claude AI / MCP', icon: 'mcp', active: curBase === 'mcp' },
@@ -2578,7 +2592,10 @@ function syncSidebarTooltips() {
   }
   document.querySelectorAll('#sidebar #nav button, #sidebar .area-switcher button, #sidebar .side-btn').forEach(btn => {
     const text = (btn.querySelector('.nav-lbl, .area-lbl')?.textContent || btn.textContent || '').trim();
-    if (collapsed && text) {
+    if (btn.id === 'backupBtn') {
+      btn.title = AppI18n.translate('Скачать зашифрованную резервную копию');
+      btn.setAttribute('aria-label', btn.title);
+    } else if (collapsed && text) {
       btn.title = text;
       btn.setAttribute('aria-label', text);
     } else {
@@ -2624,7 +2641,7 @@ function syncNavigation() {
   $('#workspaceNav').hidden = admin;
   $('#adminNav').hidden = !admin;
   const label = admin ? 'Админ-панель' : 'Рабочее пространство';
-  $('#areaName').textContent = AppI18n.translate(label);
+  $('#areaName').textContent = AppI18n.translate(admin ? label : 'Работа');
   $('#areaContext').textContent = AppI18n.translate(label);
   $('#nav').setAttribute('aria-label', AppI18n.translate(label));
   document.querySelectorAll('#nav button[data-view]').forEach(button => {
@@ -2651,6 +2668,10 @@ function syncNavigation() {
   if (settingsBtn) {
     settingsBtn.hidden = !canOpenView('settings');
     settingsBtn.classList.toggle('active', base === 'settings');
+    const helpBtn = $('#helpBtn');
+    helpBtn.classList.toggle('active', base === 'help');
+    if (base === 'help') helpBtn.setAttribute('aria-current', 'page');
+    else helpBtn.removeAttribute('aria-current');
     if (base === 'settings') settingsBtn.setAttribute('aria-current', 'page'); else settingsBtn.removeAttribute('aria-current');
   }
   syncSidebarTooltips();
@@ -2825,30 +2846,30 @@ function render() {
   }
 }
 function renderAdmin() {
-  setHeader('Админ-панель');
+  setHeader('Управление системой');
   const cards = [
-    ['users', '👥', 'Сотрудники и доступ', 'Учётные записи, роли и HR-профили'],
-    ...(isSuperAdmin() ? [['users/mail', '✉', 'Почта сотрудников', 'Удалённое добавление логинов, паролей и ремонт подключений']] : []),
-    ['worktime', '⏱', 'Рабочее время на платформе', 'Автоматический учёт часов присутствия сотрудников (только Super Admin)'],
-    ['problems', '🚨', 'Проблемы сотрудников', 'Инциденты, интеграции и заявки'],
-    ['support', '💬', 'Поддержка сотрудников', 'Обращения и архив заявок'],
-    ['storage', '💾', 'Хранилище', 'Квоты и правила хранения файлов'],
-    ['security', '🛡', 'Безопасность', '2FA, инциденты безопасности и аудит'],
-    ['mcp', '🤖', 'Claude AI / MCP', 'Глобальный доступ, роли, права сотрудников, диагностика и аудит MCP'],
-    ...(isSuperAdmin() ? [['onboarding', '🧭', 'Онбординг и шаблоны', 'Шаблоны по ролям, фоны, шаги и статус обучения сотрудников']] : []),
-    ...(isAdmin() ? [['settings/notifications', '⏰', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
-    ['system/overview', '📊', 'Обзор системы', 'Состояние сервера, БД, обновлений, копий и ошибок'],
-    ['system/diagnostics', '🩺', 'Диагностика', 'Здоровье системы, целостность данных, обновления, восстановление и история'],
-    ['system/nextcloud', '☁', 'Контроль Nextcloud', 'Режимы, лимиты запросов, аварийная пауза и мониторинг нагрузки'],
-    ['setup', '⚙', 'БД и конфигурация', 'Подключение MySQL/MariaDB, ключи, SSL, SMTP и интеграции'],
-    ['system', '↻', 'Центр обновлений', 'Релизы, прогресс установки и автообновление'],
-    ['system/backups', '🗄', 'Резервные копии', 'Зашифрованные копии SQLite (AES-256-GCM), проверка и скачивание'],
-    ['system/recovery', '🛟', 'Восстановление и откат', 'Защищённый откат релизов и восстановление БД'],
-    ['system/logs', '📜', 'Системные журналы', 'Журналы обновлений, сборки, миграций, БД, сервера и интеграций'],
+    ['users', 'users', 'Сотрудники и доступ', 'Учётные записи, роли и HR-профили'],
+    ...(isSuperAdmin() ? [['users/mail', 'mail', 'Почта сотрудников', 'Настройка ящиков и проверка подключения']] : []),
+    ['worktime', 'worktime', 'Рабочее время на платформе', 'Автоматический учёт времени сотрудников'],
+    ['problems', 'problems', 'Проблемы команды', 'Инциденты, интеграции и заявки'],
+    ['support', 'support', 'Поддержка сотрудников', 'Обращения и архив заявок'],
+    ['storage', 'storage', 'Хранилище', 'Квоты и правила хранения файлов'],
+    ['security', 'security', 'Безопасность', '2FA, инциденты безопасности и аудит'],
+    ['mcp', 'mcp', 'Claude AI / MCP', 'Глобальный доступ, роли, права сотрудников, диагностика и аудит MCP'],
+    ...(isSuperAdmin() ? [['onboarding', 'onboarding', 'Онбординг и шаблоны', 'Шаблоны по ролям, фоны, шаги и статус обучения сотрудников']] : []),
+    ...(isAdmin() ? [['settings/notifications', 'notifications', 'Напоминания о сроках', 'Автоматические напоминания, эскалация и каналы']] : []),
+    ['system/overview', 'overview', 'Обзор системы', 'Состояние сервера, БД, обновлений, копий и ошибок'],
+    ['system/diagnostics', 'pulse', 'Диагностика', 'Здоровье системы, целостность данных, обновления, восстановление и история'],
+    ['system/nextcloud', 'cloud', 'Контроль Nextcloud', 'Режимы, лимиты запросов, аварийная пауза и мониторинг нагрузки'],
+    ['setup', 'setup', 'БД и конфигурация', 'Подключение MySQL/MariaDB, ключи, SSL, SMTP и интеграции'],
+    ['system', 'system', 'Центр обновлений', 'Релизы, прогресс установки и автообновление'],
+    ['system/backups', 'backup', 'Резервные копии', 'Проверка и загрузка зашифрованных копий'],
+    ['system/recovery', 'recovery', 'Восстановление и откат', 'Защищённый откат релизов и восстановление БД'],
+    ['system/logs', 'logs', 'Системные журналы', 'Журналы обновлений, сборки, миграций, БД, сервера и интеграций'],
   ].filter(([name]) => name.startsWith('settings') || name === 'support' || canOpenView(name));
   const tr = text => esc(AppI18n.translate(text));
-  $('#view').innerHTML = `<section class="admin-intro"><h2>${tr('Управление системой')}</h2><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
-    <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${icon}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span aria-hidden="true">→</span></button>`).join('')}</div>`;
+  $('#view').innerHTML = `<section class="admin-intro"><p>${tr('Для проектов и задач переключитесь в рабочее пространство.')}</p></section>
+    <div class="admin-grid">${cards.map(([name, icon, title, text]) => `<button type="button" class="admin-card" data-act="nav" data-view="${name}"><span class="admin-card-icon" aria-hidden="true">${dockSvg(DOCK_ICONS[icon])}</span><span><strong>${tr(title)}</strong><span class="admin-card-description">${tr(text)}</span></span><span class="admin-arrow" aria-hidden="true">${dockSvg(DOCK_ICONS.chevron)}</span></button>`).join('')}</div>`;
 }
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions + helpButtonHtml(); }
 function renderReleaseVersions(info) {
@@ -4992,7 +5013,7 @@ function openEmpActionMenu(triggerBtn, targetUser) {
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="history">🕘 <span>${esc(tr('История отправок'))}</span></button>
     <div class="emp-action-divider" aria-hidden="true"></div>
     <button type="button" class="emp-action-item" role="menuitem" data-em-act="edit">✏ <span>${esc(tr('Изменить'))}</span></button>
-    ${isSuperAdmin() && canManageTargetSecurity(targetUser) ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="mail">📬 <span>${esc(tr('Почтовый ящик'))}</span></button>` : ''}
+    ${isSuperAdmin() && (typeof canManageTargetSecurity !== 'function' || canManageTargetSecurity(targetUser)) ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="mail">📬 <span>${esc(tr('Почтовый ящик'))}</span></button>` : ''}
     ${allowHr ? `<button type="button" class="emp-action-item" role="menuitem" data-em-act="hr">🪪 <span>${esc(tr('HR-профиль'))}</span></button>` : ''}
 
   `;
@@ -8896,6 +8917,7 @@ function setMyAvatarVersion(v) {
 }
 function renderMe() {
   if (!S.me) return;
+  window.SmartTechWorkspace?.snow?.useAccount(S.me.id);
   $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span><span class="who" title="${esc(S.me.name)}"><span class="who-name" title="${esc(S.me.name)}">${esc(S.me.name)}</span>${flagHtml(S.me, { size: 12 })}</span><small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
   const topWrap = $('#topProfileAvatarWrap');
   if (topWrap) {
@@ -9183,7 +9205,9 @@ async function renderSettings(section) {
         ${setRow('Акцентный цвет', 'Кнопки, ссылки и выделение в рабочем пространстве', `<div class="swatches" role="group">${accents.map(([k, label]) =>
           `<button type="button" class="swatch" data-pref="accent" data-value="${k}" aria-pressed="${String(p.accent === k)}" title="${tr(label)}" aria-label="${tr(label)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg></button>`).join('')}</div>`)}
         ${setRow('Плотность', 'Компактная показывает больше строк на экране', segControl('density', [['comfortable', 'Обычная'], ['compact', 'Компактная']], p.density))}
+        ${setRow('Зимний режим', 'Лёгкий снег в рабочем пространстве на этом устройстве', `<label class="switch"><input id="snowPreference" type="checkbox" data-no-draft aria-label="${tr('Зимний режим')}" ${window.SmartTechWorkspace?.snow?.enabled ? 'checked' : ''}><span></span></label>`)}
         </section><div id="wsBgStudioHost"></div>`);
+      $('#snowPreference').onchange = event => window.SmartTechWorkspace.snow.set(event.target.checked);
       bindSettingsControls(sec);
       if (window.SmartTechWorkspace?.renderBackgroundStudio && $('#wsBgStudioHost')) {
         await window.SmartTechWorkspace.renderBackgroundStudio($('#wsBgStudioHost'), {

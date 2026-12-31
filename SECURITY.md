@@ -4,7 +4,8 @@
 
 | Version | Branch | Status |
 |---|---|---|
-| `2.4.3` | `main` | Current release: Unified Mail Settings Modal (`⚙ Настройки`), Clean Header & Super-Admin Managed Webmail Policy (Schema `035`) |
+| `2.4.4` | `main` | Current release: Unified Mail Settings Modal (`⚙ Настройки`), Sidebar SVG Refresh, Winter Mode & `openEmpActionMenu` Guard Fix (Schema `035`) |
+| `2.4.3` | `—` | Initial `v2.4.3` merge candidate (superseded by `v2.4.4` `openEmpActionMenu` `canManageTargetSecurity` isolated-slice fix) |
 | `2.4.2` | `—` | Initial `v2.4.2` merge candidate (superseded by `v2.4.3` managed mailbox route sync) |
 | `2.4.1` | `—` | Outlook/BlueMail Webmail, 3-Language Signatures, Multi-Mailbox & `has033` idempotency fix (Schema `035`) |
 | `2.4.0` | `—` | Initial `v2.4.0` candidate (superseded by `v2.4.1` `has033` upgrade idempotency guard) |
@@ -20,7 +21,7 @@
 | `1.4.x–2.3.x` | `main` | Historical releases (upgrade to `2.4.0` recommended) |
 | `1.0.0–1.1.0` | `—` | Deprecated legacy baseline |
 
-## Built-In Security Controls (`2.4.3`)
+## Built-In Security Controls (`2.4.4`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account protection (`login_rate_limits` + trusted devices), forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/approval/support/comment/employee/document anti-IDOR checks and custom per-user permission enforcement across both REST and MCP endpoints.

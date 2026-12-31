@@ -1,6 +1,6 @@
 {
-  "version": "2.4.3",
-  "releaseTitle": "v2.4.3 — Unified Mail Settings Modal & Managed Super-Admin Webmail Policy (Schema 035)",
+  "version": "2.4.4",
+  "releaseTitle": "v2.4.4 — Unified Mail Settings, Sidebar UI Refresh & OpenEmpActionMenu Guard Fix (Schema 035)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

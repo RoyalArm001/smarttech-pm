@@ -1555,7 +1555,132 @@
     paint();
   }
 
+  // Decorative, device-local preference. No frame callbacks while hidden or disabled.
+  const snow = (() => {
+    const button = document.getElementById('snowToggle');
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let key = '', enabled = false, canvas, ctx, frame, previous = 0;
+    let width, height, flakes = [];
+
+    function resize() {
+      if (!canvas) return;
+      width = window.innerWidth;
+      height = window.innerHeight;
+      const scale = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      ctx.setTransform(scale, 0, 0, scale, 0, 0);
+      const count = Math.min(155, Math.max(28, Math.round(width * height / 11500)));
+      flakes = Array.from({ length: count }, (_, index) => {
+        const depth = Math.random();
+        return {
+          x: Math.random() * width, y: Math.random() * height,
+          radius: 0.65 + depth * 1.65, speed: 13 + depth * 26,
+          phase: Math.random() * 2 * Math.PI, alpha: 0.27 + depth * 0.42,
+          crystal: index % 14 === 0,
+        };
+      });
+      draw(0);
+    }
+
+    function draw(dt) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.fillStyle = ctx.strokeStyle = document.documentElement.dataset.theme === 'dark' ? '#eefaff' : '#609acc';
+      ctx.lineCap = 'round';
+      for (const f of flakes) {
+        f.phase += dt * 0.85;
+        f.x += dt * (4 + Math.cos(f.phase) * 12);
+        f.y += dt * f.speed;
+        if (f.y > height + 8) { f.y = -8; f.x = Math.random() * width; }
+        if (f.x > width + 8) f.x = -8;
+        if (f.x < -8) f.x = width + 8;
+        ctx.globalAlpha = f.alpha * (0.86 + 0.14 * Math.sin(f.phase));
+        ctx.beginPath();
+        if (f.crystal) {
+          ctx.save();
+          ctx.translate(f.x, f.y);
+          ctx.rotate(f.phase * 0.35);
+          for (let arm = 0; arm < 6; arm++) {
+            ctx.rotate(Math.PI / 3);
+            ctx.moveTo(0, 0); ctx.lineTo(0, 5);
+            ctx.moveTo(-1.4, 4); ctx.lineTo(0, 2.8); ctx.lineTo(1.4, 4);
+          }
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    function animate(time) {
+      const elapsed = time - previous;
+      if (elapsed >= 1000 / 32) {
+        draw(Math.min(elapsed, 80) / 1000);
+        previous = time;
+      }
+      frame = requestAnimationFrame(animate);
+    }
+
+    function sync() {
+      cancelAnimationFrame(frame);
+      button?.setAttribute('aria-pressed', String(enabled));
+      const pref = document.getElementById('snowPreference');
+      if (pref) pref.checked = enabled;
+      if (!enabled) {
+        canvas?.remove();
+        canvas = ctx = null;
+        flakes = [];
+        return;
+      }
+      if (document.hidden) return;
+      if (!canvas) {
+        canvas = document.createElement('canvas');
+        canvas.id = 'winterSnow';
+        canvas.setAttribute('aria-hidden', 'true');
+        ctx = canvas.getContext('2d');
+        if (!ctx) { canvas = null; return; }
+        document.getElementById('app').appendChild(canvas);
+        resize();
+      }
+      if (reduced.matches) draw(0);
+      else {
+        previous = performance.now();
+        frame = requestAnimationFrame(animate);
+      }
+    }
+
+    function set(value) {
+      if (!key) return;
+      enabled = value;
+      try { localStorage.setItem(key, enabled ? '1' : '0'); } catch { /* session only */ }
+      sync();
+    }
+
+    button?.addEventListener('click', () => set(!enabled));
+    window.addEventListener('resize', resize);
+    document.addEventListener('visibilitychange', sync);
+    reduced.addEventListener('change', sync);
+    new MutationObserver(() => {
+      if (canvas && reduced.matches && !document.hidden) draw(0);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    return {
+      get enabled() { return enabled; },
+      set,
+      useAccount(id) {
+        const next = id ? 'smarttech-snow-' + id : '';
+        if (next === key) return;
+        key = next;
+        enabled = false;
+        try { enabled = Boolean(key && localStorage.getItem(key) === '1'); } catch { /* session only */ }
+        sync();
+      },
+    };
+  })();
+
   window.SmartTechWorkspace = {
+    snow,
     SCENIC_BG_IDS,
     BUILTIN_BG_LABELS,
     GRADIENT_LABELS,

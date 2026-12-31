@@ -131,7 +131,6 @@ aside{
 .side-toggle:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .side-toggle-ico{width:15px;height:15px;transition:transform .24s cubic-bezier(.22,1,.36,1)}
 .nav-ico{width:18px;height:18px;flex-shrink:0;opacity:.86;transition:opacity .15s ease,transform .15s ease}
-#nav button:hover .nav-ico,#nav button.active .nav-ico{opacity:1;transform:scale(1.05)}
 .nav-lbl,.area-lbl{min-width:0;flex:1 1 auto;transition:opacity .16s ease}
 .nav-badge{
   margin-left:auto;
@@ -1741,15 +1740,26 @@ label.chk input{width:auto;margin:0}
 #app[data-area="admin"]{--accent:#7554c9;--accent-hover:#6244ae;--accent-weak:color-mix(in srgb,var(--panel) 90%,#7554c9)}
 #nav button{white-space:normal;overflow-wrap:break-word;line-height:1.4;min-width:0;gap:10px;padding:9px 11px;border-radius:10px}
 #nav button:focus-visible,.area-switcher button:focus-visible,.admin-card:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
-.admin-intro{margin-bottom:24px;max-width:720px}
-.admin-intro h2{margin:0 0 8px;font-size:23px}
+:root[data-theme="dark"] #app .area-context{color:color-mix(in srgb,var(--accent) 45%,white)}
+.admin-intro{margin-bottom:18px;max-width:720px}
 .admin-intro p{color:var(--muted);margin:0}
 .admin-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:16px;max-width:1150px}
-.admin-card{display:flex;align-items:center;gap:16px;text-align:left;min-width:0;padding:22px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text);font:inherit;cursor:pointer;box-shadow:var(--shadow-sm)}
+.admin-card{display:flex;align-items:center;gap:12px;text-align:left;min-width:0;padding:18px 16px;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--text);font:inherit;cursor:pointer;box-shadow:var(--shadow-sm)}
 .admin-card:hover{border-color:var(--accent);background:var(--accent-weak)}
 .admin-card>span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}
 .admin-card strong{font-size:15px;display:block}
-.admin-card-icon{font-size:24px;flex-shrink:0}
+.admin-card-icon{
+  display:grid;place-items:center;flex:0 0 38px;height:38px;
+  border-radius:11px;background:var(--accent-weak);color:var(--accent);
+}
+:root[data-theme="dark"] .admin-card-icon{color:color-mix(in srgb,var(--accent) 42%,white)}
+.admin-card-icon .ui-ico{width:22px;height:22px}
+.admin-arrow{color:var(--muted)}
+@media(prefers-reduced-motion:no-preference){
+  .admin-card{transition:background-color .18s,border-color .18s}
+  .admin-arrow{transition:transform .18s}
+  .admin-card:hover .admin-arrow{transform:translateX(3px)}
+}
 .admin-card-description{display:block;color:var(--muted);font-size:13px;margin-top:6px}
 .sheet-area-switch{margin-bottom:12px}
 .sheet-area-switch .btn{width:100%}
@@ -1769,7 +1779,7 @@ header.top h1{min-width:min(100%,180px);overflow-wrap:break-word;word-break:norm
     overflow-y:auto;
     overflow-x:hidden;
     overscroll-behavior:contain;
-    scrollbar-gutter:stable;
+    scrollbar-gutter:auto;
     flex:0 0 var(--sidebar-w);
     width:var(--sidebar-w);
     transition:flex-basis .24s cubic-bezier(.22,1,.36,1),width .24s cubic-bezier(.22,1,.36,1),padding .24s cubic-bezier(.22,1,.36,1);
@@ -1838,7 +1848,7 @@ header.top h1{min-width:min(100%,180px);overflow-wrap:break-word;word-break:norm
   #app[data-sidebar="collapsed"] .side-btn{justify-content:center;padding:8px 0;gap:0;height:36px;width:100%}
 }
 @media(min-width:761px) and (max-width:1100px){
-  :root{--main-px:20px;--sidebar-w:232px}
+  :root{--main-px:20px;--sidebar-w:248px}
   #app:not([data-sidebar="collapsed"])>aside{padding:16px 10px}
 }
 @media(prefers-reduced-motion:reduce){
@@ -4085,8 +4095,6 @@ dialog.tw-meta-dlg form.tw-meta-shell{
 .ws-builtin-arctic-glass{background:radial-gradient(circle at 80% 20%,rgba(56,189,248,.22),transparent 46%),radial-gradient(circle at 20% 70%,rgba(165,180,252,.2),transparent 46%),var(--bg)}
 
 /* Compact sidebar mode & personal shortcuts */
-body.ws-sidebar-compact aside#sidebar{width:214px;padding:14px 10px}
-body.ws-sidebar-compact #nav button{padding:7px 9px;font-size:13px}
 .nav-pin-ico{
   width:13px;
   height:13px;
@@ -4752,3 +4760,100 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
   .wm-sig-logo-col{border-right:0;border-bottom:2px solid #0d9488;padding-right:0;padding-bottom:8px;width:100%;justify-content:flex-start}
 }
 
+/* Navigation shares one icon grid across the workspace, admin area and footer. */
+#sidebar{
+  --nav-ink:color-mix(in srgb,var(--text) 78%,var(--muted));
+  --nav-active:color-mix(in srgb,var(--accent) 84%,#141c30);
+  --nav-surface:color-mix(in srgb,var(--accent) 11%,var(--panel));
+  scrollbar-width:thin;
+  scrollbar-color:var(--line) transparent;
+  z-index:3;
+}
+:root[data-theme="dark"] #sidebar{
+  --nav-active:color-mix(in srgb,var(--accent) 40%,#fff);
+  --nav-surface:color-mix(in srgb,var(--accent) 22%,var(--panel));
+}
+#sidebar [data-nav-icon]{
+  fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round;
+  height:19px;width:19px;flex:0 0 19px;opacity:1;
+}
+#sidebar .area-ico{height:17px;width:17px;flex-basis:17px}
+#sidebar .side-toggle-ico{height:18px;width:18px}
+#app:not([data-sidebar="collapsed"]) #sidebar .nav-lbl{line-height:1.45}
+@media(prefers-reduced-motion:no-preference){
+  #app:not([data-sidebar="collapsed"]) #sidebar :is(.nav-lbl,.area-lbl,.brand-text){transition:opacity .15s ease .1s}
+}
+#sidebar .side-toggle{width:32px;height:32px;border:0;background:transparent;color:var(--nav-ink)}
+#sidebar .side-toggle:hover{background:var(--nav-surface);color:var(--nav-active);box-shadow:none}
+#sidebar .area-switcher{margin-bottom:8px;gap:3px;padding:3px}
+#sidebar .area-switcher button{font-size:12px;gap:6px;min-height:36px;padding:6px 3px}
+#sidebar .area-switcher button[aria-pressed=false]{color:var(--nav-ink)}
+#sidebar .area-switcher button[aria-pressed=false]:hover{background:var(--nav-surface)}
+#sidebar .area-switcher button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 86%,#17233b)}
+#sidebar .area-lbl{flex:0 1 auto}
+#sidebar #nav button,#sidebar .side-btn,#snowToggle{
+  box-sizing:border-box;min-height:40px;padding:8px 11px;gap:11px;
+  background:transparent;color:var(--nav-ink);border:none;box-shadow:none;border-radius:10px;
+  font:500 13.5px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;
+  text-align:start;position:relative;cursor:pointer;
+  transition:color .16s ease,background-color .16s ease,transform .14s ease;
+}
+#sidebar .nav-lbl{overflow-wrap:anywhere;text-wrap:pretty}
+#sidebar #nav button:hover,#sidebar .side-btn:hover,#snowToggle:hover{
+  background:color-mix(in srgb,var(--text) 6%,transparent);color:var(--text);
+}
+#sidebar .side-btn.danger-ghost:hover{color:var(--bad);background:color-mix(in srgb,var(--bad) 10%,transparent)}
+#sidebar #nav button.active,#sidebar .side-btn.active{
+  background:var(--nav-surface);color:var(--nav-active);font-weight:600;
+}
+#sidebar #nav button.active::before,#sidebar .side-btn.active::before{
+  content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:4px;background:var(--nav-active);
+}
+#sidebar #nav .nav-pin-ico{opacity:.68}
+#sidebar #nav button:is(:hover,.active) .nav-pin-ico{color:var(--nav-active)}
+#sidebar .brand-text small{color:var(--nav-ink)}
+#sidebar button:active{transform:scale(.98)}
+#sidebar button:focus-visible{outline:2px solid var(--nav-active);outline-offset:1px}
+#sidebar .side-foot{gap:2px}
+#sidebar .me{padding:13px 10px 10px}
+#sidebar .me small{font-size:12px;color:var(--nav-ink)}
+.side-settings{display:grid;grid-template-columns:minmax(0,1fr) 38px;gap:3px}
+#sidebar .side-btn,#snowToggle{min-height:37px}
+#snowToggle{display:grid;place-items:center;padding:0;color:var(--muted)}
+#snowToggle[aria-pressed=true]{background:#e0f2fe;color:#0369a1}
+:root[data-theme="dark"] #snowToggle[aria-pressed=true]{background:#203b55;color:#96e0ff}
+#snowToggle .nav-ico{transition:transform .4s cubic-bezier(.2,.8,.2,1)}
+#snowToggle[aria-pressed=true] .nav-ico{transform:rotate(90deg)}
+#app[data-sidebar="collapsed"] .side-settings{grid-template-columns:1fr}
+#app[data-sidebar="collapsed"] #sidebar :is(#nav button,.side-btn,.area-switcher button){padding-inline:0;gap:0}
+#app[data-sidebar="collapsed"] #sidebar .me{padding-inline:0}
+#app[data-sidebar="collapsed"] #sidebar .brand-logo-sm{width:30px;height:30px}
+@media(min-width:761px){
+  #app:not([data-sidebar="collapsed"]) #nav{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;min-height:145px;flex:0 1 auto;padding:3px;margin:-3px}
+  #app:not([data-sidebar="collapsed"]) #sidebar .nav-group{flex-shrink:0}
+  body.ws-sidebar-compact #app:not([data-sidebar="collapsed"]) #sidebar{flex-basis:236px;width:236px;padding-inline:10px}
+}
+@media(max-height:810px) and (min-width:761px){
+  #app #sidebar{padding-block:10px;gap:4px}
+  #sidebar .brand-side{padding-block:2px 10px;margin-bottom:5px}
+  #sidebar .area-switcher{margin-bottom:4px}
+  #sidebar .side-foot{padding-top:6px}
+  #sidebar .me{padding-block:9px 6px}
+  #sidebar .nav-group{gap:2px}
+  #sidebar #nav button,#sidebar .side-btn,#snowToggle{min-height:35px;padding-block:6px}
+}
+body.ws-sidebar-compact #sidebar #nav button{min-height:34px;font-size:13px;padding:6px 9px}
+#mobileSheet .mnav-ico .ui-ico{height:19px;width:19px}
+#winterSnow{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;opacity:.86}
+:root:not([data-theme="dark"]) #winterSnow{opacity:.55}
+@media(prefers-reduced-motion:no-preference){
+  #winterSnow{animation:winter-arrival .5s ease-out}
+  #app[data-area="admin"] #adminNav,#app[data-area="workspace"] #workspaceNav{animation:nav-arrival .18s ease-out}
+}
+@keyframes winter-arrival{from{opacity:0}}
+@keyframes nav-arrival{from{opacity:.4;transform:translateY(3px)}}
+@media(prefers-reduced-motion:reduce){
+  #sidebar *,#sidebar #nav button,#sidebar button .nav-ico{transition:none!important;animation:none!important}
+  #sidebar button:active{transform:none}
+}
+@media print{#winterSnow{display:none}}

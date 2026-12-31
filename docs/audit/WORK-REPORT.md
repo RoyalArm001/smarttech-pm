@@ -1073,3 +1073,8 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 ### 55.8 `v2.4.3` — Final Merge of Unified Mail Settings & Super-Admin Managed Webmail Policy (2026-12-31)
 
 - Preserved concurrent developer updates ([Codex Personal Mail log](worklogs/codex/codex-2026-12-31-personal-mail.md)) enforcing `super_admin`-only mailbox credential management and hidden unassigned Mail nav entries (`public/index.html`, `src/routes/routes.mjs`, `src/webmail/webmail-{routes,store}.mjs`, `tests/browser/browser-webmail-connection.mjs`) cleanly alongside our unified **`⚙ Настройки`** modal and Outlook/BlueMail 3-language signature UI.
+
+### 55.9 `v2.4.4` — `openEmpActionMenu` `canManageTargetSecurity` Guard Fix & Sidebar/Winter UI Merge (2026-12-31)
+
+- On `4406932` (`v2.4.3`), `server` (`4/4` Node matrices), `mobile`, `hosting`, and `mysql-staging` all passed CI while `browser` failed in `tests/browser/browser-file-preview.mjs` (`ReferenceError: canManageTargetSecurity is not defined` inside `openEmpActionMenu()` when `browser-file-preview.mjs` evaluates the `closeEmpActionMenu..inviteModeLabel` slice).
+- Restored `typeof canManageTargetSecurity !== 'function' ||` guard inside `openEmpActionMenu()` in `public/js/core/app.js`, preserved concurrent sidebar SVG refresh + winter snow mode ([Codex Sidebar Snow log](worklogs/codex/codex-2026-12-31-sidebar-snow.md), `tests/browser/browser-sidebar-snow.mjs`), rebuilt bundles (`2.4.4`), verified full regression + Playwright browser suites, and bumped cleanly to **`v2.4.4`** (Schema `035`).

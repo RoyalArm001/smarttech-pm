@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.4 — 2026-12-31
+
+**`openEmpActionMenu` Isolated-Slice Guard Fix, Sidebar UI Refresh & Winter Mode (Schema `035`)**
+
+- **`public/js/core/app.js`:** Restored the `typeof canManageTargetSecurity !== 'function'` safety guard inside `openEmpActionMenu()` alongside `isSuperAdmin()`, resolving the `ReferenceError: canManageTargetSecurity is not defined` failure in `tests/browser/browser-file-preview.mjs`.
+- **Sidebar SVGs, Winter Mode & Consolidated Webmail Settings (`public/index.html`, `public/js/core/app.js`, `public/js/core/i18n.js`, `public/js/features/workspace-customizer.js`, `public/styles/app.css`, `tests/browser/browser-sidebar-snow.mjs`):** Preserved concurrent sidebar SVG refinements, admin icon parity, optional per-browser winter snow toggle (`#snowToggle`), and unified `#mail` header **`⚙ Настройки`** modal (`v2.4.3`).
+
 ## 2.4.3 — 2026-12-31
 
 **Clean Mail Header, Unified Settings Modal & Super-Admin Managed Mailbox Access (Schema `035`)**
