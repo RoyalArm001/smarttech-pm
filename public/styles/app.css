@@ -205,7 +205,7 @@ main{
   padding:calc(var(--topbar-offset) + env(safe-area-inset-top)) calc(var(--main-px) + env(safe-area-inset-right)) var(--main-pb) calc(var(--main-px) + env(safe-area-inset-left));
   transition:padding-top .22s cubic-bezier(.22,1,.36,1);
 }
-main>.area-context,main>header.top,main>#updateOfferBanner,main>#offlineBanner{flex:0 0 auto;min-width:0;max-width:100%}
+main>.area-context,main>header.top,main>#updateOfferBanner,main>#offlineBanner,main>#notifForceBanner{flex:0 0 auto;min-width:0;max-width:100%}
 main>#view{flex:1 0 auto;min-width:0;width:100%;max-width:100%;margin-bottom:16px}
 #preferences.top-bar{
   position:fixed;
@@ -1655,9 +1655,17 @@ label.chk input{width:auto;margin:0}
 }
 .update-offer-banner .hdr-actions{margin-left:auto}
 .notif-force-banner[hidden]{display:none!important}
-.notif-force-banner{margin-bottom:10px;border-left:4px solid var(--warn);color:var(--text);font-size:13px}
+.notif-force-banner{margin-bottom:10px;border-left:4px solid var(--warn);color:var(--text);font-size:13px;flex:0 0 auto}
 .notif-force-banner.alert-bad{border-left-color:var(--bad)}
 .notif-force-text{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0;flex:1 1 260px}
+@media (max-width:760px){
+  .notif-force-banner{padding:8px 10px;gap:8px;margin-bottom:8px;font-size:12px}
+  .notif-force-text{flex:1 1 180px}
+  #app:is([data-view="chat"],[data-view="mail"]:has(.wm-workspace)) .notif-force-banner{padding:6px 10px;margin-bottom:6px;gap:8px;flex-wrap:nowrap;align-items:center}
+  #app:is([data-view="chat"],[data-view="mail"]:has(.wm-workspace)) .notif-force-banner .notif-force-text{flex:1 1 auto;font-size:11.5px;line-height:1.25}
+  #app:is([data-view="chat"],[data-view="mail"]:has(.wm-workspace)) .notif-force-banner .sub{display:none}
+  #app:is([data-view="chat"],[data-view="mail"]:has(.wm-workspace)) .notif-force-banner .btn.sm{padding:5px 9px;font-size:11.5px;white-space:nowrap}
+}
 .notif-guide-steps{margin:10px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.5}
 .notif-bell{
   display:inline-flex;
@@ -2342,7 +2350,8 @@ header.top h1{min-width:min(100%,180px);overflow-wrap:break-word;word-break:norm
   #app[data-view="chat"]>main{
     padding-bottom:calc(var(--dock-height) + 10px + env(safe-area-inset-bottom));
   }
-  #app[data-view="chat"] #appFooter{margin-top:8px;padding:8px 2px 0}
+  #app[data-view="chat"] header.top{margin-bottom:8px;padding-bottom:6px}
+  #app[data-view="chat"] #appFooter{display:none}
   #app[data-view="chat"][data-chat-thread="open"]>main>.area-context,
   #app[data-view="chat"][data-chat-thread="open"]>main>header.top,
   #app[data-view="chat"][data-chat-thread="open"]>main>#appFooter{display:none}

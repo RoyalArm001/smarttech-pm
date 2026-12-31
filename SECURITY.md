@@ -4,7 +4,8 @@
 
 | Version | Branch | Status |
 |---|---|---|
-| `2.4.9` | `main` | Current release: Corporate Mail -> App / Desktop / Push Notifications, Mandatory Banner & Mobile Dock Scroll-Clearance Fix (Schema `036`) |
+| `2.5.0` | `main` | Current release: Corporate Mail -> App / Desktop / Push Notifications, Mandatory Banner & Mobile Chat/Dock Flex Fix (Schema `036`) |
+| `2.4.9` | `—` | Mobile Fixed-Dock Scroll-Clearance candidate (`browser-settings` fixed; mobile `#chat` fixed-height flex shrinkage caught in `browser-integrations`) |
 | `2.4.8` | `—` | Initial `v2.4.8` candidate (`server`, `mysql-staging`, `mobile`, `hosting` passed; `browser-settings` fixed by mobile dock scroll clearance) |
 | `2.4.7` | `—` | Compose Modal Polish & Fixed-Window Minute-Boundary CI Stability (Schema `035`) |
 | `2.4.6` | `—` | Initial `v2.4.6` Compose polish candidate (`main` passed 9/9; `v2.4.6` tag `server (22.23.5)` hit UTC minute-boundary rollover in `nextcloud-control-load.test.mjs`) |
@@ -26,7 +27,7 @@
 | `1.4.x–2.3.x` | `main` | Historical releases (upgrade to `2.4.0` recommended) |
 | `1.0.0–1.1.0` | `—` | Deprecated legacy baseline |
 
-## Built-In Security Controls (`2.4.9`)
+## Built-In Security Controls (`2.5.0`)
 
 - **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account protection (`login_rate_limits` + trusted devices), forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
 - **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/approval/support/comment/employee/document anti-IDOR checks and custom per-user permission enforcement across both REST and MCP endpoints.

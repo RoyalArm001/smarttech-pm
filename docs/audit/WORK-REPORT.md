@@ -1105,3 +1105,8 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 
 - On `v2.4.8` (`77ecf46`), `server (24)`, `server (22.13.0)`, `server (22.23.5)`, `server (22)`, `mysql-staging`, `mobile`, and `hosting` all passed **7/7**, while `tests/browser/browser-settings.mjs` (iPhone 13 `390x664`) failed because `#notifForceBanner` shifted `#settings/notifications` row `notif.notifyUpdated` (`y = 646..673`) under `.mobile-dock` when scrolled minimally into view.
 - Added mobile `scroll-padding-bottom` and `scroll-margin-bottom: calc(var(--dock-height) + 32px + env(safe-area-inset-bottom))` inside `@media (max-width:760px)` (`public/styles/app.css`), verified both `repro-settings.mjs` and the full local browser/unit suite, and bumped cleanly to **`v2.4.9`**.
+
+### 55.15 `v2.5.0` — Mobile `#chat` / `#mail` Fixed-Viewport Flex & Banner Compacting (`v2.4.9` CI Follow-Up, 2027-01-01)
+
+- On `v2.4.9` (`baf52d1`), `browser-settings.mjs` passed alongside `server (24)`, `server (22.13.0)`, `server (22.23.5)`, `server (22)`, `mysql-staging`, `mobile`, and `hosting`, while `browser-integrations.mjs` (iPhone 13 `#chat`) showed `#notifForceBanner` + 99px `#appFooter` compressing `#chatList` to `10px` height inside `#app[data-view="chat"] > main`.
+- Added `main > #notifForceBanner` to `flex: 0 0 auto`, compacted `.notif-force-banner` inside mobile `#chat`/`#mail`, and hid `#appFooter` on mobile `@media (max-width:760px)` `#app[data-view="chat"]` (`public/styles/app.css`), verified across `repro-integrations`, `repro-settings`, `repro-discussions`, `repro-pwa`, and all local suites, and released **`v2.5.0`** (`2.4.9 -> 2.5.0` per 3-digit `0..9` policy).

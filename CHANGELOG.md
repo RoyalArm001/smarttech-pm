@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.0 — 2027-01-01
+
+**Mobile `#chat`/`#mail` Fixed-Viewport Flex Layout & Banner Compacting (`v2.4.9` CI Follow-Up, Schema `036`)**
+
+- **`public/styles/app.css`:**
+  - Added `main > #notifForceBanner` to `flex: 0 0 auto` so fixed-height flex views (`#chat`, `#mail`) never compress the notification banner across adjacent elements.
+  - Compacted `.notif-force-banner` inside mobile `#chat` and `#mail` views (`flex-wrap: nowrap`, single-line header action) and hid `#appFooter` in mobile `#app[data-view="chat"]` (consistent with `#app[data-view="mail"]`), restoring full clickable room list height (`browser-integrations.mjs` iPhone 13 Talk click check).
+
 ## 2.4.9 — 2027-01-01
 
 **Mobile Fixed-Dock Scroll-Clearance Fix (`v2.4.8` CI Follow-Up, Schema `036`)**
