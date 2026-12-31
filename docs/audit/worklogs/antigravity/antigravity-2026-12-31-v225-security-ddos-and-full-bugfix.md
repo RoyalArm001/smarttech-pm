@@ -1,8 +1,8 @@
 # Antigravity Worklog — v2.2.5 Security, DDoS Hardening & Full-Site Bug Remediation (Schema 031)
 
 - **Date:** 2026-12-31
-- **Base commit:** `735eee2` (`v2.2.4`)
-- **Version:** `2.2.5` (Schema unchanged at `031`, zero SQL migrations, zero runtime npm dependencies)
+- **Base commit:** `735eee2` (`v2.2.4`) → `d532b82` (`v2.2.5`) → **`v2.2.6`**
+- **Version:** `2.2.6` (Schema unchanged at `031`, zero SQL migrations, zero runtime npm dependencies)
 
 ## Audit Scope & Implemented Remediation
 
@@ -31,3 +31,7 @@
 - `npm run build` + `verify-everything.mjs`: PASS (`153` `.mjs` files checked, `162`-file release bundle inspected & unpacked, `public/` & `dist/public/` served 31 URLs HTTP 200).
 - All 17 non-MySQL `.test.mjs` suites passed (`security-v225.test.mjs` `8/8`, `mcp-claude-integration.test.mjs` `9/9`, plus 15 standalone security/deployment/migration/integration/feature suites `97` assertions total). Note: live MySQL suites (`dual-db`, `setup-wizard`, `maintenance` HTTP, `permissions`, etc.) were not run on local Windows due to absent local MySQL server and are verified on GitHub Actions CI (`mysql-staging` + 4 `server` jobs + `hosting` + `browser` + `mobile` + `publish`).
 - Playwright local Chromium suites: `browser-ui-local.mjs` PASS, `browser-file-preview.mjs` PASS, `verify-v225-browser.mjs` PASS (`0` page errors, `0px` mobile overflow).
+
+## `v2.2.6` Follow-Up Fix
+- **CI findings on `v2.2.5` (`d532b82`):** `hosting` failed because Apache rejects `LimitRequestFields`, `LimitRequestFieldSize`, and `RequestReadTimeout` inside `.htaccess`, and `security-v132.test.mjs:620` failed (`3 !== 2`) because `clearLoginProtection()` wiped `reset:pub:` after `consumePasswordResetToken`. (`mobile`, `browser`, `mysql-staging`, and all remaining 189 server tests including live MySQL tests passed.)
+- **Fixed:** Preserved `LimitRequestBody 67108864` in `deploy/cpanel-security.htaccess` and moved server-only directives into documented `<VirtualHost>` comments; kept `reset:pub:` / `reset:admin:` intact inside `clearLoginProtection()` in `src/auth/auth.mjs`; added `.htaccess` assertion in `tests/security/security-v225.test.mjs`; bumped to **`v2.2.6`**.

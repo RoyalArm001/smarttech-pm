@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
@@ -152,5 +153,12 @@ test('v2.2.5 static server serves organized preview/worker/vendor/svg assets cle
     );
     assert.equal(status, 200, `${urlPath} must return 200`);
     assert.ok(bodyLen > 0, `${urlPath} must be non-empty`);
+  }
+
+  // .htaccess context safety: server-config-only directives must not appear uncommented in deploy/cpanel-security.htaccess
+  const htaccess = fs.readFileSync(path.resolve('deploy/cpanel-security.htaccess'), 'utf8');
+  const activeLines = htaccess.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  for (const dir of activeLines) {
+    assert.doesNotMatch(dir, /^(?:LimitRequestFields|LimitRequestFieldSize|RequestReadTimeout)\b/i);
   }
 });

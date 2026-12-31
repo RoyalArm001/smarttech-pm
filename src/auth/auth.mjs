@@ -141,8 +141,8 @@ export function clearLoginProtection(db, email) {
   const e = String(email || '').trim().toLowerCase();
   if (!e) return;
   db.run(
-    'DELETE FROM login_rate_limits WHERE bucket_key IN (?, ?, ?, ?) OR bucket_key LIKE ?',
-    `acct:${e}`, `email:${e}`, `reset:pub:${e}`, `reset:admin:${e}`, `pair:%|${e}`
+    'DELETE FROM login_rate_limits WHERE bucket_key IN (?, ?) OR bucket_key LIKE ?',
+    `acct:${e}`, `email:${e}`, `pair:%|${e}`
   );
   db.run('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE email = ?', e);
 }

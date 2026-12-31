@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.6 — 2026-12-31
+
+**cPanel `.htaccess` Compatibility & Password-Reset Rate-Limit Fix (`v2.2.5` Follow-Up, Schema `031`)**
+
+- **`deploy/cpanel-security.htaccess`:** Moved `LimitRequestFields`, `LimitRequestFieldSize`, and `RequestReadTimeout` (valid only in Apache server config / `<VirtualHost>`, not `.htaccess`) out of active `.htaccess` directives into the documented WHM/VirtualHost include block while keeping `LimitRequestBody 67108864` active in `.htaccess`.
+- **`src/auth/auth.mjs`:** Stopped clearing `reset:pub:` and `reset:admin:` hourly password-reset quota buckets inside `clearLoginProtection()` so consuming one reset token preserves the hourly email-throttle ceiling (`security-v132` #620 + anti-flood defense).
+- **`tests/security/security-v225.test.mjs`:** Added `.htaccess` context check asserting no server-config-only directives appear uncommented.
+
 ## 2.2.5 — 2026-12-31
 
 **HTTP/DDoS Hardening, Auth/MCP/Storage Security & Full-Site Bug Fixes (Schema `031`)**
