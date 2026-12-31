@@ -1089,3 +1089,8 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
 ### 55.11 `v2.4.6` — Webmail Compose Modal Visual & Ergonomic Polish (2026-12-31)
 
 - Redesigned `.wm-compose-dlg` (`public/js/features/webmail/webmail-compose.js`, `public/styles/app.css`) with edge-to-edge sticky header/footer overriding base `dialog form { padding: 22px }`, aligned `×` close button and active sender badge, compact single-row attachment bar, subtle `.wm-chip-action` pills (eliminating neon-green underlined `.link-btn` links), single-line Armenian/Russian/English signature toolbar, and softer Dark-mode signature preview framing.
+
+### 55.12 `v2.4.7` — Fixed-Window Minute-Boundary Stability Fix (`v2.4.6` CI Follow-Up, 2026-12-31)
+
+- On `64c36b0` (`v2.4.6`), `main` passed **9/9** (`53032677279`) while the tag run (`53032677139`) passed `8/8` other jobs but hit a wall-clock UTC minute rollover (`13 !== 8` = `5 + 8` across `:00.000Z`) in `tests/integrations/nextcloud-control-load.test.mjs` (`server (22.23.5)`).
+- Added a clean `< 4000ms` minute-boundary margin wait before the `globalRpmLimit = 8` burst assertion in `tests/integrations/nextcloud-control-load.test.mjs`, re-verified locally across the full regression + Playwright suites, and bumped cleanly to **`v2.4.7`** (Schema `035`).

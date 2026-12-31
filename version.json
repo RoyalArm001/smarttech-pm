@@ -1,6 +1,6 @@
 {
-  "version": "2.4.6",
-  "releaseTitle": "v2.4.6 — Webmail Compose Modal Layout, Alignment & Dark Theme Polish (Schema 035)",
+  "version": "2.4.7",
+  "releaseTitle": "v2.4.7 — Webmail Compose Modal Polish & Fixed-Window Test Boundary Guard (Schema 035)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

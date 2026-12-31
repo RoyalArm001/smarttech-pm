@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.7 — 2026-12-31
+
+**Fixed-Window Minute-Boundary Stability Guard (`v2.4.6` CI Follow-Up, Schema `035`)**
+
+- **`tests/integrations/nextcloud-control-load.test.mjs`:** Added a pre-burst UTC minute-boundary margin check before the `20`-request distributed `globalRpmLimit = 8` test so rapid bursts cannot straddle `:59s -> :00s` UTC and double-count across two fixed `60s` buckets on CI runners (`v2.4.6` tag `server (22.23.5)` hit `13 !== 8` across `:00.000Z`).
+
 ## 2.4.6 — 2026-12-31
 
 **Webmail Compose Modal Visual & Ergonomic Polish (Schema `035`)**

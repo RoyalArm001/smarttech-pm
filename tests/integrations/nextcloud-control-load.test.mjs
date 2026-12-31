@@ -357,6 +357,10 @@ test('Nextcloud Governor Load & Multi-Worker Test: global RPM, per-user RPM, ded
     assert.equal(mock.state.byEndpoint.files, 1, '10 simultaneous identical Files calls must coalesce into 1 upstream request');
 
     // 2. Distributed Global RPM Limit across 2 simulated Passenger workers (cannot be exceeded even by manual/bulk checks!)
+    const msLeftInMinute = 60_000 - (Date.now() % 60_000);
+    if (msLeftInMinute < 4000) {
+      await new Promise(resolve => setTimeout(resolve, msLeftInMinute + 50));
+    }
     saveNextcloudControlSettings(h.db, h.sa, {
       operatingMode: 'automatic',
       globalRpmLimit: 8,
