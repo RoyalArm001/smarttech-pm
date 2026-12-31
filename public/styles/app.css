@@ -4615,27 +4615,57 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
 .wm-kpi-mini.tone-bad b{color:var(--bad)}
 .wm-modal-form{padding:22px}
 .wm-modal-form h2{margin:0 32px 12px 0;font-size:17px}
-.wm-compose-head-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-right:32px;margin-bottom:10px}
-.wm-compose-head-row h2{margin:0}
-.wm-sender-badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--panel-alt);font-size:12px}
-.wm-compose-fields{display:flex;flex-direction:column;gap:4px}
-.wm-cc-toggle-row{margin:-4px 0 8px}
+dialog.wm-compose-dlg[open]{
+  padding:0;width:min(830px,95vw);max-height:min(92dvh,840px);overflow:hidden;
+  display:flex;flex-direction:column;
+}
+dialog.wm-compose-dlg .dlg-x-close{
+  position:absolute;top:9px;right:12px;float:none;margin:0;z-index:30;
+}
+dialog.wm-compose-dlg .wm-compose-form{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden;padding:0;margin:0}
+.wm-compose-header{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  min-height:54px;padding:10px 58px 10px 20px;border-bottom:1px solid var(--line);background:var(--panel);flex:0 0 auto;
+}
+.wm-compose-header h2{margin:0;padding:0;font-size:16.5px;line-height:1.3}
+.wm-compose-body{
+  flex:1 1 auto;min-height:0;overflow-y:auto;padding:12px 20px;display:flex;flex-direction:column;gap:10px;
+}
+.wm-compose-footer{
+  flex:0 0 auto;display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;
+  padding:11px 20px;border-top:1px solid var(--line);background:var(--panel-alt);
+}
+.wm-sender-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--panel-alt);font-size:12px}
+.wm-compose-fields{display:flex;flex-direction:column;gap:9px}
+.wm-field-group{display:flex;flex-direction:column;gap:4px}
+.wm-field-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:22px}
+.wm-field-label-row label{margin:0;font-size:12.5px;font-weight:600;color:var(--muted)}
+.wm-compose-fields textarea{min-height:124px;resize:vertical}
+.wm-chip-action{
+  display:inline-flex;align-items:center;gap:4px;
+  border:1px solid var(--line);background:var(--panel);color:var(--muted);
+  border-radius:999px;padding:3px 9px;font-size:11.5px;font-weight:500;cursor:pointer;
+  transition:color .13s ease,border-color .13s ease,background .13s ease;
+}
+.wm-chip-action:hover{color:var(--text);border-color:color-mix(in srgb,var(--accent) 45%,var(--line));background:var(--accent-weak)}
 .link-btn{background:none;border:0;padding:0;color:var(--accent);font-size:12.5px;cursor:pointer;text-decoration:underline}
-.wm-compose-att-bar{margin-top:8px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px;background:var(--panel-alt)}
+.wm-compose-att-bar{padding:9px 11px;border:1px dashed var(--line);border-radius:10px;background:var(--panel-alt)}
+.wm-compose-att-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .wm-compose-att-actions{display:flex;gap:8px;flex-wrap:wrap}
+.wm-compose-att-summary{font-size:12px}
 .wm-compose-chips{display:flex;flex-wrap:wrap;gap:6px}
 .wm-compose-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;border:1px solid var(--line);background:var(--panel);font-size:12px}
 .wm-chip-del{border:0;background:none;color:var(--muted);cursor:pointer;font-size:15px;line-height:1;padding:0 2px}
 .wm-chip-del:hover{color:var(--bad)}
 
-.wm-compose-sig-bar{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-alt)}
+.wm-compose-sig-bar{padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-alt)}
 .wm-compose-sig-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .wm-compose-sig-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px}
-.wm-compose-sig-actions{display:flex;align-items:center;gap:10px}
+.wm-compose-sig-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .wm-sig-pills,.wm-sig-tabs{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap}
 .wm-sig-pill{
   border:1px solid var(--line);background:var(--panel);color:var(--muted);
-  border-radius:999px;padding:3px 9px;font-size:12px;font-weight:500;cursor:pointer;
+  border-radius:999px;padding:3px 8px;font-size:11.5px;font-weight:500;cursor:pointer;
 }
 .wm-sig-pill:hover{color:var(--text);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 .wm-sig-pill.is-active{background:var(--accent-weak);border-color:var(--accent);color:var(--accent);font-weight:600}
@@ -4646,14 +4676,17 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
 
 /* Email signature preview card renders on light paper surface so logos & brand links match real emails cleanly */
 .wm-sig-preview-card{
-  display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap;
-  background:#ffffff;color:#1f2937;border:1px solid #d1d5db;border-radius:10px;padding:12px 14px;
-  font:12.5px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  background:#f8fafc;color:#1f2937;border:1px solid #d1d5db;border-radius:9px;padding:10px 12px;
+  font:12.5px/1.42 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+}
+:root[data-theme="dark"] .wm-sig-preview-card{
+  background:#f1f5f9;border-color:color-mix(in srgb,var(--line) 80%,#94a3b8);box-shadow:0 2px 10px rgba(0,0,0,.22);
 }
 .wm-sig-logo-col{
-  padding-right:14px;border-right:2px solid #0d9488;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
+  padding-right:12px;border-right:2px solid #0d9488;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
 }
-.wm-sig-logo{display:block;max-width:120px;max-height:68px;width:auto;height:auto;object-fit:contain}
+.wm-sig-logo{display:block;max-width:106px;max-height:52px;width:auto;height:auto;object-fit:contain}
 .wm-sig-text-col{flex:1 1 200px;min-width:0}
 .wm-sig-closing{color:#6b7280;margin-bottom:3px}
 .wm-sig-name-row{font-size:13.5px;color:#0f172a}
@@ -4783,6 +4816,11 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
   .wm-port-pair{grid-template-columns:1fr}
   .wm-tbl-input{min-width:120px}
   .wm-sig-logo-col{border-right:0;border-bottom:2px solid #0d9488;padding-right:0;padding-bottom:8px;width:100%;justify-content:flex-start}
+  dialog.wm-compose-dlg[open]{width:96vw;max-height:94dvh}
+  dialog.wm-compose-dlg .dlg-x-close{top:8px;right:10px}
+  .wm-compose-header{padding:11px 48px 10px 14px}
+  .wm-compose-body{padding:10px 14px}
+  .wm-compose-footer{padding:10px 14px}
 }
 
 /* Navigation shares one icon grid across the workspace, admin area and footer. */

@@ -1085,3 +1085,7 @@ CI follow-up: ea8d8cd pushed; run 49221229241 passed browser/hosting/mobile/mysq
   - cPanel/Dovecot accounts with multiple aliases per special role (`INBOX.Junk`, `Junk`, `spam`, `INBOX.Archive`, `Archive`) rendered duplicate top-level `Սպամ` and `Արխիվ` entries in the mail folder rail and move menu. Added `deduplicateImapMailboxes()` (`src/webmail/webmail-imap.mjs`) + frontend `partitionFolders()` (`public/js/features/webmail/webmail-ui.js`) suppressing empty special-role duplicates and tucking any non-empty secondary aliases behind **`Доп. папки`**.
   - Added close/collapse button (`#wmBtnCloseFolders`) and reopen bar (`#wmBtnOpenFolders`) on `.wm-sidebar` (`.wm-workspace.is-folders-collapsed`) with per-user persistence and full HY/RU/EN translations (`public/styles/app.css`, `public/js/core/i18n.js`).
 - Added targeted regression coverage in `tests/features/webmail.test.mjs` and `tests/browser/browser-webmail-connection.mjs`.
+
+### 55.11 `v2.4.6` — Webmail Compose Modal Visual & Ergonomic Polish (2026-12-31)
+
+- Redesigned `.wm-compose-dlg` (`public/js/features/webmail/webmail-compose.js`, `public/styles/app.css`) with edge-to-edge sticky header/footer overriding base `dialog form { padding: 22px }`, aligned `×` close button and active sender badge, compact single-row attachment bar, subtle `.wm-chip-action` pills (eliminating neon-green underlined `.link-btn` links), single-line Armenian/Russian/English signature toolbar, and softer Dark-mode signature preview framing.

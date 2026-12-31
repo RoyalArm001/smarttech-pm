@@ -160,10 +160,12 @@
       + platformFiles.reduce((s, f) => s + Number(f.sizeBytes || 0), 0);
     const totalCount = () => localFiles.length + platformFiles.length;
 
+    const renderAttSummaryText = () => (totalCount()
+      ? `${tr('Общий размер вложений')}: ${fmtBytes(totalSize())} / 12 MB`
+      : tr('Нет прикреплённых файлов'));
+
     const renderAttachmentsHtml = () => {
-      if (!totalCount()) {
-        return `<div class="sub" id="wmComposeAttEmpty">${esc(tr('Нет прикреплённых файлов'))}</div>`;
-      }
+      if (!totalCount()) return '';
       const items = [
         ...localFiles.map((f, idx) => `
           <span class="wm-compose-chip">
@@ -180,10 +182,7 @@
           </span>
         `),
       ].join('');
-      return `
-        <div class="wm-compose-chips">${items}</div>
-        <div class="sub mt-4">${esc(tr('Общий размер вложений'))}: <b>${esc(fmtBytes(totalSize()))}</b> / 12 MB</div>
-      `;
+      return `<div class="wm-compose-chips">${items}</div>`;
     };
 
     const heading = opts?.mode === 'reply'
@@ -195,59 +194,74 @@
     const mySenderEmail = opts?.myEmail || sigCfg?.email || '';
 
     dlg.innerHTML = `
-      <form class="wm-modal-form" id="wmComposeForm" novalidate>
-        <div class="wm-compose-head-row">
+      <form class="wm-compose-form" id="wmComposeForm" novalidate>
+        <div class="wm-compose-header">
           <h2>${esc(heading)}</h2>
-          ${mySenderEmail ? `<span class="wm-sender-badge sub" title="${esc(tr('Отправляемый email всегда берётся автоматически из активного почтового ящика.'))}"><span class="wm-inline-dot"></span><span data-no-translate>${esc(mySenderEmail)}</span></span>` : ''}
+          ${mySenderEmail ? `<span class="wm-sender-badge sub" title="${esc(tr('Отправляемый email всегда берётся автоматически из активного почтового ящика.'))}"><span class="wm-inline-dot is-active" aria-hidden="true"></span><span data-no-translate>${esc(mySenderEmail)}</span></span>` : ''}
         </div>
-        <div class="wm-compose-fields">
-          <label>${esc(tr('Кому'))} *
-            <input type="text" id="wmCompTo" value="${esc(init.to)}" placeholder="colleague@smarttechllc.am" autocomplete="off" required>
-          </label>
-          <div class="wm-compose-cc-wrap" id="wmCompCcWrap" ${init.cc ? '' : 'hidden'}>
-            <label>${esc(tr('Копия (Cc)'))}
+        <div class="wm-compose-body">
+          <div class="wm-compose-fields">
+            <div class="wm-field-group">
+              <div class="wm-field-label-row">
+                <label for="wmCompTo">${esc(tr('Кому'))} *</label>
+                ${init.cc ? '' : `<button type="button" class="wm-chip-action" id="wmBtnShowCc">+ ${esc(tr('Добавить копию (Cc)'))}</button>`}
+              </div>
+              <input type="text" id="wmCompTo" value="${esc(init.to)}" placeholder="colleague@smarttechllc.am" autocomplete="off" required>
+            </div>
+            <div class="wm-field-group" id="wmCompCcWrap" ${init.cc ? '' : 'hidden'}>
+              <div class="wm-field-label-row">
+                <label for="wmCompCc">${esc(tr('Копия (Cc)'))}</label>
+              </div>
               <input type="text" id="wmCompCc" value="${esc(init.cc)}" placeholder="manager@smarttechllc.am" autocomplete="off">
-            </label>
+            </div>
+            <div class="wm-field-group">
+              <div class="wm-field-label-row">
+                <label for="wmCompSubject">${esc(tr('Тема'))} *</label>
+              </div>
+              <input type="text" id="wmCompSubject" value="${esc(init.subject)}" maxlength="300" required>
+            </div>
+            <div class="wm-field-group">
+              <div class="wm-field-label-row">
+                <label for="wmCompText">${esc(tr('Сообщение'))} *</label>
+              </div>
+              <textarea id="wmCompText" rows="6" required></textarea>
+            </div>
           </div>
-          ${init.cc ? '' : `<div class="wm-cc-toggle-row"><button type="button" class="link-btn" id="wmBtnShowCc">+ ${esc(tr('Добавить копию (Cc)'))}</button></div>`}
-          <label>${esc(tr('Тема'))} *
-            <input type="text" id="wmCompSubject" value="${esc(init.subject)}" maxlength="300" required>
-          </label>
-          <label>${esc(tr('Сообщение'))} *
-            <textarea id="wmCompText" rows="9" required></textarea>
-          </label>
-        </div>
 
-        <div class="wm-compose-att-bar">
-          <div class="wm-compose-att-actions">
-            <input type="file" id="wmCompFileInput" multiple hidden>
-            <button type="button" class="btn sm" id="wmBtnPickLocal">📎 ${esc(tr('Прикрепить с устройства'))}</button>
-            ${typeof openPlatformFilePickerModal === 'function' ? `<button type="button" class="btn sm" id="wmBtnPickPm">📁 ${esc(tr('Из файлов PM'))}</button>` : ''}
+          <div class="wm-compose-att-bar">
+            <div class="wm-compose-att-top">
+              <div class="wm-compose-att-actions">
+                <input type="file" id="wmCompFileInput" multiple hidden>
+                <button type="button" class="btn sm" id="wmBtnPickLocal">📎 ${esc(tr('Прикрепить с устройства'))}</button>
+                ${typeof openPlatformFilePickerModal === 'function' ? `<button type="button" class="btn sm" id="wmBtnPickPm">📁 ${esc(tr('Из файлов PM'))}</button>` : ''}
+              </div>
+              <span class="sub wm-compose-att-summary" id="wmComposeAttSummary">${esc(renderAttSummaryText())}</span>
+            </div>
+            <div id="wmComposeAttList" class="mt-8" ${totalCount() ? '' : 'hidden'}>${renderAttachmentsHtml()}</div>
           </div>
-          <div id="wmComposeAttList" class="mt-8">${renderAttachmentsHtml()}</div>
-        </div>
 
-        <div class="wm-compose-sig-bar" id="wmComposeSigBar">
-          <div class="wm-compose-sig-head">
-            <div class="wm-compose-sig-title">
-              <b>✒ ${esc(tr('Подпись в письме'))}</b>
-              <div class="wm-sig-pills" role="group" aria-label="${esc(tr('Язык подписи'))}">
-                ${SIG_LANG_CHOICES.map(ch => `
-                  <button type="button" class="wm-sig-pill ${selectedSigLang === ch.id ? 'is-active' : ''}" data-wm-sig-lang="${ch.id}">
-                    ${esc(ch.raw || tr(ch.labelKey))}
-                  </button>
-                `).join('')}
+          <div class="wm-compose-sig-bar" id="wmComposeSigBar">
+            <div class="wm-compose-sig-head">
+              <div class="wm-compose-sig-title">
+                <b>✒ ${esc(tr('Подпись в письме'))}</b>
+                <div class="wm-sig-pills" role="group" aria-label="${esc(tr('Язык подписи'))}">
+                  ${SIG_LANG_CHOICES.map(ch => `
+                    <button type="button" class="wm-sig-pill ${selectedSigLang === ch.id ? 'is-active' : ''}" data-wm-sig-lang="${ch.id}">
+                      ${esc(ch.raw || tr(ch.labelKey))}
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+              <div class="wm-compose-sig-actions">
+                <button type="button" class="wm-chip-action" id="wmBtnToggleSigPrev">${esc(tr(showSigPreview ? 'Скрыть' : 'Предпросмотр подписи'))}</button>
+                ${typeof opts?.onConfigureSignature === 'function' ? `<button type="button" class="wm-chip-action" id="wmBtnEditSigLink">⚙ ${esc(tr('Настроить'))}</button>` : ''}
               </div>
             </div>
-            <div class="wm-compose-sig-actions">
-              <button type="button" class="link-btn" id="wmBtnToggleSigPrev">${esc(tr(showSigPreview ? 'Скрыть' : 'Предпросмотр подписи'))}</button>
-              ${typeof opts?.onConfigureSignature === 'function' ? `<button type="button" class="link-btn" id="wmBtnEditSigLink">⚙ ${esc(tr('Настроить'))}</button>` : ''}
-            </div>
+            <div id="wmComposeSigPreviewHost" class="mt-8" ${showSigPreview ? '' : 'hidden'}></div>
           </div>
-          <div id="wmComposeSigPreviewHost" class="mt-8" ${showSigPreview ? '' : 'hidden'}></div>
         </div>
 
-        <div class="actions mt-12">
+        <div class="wm-compose-footer">
           <button type="button" class="btn" id="wmBtnComposeCancel">${esc(tr('Отмена'))}</button>
           <button type="submit" class="btn primary" id="wmBtnComposeSend">✉ ${esc(tr('Отправить письмо'))}</button>
         </div>
@@ -302,8 +316,11 @@
     });
 
     const syncAttList = () => {
+      const sum = dlg.querySelector('#wmComposeAttSummary');
+      if (sum) sum.textContent = renderAttSummaryText();
       const box = dlg.querySelector('#wmComposeAttList');
       if (!box) return;
+      box.hidden = !totalCount();
       box.innerHTML = renderAttachmentsHtml();
       box.querySelectorAll('[data-rm-local]').forEach(btn => {
         btn.onclick = () => {

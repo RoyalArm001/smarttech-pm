@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.6 — 2026-12-31
+
+**Webmail Compose Modal Visual & Ergonomic Polish (Schema `035`)**
+
+- **`public/js/features/webmail/webmail-compose.js`, `public/styles/app.css`:**
+  - Redesigned `#wmComposeForm` inside `.wm-compose-dlg` into an edge-to-edge sticky header (`.wm-compose-header` aligned cleanly with `.dlg-x-close` and `.wm-sender-badge.is-active`), compact scrollable body (`.wm-compose-body`), and sticky action footer (`.wm-compose-footer`), eliminating redundant outer dialog padding (`padding: 0`) and unnecessary vertical scrolling.
+  - Replaced legacy underlined `.link-btn` links (`+ Add Cc`, `Hide`, `Configure`) with subtle inline `.wm-chip-action` pills, aligned `+ Cc` directly on the `To *` label row, unified attachment controls & status on one horizontal row, tightened `.wm-compose-sig-head` so HY/RU/EN signature controls stay on a single line, and refined Dark/Light contrast on the SmartTech signature preview card.
+
 ## 2.4.5 — 2026-12-31
 
 **Deduplicated Special IMAP Folders & Closable Folder Panel (Schema `035`)**
