@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.9 — 2027-01-01
+
+**Mobile Fixed-Dock Scroll-Clearance Fix (`v2.4.8` CI Follow-Up, Schema `036`)**
+
+- **`public/styles/app.css`:** Added `scroll-padding-top` / `scroll-padding-bottom` on `html` and `scroll-margin-top` / `scroll-margin-bottom: calc(var(--dock-height) + 32px + env(safe-area-inset-bottom))` inside `@media (max-width:760px)`, ensuring controls scrolled into view on mobile viewports (such as `#settings/notifications` toggles beneath `#notifForceBanner`) always clear the fixed `.mobile-dock` instead of sitting underneath it (`browser-settings.mjs` iPhone 13 toggle check).
+
 ## 2.4.8 — 2027-01-01
 
 **Corporate Mail-to-App/Desktop/Push Notifications & Mandatory Notification Enforcement (Schema `036`)**

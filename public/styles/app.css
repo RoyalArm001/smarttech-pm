@@ -1024,7 +1024,15 @@ label.chk input{width:auto;margin:0}
   :root{
     --topbar-offset:62px;
     --main-px:12px;
-    --main-pb:calc(var(--dock-height) + 18px + env(safe-area-inset-bottom));
+    --main-pb:calc(var(--dock-height) + 28px + env(safe-area-inset-bottom));
+  }
+  html{
+    scroll-padding-top:var(--topbar-offset);
+    scroll-padding-bottom:calc(var(--dock-height) + 32px + env(safe-area-inset-bottom));
+  }
+  input,select,textarea,button,a,.switch,.set-row{
+    scroll-margin-top:var(--topbar-offset);
+    scroll-margin-bottom:calc(var(--dock-height) + 32px + env(safe-area-inset-bottom));
   }
   :root[data-topbar="hidden"]{--topbar-offset:30px}
   #app{flex-direction:column}

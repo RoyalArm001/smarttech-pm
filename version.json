@@ -1,6 +1,6 @@
 {
-  "version": "2.4.8",
-  "releaseTitle": "v2.4.8 — Corporate Mail-to-App/Desktop/Push Notifications & Mandatory Notification Enforcement (Schema 036)",
+  "version": "2.4.9",
+  "releaseTitle": "v2.4.9 — Mail-to-App Notifications, Mandatory Notification Banner & Mobile Scroll-Clearance Fix (Schema 036)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
