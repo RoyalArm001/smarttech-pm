@@ -1646,6 +1646,11 @@ label.chk input{width:auto;margin:0}
   margin-bottom:16px;
 }
 .update-offer-banner .hdr-actions{margin-left:auto}
+.notif-force-banner[hidden]{display:none!important}
+.notif-force-banner{margin-bottom:10px;border-left:4px solid var(--warn);color:var(--text);font-size:13px}
+.notif-force-banner.alert-bad{border-left-color:var(--bad)}
+.notif-force-text{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;min-width:0;flex:1 1 260px}
+.notif-guide-steps{margin:10px 0 0 18px;padding:0;display:flex;flex-direction:column;gap:8px;font-size:13.5px;line-height:1.5}
 .notif-bell{
   display:inline-flex;
   align-items:center;

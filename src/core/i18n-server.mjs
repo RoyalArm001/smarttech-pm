@@ -450,6 +450,33 @@ export function renderServerNotification(lang = 'ru', key, p = {}) {
       };
       return { title: titles[l] || titles.ru, body: String(p.employeeName || p.body || '') };
     }
+    case 'mail_received': {
+      const fromLabel = p.senderName || p.senderEmail || p.accountEmail || '';
+      const subj = p.subject || ({ hy: '(առանց թեմայի)', en: '(no subject)', ru: '(без темы)' })[l];
+      const titles = {
+        hy: `Նոր նամակ՝ ${fromLabel}`,
+        en: `New email: ${fromLabel}`,
+        ru: `Новое письмо: ${fromLabel}`,
+      };
+      return {
+        title: (titles[l] || titles.ru).slice(0, 190),
+        body: [subj, p.accountEmail || ''].filter(Boolean).join(' · ').slice(0, 240),
+      };
+    }
+    case 'mail_received_batch': {
+      const n = Math.max(2, Number(p.count || 2));
+      const fromLabel = p.senderName || p.senderEmail || p.accountEmail || '';
+      const titles = {
+        hy: `Նոր նամակներ (${n})՝ ${fromLabel}`,
+        en: `New emails (${n}): ${fromLabel}`,
+        ru: `Новые письма (${n}): ${fromLabel}`,
+      };
+      const subj = p.subject || '';
+      return {
+        title: (titles[l] || titles.ru).slice(0, 190),
+        body: [subj, p.accountEmail || ''].filter(Boolean).join(' · ').slice(0, 240),
+      };
+    }
     default:
       return { title: String(p.title || ''), body: String(p.body || '') };
   }

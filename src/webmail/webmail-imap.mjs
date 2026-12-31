@@ -525,9 +525,77 @@ function parseImapStatus(lines) {
     for (let i = 0; i + 1 < tokens.length; i += 2) {
       info[tokens[i].toUpperCase()] = Number(tokens[i + 1]);
     }
-    return { total: Number(info.MESSAGES || 0), unseen: Number(info.UNSEEN || 0) };
+    return {
+      total: Number(info.MESSAGES || 0),
+      unseen: Number(info.UNSEEN || 0),
+      uidNext: Number(info.UIDNEXT || 0),
+    };
   }
-  return { total: 0, unseen: 0 };
+  return { total: 0, unseen: 0, uidNext: 0 };
+}
+
+function parseSearchUids(lines) {
+  const uids = [];
+  for (const ln of lines || []) {
+    if (/^\*\s+SEARCH\b/i.test(ln)) {
+      for (const tok of ln.slice(8).trim().split(/\s+/)) {
+        const n = Number(tok);
+        if (Number.isInteger(n) && n > 0) uids.push(n);
+      }
+    }
+  }
+  uids.sort((a, b) => a - b);
+  return uids;
+}
+
+function parseHeaderFetchResponses(fetchRes, sliceUids) {
+  const parsedItems = [];
+  let litCursor = 0;
+  let currentMsg = null;
+
+  for (const ln of fetchRes.lines || []) {
+    const headM = /^\*\s+\d+\s+FETCH\s+\((.*)$/i.exec(ln);
+    if (headM) {
+      currentMsg = { metaLine: ln, headerBuf: Buffer.alloc(0) };
+    } else if (currentMsg) {
+      currentMsg.metaLine += ` ${ln}`;
+    }
+    if (/\{\d+\+?\}$/.test(ln) && litCursor < fetchRes.literals.length) {
+      if (currentMsg) currentMsg.headerBuf = fetchRes.literals[litCursor];
+      litCursor++;
+    }
+    if (currentMsg && ln.trimEnd().endsWith(')') && !/\{\d+\+?\}$/.test(ln)) {
+      const meta = currentMsg.metaLine;
+      const uidM = /\bUID\s+(\d+)/i.exec(meta);
+      const uid = uidM ? Number(uidM[1]) : 0;
+      const flagsM = /\bFLAGS\s+\(([^)]*)\)/i.exec(meta);
+      const flags = flagsM ? flagsM[1].split(/\s+/).filter(Boolean).map(f => f.toLowerCase()) : [];
+      const sizeM = /\bRFC822\.SIZE\s+(\d+)/i.exec(meta);
+      const sizeBytes = sizeM ? Number(sizeM[1]) : 0;
+      const dateM = /\bINTERNALDATE\s+"([^"]+)"/i.exec(meta);
+      const hdrs = parseQuotedOrRawHeaderSnippet(currentMsg.headerBuf.toString('latin1'));
+      const ctRaw = String(hdrs['content-type'] || '').toLowerCase();
+      const hasAttachments = ctRaw.includes('multipart/mixed') || /\("attachment"/i.test(meta);
+      const parsedDateMs = hdrs.date ? Date.parse(hdrs.date) : (dateM ? Date.parse(dateM[1]) : NaN);
+      parsedItems.push({
+        uid,
+        seen: flags.includes('\\seen'),
+        flagged: flags.includes('\\flagged'),
+        answered: flags.includes('\\answered'),
+        sizeBytes,
+        hasAttachments,
+        subject: decodeHeaderWords(hdrs.subject || '') || '(без темы)',
+        from: parseAddressList(hdrs.from),
+        to: parseAddressList(hdrs.to),
+        dateIso: Number.isFinite(parsedDateMs) ? new Date(parsedDateMs).toISOString() : null,
+        messageId: String(hdrs['message-id'] || '').trim(),
+      });
+      currentMsg = null;
+    }
+  }
+
+  const byUid = new Map(parsedItems.map(x => [x.uid, x]));
+  return sliceUids.map(id => byUid.get(id)).filter(Boolean);
 }
 
 function parseQuotedOrRawHeaderSnippet(snippet) {
@@ -614,16 +682,7 @@ export async function listImapMessages(connOpts, { mailbox = 'INBOX', page = 1, 
       searchRes = await client.cmd(q ? `UID SEARCH SUBJECT ${imapAtomOrString(q)}` : 'UID SEARCH ALL');
     }
 
-    const uids = [];
-    for (const ln of searchRes.lines) {
-      if (/^\*\s+SEARCH\b/i.test(ln)) {
-        for (const tok of ln.slice(8).trim().split(/\s+/)) {
-          const n = Number(tok);
-          if (Number.isInteger(n) && n > 0) uids.push(n);
-        }
-      }
-    }
-    uids.sort((a, b) => a - b);
+    const uids = parseSearchUids(searchRes.lines);
 
     const total = uids.length;
     const safePageSize = Math.min(50, Math.max(5, Math.trunc(Number(pageSize) || 25)));
@@ -641,55 +700,117 @@ export async function listImapMessages(connOpts, { mailbox = 'INBOX', page = 1, 
       `UID FETCH ${sliceUids.join(',')} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] BODYSTRUCTURE)`
     );
 
-    const parsedItems = [];
-    let litCursor = 0;
-    let currentMsg = null;
+    const ordered = parseHeaderFetchResponses(fetchRes, sliceUids);
+    return { mailbox, page: safePage, pageSize: safePageSize, total, totalPages, items: ordered, messages: ordered };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
 
-    for (const ln of fetchRes.lines) {
-      const headM = /^\*\s+\d+\s+FETCH\s+\((.*)$/i.exec(ln);
-      if (headM) {
-        currentMsg = { metaLine: ln, headerBuf: Buffer.alloc(0) };
-      } else if (currentMsg) {
-        currentMsg.metaLine += ` ${ln}`;
-      }
-      if (/\{\d+\+?\}$/.test(ln) && litCursor < fetchRes.literals.length) {
-        if (currentMsg) currentMsg.headerBuf = fetchRes.literals[litCursor];
-        litCursor++;
-      }
-      if (currentMsg && ln.trimEnd().endsWith(')') && !/\{\d+\+?\}$/.test(ln)) {
-        const meta = currentMsg.metaLine;
-        const uidM = /\bUID\s+(\d+)/i.exec(meta);
-        const uid = uidM ? Number(uidM[1]) : 0;
-        const flagsM = /\bFLAGS\s+\(([^)]*)\)/i.exec(meta);
-        const flags = flagsM ? flagsM[1].split(/\s+/).filter(Boolean).map(f => f.toLowerCase()) : [];
-        const sizeM = /\bRFC822\.SIZE\s+(\d+)/i.exec(meta);
-        const sizeBytes = sizeM ? Number(sizeM[1]) : 0;
-        const dateM = /\bINTERNALDATE\s+"([^"]+)"/i.exec(meta);
-        const hdrs = parseQuotedOrRawHeaderSnippet(currentMsg.headerBuf.toString('latin1'));
-        const ctRaw = String(hdrs['content-type'] || '').toLowerCase();
-        const hasAttachments = ctRaw.includes('multipart/mixed') || /\("attachment"/i.test(meta);
-        const parsedDateMs = hdrs.date ? Date.parse(hdrs.date) : (dateM ? Date.parse(dateM[1]) : NaN);
-        parsedItems.push({
-          uid,
-          seen: flags.includes('\\seen'),
-          flagged: flags.includes('\\flagged'),
-          answered: flags.includes('\\answered'),
-          sizeBytes,
-          hasAttachments,
-          subject: decodeHeaderWords(hdrs.subject || '') || '(без темы)',
-          from: parseAddressList(hdrs.from),
-          to: parseAddressList(hdrs.to),
-          dateIso: Number.isFinite(parsedDateMs) ? new Date(parsedDateMs).toISOString() : null,
-          messageId: String(hdrs['message-id'] || '').trim(),
-        });
-        currentMsg = null;
-      }
+/**
+ * Lightweight IMAP probe detecting newly arrived unread emails in INBOX without marking anything as \Seen.
+ * Uses STATUS UIDNEXT fast-path when unchanged and only fetches header snippets on new arrivals.
+ */
+export async function checkImapInboxNewMail(connOpts, { lastNotifiedUid = 0, lastUidNext = 0, maxItems = 3 } = {}) {
+  const prevUid = Math.max(0, Math.trunc(Number(lastNotifiedUid) || 0));
+  const prevUidNext = Math.max(0, Math.trunc(Number(lastUidNext) || 0));
+  const cap = Math.min(10, Math.max(1, Math.trunc(Number(maxItems) || 3)));
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    const stRes = await client.cmd('STATUS "INBOX" (MESSAGES UNSEEN UIDNEXT)').catch(() => ({ lines: [] }));
+    const st = parseImapStatus(stRes.lines);
+    if (prevUid > 0 && prevUidNext > 0 && st.uidNext > 0 && st.uidNext <= prevUidNext) {
+      return {
+        initialized: true,
+        seeded: false,
+        hasNew: false,
+        highestUid: prevUid,
+        uidNext: st.uidNext,
+        unseen: st.unseen,
+        total: st.total,
+        totalNewCount: 0,
+        newMessages: [],
+      };
     }
 
-    // Keep newest-first order matching sliceUids
-    const byUid = new Map(parsedItems.map(x => [x.uid, x]));
-    const ordered = sliceUids.map(id => byUid.get(id)).filter(Boolean);
-    return { mailbox, page: safePage, pageSize: safePageSize, total, totalPages, items: ordered, messages: ordered };
+    await client.cmd('EXAMINE "INBOX"');
+    const allRes = await client.cmd('UID SEARCH ALL');
+    const allUids = parseSearchUids(allRes.lines);
+    const highestUid = allUids.length ? allUids[allUids.length - 1] : 0;
+
+    if (prevUid === 0) {
+      return {
+        initialized: false,
+        seeded: true,
+        hasNew: false,
+        highestUid,
+        uidNext: st.uidNext || (highestUid ? highestUid + 1 : 0),
+        unseen: st.unseen,
+        total: st.total,
+        totalNewCount: 0,
+        newMessages: [],
+      };
+    }
+
+    if (highestUid <= prevUid) {
+      return {
+        initialized: true,
+        seeded: false,
+        hasNew: false,
+        highestUid: prevUid,
+        uidNext: st.uidNext || prevUidNext,
+        unseen: st.unseen,
+        total: st.total,
+        totalNewCount: 0,
+        newMessages: [],
+      };
+    }
+
+    const unseenRes = await client.cmd(`UID SEARCH UNSEEN UID ${prevUid + 1}:*`).catch(() => ({ lines: [] }));
+    const newUnseenUids = parseSearchUids(unseenRes.lines).filter(u => u > prevUid);
+    if (!newUnseenUids.length) {
+      return {
+        initialized: true,
+        seeded: false,
+        hasNew: false,
+        highestUid,
+        uidNext: st.uidNext || (highestUid + 1),
+        unseen: st.unseen,
+        total: st.total,
+        totalNewCount: 0,
+        newMessages: [],
+      };
+    }
+
+    const sliceUids = newUnseenUids.slice(-cap).reverse();
+    const fetchRes = await client.cmd(
+      `UID FETCH ${sliceUids.join(',')} (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])`
+    );
+    const parsed = parseHeaderFetchResponses(fetchRes, sliceUids).map(m => {
+      const firstFrom = Array.isArray(m.from) && m.from[0] ? m.from[0] : {};
+      return {
+        uid: m.uid,
+        senderName: String(firstFrom.name || firstFrom.address || '').trim(),
+        senderEmail: String(firstFrom.address || '').trim(),
+        subject: m.subject || '',
+        dateIso: m.dateIso || null,
+        messageId: m.messageId || '',
+      };
+    });
+
+    return {
+      initialized: true,
+      seeded: false,
+      hasNew: parsed.length > 0,
+      highestUid,
+      uidNext: st.uidNext || (highestUid + 1),
+      unseen: st.unseen,
+      total: st.total,
+      totalNewCount: newUnseenUids.length,
+      newMessages: parsed,
+    };
   } finally {
     await client.logoutAndClose();
   }

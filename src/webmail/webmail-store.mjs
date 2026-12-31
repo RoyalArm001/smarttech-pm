@@ -84,6 +84,8 @@ export function getMailSystemSettings(db, cfg) {
   const signatureDefaultLang = SIGNATURE_LANGS.includes(rawSigLang) ? rawSigLang : 'auto';
   const signatures = normalizeSignatureTemplates(row?.signatures_json);
   const signatureCustomLogo = Boolean(row?.signature_logo_mime && row?.signature_logo_b64);
+  const mailNotifyEnabled = row && row.mail_notify_enabled !== undefined ? Boolean(Number(row.mail_notify_enabled)) : true;
+  const forceNotifications = row && row.force_notifications !== undefined ? Boolean(Number(row.force_notifications)) : true;
 
   return {
     enabled: row ? Boolean(Number(row.enabled)) : true,
@@ -104,6 +106,8 @@ export function getMailSystemSettings(db, cfg) {
     signatureDefaultLang,
     signatures,
     signatureCustomLogo,
+    mailNotifyEnabled,
+    forceNotifications,
     updatedAt: row?.updated_at || null,
   };
 }
@@ -185,6 +189,9 @@ export function saveMailSystemSettings(db, cfg, actor, patch) {
     nextLogoB64 = parsedLogo.base64;
   }
 
+  const mailNotifyEnabled = patch.mailNotifyEnabled !== undefined ? Boolean(patch.mailNotifyEnabled) : cur.mailNotifyEnabled;
+  const forceNotifications = patch.forceNotifications !== undefined ? Boolean(patch.forceNotifications) : cur.forceNotifications;
+
   const nowSql = utcNowSql();
   if (!db.get('SELECT 1 FROM mail_system_settings WHERE id = 1')) {
     db.run('INSERT INTO mail_system_settings (id) VALUES (1)');
@@ -198,6 +205,7 @@ export function saveMailSystemSettings(db, cfg, actor, patch) {
            auto_mode = ?, cpanel_url = ?, cpanel_user = ?, cpanel_token_enc = ?,
            signature_enabled = ?, signature_default_lang = ?, signatures_json = ?,
            signature_logo_mime = ?, signature_logo_b64 = ?,
+           mail_notify_enabled = ?, force_notifications = ?,
            updated_by = ?, updated_at = ?
        WHERE id = 1`,
       enabled ? 1 : 0,
@@ -219,6 +227,8 @@ export function saveMailSystemSettings(db, cfg, actor, patch) {
       JSON.stringify(nextSignatures),
       nextLogoMime,
       nextLogoB64,
+      mailNotifyEnabled ? 1 : 0,
+      forceNotifications ? 1 : 0,
       actor?.id || null,
       nowSql
     );
@@ -510,6 +520,8 @@ export function buildLightWebmailFromRow(row, cfg) {
       configured: false,
       active: false,
       connected: false,
+      mailNotifyEnabled: true,
+      forceNotifications: true,
       status: 'not_connected',
       email: '',
       imapHost: '',
@@ -519,6 +531,8 @@ export function buildLightWebmailFromRow(row, cfg) {
     };
   }
   const enabled = row.wm_enabled === null || row.wm_enabled === undefined ? true : Boolean(Number(row.wm_enabled));
+  const mailNotifyEnabled = row.wm_mail_notify === null || row.wm_mail_notify === undefined ? true : Boolean(Number(row.wm_mail_notify));
+  const forceNotifications = row.wm_force_notif === null || row.wm_force_notif === undefined ? true : Boolean(Number(row.wm_force_notif));
   const defHost = normalizeMailHostname(row.wm_def_host)
     || normalizeMailHostname(cfg?.mailImapHost || cfg?.smtp?.host || 'mail.smarttechllc.am')
     || 'mail.smarttechllc.am';
@@ -531,6 +545,8 @@ export function buildLightWebmailFromRow(row, cfg) {
     configured,
     active,
     connected: configured && rawStatus === 'connected',
+    mailNotifyEnabled,
+    forceNotifications,
     status: rawStatus,
     email: row.wm_email || '',
     imapHost: row.wm_host || defHost,
@@ -553,6 +569,8 @@ export function getLightWebmailSummary(db, cfg, userId) {
       configured,
       active,
       connected: configured && rawStatus === 'connected',
+      mailNotifyEnabled: settings.mailNotifyEnabled,
+      forceNotifications: settings.forceNotifications,
       status: rawStatus,
       email: row?.email || '',
       imapHost: row?.imap_host || settings.imapHost,
@@ -567,6 +585,8 @@ export function getLightWebmailSummary(db, cfg, userId) {
       configured: false,
       active: false,
       connected: false,
+      mailNotifyEnabled: false,
+      forceNotifications: true,
       status: 'not_connected',
       email: '',
       imapHost: '',

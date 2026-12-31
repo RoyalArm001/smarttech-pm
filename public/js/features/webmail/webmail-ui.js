@@ -929,10 +929,15 @@
   }
 
   let renderVersion = 0;
+  let activeRefreshInboxFn = null;
 
   async function render(arg, baseCtx, selectedId) {
+    let routeAccountId;
+    if (arg) {
+      try { routeAccountId = decodeURIComponent(String(arg)); } catch { routeAccountId = String(arg); }
+    }
     // A background refresh must not switch the reader or sender back to the primary mailbox.
-    const accountId = selectedId ?? state.status?.account?.accountId ?? '';
+    const accountId = selectedId ?? routeAccountId ?? state.status?.account?.accountId ?? '';
     const version = ++renderVersion;
     if ((state.status?.account?.accountId || '') !== accountId) clearState();
     const ctx = {
@@ -1420,6 +1425,7 @@
         const rawList = Array.isArray(mResp?.messages) ? mResp.messages : (Array.isArray(mResp?.items) ? mResp.items : []);
         state.messages = rawList;
         state.total = Number(mResp?.total || 0);
+        notifyMailStatusChange(ctx, state.status, { status: 'connected', active: true, connected: true, lastError: '' });
         drawWorkspace();
       } catch (err) {
         if (!isCurrent()) return;
@@ -1447,6 +1453,9 @@
       }
     };
 
+    activeRefreshInboxFn = () => {
+      if (typeof isCurrent === 'function' && isCurrent()) loadMailboxData(false);
+    };
     await loadMailboxData(false);
   }
 
@@ -1819,6 +1828,17 @@
 
     const dirFilter = { q: '', status: 'all', lastReport: null };
 
+    const notifBadgeHtml = ns => {
+      if (!ns) return '';
+      if (!ns.enabled || ns.notifyMail === false) {
+        return `<span class="badge b-mute">${esc(tr('Уведомления выкл.'))}</span>`;
+      }
+      if (Number(ns.webPushCount || 0) > 0 || ns.mobileRegistered) {
+        return `<span class="badge b-ok">🔔 ${esc(tr('Push активен'))}</span>`;
+      }
+      return `<span class="badge b-warn">🔔 ${esc(tr('В приложении'))}</span>`;
+    };
+
     const paint = data => {
       if (typeof isCurrent === 'function' && !isCurrent()) return;
       const sys = data.settings || {};
@@ -1906,6 +1926,7 @@
                         </td>
                         <td>
                           ${statusBadgeHtml(a, esc, tr)}
+                          ${a.notifStatus ? `<div class="mt-4">${notifBadgeHtml(a.notifStatus)}</div>` : ''}
                           ${a.lastError ? `<div class="wm-status-err mt-4">${esc(tr(a.lastError))}</div>` : ''}
                         </td>
                         <td>
@@ -2163,6 +2184,14 @@
                   <input type="checkbox" name="enabled" ${sys.enabled ? 'checked' : ''}>
                   <span>${esc(tr('Включить встроенный модуль корпоративной почты'))}</span>
                 </label>
+                <label class="wm-check-row full">
+                  <input type="checkbox" name="mailNotifyEnabled" ${sys.mailNotifyEnabled !== false ? 'checked' : ''}>
+                  <span>${esc(tr('Отправлять уведомления о новой почте в приложение и на компьютер (Mail → App)'))}</span>
+                </label>
+                <label class="wm-check-row full">
+                  <input type="checkbox" name="forceNotifications" ${sys.forceNotifications !== false ? 'checked' : ''}>
+                  <span>${esc(tr('Требовать включение уведомлений у всех сотрудников'))}</span>
+                </label>
                 <label>IMAP ${esc(tr('Сервер'))}
                   <input type="text" name="imapHost" value="${esc(sys.imapHost || 'mail.smarttechllc.am')}">
                 </label>
@@ -2269,6 +2298,8 @@
           try {
             const payload = {
               enabled: Boolean(sysForm.enabled.checked),
+              mailNotifyEnabled: Boolean(sysForm.mailNotifyEnabled?.checked),
+              forceNotifications: Boolean(sysForm.forceNotifications?.checked),
               imapHost: sysForm.imapHost.value.trim(),
               imapPort: Number(sysForm.imapPort.value) || 993,
               imapSecurity: sysForm.imapSecurity.value,
@@ -2327,7 +2358,8 @@
 
   window.SmartTechWebmail = Object.freeze({
     render,
-    clearState,
+    clearState: () => { activeRefreshInboxFn = null; clearState(); },
+    refreshActiveMailbox: () => activeRefreshInboxFn?.(),
     getUnreadCount,
     mountPersonalSettingsCard,
     mountAdminPanel,

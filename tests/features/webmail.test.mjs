@@ -133,7 +133,8 @@ async function startFakeImaps({ cert, key, validUsers, initialMailboxes }) {
         const box = unquoteImap(args[0] || 'INBOX');
         const list = mailboxes.get(box) || [];
         const unseen = list.filter(x => !x.flags.has('\\Seen')).length;
-        writeStr(`* STATUS "${box}" (MESSAGES ${list.length} UNSEEN ${unseen})\r\n`);
+        const uidNext = list.reduce((mx, x) => Math.max(mx, Number(x.uid || 0)), 0) + 1;
+        writeStr(`* STATUS "${box}" (MESSAGES ${list.length} UNSEEN ${unseen} UIDNEXT ${uidNext})\r\n`);
         writeStr(`${tag} OK STATUS completed\r\n`);
         return;
       }
@@ -147,7 +148,14 @@ async function startFakeImaps({ cert, key, validUsers, initialMailboxes }) {
         return;
       }
       if (upper.startsWith('UID SEARCH ')) {
-        const list = mailboxes.get(selectedBox) || [];
+        let list = mailboxes.get(selectedBox) || [];
+        if (/\bUNSEEN\b/.test(upper)) list = list.filter(x => !x.flags.has('\\Seen'));
+        const uidRangeM = /\bUID\s+(\d+):(\*|\d+)\b/i.exec(rest);
+        if (uidRangeM) {
+          const minUid = Number(uidRangeM[1]);
+          const maxUid = uidRangeM[2] === '*' ? Infinity : Number(uidRangeM[2]);
+          list = list.filter(x => Number(x.uid) >= minUid && Number(x.uid) <= maxUid);
+        }
         const qMatch = /"((?:\\.|[^"])*)"/i.exec(rest);
         const needle = qMatch ? qMatch[1].toLowerCase() : '';
         const uids = list
@@ -425,7 +433,7 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
 
   const db = openDatabase(dbPath);
   const migRes = runMigrations(db, cfg, { skipBackup: true });
-  assert.equal(migRes.currentVersion, '035');
+  assert.equal(migRes.currentVersion, '036');
 
   const cyrFolder = encodeModifiedUtf7('Архив-Тест');
   const imaps = await startFakeImaps({
@@ -1035,4 +1043,262 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
     text: 'Body verified',
   });
   assert.equal(smtpSendNonEnum.ok, true);
+});
+
+test('Webmail Mail -> App notifications: silent initial baseline, arriving mail alert, deduplication, notifyMail opt-out & forceNotifications policy', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-webmail-notif-'));
+  const tlsDir = path.join(dir, 'tls');
+  fs.mkdirSync(tlsDir, { recursive: true });
+  const { key: keyPath, cert: certPath } = makeSelfSignedCert(tlsDir);
+  const key = fs.readFileSync(keyPath, 'utf8');
+  const cert = fs.readFileSync(certPath, 'utf8');
+
+  const rawHistorical = Buffer.from([
+    'From: "Legacy Client" <legacy@example.org>',
+    'To: alice@mail.smarttechllc.am',
+    'Subject: Historical Unread Mail',
+    'Message-ID: <legacy-101@example.org>',
+    'Date: Wed, 30 Dec 2026 08:00:00 +0000',
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Old message present before activation.',
+  ].join('\r\n'), 'utf8');
+
+  const imaps = await startFakeImaps({
+    cert,
+    key,
+    validUsers: { 'alice@mail.smarttechllc.am': 'AliceSecret#2026!' },
+    initialMailboxes: {
+      INBOX: [{ uid: 101, flags: [], date: '30-Dec-2026 08:00:00 +0000', raw: rawHistorical }],
+      Sent: [],
+    },
+  });
+  const smtps = await startFakeSmtp({ implicitTls: { key, cert }, requireAuth: false });
+
+  const dbPath = path.join(dir, 'webmail-notif.db');
+  fs.writeFileSync(path.join(dir, '.env'), 'NODE_ENV=test\n', 'utf8');
+  const cfg = loadConfig({
+    NODE_ENV: 'test',
+    DB_PATH: dbPath,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3306',
+    DB_NAME: 'webmail_notif_test',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-db-password',
+    SETUP_LOCKED: '1',
+    SHARED_DIR: dir,
+    APP_URL: 'https://bebest.am',
+    DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+    BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    SMARTTECH_TEST_ALLOW_LOCAL_INTEGRATIONS: '1',
+    SMTP_CA_FILE: certPath,
+  });
+
+  const db = openDatabase(dbPath);
+  const migRes = runMigrations(db, cfg, { skipBackup: true });
+  assert.equal(migRes.currentVersion, '036');
+
+  const pw = 'TestPass#2026!';
+  const pwHash = hashPasswordSync(pw);
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, account_status, must_change_password) VALUES (1, 'Super Admin', 'CEO', 'admin@mail.smarttechllc.am', ?, 'super_admin', 'active', 0)",
+    pwHash
+  );
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, account_status, must_change_password) VALUES (2, 'Alice', 'PM', 'alice@mail.smarttechllc.am', ?, 'employee', 'active', 0)",
+    pwHash
+  );
+
+  const routes = createRoutes(db, cfg);
+  const handler = createRequestHandler({ db, cfg, routes });
+  const srv = http.createServer((req, res) => handler(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+
+  t.after(async () => {
+    srv.closeAllConnections?.();
+    await new Promise(r => srv.close(r));
+    await imaps.close();
+    await smtps.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function apiReq(routePath, method = 'GET', body = undefined, { cookie = '', csrf = '' } = {}) {
+    const headers = { Host: 'bebest.am', 'X-Forwarded-Proto': 'https', 'X-Requested-With': 'fetch' };
+    if (cookie) headers.Cookie = cookie;
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const r = await fetch(`${baseUrl}${routePath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const ct = r.headers.get('content-type') || '';
+    const text = await r.text();
+    return {
+      status: r.status,
+      headers: r.headers,
+      json: ct.includes('application/json') ? JSON.parse(text) : null,
+      text,
+    };
+  }
+
+  async function loginAs(email) {
+    const r = await apiReq('/api/v1/login', 'POST', { email, password: pw });
+    assert.equal(r.status, 200, r.text);
+    const cookie = r.headers.getSetCookie().map(s => s.split(';')[0]).join('; ');
+    return { cookie, csrf: r.json.csrfToken };
+  }
+
+  const adminSess = await loginAs('admin@mail.smarttechllc.am');
+  const aliceSess = await loginAs('alice@mail.smarttechllc.am');
+
+  // 1. Default system flags expose forceNotifications=true & mailNotifyEnabled=true
+  const state1 = await apiReq('/api/v1/state', 'GET', undefined, aliceSess);
+  assert.equal(state1.status, 200);
+  assert.equal(state1.json.me.forceNotifications, true);
+  assert.equal(state1.json.me.mailNotifyEnabled, true);
+
+  // Admin configures IMAPS policy & provisions Alice's mailbox via IMAPS
+  const sysSave = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    enabled: true,
+    imapHost: '127.0.0.1',
+    imapPort: imaps.port,
+    imapSecurity: 'tls',
+    smtpHost: '127.0.0.1',
+    smtpPort: smtps.port,
+    smtpSecurity: 'tls',
+    allowedHosts: '127.0.0.1,localhost,mail.smarttechllc.am',
+    allowCustomHost: true,
+  }, adminSess);
+  assert.equal(sysSave.status, 200, sysSave.text);
+
+  const prov = await apiReq('/api/v1/admin/webmail/users/2', 'PUT', {
+    email: 'alice@mail.smarttechllc.am',
+    password: 'AliceSecret#2026!',
+    imapHost: '127.0.0.1',
+    imapPort: imaps.port,
+    smtpHost: '127.0.0.1',
+    smtpPort: smtps.port,
+    verifyNow: true,
+  }, adminSess);
+  assert.equal(prov.status, 200, prov.text);
+  assert.equal(prov.json.verified, true, prov.text);
+
+  // 2. First inbox check seeds historical UID 101 silently with 0 notifications and preserves \Seen
+  const sync1 = await apiReq('/api/v1/webmail/sync-notifications', 'POST', {}, aliceSess);
+  assert.equal(sync1.status, 200, sync1.text);
+  assert.equal(sync1.json.seeded, 1, sync1.text);
+  assert.equal(sync1.json.notified, 0);
+  assert.equal(db.get('SELECT last_notified_uid FROM user_mail_accounts WHERE user_id = 2').last_notified_uid, 101);
+  assert.equal(db.get('SELECT COUNT(*) AS n FROM notifications WHERE user_id = 2').n, 0);
+  assert.equal(imaps.mailboxes.get('INBOX')[0].flags.has('\\Seen'), false);
+
+  // 3. New unread incoming email (UID 102) triggers mail_received notification targeting /#mail
+  const makeMail = (uid, from, subject) => ({
+    uid,
+    flags: new Set(),
+    date: '31-Dec-2026 10:00:00 +0000',
+    raw: Buffer.from([
+      `From: ${from}`,
+      'To: alice@mail.smarttechllc.am',
+      `Subject: ${subject}`,
+      `Message-ID: <msg-${uid}@example.org>`,
+      'Date: Thu, 31 Dec 2026 10:00:00 +0000',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      `Body for ${subject}`,
+    ].join('\r\n'), 'utf8'),
+  });
+  imaps.mailboxes.get('INBOX').push(makeMail(102, '"Partner Co" <partner@example.org>', 'Urgent Invoice #102'));
+
+  // Cooldown prevents flooding IMAP immediately after baseline check
+  const syncCool = await apiReq('/api/v1/webmail/sync-notifications', 'POST', {}, aliceSess);
+  assert.equal(syncCool.status, 200);
+  assert.equal(syncCool.json.checked, 0);
+
+  // Age sync timestamp past 15s cooldown -> notification fires targeting /#mail without setting \Seen
+  db.run("UPDATE user_mail_accounts SET last_inbox_sync_at = datetime('now', '-60 seconds') WHERE user_id = 2");
+  const sync2 = await apiReq('/api/v1/webmail/sync-notifications', 'POST', {}, aliceSess);
+  assert.equal(sync2.status, 200, sync2.text);
+  assert.equal(sync2.json.notified, 1, `${sync2.text} | dbNotifs=${JSON.stringify(db.all('SELECT * FROM notifications'))}`);
+  const notifRow = db.get("SELECT * FROM notifications WHERE user_id = 2 AND type = 'mail_received' ORDER BY id DESC LIMIT 1");
+  assert.ok(notifRow);
+  assert.equal(notifRow.target_url, '/#mail');
+  assert.match(notifRow.body, /Urgent Invoice #102/);
+  // Must stay unread (\Seen NOT added) in IMAP
+  assert.equal(imaps.mailboxes.get('INBOX').find(m => m.uid === 102).flags.has('\\Seen'), false);
+
+  // Repeat force check never double-notifies because last_notified_uid already claimed 102
+  const syncDup = await routes.runWebmailInboxSyncSweep({ force: true, userId: 2 });
+  assert.equal(syncDup.notified, 0);
+  assert.equal(db.get("SELECT COUNT(*) AS n FROM notifications WHERE user_id = 2 AND type = 'mail_received'").n, 1);
+
+  // 4. Interactive INBOX view updates baseline so viewed messages (UID 103) are not re-notified by sweep
+  imaps.mailboxes.get('INBOX').push(makeMail(103, '"Team Lead" <lead@example.org>', 'Viewed Live #103'));
+  const msgList = await apiReq('/api/v1/webmail/messages?mailbox=INBOX&page=1', 'GET', undefined, aliceSess);
+  assert.equal(msgList.status, 200, msgList.text);
+  assert.equal(db.get('SELECT last_notified_uid FROM user_mail_accounts WHERE user_id = 2').last_notified_uid, 103);
+  const syncAfterView = await routes.runWebmailInboxSyncSweep({ force: true, userId: 2 });
+  assert.equal(syncAfterView.notified, 0);
+
+  // 5. Preference opt-out (notifyMail = false) suppresses Mail -> App notifications while preserving tasks
+  const prefOff = await apiReq('/api/v1/notifications/preferences', 'PUT', {
+    enabled: true,
+    notifyMail: false,
+  }, aliceSess);
+  assert.equal(prefOff.status, 200, prefOff.text);
+  assert.equal(prefOff.json.preferences.notifyMail, false);
+  const pushSt = await apiReq('/api/v1/push/status', 'GET', undefined, aliceSess);
+  assert.equal(pushSt.json.notifyMail, false);
+
+  imaps.mailboxes.get('INBOX').push(makeMail(104, '"Noisy List" <news@example.org>', 'Suppressed #104'));
+  db.run("UPDATE user_mail_accounts SET last_inbox_sync_at = datetime('now', '-60 seconds') WHERE user_id = 2");
+  const syncOptOut = await apiReq('/api/v1/webmail/sync-notifications', 'POST', {}, aliceSess);
+  assert.equal(syncOptOut.status, 200);
+  assert.equal(syncOptOut.json.notified, 0);
+  assert.equal(db.get("SELECT COUNT(*) AS n FROM notifications WHERE user_id = 2 AND type = 'mail_received'").n, 1);
+
+  // Re-enable notifyMail and verify UID 105 notifies via background employee_presence sweep (no userId arg!)
+  assert.equal((await apiReq('/api/v1/notifications/preferences', 'PUT', { enabled: true, notifyMail: true }, aliceSess)).status, 200);
+  db.run(
+    "INSERT OR REPLACE INTO employee_presence (user_id, last_login_at, last_heartbeat_at, last_activity_at, last_online_at, disconnected_at) VALUES (2, ?, ?, ?, ?, NULL)",
+    Date.now(), Date.now(), Date.now(), Date.now()
+  );
+  imaps.mailboxes.get('INBOX').push(makeMail(105, '"Client X" <x@example.org>', 'Re-enabled #105'));
+  const bgSweep = await routes.runWebmailInboxSyncSweep({ force: true });
+  // Both unseen mails since last_notified_uid=103 (104 & 105) coalesce into one batch notification row
+  assert.equal(bgSweep.notified, 2);
+  assert.equal(db.get("SELECT COUNT(*) AS n FROM notifications WHERE user_id = 2 AND type = 'mail_received'").n, 2);
+
+  // 6. Admin settings expose per-employee readiness and can disable mailNotifyEnabled & forceNotifications
+  const adminList = await apiReq('/api/v1/admin/webmail/settings', 'GET', undefined, adminSess);
+  assert.equal(adminList.status, 200);
+  const aliceAdminEntry = adminList.json.accounts.find(u => Number(u.userId || u.id) === 2);
+  assert.ok(aliceAdminEntry?.notifStatus, adminList.text);
+  assert.equal(aliceAdminEntry.notifStatus.enabled, true);
+  assert.equal(aliceAdminEntry.notifStatus.notifyMail, true);
+  assert.equal(aliceAdminEntry.notifStatus.mobileRegistered, false);
+  assert.equal(aliceAdminEntry.notifStatus.webPushCount, 0);
+
+  const adminToggleOff = await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    mailNotifyEnabled: false,
+    forceNotifications: false,
+  }, adminSess);
+  assert.equal(adminToggleOff.status, 200);
+  assert.equal(adminToggleOff.json.settings.mailNotifyEnabled, false);
+  assert.equal(adminToggleOff.json.settings.forceNotifications, false);
+
+  const stateAfterOff = await apiReq('/api/v1/state', 'GET', undefined, aliceSess);
+  assert.equal(stateAfterOff.json.me.forceNotifications, false);
+  assert.equal(stateAfterOff.json.me.mailNotifyEnabled, false);
+
+  imaps.mailboxes.get('INBOX').push(makeMail(106, '"Paused" <p@example.org>', 'Paused Global #106'));
+  const syncDisabled = await apiReq('/api/v1/webmail/sync-notifications', 'POST', {}, aliceSess);
+  assert.equal(syncDisabled.json.skipped, 'disabled');
+  assert.equal(syncDisabled.json.notified, 0);
 });

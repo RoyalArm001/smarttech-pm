@@ -1,6 +1,6 @@
 {
-  "version": "2.4.7",
-  "releaseTitle": "v2.4.7 — Webmail Compose Modal Polish & Fixed-Window Test Boundary Guard (Schema 035)",
+  "version": "2.4.8",
+  "releaseTitle": "v2.4.8 — Corporate Mail-to-App/Desktop/Push Notifications & Mandatory Notification Enforcement (Schema 036)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
@@ -8,11 +8,11 @@
   },
   "api": 1,
   "schema": {
-    "target": 35,
+    "target": 36,
     "min": 11,
-    "max": 35,
-    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35],
-    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
+    "max": 36,
+    "upgradeFrom": [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36],
+    "compatibleDowngrade": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
   },
   "mobile": {
     "android": {

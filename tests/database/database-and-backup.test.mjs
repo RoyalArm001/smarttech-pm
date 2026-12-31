@@ -126,8 +126,8 @@ test('Migration upgrades legacy v1.0.0 database safely without data loss and enf
     const db = openDatabase(sqlitePath);
     try {
       const res = runMigrations(db, cfg);
-      assert.equal(res.appliedCount, 34);
-      assert.equal(res.currentVersion, '035');
+      assert.equal(res.appliedCount, 35);
+      assert.equal(res.currentVersion, '036');
 
       const u1 = db.get('SELECT access FROM users WHERE id = 1');
       const u2 = db.get('SELECT access FROM users WHERE id = 2');

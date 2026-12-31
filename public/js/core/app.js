@@ -365,6 +365,7 @@ function syncNotificationControlsUi({ ring = false } = {}) {
 
   syncTopProfileButtonUi();
   if (topProfilePopoverOpen) renderTopProfilePopover();
+  renderMandatoryNotificationBanner();
 
   const sheetBell = $('#mobileSheetNotifBtn');
   if (sheetBell) {
@@ -1186,9 +1187,12 @@ window.addEventListener('appinstalled', () => {
   }
 });
 
-let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
+let notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true, notifyMail: true } };
 // Per user: notification ids are global, so a shared key mixed users of one browser.
 let lastSeenNotifId = 0;
+let notifSessionInitialized = false;
+let lastNotifSyncMs = 0;
+let lastWebmailBgSyncMs = 0;
 let prefsSessionApplied = false; // workspace defaults and start page: once per sign-in
 let startViewPending = !location.hash.slice(1); // no deep link: open the user's start page
 let prefsWriteSeq = 0;
@@ -1201,9 +1205,90 @@ const isNotifActivated = () => Boolean(
   S.me?.id
   && localStorage.getItem(`smarttech-notif-activated-${S.me.id}`) === '1'
   && notifState.preferences?.enabled
+  && notifState.preferences?.notifyMail !== false
   && (typeof Notification === 'undefined' || Notification.permission === 'granted')
   && (!webPushState.supported || webPushState.subscribed || Number(notifState.pushSubscriptionsCount || 0) > 0)
 );
+
+function renderMandatoryNotificationBanner() {
+  const banner = $('#notifForceBanner');
+  if (!banner) return;
+  const activeSession = Boolean(S.me && !S.setupMode && !S.me.mustChangePassword);
+  const enforced = activeSession && S.me.forceNotifications === true;
+  if (!enforced) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+  const enabled = notifState.preferences?.enabled !== false;
+  const notifyMail = notifState.preferences?.notifyMail !== false;
+  const perm = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  const needsPerm = perm === 'default' || perm === 'denied';
+  const needsPrefs = !enabled || !notifyMail;
+  if (!needsPerm && !needsPrefs) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+  const tr = s => AppI18n.translate(s);
+  if (perm === 'denied') {
+    banner.className = 'alert-banner alert-bad update-offer-banner notif-force-banner';
+    banner.innerHTML = `
+      <div class="notif-force-text">
+        <b><span aria-hidden="true">🚫 </span>${esc(tr('Системные уведомления заблокированы в браузере'))}</b>
+        <span class="sub"><span aria-hidden="true"> · </span>${esc(tr('Включите их в настройках сайта, чтобы получать уведомления о новых письмах и задачах.'))}</span>
+      </div>
+      <div class="hdr-actions">
+        <button type="button" class="btn sm" id="btnForceUnblockGuide"><span aria-hidden="true">🔧 </span>${esc(tr('Как включить'))}</button>
+        <button type="button" class="btn sm primary" id="btnForceEnableNotifs"><span aria-hidden="true">↻ </span>${esc(tr('Проверить'))}</button>
+      </div>`;
+    banner.hidden = false;
+    $('#btnForceUnblockGuide')?.addEventListener('click', () => openNotificationUnblockGuide());
+    $('#btnForceEnableNotifs')?.addEventListener('click', () => activateTaskNotifications({ fromPrompt: true }).catch(err => toast(err.message, true)));
+    return;
+  }
+
+  banner.className = 'alert-banner alert-warn update-offer-banner notif-force-banner';
+  banner.innerHTML = `
+    <div class="notif-force-text">
+      <b><span aria-hidden="true">🔔 </span>${esc(tr('Требуется включить уведомления'))}</b>
+      <span class="sub"><span aria-hidden="true"> · </span>${esc(tr('Включите уведомления на компьютере и в приложении, чтобы сразу видеть новые письма и задачи.'))}</span>
+    </div>
+    <div class="hdr-actions">
+      <button type="button" class="btn sm primary" id="btnForceEnableNotifs"><span aria-hidden="true">🔔 </span>${esc(tr('Включить уведомления'))}</button>
+    </div>`;
+  banner.hidden = false;
+  $('#btnForceEnableNotifs')?.addEventListener('click', () => activateTaskNotifications({ fromPrompt: true }).catch(err => toast(err.message, true)));
+}
+
+function openNotificationUnblockGuide() {
+  const dlg = $('#dlg');
+  const f = $('#dlgForm');
+  if (!dlg || !f) return;
+  const tr = s => AppI18n.translate(s);
+  clearDlgGuards(dlg);
+  f.innerHTML = `
+    <h2>🔔 ${esc(tr('Как разрешить уведомления в браузере'))}</h2>
+    <p class="sub">${esc(tr('Для работы уведомлений о входящих письмах и задачах необходимо разрешить уведомления для этого сайта:'))}</p>
+    <ol class="notif-guide-steps">
+      <li>${esc(tr('Нажмите на значок замка (🔒) или настроек слева от адресной строки браузера.'))}</li>
+      <li>${esc(tr('Найдите пункт «Уведомления» и переключите его в положение «Разрешить».'))}</li>
+      <li>${esc(tr('Нажмите кнопку «Проверить и включить» ниже.'))}</li>
+    </ol>
+    <div class="actions mt-12">
+      <button type="button" class="btn" id="btnGuideClose">${esc(tr('Закрыть'))}</button>
+      <button type="button" class="btn primary" id="btnGuideRecheck">↻ ${esc(tr('Проверить и включить'))}</button>
+    </div>`;
+  $('#btnGuideClose').onclick = () => dlg.close();
+  $('#btnGuideRecheck').onclick = async () => {
+    try {
+      await activateTaskNotifications({ fromPrompt: true });
+      if (typeof Notification === 'undefined' || Notification.permission === 'granted') dlg.close();
+    } catch (err) { toast(err.message, true); }
+  };
+  window.SmartTechDialog?.ensureCloseButton(dlg);
+  dlg.showModal();
+}
 
 function updateQuickActionIcons() {
   const activeSession = Boolean(S.me && !S.setupMode);
@@ -1218,6 +1303,7 @@ function updateQuickActionIcons() {
   syncTopBarScrollState();
   renderPwaInstallUi();
   renderPwaClientUpdateBanner();
+  renderMandatoryNotificationBanner();
 }
 
 function syncOnlineStatus() {
@@ -1263,12 +1349,16 @@ function showLogin() {
   if (S.me) startViewPending = true;
   prefsSessionApplied = false;
   S.me = null;
-  notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true } };
+  notifState = { notifications: [], unreadCount: 0, preferences: { enabled: true, notifyAssigned: true, notifyUpdated: true, notifyMail: true } };
   webPushState.subscribed = false;
   webPushState.count = 0;
   lastSeenNotifId = 0;
+  notifSessionInitialized = false;
+  lastNotifSyncMs = 0;
+  lastWebmailBgSyncMs = 0;
   lastUnreadCount = null;
   shownPopupNotifIds.clear();
+  renderMandatoryNotificationBanner();
   closeTopProfilePopover();
   setTopBarScrollCollapsed(false);
   csrfToken = '';
@@ -1859,8 +1949,9 @@ async function showBrowserNotification(title, body, opts = {}) {
   } catch { /* ignore */ }
 }
 
-async function activateTaskNotifications() {
-  if (!S.me) return;
+async function activateTaskNotifications({ fromPrompt = false } = {}) {
+  if (!S.me) return { ok: false };
+  const permBefore = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
   if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
     await Notification.requestPermission().catch(() => {});
   }
@@ -1868,25 +1959,38 @@ async function activateTaskNotifications() {
     enabled: true,
     notifyAssigned: true,
     notifyUpdated: true,
+    notifyMail: true,
     mobilePlatform: 'web',
   });
   notifState.preferences = res.preferences;
   localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
   const pushRes = await syncWebPushSubscription({ prompt: false });
   updateQuickActionIcons();
-  if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+  if (typeof view === 'string' && view === 'settings' && String(location.hash || '').startsWith('#settings/notifications')) {
+    renderSettings('notifications').catch(() => {});
+  }
+  const permNow = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  if (typeof Notification !== 'undefined' && permNow !== 'granted') {
     toast('Браузер запретил системные уведомления: разрешите их в настройках сайта. Пока уведомления видны только в приложении.', true);
-    return;
+    if (fromPrompt && permBefore === 'denied') openNotificationUnblockGuide();
+    return { ok: false, permission: permNow, preferences: res.preferences, pushRes };
+  }
+  if (permNow === 'granted' && (fromPrompt || permBefore !== 'granted')) {
+    showBrowserNotification(AppI18n.translate('Уведомления включены'), AppI18n.translate('Новые письма и задачи будут приходить мгновенно.'), {
+      tag: `smarttech-notif-enabled-${S.me.id}`,
+      url: canOpenView('mail') ? '/#mail' : '/#board',
+    }).catch(() => {});
   }
   if (pushRes.ok) {
     toast('Push-уведомления на устройстве включены');
   } else {
-    toast('Уведомления о задачах включены');
+    toast('Уведомления о задачах и почте включены');
   }
+  return { ok: true, permission: permNow, preferences: res.preferences, pushRes };
 }
 
 $('#quickNotifBtn')?.addEventListener('click', async () => {
-  try { await activateTaskNotifications(); }
+  try { await activateTaskNotifications({ fromPrompt: true }); }
   catch (err) { toast(err.message, true); }
 });
 
@@ -1908,6 +2012,9 @@ async function sendDeferredNotification(url, payload = {}, fallbackMsg = 'Не �
 async function syncNotifications({ notify = false, ringOnNew = false } = {}) {
   if (!S.me || S.setupMode) return;
   const epoch = sessionEpoch;
+  lastNotifSyncMs = Date.now();
+  const isInitialBaseline = !notifSessionInitialized;
+  notifSessionInitialized = true;
   try {
     const res = await api('GET', '/api/notifications?limit=30');
     if (epoch !== sessionEpoch || !S.me) return;
@@ -1929,7 +2036,8 @@ async function syncNotifications({ notify = false, ringOnNew = false } = {}) {
     }
 
     let freshArrival = false;
-    if (notify && res.preferences?.enabled && prevLastSeen > 0) {
+    const canPopup = notify && res.preferences?.enabled && (prevLastSeen > 0 || !isInitialBaseline);
+    if (canPopup) {
       const fresh = list.find(n => !n.readAt && Number(n.id) > prevLastSeen && !shownPopupNotifIds.has(Number(n.id)));
       if (fresh) {
         freshArrival = true;
@@ -1938,11 +2046,13 @@ async function syncNotifications({ notify = false, ringOnNew = false } = {}) {
         if (!webPushState.subscribed && webPushState.supported && Notification.permission === 'granted') {
           await syncWebPushSubscription({ prompt: false });
         }
-        if (!webPushState.subscribed) {
+        const shouldDesktopNotify = !webPushState.subscribed || !webPushState.vapidEnabled || document.visibilityState === 'visible';
+        if (shouldDesktopNotify) {
           const targetUrl = fresh.targetUrl
-            || (fresh.taskId ? `/#task/${fresh.taskId}`
-              : (fresh.projectId && fresh.discussionId ? `/#project/${fresh.projectId}/discussions/${fresh.discussionId}`
-                : (fresh.projectId ? `/#project/${fresh.projectId}` : '/#board')));
+            || (fresh.type === 'mail_received' || fresh.type === 'mail_received_batch' ? '/#mail'
+              : (fresh.taskId ? `/#task/${fresh.taskId}`
+                : (fresh.projectId && fresh.discussionId ? `/#project/${fresh.projectId}/discussions/${fresh.discussionId}`
+                  : (fresh.projectId ? `/#project/${fresh.projectId}` : '/#board'))));
           showBrowserNotification(AppI18n.translate(fresh.title), fresh.body, {
             tag: `smarttech-notif-${fresh.id}`,
             type: fresh.type || '',
@@ -1953,9 +2063,13 @@ async function syncNotifications({ notify = false, ringOnNew = false } = {}) {
             notificationId: fresh.id,
           });
         }
+        if ((fresh.type === 'mail_received' || fresh.type === 'mail_received_batch') && String(view || '').split('/')[0] === 'mail') {
+          window.SmartTechWebmail?.refreshActiveMailbox?.();
+        }
       }
     }
     syncNotificationControlsUi({ ring: Boolean(ringOnNew || unreadIncreased || freshArrival) });
+    updateMailStatusIndicators();
     updateQuickActionIcons();
     renderMobileNavigation();
   } catch { /* ignore when workspace temporarily unavailable */ }
@@ -2081,7 +2195,7 @@ function openNotificationsModal() {
         if (next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
           await Notification.requestPermission().catch(() => {});
         }
-        const res = await api('PUT', '/api/notifications/preferences', { enabled: next, notifyAssigned: true, notifyUpdated: true, mobilePlatform: 'web' });
+        const res = await api('PUT', '/api/notifications/preferences', { enabled: next, notifyAssigned: true, notifyUpdated: true, notifyMail: true, mobilePlatform: 'web' });
         notifState.preferences = res.preferences;
         if (S.me?.id) {
           if (next) localStorage.setItem(`smarttech-notif-activated-${S.me.id}`, '1');
@@ -2260,6 +2374,7 @@ function updateMailStatusIndicators() {
   const wm = S.me?.webmail || null;
   const dotEl = $('#navMailStatusDot');
   const mailBtn = document.querySelector('#nav button[data-view="mail"]');
+  const mailBadge = $('#navMailBadge');
   if (dotEl && mailBtn) {
     if (!wm || wm.enabled === false || !wm.configured) {
       dotEl.hidden = true;
@@ -2276,6 +2391,13 @@ function updateMailStatusIndicators() {
       const errPart = wm.lastError ? `: ${AppI18n.translate(wm.lastError)}` : '';
       mailBtn.title = `${AppI18n.translate('Проблема подключения к корпоративной почте')}${errPart}`;
     }
+  }
+  if (mailBadge) {
+    const inboxUnseen = Number(window.SmartTechWebmail?.getUnreadCount?.() || 0);
+    const notifUnseen = (notifState.notifications || []).filter(n => !n.readAt && (n.type === 'mail_received' || n.type === 'mail_received_batch')).length;
+    const count = wm?.configured && wm?.enabled !== false ? Math.max(inboxUnseen, notifUnseen) : 0;
+    mailBadge.hidden = count <= 0;
+    if (count > 0) mailBadge.textContent = count > 99 ? '99+' : String(count);
   }
 }
 
@@ -8808,7 +8930,7 @@ function applyPreferences(p) {
   AppI18n.setLayout('accent', p.accent);
   AppI18n.setLayout('density', p.density);
   AppI18n.setLayout('width', p.contentWidth);
-  if (AppI18n.language !== p.language) { AppI18n.setLanguage(p.language); syncSidebarTooltips(); labelMobileTables(); }
+  if (AppI18n.language !== p.language) { AppI18n.setLanguage(p.language); syncSidebarTooltips(); labelMobileTables(); renderMandatoryNotificationBanner(); }
 }
 
 /** Called by refresh(): applies the account's settings; workspace defaults and the start page once per sign-in. */
@@ -8925,6 +9047,7 @@ function renderMe() {
   }
   syncTopProfileButtonUi();
   if (topProfilePopoverOpen) renderTopProfilePopover();
+  renderMandatoryNotificationBanner();
   syncSidebarTooltips();
   updateMailStatusIndicators();
 }
@@ -9296,6 +9419,7 @@ async function renderSettings(section) {
         ${setRow('Уведомления о задачах', 'В приложении и на телефоне', switchControl('notif.enabled', n.enabled, 'Уведомления о задачах'))}
         ${setRow('Новые назначения', 'Когда мне назначают задачу', switchControl('notif.notifyAssigned', n.notifyAssigned, 'Новые назначения'))}
         ${setRow('Изменения в моих задачах', 'Статус, сроки и комментарии', switchControl('notif.notifyUpdated', n.notifyUpdated, 'Изменения в моих задачах'))}
+        ${setRow('Уведомления о новых письмах (Mail → App)', 'Мгновенные уведомления в приложении и на компьютере о входящей почте', switchControl('notif.notifyMail', n.notifyMail !== false, 'Уведомления о новых письмах (Mail → App)'))}
         ${setRow('Email-напоминания о задачах', emailHint, emailControl)}
         ${setRow('Уведомления браузера', perm === 'granted' ? 'Разрешены' : perm === 'denied' ? 'Заблокированы в настройках браузера' : perm === 'unsupported' ? 'Браузер не поддерживает' : 'Не запрошены',
           perm === 'default' ? `<button type="button" class="btn sm" id="btnAskNotifPerm">${tr('Разрешить')}</button>` : '')}
@@ -9924,6 +10048,19 @@ setInterval(() => {
   const busy = hasBlockingUiInteraction() || curBase === 'chat' || view === 'settings/integrations';
   if (S.me && !busy && document.visibilityState === 'visible') refresh({ background: true }).catch(() => {});
 }, 30000);
+
+setInterval(() => {
+  if (!S.me || S.setupMode || document.visibilityState !== 'visible') return;
+  const now = Date.now();
+  if (S.me.webmail?.active && S.me.mailNotifyEnabled !== false && notifState.preferences?.enabled !== false && notifState.preferences?.notifyMail !== false && (now - lastWebmailBgSyncMs) >= 45_000) {
+    lastWebmailBgSyncMs = now;
+    api('POST', '/api/webmail/sync-notifications', {})
+      .then(res => { if (res?.notified > 0) syncNotifications({ notify: true }); })
+      .catch(() => {});
+  } else if ((now - lastNotifSyncMs) >= 15_000) {
+    syncNotifications({ notify: true }).catch(() => {});
+  }
+}, 15_000);
 
 setInterval(() => {
   if (document.visibilityState === 'visible') checkPwaSwUpdate().catch(() => {});

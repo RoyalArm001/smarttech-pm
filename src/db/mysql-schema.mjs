@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '035';
+export const MYSQL_SCHEMA_VERSION = '036';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -650,6 +650,7 @@ export const UNIFIED_TABLES_DDL = [
     enabled TINYINT NOT NULL DEFAULT 1,
     notify_assigned TINYINT NOT NULL DEFAULT 1,
     notify_updated TINYINT NOT NULL DEFAULT 1,
+    notify_mail TINYINT NOT NULL DEFAULT 1,
     notify_email TINYINT NOT NULL DEFAULT 0,
     task_reminder_email_allowed TINYINT NOT NULL DEFAULT 1,
     mobile_push_token VARCHAR(255) NULL DEFAULT NULL,
@@ -1562,6 +1563,8 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mail_system_settings (
  signatures_json MEDIUMTEXT NULL DEFAULT NULL,
  signature_logo_mime VARCHAR(40) NOT NULL DEFAULT '',
  signature_logo_b64 MEDIUMTEXT NULL DEFAULT NULL,
+ mail_notify_enabled TINYINT NOT NULL DEFAULT 1,
+ force_notifications TINYINT NOT NULL DEFAULT 1,
  updated_by BIGINT NULL DEFAULT NULL,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CONSTRAINT fk_mss_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
@@ -1585,6 +1588,9 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_mail_accounts (
  signature_lang VARCHAR(12) NOT NULL DEFAULT 'auto',
  signature_phone VARCHAR(64) NOT NULL DEFAULT '',
  signature_title VARCHAR(120) NOT NULL DEFAULT '',
+ last_notified_uid BIGINT NOT NULL DEFAULT 0,
+ last_inbox_uidnext BIGINT NOT NULL DEFAULT 0,
+ last_inbox_sync_at DATETIME NULL DEFAULT NULL,
  updated_by BIGINT NULL DEFAULT NULL,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  KEY idx_uma_status (status),
@@ -1611,6 +1617,9 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_mail_extras (
  signature_lang VARCHAR(12) NOT NULL DEFAULT 'auto',
  signature_phone VARCHAR(64) NOT NULL DEFAULT '',
  signature_title VARCHAR(120) NOT NULL DEFAULT '',
+ last_notified_uid BIGINT NOT NULL DEFAULT 0,
+ last_inbox_uidnext BIGINT NOT NULL DEFAULT 0,
+ last_inbox_sync_at DATETIME NULL DEFAULT NULL,
  updated_by BIGINT NULL DEFAULT NULL,
  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  UNIQUE KEY uq_extra_email (user_id, email),
@@ -1655,6 +1664,7 @@ const SCHEMA_LEDGER = [
   ['033', '033_webmail_admin_managed_default.sql'],
   ['034', '034_webmail_signatures.sql'],
   ['035', '035_webmail_extra_accounts.sql'],
+  ['036', '036_webmail_notifications.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -2186,17 +2196,30 @@ export function upgradeMysqlSchema(db) {
     } catch { /* non-fatal on newly initialized schemas */ }
     changed = true;
   }
+  if (mysqlTableExists(db, 'notification_preferences')) {
+    if (ensureColumn(db, 'notification_preferences', 'notify_mail', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
+  }
   if (mysqlTableExists(db, 'mail_system_settings')) {
     if (ensureColumn(db, 'mail_system_settings', 'signature_enabled', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
     if (ensureColumn(db, 'mail_system_settings', 'signature_default_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
     if (ensureColumn(db, 'mail_system_settings', 'signatures_json', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
     if (ensureColumn(db, 'mail_system_settings', 'signature_logo_mime', "VARCHAR(40) NOT NULL DEFAULT ''")) changed = true;
     if (ensureColumn(db, 'mail_system_settings', 'signature_logo_b64', 'MEDIUMTEXT NULL DEFAULT NULL')) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'mail_notify_enabled', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
+    if (ensureColumn(db, 'mail_system_settings', 'force_notifications', 'TINYINT NOT NULL DEFAULT 1')) changed = true;
   }
   if (mysqlTableExists(db, 'user_mail_accounts')) {
     if (ensureColumn(db, 'user_mail_accounts', 'signature_lang', "VARCHAR(12) NOT NULL DEFAULT 'auto'")) changed = true;
     if (ensureColumn(db, 'user_mail_accounts', 'signature_phone', "VARCHAR(64) NOT NULL DEFAULT ''")) changed = true;
     if (ensureColumn(db, 'user_mail_accounts', 'signature_title', "VARCHAR(120) NOT NULL DEFAULT ''")) changed = true;
+    if (ensureColumn(db, 'user_mail_accounts', 'last_notified_uid', 'BIGINT NOT NULL DEFAULT 0')) changed = true;
+    if (ensureColumn(db, 'user_mail_accounts', 'last_inbox_uidnext', 'BIGINT NOT NULL DEFAULT 0')) changed = true;
+    if (ensureColumn(db, 'user_mail_accounts', 'last_inbox_sync_at', 'DATETIME NULL DEFAULT NULL')) changed = true;
+  }
+  if (mysqlTableExists(db, 'user_mail_extras')) {
+    if (ensureColumn(db, 'user_mail_extras', 'last_notified_uid', 'BIGINT NOT NULL DEFAULT 0')) changed = true;
+    if (ensureColumn(db, 'user_mail_extras', 'last_inbox_uidnext', 'BIGINT NOT NULL DEFAULT 0')) changed = true;
+    if (ensureColumn(db, 'user_mail_extras', 'last_inbox_sync_at', 'DATETIME NULL DEFAULT NULL')) changed = true;
   }
 
   verifyAndRecordMysqlLedgerChecksums(db);

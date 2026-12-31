@@ -14,6 +14,7 @@ import { registerWorkspaceCustomizationRoutes, normalizeAdminDefaults, normalize
 import { registerDiscussionRoutes } from './discussion-routes.mjs';
 import { registerIntegrationRoutes } from '../integrations/integrations-routes.mjs';
 import { registerWebmailRoutes } from '../webmail/webmail-routes.mjs';
+import { runWebmailInboxSyncSweep } from '../webmail/webmail-notify.mjs';
 import { buildLightWebmailFromRow, getLightWebmailSummary, MAILBOX_SUMMARY_SQL } from '../webmail/webmail-store.mjs';
 import { getClientNextcloudPolicy, registerNextcloudControlRoutes } from '../integrations/nextcloud-control.mjs';
 import { registerDiagnosticsRoutes } from '../diagnostics/diagnostics-routes.mjs';
@@ -1980,7 +1981,7 @@ export function createRoutes(db, cfg, opts = {}) {
     let includesArchived = false;
     try {
       const sql035 = userSql
-        .replace('{X}', ", u.position_id AS positionId, u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id, COALESCE(uwb.version, 0) AS bg_version, uos.status AS onb_status, uos.current_step AS onb_step, (SELECT onboarding_enabled FROM workspace_admin_defaults WHERE id = 1) AS wad_onb_enabled, (SELECT enabled FROM mail_system_settings WHERE id = 1) AS wm_enabled, (SELECT imap_host FROM mail_system_settings WHERE id = 1) AS wm_def_host, uma.email AS wm_email, uma.imap_host AS wm_host, uma.status AS wm_status, uma.last_error AS wm_last_error, uma.last_checked_at AS wm_checked_at, uma.connected_at AS wm_connected_at, uma.has_pw AS wm_has_pw")
+        .replace('{X}', ", u.position_id AS positionId, u.department_id AS departmentId, COALESCE(NULLIF(d.name, ''), u.department, '') AS department, u.manager_id AS managerId, u.director_id AS directorId, COALESCE(jp.name, '') AS positionName, COALESCE(ua.version, 0) AS avatar_version, up.prefs_json AS prefs_json, up.user_id AS prefs_user_id, COALESCE(uwb.version, 0) AS bg_version, uos.status AS onb_status, uos.current_step AS onb_step, (SELECT onboarding_enabled FROM workspace_admin_defaults WHERE id = 1) AS wad_onb_enabled, (SELECT enabled FROM mail_system_settings WHERE id = 1) AS wm_enabled, (SELECT COALESCE(mail_notify_enabled, 1) FROM mail_system_settings WHERE id = 1) AS wm_mail_notify, (SELECT COALESCE(force_notifications, 1) FROM mail_system_settings WHERE id = 1) AS wm_force_notif, (SELECT imap_host FROM mail_system_settings WHERE id = 1) AS wm_def_host, uma.email AS wm_email, uma.imap_host AS wm_host, uma.status AS wm_status, uma.last_error AS wm_last_error, uma.last_checked_at AS wm_checked_at, uma.connected_at AS wm_connected_at, uma.has_pw AS wm_has_pw")
         .replace('{J}', ' LEFT JOIN job_positions jp ON jp.id = u.position_id LEFT JOIN departments d ON d.id = u.department_id LEFT JOIN user_avatars ua ON ua.user_id = u.id LEFT JOIN user_preferences up ON up.user_id = u.id AND up.user_id = ? LEFT JOIN user_workspace_backgrounds uwb ON uwb.user_id = u.id AND uwb.user_id = ? LEFT JOIN user_onboarding_state uos ON uos.user_id = u.id AND uos.user_id = ? LEFT JOIN (' + MAILBOX_SUMMARY_SQL + ') uma ON uma.user_id = u.id');
       rawUsers = workDb.all(sql035, ...placeholders(sql035));
       includesArchived = fullUsers || allowTeam;
@@ -2075,7 +2076,7 @@ export function createRoutes(db, cfg, opts = {}) {
         directorId: row.directorId ? Number(row.directorId) : null,
       });
       archivedUsers = archivedUsers.map(enrichHierarchy);
-      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, bg_version: _bg, onb_status: _os, onb_step: _ost, wad_onb_enabled: _wo, wm_enabled: _we, wm_auto_mode: _wa, wm_def_host: _wdh, wm_email: _wem, wm_host: _wh, wm_status: _ws, wm_last_error: _wl, wm_checked_at: _wc, wm_connected_at: _wcn, wm_has_pw: _whp, deletedAt: _d, ...u }) => enrichHierarchy({ ...u, avatarVersion: Number(av || 0) }));
+      rawUsers = rawUsers.map(({ avatar_version: av, prefs_json: _p, prefs_user_id: _pu, bg_version: _bg, onb_status: _os, onb_step: _ost, wad_onb_enabled: _wo, wm_enabled: _we, wm_mail_notify: _wmn, wm_force_notif: _wfn, wm_auto_mode: _wa, wm_def_host: _wdh, wm_email: _wem, wm_host: _wh, wm_status: _ws, wm_last_error: _wl, wm_checked_at: _wc, wm_connected_at: _wcn, wm_has_pw: _whp, deletedAt: _d, ...u }) => enrichHierarchy({ ...u, avatarVersion: Number(av || 0) }));
       const meWebmail = (meRow && 'wm_enabled' in meRow)
         ? buildLightWebmailFromRow(meRow, cfg)
         : getLightWebmailSummary(db, cfg, user.id);
@@ -2191,6 +2192,8 @@ export function createRoutes(db, cfg, opts = {}) {
           nationality: meRow?.nationality || '',
           preferredLanguage: meRow?.preferredLanguage || '',
           webmail: meWebmail,
+          forceNotifications: meWebmail?.forceNotifications !== false,
+          mailNotifyEnabled: meWebmail?.mailNotifyEnabled !== false,
         },
         users,
         archivedUsers,
@@ -2501,6 +2504,7 @@ export function createRoutes(db, cfg, opts = {}) {
       try {
         r = workDb.get(
           `SELECT user_id AS userId, enabled, notify_assigned AS notifyAssigned, notify_updated AS notifyUpdated,
+                  COALESCE(notify_mail, 1) AS notifyMail,
                   COALESCE(notify_email, 0) AS notifyEmail,
                   COALESCE(task_reminder_email_allowed, 1) AS taskReminderEmailAllowed,
                   mobile_push_token AS mobilePushToken, mobile_platform AS mobilePlatform, updated_at AS updatedAt
@@ -2533,6 +2537,7 @@ export function createRoutes(db, cfg, opts = {}) {
           enabled: true,
           notifyAssigned: true,
           notifyUpdated: true,
+          notifyMail: true,
           notifyEmail: false,
           taskReminderEmailAllowed: true,
           mobilePushToken: null,
@@ -2545,6 +2550,7 @@ export function createRoutes(db, cfg, opts = {}) {
         enabled: Boolean(r.enabled),
         notifyAssigned: Boolean(r.notifyAssigned),
         notifyUpdated: Boolean(r.notifyUpdated),
+        notifyMail: r.notifyMail === undefined || r.notifyMail === null ? true : Boolean(r.notifyMail),
         notifyEmail: Boolean(r.notifyEmail),
         taskReminderEmailAllowed: r.taskReminderEmailAllowed === undefined || r.taskReminderEmailAllowed === null
           ? true
@@ -2559,6 +2565,7 @@ export function createRoutes(db, cfg, opts = {}) {
         enabled: true,
         notifyAssigned: true,
         notifyUpdated: true,
+        notifyMail: true,
         notifyEmail: false,
         taskReminderEmailAllowed: true,
         mobilePushToken: null,
@@ -2573,6 +2580,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const enabled = patch.enabled !== undefined ? (patch.enabled ? 1 : 0) : (cur.enabled ? 1 : 0);
     const notifyAssigned = patch.notifyAssigned !== undefined ? (patch.notifyAssigned ? 1 : 0) : (cur.notifyAssigned ? 1 : 0);
     const notifyUpdated = patch.notifyUpdated !== undefined ? (patch.notifyUpdated ? 1 : 0) : (cur.notifyUpdated ? 1 : 0);
+    const notifyMail = patch.notifyMail !== undefined ? (patch.notifyMail ? 1 : 0) : (cur.notifyMail ? 1 : 0);
     const notifyEmail = patch.notifyEmail !== undefined ? (patch.notifyEmail ? 1 : 0) : (cur.notifyEmail ? 1 : 0);
     const mobilePushToken = patch.mobilePushToken !== undefined
       ? (patch.mobilePushToken ? str(patch.mobilePushToken, 'Push Token', { max: 255 }) : null)
@@ -2592,15 +2600,15 @@ export function createRoutes(db, cfg, opts = {}) {
         if (existing) {
           workDb.run(
             `UPDATE notification_preferences
-             SET enabled = ?, notify_assigned = ?, notify_updated = ?, notify_email = ?, mobile_push_token = ?, mobile_platform = ?, updated_at = ?
+             SET enabled = ?, notify_assigned = ?, notify_updated = ?, notify_mail = ?, notify_email = ?, mobile_push_token = ?, mobile_platform = ?, updated_at = ?
              WHERE user_id = ?`,
-            enabled, notifyAssigned, notifyUpdated, notifyEmail, mobilePushToken, mobilePlatform, nowSql, userId
+            enabled, notifyAssigned, notifyUpdated, notifyMail, notifyEmail, mobilePushToken, mobilePlatform, nowSql, userId
           );
         } else {
           workDb.run(
-            `INSERT INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, notify_email, mobile_push_token, mobile_platform, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            userId, enabled, notifyAssigned, notifyUpdated, notifyEmail, mobilePushToken, mobilePlatform, nowSql
+            `INSERT INTO notification_preferences (user_id, enabled, notify_assigned, notify_updated, notify_mail, notify_email, mobile_push_token, mobile_platform, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            userId, enabled, notifyAssigned, notifyUpdated, notifyMail, notifyEmail, mobilePushToken, mobilePlatform, nowSql
           );
         }
       } catch (err) {
@@ -2774,6 +2782,7 @@ export function createRoutes(db, cfg, opts = {}) {
         rows = workDb.all(
           `SELECT u.id, u.preferred_language AS preferredLanguage, u.invite_lang AS inviteLang, u.nationality,
                   np.enabled, np.notify_assigned AS notifyAssigned, np.notify_updated AS notifyUpdated,
+                  COALESCE(np.notify_mail, 1) AS notifyMail,
                   np.mobile_push_token AS mobilePushToken
            FROM users u
            LEFT JOIN notification_preferences np ON np.user_id = u.id
@@ -2782,12 +2791,28 @@ export function createRoutes(db, cfg, opts = {}) {
         );
       } catch (qErr) {
         if (!isMissingSchemaError(qErr)) throw qErr;
-        rows = workDb.all(
-          `SELECT u.id, u.preferred_language AS preferredLanguage, u.invite_lang AS inviteLang, u.nationality
-           FROM users u
-           WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
-          ...ids
-        );
+        try {
+          rows = workDb.all(
+            `SELECT u.id, '' AS preferredLanguage, '' AS inviteLang, '' AS nationality,
+                    up.prefs_json AS prefsJson,
+                    np.enabled, np.notify_assigned AS notifyAssigned, np.notify_updated AS notifyUpdated,
+                    COALESCE(np.notify_mail, 1) AS notifyMail,
+                    np.mobile_push_token AS mobilePushToken
+             FROM users u
+             LEFT JOIN notification_preferences np ON np.user_id = u.id
+             LEFT JOIN user_preferences up ON up.user_id = u.id
+             WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active' AND u.id IN (${ph})`,
+            ...ids
+          );
+        } catch (qErr2) {
+          if (!isMissingSchemaError(qErr2)) throw qErr2;
+          rows = workDb.all(
+            `SELECT u.id
+             FROM users u
+             WHERE u.active = 1 AND u.id IN (${ph})`,
+            ...ids
+          );
+        }
       }
       const nowMs = Date.now();
       const nowSql = utcNowSql();
@@ -2800,10 +2825,16 @@ export function createRoutes(db, cfg, opts = {}) {
         const isEnabled = r.enabled === null || r.enabled === undefined ? true : Boolean(r.enabled);
         const typeAllowed = type === 'task_assigned'
           ? (r.notifyAssigned === null || r.notifyAssigned === undefined ? true : Boolean(r.notifyAssigned))
-          : (r.notifyUpdated === null || r.notifyUpdated === undefined ? true : Boolean(r.notifyUpdated));
+          : ((type === 'mail_received' || type === 'mail_received_batch')
+            ? (r.notifyMail === null || r.notifyMail === undefined ? true : Boolean(r.notifyMail))
+            : (r.notifyUpdated === null || r.notifyUpdated === undefined ? true : Boolean(r.notifyUpdated)));
         if (!isEnabled || !typeAllowed) continue;
 
-        const lang = normalizeServerLang(r.preferredLanguage || '', r.nationality || '');
+        let prefLang = '';
+        if (!r.preferredLanguage && r.prefsJson) {
+          try { prefLang = JSON.parse(r.prefsJson)?.language || ''; } catch { prefLang = ''; }
+        }
+        const lang = normalizeServerLang(r.preferredLanguage || prefLang || '', r.nationality || '');
         const rendered = i18n?.key
           ? renderServerNotification(lang, i18n.key, { title, body, ...(i18n.params || {}) })
           : { title, body };
@@ -5298,6 +5329,7 @@ export function createRoutes(db, cfg, opts = {}) {
       notifEnabled: Boolean(prefs.enabled),
       notifyAssigned: Boolean(prefs.notifyAssigned),
       notifyUpdated: Boolean(prefs.notifyUpdated),
+      notifyMail: prefs.notifyMail !== false,
       notifyEmail: Boolean(prefs.notifyEmail),
       taskReminderEmailAllowed: prefs.taskReminderEmailAllowed !== false,
     };
@@ -5321,7 +5353,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   route('PUT', '/api/notifications/preferences', {}, ({ user, body }) => {
-    const allowed = ['enabled', 'notifyAssigned', 'notifyUpdated', 'notifyEmail', 'mobilePushToken', 'mobilePlatform'];
+    const allowed = ['enabled', 'notifyAssigned', 'notifyUpdated', 'notifyMail', 'notifyEmail', 'mobilePushToken', 'mobilePlatform'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
     const preferences = upsertNotifPrefs(user.id, clean);
@@ -7509,7 +7541,7 @@ export function createRoutes(db, cfg, opts = {}) {
   registerInternalSupportRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
-  registerWebmailRoutes(route, { db, workDb, cfg });
+  registerWebmailRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerNextcloudControlRoutes(route, { db, cfg });
   registerMcpManagementRoutes(route, { db, cfg });
   registerPositionRoutes(route, { db, workDb });
@@ -7712,6 +7744,7 @@ export function createRoutes(db, cfg, opts = {}) {
 
   routes.sendTaskNotifications = sendTaskNotifications;
   routes.runIntegrationMonitoringSweep = () => runIntegrationMonitoringSweep(workDb, cfg, { notify: sendTaskNotifications });
+  routes.runWebmailInboxSyncSweep = (opts = {}) => runWebmailInboxSyncSweep(db, cfg, { sendNotification: sendTaskNotifications, ...opts });
   routes.cleanupExpiredIncidents = () => cleanupExpiredIncidents(workDb);
   routes.triggerAutoUpdateSweep = triggerAutoUpdateSweep;
   return routes;

@@ -17,6 +17,7 @@ import {
   testImapConnection,
 } from './webmail-imap.mjs';
 import { discoverMailServers } from './webmail-discovery.mjs';
+import { recordInteractiveInboxBaseline, runWebmailInboxSyncSweep } from './webmail-notify.mjs';
 import { parseMimeMessage } from './webmail-mime.mjs';
 import {
   CONCRETE_SIG_LANGS,
@@ -133,7 +134,7 @@ async function readStoredFileAsAttachment(db, cfg, user, fileId, ip, userAgent) 
   };
 }
 
-export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
+export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
   const effectiveDb = workDb || db;
   const route = (method, pattern, opts, handler) => rawRoute(method, pattern, opts, wrapSchemaGuard(ctx => {
     const requested = ctx.url?.searchParams.get('accountId') ?? '';
@@ -244,6 +245,8 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
       autoMode: 'auto_only',
       allowCustomHost: false,
       allowCustomEmail: false,
+      mailNotifyEnabled: settings.mailNotifyEnabled,
+      forceNotifications: settings.forceNotifications,
       suggestedEmail: user.email || '',
       defaults: {
         imapHost: settings.imapHost,
@@ -400,18 +403,42 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
     const cacheKey = `${user.id}:${accountId}:list:${mailbox}:${page}:${pageSize}:${q}`;
     if (!refresh) {
       const hit = msgListCache.get(cacheKey);
-      if (hit) return hit;
+      if (hit) {
+        if (mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
+          recordInteractiveInboxBaseline(db, user.id, accountId, hit.messages);
+        }
+        return hit;
+      }
     }
     try {
       const data = await listImapMessages(creds.imap, { mailbox, page, pageSize, query: q });
       if (creds.row.status !== 'connected') {
         updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true }, accountId);
       }
+      if (mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
+        recordInteractiveInboxBaseline(db, user.id, accountId, data.messages);
+      }
       msgListCache.set(cacheKey, data);
       return data;
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
+  });
+
+  route('POST', '/api/webmail/sync-notifications', {}, async ({ user }) => {
+    const settings = getMailSystemSettings(db, cfg);
+    if (!settings.enabled || !settings.mailNotifyEnabled || !canUseWebmail(user)) {
+      return { ok: true, checked: 0, notified: 0, skipped: 'disabled' };
+    }
+    if (typeof notify !== 'function') {
+      return { ok: true, checked: 0, notified: 0, skipped: 'no_notifier' };
+    }
+    const res = await runWebmailInboxSyncSweep(db, cfg, {
+      sendNotification: notify,
+      userId: user.id,
+      cooldownMs: 15_000,
+    });
+    return { ok: true, ...res };
   });
 
   async function loadParsedMessageCached(user, settings, creds, mailbox, uid, { markSeen = false, allowImages = false } = {}) {
@@ -758,6 +785,25 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
        WHERE u.deleted_at IS NULL
        ORDER BY u.active DESC, u.id ASC`
     );
+    let notifMap = new Map();
+    try {
+      const nRows = db.all(
+        `SELECT u.id AS userId,
+                COALESCE(np.enabled, 1) AS notifEnabled,
+                COALESCE(np.notify_mail, 1) AS notifyMail,
+                (np.mobile_push_token IS NOT NULL AND np.mobile_push_token <> '') AS mobilePush,
+                (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.user_id = u.id) AS webPushCount
+         FROM users u
+         LEFT JOIN notification_preferences np ON np.user_id = u.id
+         WHERE u.deleted_at IS NULL`
+      );
+      notifMap = new Map(nRows.map(r => [Number(r.userId), {
+        enabled: Boolean(r.notifEnabled),
+        notifyMail: Boolean(r.notifyMail),
+        mobileRegistered: Boolean(r.mobilePush),
+        webPushCount: Number(r.webPushCount || 0),
+      }]));
+    } catch { notifMap = new Map(); }
     const accounts = [];
     for (const u of allUsers) {
       const acct = getPublicMailAccount(db, u.id, settings);
@@ -768,6 +814,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
         access: u.access,
         active: Boolean(u.active),
         accountStatus: u.accountStatus,
+        notifStatus: notifMap.get(Number(u.id)) || { enabled: true, notifyMail: true, mobileRegistered: false, webPushCount: 0 },
         ...acct,
       });
     }
@@ -785,6 +832,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg }) {
       'allowedHosts', 'allowCustomHost', 'allowCustomEmail',
       'autoMode', 'cpanelUrl', 'cpanelUser', 'cpanelToken', 'clearCpanelToken',
       'signatureEnabled', 'signatureDefaultLang', 'signatures', 'signatureLogoBase64', 'resetSignatureLogo',
+      'mailNotifyEnabled', 'forceNotifications',
     ]);
     const updated = saveMailSystemSettings(db, cfg, user, body || {});
     await assertAllowedMailHost(updated.imapHost, updated, cfg, { enforceAllowList: false });

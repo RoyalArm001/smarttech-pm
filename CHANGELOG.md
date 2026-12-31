@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.4.8 — 2027-01-01
+
+**Corporate Mail-to-App/Desktop/Push Notifications & Mandatory Notification Enforcement (Schema `036`)**
+
+- **Database Schema `036` (`migrations/036_webmail_notifications.sql`, `src/db/mysql-schema.mjs`, `src/db/sqlite-backup.mjs`):**
+  - Added `notification_preferences.notify_mail` (`DEFAULT 1`), `mail_system_settings.mail_notify_enabled` (`DEFAULT 1`), `mail_system_settings.force_notifications` (`DEFAULT 1`), and `last_notified_uid`, `last_inbox_uidnext`, `last_inbox_sync_at` on `user_mail_accounts` & `user_mail_extras`.
+  - Upgraded SQLite `notifications` table structure in `036` with `discussion_id` and `target_url` without restricting notification `type` values, preserving existing notification rows identically to MariaDB.
+- **Lightweight Mail -> App / Computer / Push Notification Engine (`src/webmail/webmail-imap.mjs`, `src/webmail/webmail-notify.mjs`, `src/webmail/webmail-routes.mjs`, `src/core/app.mjs`, `src/core/i18n-server.mjs`, `src/routes/routes.mjs`):**
+  - Added `checkImapInboxNewMail` using `STATUS (MESSAGES UNSEEN UIDNEXT)` fast-path + read-only `EXAMINE` + `BODY.PEEK[HEADER.FIELDS ...]` so checking incoming mail never marks messages `\Seen`, never floods IMAP, and silently seeds historical `last_notified_uid` on initial setup without flooding legacy inbox mail.
+  - Added atomic `WHERE COALESCE(last_notified_uid, 0) < ?` claiming in `runWebmailInboxSyncSweep`, coalescing single (`mail_received`) and multi-message (`mail_received_batch`) arrivals across HY/RU/EN in-app bell alerts, visible computer desktop notifications, PWA Web Push, and Expo Mobile Push with direct deep links to `#mail` / `#mail/<accountId>`.
+  - Added `POST /api/webmail/sync-notifications`, interactive INBOX baseline tracking (`recordInteractiveInboxBaseline`), per-employee `notifyMail` preference (`#settings/notifications` & `PUT /api/notifications/preferences`), and background 60s presence-aware monitoring sweep.
+- **Mandatory Notification Activation Enforcement (`public/index.html`, `public/js/core/app.js`, `public/styles/app.css`, `public/js/core/i18n.js`, `public/js/features/webmail/webmail-ui.js`):**
+  - Added non-dismissible `#notifForceBanner` across desktop & mobile requiring every employee (when `forceNotifications` is active) to allow browser/desktop and app/mail notifications, with one-click activation and a 3-step `openNotificationUnblockGuide()` modal when blocked (`denied`).
+  - Added instant `renderMandatoryNotificationBanner()` updates on HY/RU/EN language switches, fixed initial desktop popup delivery (`notifSessionInitialized`), `#navMailBadge` unread counter sync, per-employee `notifStatus` readiness badges in `#users/mail`, and admin switches (`mailNotifyEnabled`, `forceNotifications`) in `#setup`.
+
 ## 2.4.7 — 2026-12-31
 
 **Fixed-Window Minute-Boundary Stability Guard (`v2.4.6` CI Follow-Up, Schema `035`)**

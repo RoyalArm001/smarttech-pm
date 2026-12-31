@@ -249,6 +249,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
   let reminderTimer = null;
   let startupReminderTimer = null;
   let monitoringTimer = null;
+  let startupWebmailSyncTimer = null;
   let diagnosticsTimer = null;
   let startupAutoUpdateTimer = null;
   let autoUpdateTimer = null;
@@ -284,8 +285,15 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
     monitoringTimer = setInterval(() => {
       if (cfg.setupMode || !currentDb.isConnected()) return;
       routes.runIntegrationMonitoringSweep().catch(() => { /* non-fatal */ });
+      routes.runWebmailInboxSyncSweep?.().catch(() => { /* non-fatal */ });
     }, 60_000);
     monitoringTimer.unref();
+
+    startupWebmailSyncTimer = setTimeout(() => {
+      if (cfg.setupMode || !currentDb.isConnected()) return;
+      routes.runWebmailInboxSyncSweep?.().catch(() => { /* non-fatal */ });
+    }, 25_000);
+    startupWebmailSyncTimer.unref();
 
     diagnosticsTimer = setInterval(() => {
       if (cfg.setupMode || !currentDb.isConnected()) return;
@@ -372,6 +380,7 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
       if (startupReminderTimer) clearTimeout(startupReminderTimer);
       if (reminderTimer) clearInterval(reminderTimer);
       if (monitoringTimer) clearInterval(monitoringTimer);
+      if (startupWebmailSyncTimer) clearTimeout(startupWebmailSyncTimer);
       if (diagnosticsTimer) clearInterval(diagnosticsTimer);
       if (cleanupTimer) clearInterval(cleanupTimer);
       if (startupAutoUpdateTimer) clearTimeout(startupAutoUpdateTimer);
