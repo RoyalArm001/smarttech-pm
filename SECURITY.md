@@ -4,21 +4,19 @@
 
 | Version | Branch | Status |
 |---|---|---|
-| `1.4.5` | `main` | Fixed `Incomplete release` during live cPanel upgrades from `v1.3.x` releases while keeping full new-bundle verification |
-| `1.4.4` | `main` | Automatic update offers & one-click/auto-install, installable Mobile PWA & APK download modal, and SQLite+MySQL task assignment notifications across Web and Mobile |
-| `1.4.3` | `main` | EN/AM/RU translation completeness, Dark/Light theme polish, Matrix login canvas backdrop, simplified drag-and-drop & MB quota UI, organized `docs/` structure |
-| `1.4.2` | `main` | Granular per-user module/action permissions + restricted regular user mode, MySQL 8.4 Dual DB migration fix, offline 2FA QR SVG, instant cPanel Git/Release auto-update worker & self-recovery |
-| `1.2.0` | `security/database-hardening` | Security, DB, RBAC, 2FA & Encrypted Backup Hardened |
-| `1.1.0` | `main` (`45ba1d4`) | Legacy deployment baseline (lacks RBAC/2FA/PII & backup encryption — upgrade recommended) |
-| `1.0.0` | `v1.0.0` (`3133a30`) | Deprecated initial release |
+| `2.2.5` | `main` | Current hardened release: HTTP timeouts & Slowloris defense, lightweight maintenance admission, LRU rate limiting, static asset memory cache, task approval & support anti-IDOR fixes, Web Push DNS-pinned SSRF protection, MCP OAuth/RBAC parity, SQL & frontend race/leak fixes |
+| `2.2.4` | `main` | High-fidelity OpenXML Excel viewer with styles, embedded logos & zoom controls |
+| `2.2.3` | `main` | Browser password manager compatibility on login/2FA |
+| `1.4.x–2.1.x` | `main` | Historical releases (upgrade to `2.2.5` recommended) |
+| `1.0.0–1.1.0` | `—` | Deprecated legacy baseline |
 
-## Built-In Security Controls (`1.4.5`)
+## Built-In Security Controls (`2.2.5`)
 
-- **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account lockout, forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
-- **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/comment/employee/document anti-IDOR checks.
-- **Data Protection:** AES-256-GCM encryption at rest for employee HR PII (`employee_profiles`), uploaded files (`documents`, magic-byte verified, UUID disk storage outside webroot), and SQLite backups (`STBK1`).
-- **API & Web Hardening:** Strict CSP (`style-src 'self'`, `script-src 'self'`), HMAC CSRF tokens + `Origin` checks, bounded rate limiting, `rejectUnknownFields` / `pickAllowed` mass-assignment guards, `realpathSync` static containment, and zero web terminal command execution.
-- **Audit Logging:** Tamper-evident hash-chained `audit_logs` protected by SQLite immutability triggers.
+- **Authentication:** Native Node.js `Argon2id` (`m=32768, t=3, p=1`) on Node `>=24.7`, strengthened `scrypt` (`N=32768, r=8, p=1`) on Node `22.x` (`22.23.5`), TOTP 2FA (RFC 6238) + recovery codes, persistent brute-force/account protection (`login_rate_limits` + trusted devices), forced password rotation on temporary accounts, short-lived JWT Access Tokens (`900s`) + rotating Refresh Tokens with reuse detection.
+- **Authorization:** Strict backend 5-role RBAC (`super_admin`, `admin`, `hr`, `manager`, `employee`) with project/task/approval/support/comment/employee/document anti-IDOR checks and custom per-user permission enforcement across both REST and MCP endpoints.
+- **Data Protection:** Live data stored exclusively in MySQL/MariaDB; AES-256-GCM encryption at rest for employee HR PII (`employee_profiles`), uploaded files (`documents`, magic-byte verified, UUID disk storage outside webroot), push auth secrets, integrations, and encrypted SQLite recovery backups (`STBK1`).
+- **API, SSRF & DoS Hardening:** Strict CSP (`style-src 'self'`, `script-src 'self'`), HMAC CSRF tokens + `Origin` checks, Node HTTP timeouts (`headersTimeout: 15s`, socket idle `30s`, `requestTimeout: 120s`), bounded LRU rate limiting with `Retry-After`, trusted-proxy IP/CIDR + `CF-Connecting-IP` handling, DNS-pinned SSRF protection on outbound integrations & Web Push, `rejectUnknownFields` / `pickAllowed` mass-assignment guards, `realpathSync` static containment, and zero web terminal command execution.
+- **Audit Logging:** Tamper-evident hash-chained `audit_logs` protected by append-only cryptographic hash chain (`verifyAuditLogChain`).
 
 ## Operator Responsibilities
 

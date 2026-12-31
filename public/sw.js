@@ -79,6 +79,10 @@ async function verifyAndPrecacheRelease() {
   }
 
   const cache = await caches.open(CURRENT_CACHE);
+  await cache.put('/index.html', new Response(entryHtml, {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  }));
   await Promise.all(CRITICAL_SHELL_ASSETS.map(async asset => {
     const res = await fetch(buildVersionedUrl(asset), { cache: 'no-store', credentials: 'same-origin' });
     if (!isValidAssetResponse(asset, res)) {
@@ -167,14 +171,23 @@ self.addEventListener('fetch', event => {
 
   event.respondWith((async () => {
     if (isNav) {
-      const response = await fetch(event.request.url, {
-        cache: 'no-store',
-        credentials: 'same-origin',
-      });
-      if (response.redirected && response.url.startsWith(self.location.origin)) {
-        return Response.redirect(response.url, 302);
+      try {
+        const response = await fetch(event.request.url, {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (response.redirected && response.url.startsWith(self.location.origin)) {
+          return Response.redirect(response.url, 302);
+        }
+        return response;
+      } catch (err) {
+        try {
+          const cur = await caches.open(CURRENT_CACHE);
+          const fallback = await cur.match('/index.html');
+          if (fallback && isValidAssetResponse('/index.html', fallback)) return fallback;
+        } catch { /* ignore */ }
+        throw err;
       }
-      return response;
     }
 
     const readCached = async () => {

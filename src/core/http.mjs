@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { createHash, createHmac } from 'node:crypto';
-import { admitRequest, readMaintenance } from '../../lib/maintenance.mjs';
+import { admitRequest, checkMaintenanceBlocking, readMaintenance } from '../../lib/maintenance.mjs';
 import { version } from '../../lib/operations.mjs';
 import { authenticateRequest, verifyCookieCsrf } from '../auth/auth.mjs';
 import { isLoopbackHost, normalizeIp } from './config.mjs';
@@ -24,6 +25,16 @@ const MIME = {
 
 const SENSITIVE_PREFIXES = ['/data', '/backups', '/logs', '/uploads', '/documents', '/src', '/lib', '/migrations', '/scripts', '/tests', '/deploy', '/shared', '/releases', '/node_modules', '/docs'];
 
+function isTrustedProxyIp(cfg, ip) {
+  if (!ip) return false;
+  if (cfg.trustedProxies?.has(ip)) return true;
+  if (cfg.trustedProxyBlockList) {
+    const family = net.isIPv4(ip) ? 'ipv4' : (net.isIPv6(ip) ? 'ipv6' : '');
+    if (family && cfg.trustedProxyBlockList.check(ip, family)) return true;
+  }
+  return false;
+}
+
 /**
  * The direct TCP peer is a trusted reverse proxy only when TRUST_PROXY=1 and its address is listed in
  * TRUSTED_PROXIES (default loopback). Under cPanel/Passenger the app listens on a private Unix socket
@@ -33,7 +44,7 @@ export function isTrustedProxyPeer(cfg, req) {
   if (!cfg.trustProxy) return false;
   const raw = req.socket?.remoteAddress;
   if (raw === undefined || raw === null || raw === '') return true; // Unix domain socket (Passenger)
-  return cfg.trustedProxies.has(normalizeIp(raw));
+  return isTrustedProxyIp(cfg, normalizeIp(raw));
 }
 
 /** Last value of a (possibly repeated / comma-joined) forwarding header, as appended by the nearest proxy. */
@@ -45,13 +56,18 @@ function lastHeaderValue(value) {
 
 export function getClientIp(cfg, req) {
   const remote = normalizeIp(req.socket?.remoteAddress) || (req.socket?.remoteAddress ? String(req.socket.remoteAddress) : 'local');
-  if (!isTrustedProxyPeer(cfg, req) || !req.headers['x-forwarded-for']) return remote;
+  if (!isTrustedProxyPeer(cfg, req)) return remote;
+  if (cfg.trustCloudflare && req.headers['cf-connecting-ip']) {
+    const cfIp = normalizeIp(lastHeaderValue(req.headers['cf-connecting-ip']));
+    if (cfIp) return cfIp;
+  }
+  if (!req.headers['x-forwarded-for']) return remote;
   // Walk X-Forwarded-For from the right (closest hop) and skip our own trusted proxies; the first
   // untrusted hop is the client. Left-most entries are client-controlled and are never trusted blindly.
   const hops = String(req.headers['x-forwarded-for']).split(',').map(s => normalizeIp(s)).reverse();
   for (const hop of hops) {
     if (!hop) return remote; // malformed chain: fall back to the socket peer
-    if (!cfg.trustedProxies.has(hop)) return hop;
+    if (!isTrustedProxyIp(cfg, hop)) return hop;
   }
   return hops[hops.length - 1] || remote;
 }
@@ -77,7 +93,7 @@ export function isAllowedHost(cfg, req) {
   return cfg.allowedHosts.has(hostHeader) || cfg.allowedHosts.has(hostname);
 }
 
-class BoundedRateLimiter {
+export class BoundedRateLimiter {
   constructor(windowMs, maxRequests, maxEntries = 10_000) {
     this.windowMs = windowMs;
     this.maxRequests = maxRequests;
@@ -85,22 +101,41 @@ class BoundedRateLimiter {
     this.buckets = new Map();
   }
 
+  _evictIfFull(now) {
+    if (this.buckets.size < this.maxEntries) return;
+    // Sweep expired buckets first so active attacker blocks cannot be washed out by random-IP floods.
+    for (const [k, v] of this.buckets) {
+      if (now - v.start >= this.windowMs) {
+        this.buckets.delete(k);
+        if (this.buckets.size < this.maxEntries) return;
+      }
+    }
+    while (this.buckets.size >= this.maxEntries) {
+      const oldest = this.buckets.keys().next().value;
+      if (oldest === undefined) break;
+      this.buckets.delete(oldest);
+    }
+  }
+
   check(key) {
     const now = Date.now();
     let entry = this.buckets.get(key);
     if (!entry || now - entry.start >= this.windowMs) {
-      if (this.buckets.size >= this.maxEntries) {
-        const firstKey = this.buckets.keys().next().value;
-        this.buckets.delete(firstKey);
-      }
+      if (entry) this.buckets.delete(key);
+      this._evictIfFull(now);
       entry = { count: 1, start: now };
       this.buckets.set(key, entry);
       return;
     }
+    // Refresh recency (true LRU) so actively hitting keys stay tracked.
+    this.buckets.delete(key);
+    this.buckets.set(key, entry);
     entry.count++;
     if (entry.count > this.maxRequests) {
       const retrySec = Math.max(1, Math.ceil((entry.start + this.windowMs - now) / 1000));
-      throw new HttpError(429, `Слишком много запросов. Повторите через ${retrySec} сек.`, 'RATE_LIMIT');
+      const err = new HttpError(429, `Слишком много запросов. Повторите через ${retrySec} сек.`, 'RATE_LIMIT');
+      err.retryAfterSec = retrySec;
+      throw err;
     }
   }
 }
@@ -188,12 +223,18 @@ export function applySecurityHeaders(cfg, req, res, pathname = '') {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-Requested-With');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Vary', 'Origin');
     } else {
       const reqHost = getRequestHost(cfg, req);
-      if (reqHost && (() => { try { return new URL(origin).host.toLowerCase() !== reqHost; } catch { return true; } })()) {
-        return false;
+      if (reqHost) {
+        try {
+          const parsedOrigin = new URL(origin);
+          if (parsedOrigin.host.toLowerCase() !== reqHost) return false;
+          if (isHttpsRequest(cfg, req) && parsedOrigin.protocol !== 'https:') return false;
+        } catch {
+          return false;
+        }
       }
     }
   }
@@ -210,21 +251,55 @@ export function sendJson(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
-export function readRawBody(req, maxBytes = 512 * 1024) {
+export function readRawBody(req, maxBytes = 512 * 1024, timeoutMs = 30_000) {
+  const declaredLen = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    req.destroy();
+    return Promise.reject(new HttpError(413, 'Слишком большой запрос'));
+  }
   return new Promise((resolve, reject) => {
     let size = 0;
+    let done = false;
     const chunks = [];
-    req.on('data', chunk => {
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          finish(new HttpError(408, 'Превышено время чтения тела запроса', 'REQUEST_TIMEOUT'));
+          req.destroy();
+        }, timeoutMs)
+      : null;
+    if (timer?.unref) timer.unref();
+
+    const finish = (err, buf = null) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
+      if (err) reject(err);
+      else resolve(buf);
+    };
+    const onData = chunk => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new HttpError(413, 'Слишком большой запрос'));
+        finish(new HttpError(413, 'Слишком большой запрос'));
         req.destroy();
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    };
+    const onEnd = () => finish(null, Buffer.concat(chunks));
+    const onError = err => finish(err);
+    const onAborted = () => finish(new HttpError(499, 'Соединение прервано клиентом', 'CLIENT_ABORTED'));
+    const onClose = () => { if (!req.complete) finish(new HttpError(499, 'Соединение закрыто до завершения передачи')); };
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
   });
 }
 
@@ -250,8 +325,12 @@ export function parseMultipartSingleFile(buf, contentType) {
   const fields = Object.create(null);
   let file = null;
 
+  let partsCount = 0;
   let pos = buf.indexOf(delim);
   while (pos !== -1) {
+    if (++partsCount > 64) {
+      throw new HttpError(400, 'Слишком много частей в multipart/form-data');
+    }
     pos += delim.length;
     if (buf.subarray(pos, pos + 2).equals(Buffer.from('--'))) break;
     if (buf.subarray(pos, pos + 2).equals(Buffer.from('\r\n'))) pos += 2;
@@ -384,7 +463,29 @@ export function serveStaticFile(cfg, req, res, url) {
     throw new HttpError(404, 'Не найдено');
   }
 
-  let buf = fs.readFileSync(resolvedReal);
+const STATIC_FILE_CACHE = new Map();
+const MAX_STATIC_CACHE_ENTRIES = 64;
+const MAX_STATIC_CACHE_BYTES = 4 * 1024 * 1024;
+
+function readStaticFileCached(resolvedReal, st) {
+  const key = resolvedReal;
+  const cached = STATIC_FILE_CACHE.get(key);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    STATIC_FILE_CACHE.delete(key);
+    STATIC_FILE_CACHE.set(key, cached);
+    return cached.buf;
+  }
+  const buf = fs.readFileSync(resolvedReal);
+  if (st.size <= MAX_STATIC_CACHE_BYTES) {
+    if (STATIC_FILE_CACHE.size >= MAX_STATIC_CACHE_ENTRIES) {
+      STATIC_FILE_CACHE.delete(STATIC_FILE_CACHE.keys().next().value);
+    }
+    STATIC_FILE_CACHE.set(key, { mtimeMs: st.mtimeMs, size: st.size, buf });
+  }
+  return buf;
+}
+
+  let buf = readStaticFileCached(resolvedReal, st);
   const ext = path.extname(resolvedReal).toLowerCase();
   const baseName = path.basename(resolvedReal).toLowerCase();
   const appVer = cfg.appVersion || version;
@@ -434,6 +535,7 @@ export function serveStaticFile(cfg, req, res, url) {
   }
   res.writeHead(200, {
     'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Content-Length': String(buf.length),
     'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
     Pragma: 'no-cache',
     Expires: '0',
@@ -445,6 +547,8 @@ export function serveStaticFile(cfg, req, res, url) {
 
 export const RAW_RESPONSE = Symbol('raw');
 
+const SENSITIVE_API_RE = /^\/api\/(?:login|mobile\/login|mcp\/personal-tokens|setup\/|auth\/(?:mfa\/|password-reset\/|activate))/;
+
 export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
   const publicRealForHash = cfg.publicDir && fs.existsSync(cfg.publicDir) ? fs.realpathSync(cfg.publicDir) : null;
@@ -454,6 +558,7 @@ export function createRequestHandler({ db, cfg, routes }) {
     'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
     'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
     'logo.svg', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
+    'bg-ararat-dawn.svg', 'bg-yerevan-horizon.svg', 'bg-alpine-waves.svg', 'bg-aurora-ribbons.svg', 'bg-geometric-glass.svg', 'bg-nordic-forest.svg',
     'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png',
     'screenshot-wide.png', 'screenshot-narrow.png',
   ]) {
@@ -465,7 +570,8 @@ export function createRequestHandler({ db, cfg, routes }) {
   cfg.webBuildId = createHmac('sha256', cfg.authSecret).update('public-assets-v1:' + buildHash.digest('hex')).digest('hex').slice(0, 24);
   const shared = cfg.deploymentRoot ? (cfg.sharedDir || path.join(cfg.deploymentRoot, 'shared')) : null;
   const globalLimiter = new BoundedRateLimiter(60_000, 300);
-  const maintenanceLimiter = new BoundedRateLimiter(60_000, 6000);
+  const staticLimiter = new BoundedRateLimiter(60_000, 1200);
+  const maintenanceLimiter = new BoundedRateLimiter(60_000, 1200);
   const sensitiveLimiter = new BoundedRateLimiter(15 * 60_000, 40);
 
   return async (req, res) => {
@@ -545,12 +651,19 @@ export function createRequestHandler({ db, cfg, routes }) {
           globalLimiter.check(`mcp:${ip}`);
         }
         if (shared) {
-          const admission = admitRequest(shared);
-          if (admission.status.active) {
+          const maintStatus = checkMaintenanceBlocking(shared);
+          if (maintStatus.active) {
             res.setHeader('Retry-After', '2');
-            return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: admission.status });
+            return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: maintStatus });
           }
-          releaseRequest = admission.release;
+          if (req.headers.authorization || (url.pathname.startsWith('/oauth/') && req.method === 'POST')) {
+            const admission = admitRequest(shared);
+            if (admission.status.active) {
+              res.setHeader('Retry-After', '2');
+              return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: admission.status });
+            }
+            releaseRequest = admission.release;
+          }
         }
         const handled = await handleMcpProtocolHttp({
           db,
@@ -589,19 +702,19 @@ export function createRequestHandler({ db, cfg, routes }) {
         }
         globalLimiter.check(`g:${ip}`);
         if (shared && !['/api/health', '/api/internal/health', '/api/admin/health', '/api/client-version'].includes(url.pathname)) {
-          const admission = admitRequest(shared);
-          if (admission.status.active) {
+          const maintStatus = checkMaintenanceBlocking(shared);
+          if (maintStatus.active) {
             res.setHeader('Retry-After', '2');
-            return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: admission.status });
+            return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: maintStatus });
           }
-          releaseRequest = admission.release;
-        }
-        if (url.pathname.startsWith('/api/login') || url.pathname.startsWith('/api/mobile/login') || url.pathname.startsWith('/api/auth/') || url.pathname.startsWith('/api/setup/')) {
-          sensitiveLimiter.check(`s:${ip}`);
         }
 
         const matched = routes.find(r => r.method === req.method && r.re.test(url.pathname));
         if (!matched) throw new HttpError(404, 'Не найдено');
+
+        if (SENSITIVE_API_RE.test(url.pathname)) {
+          sensitiveLimiter.check(`s:${ip}`);
+        }
 
         if (cfg.setupMode && !matched.allowDuringSetup) {
           throw new HttpError(503, 'Система временно недоступна. Обратитесь к администратору.', 'SETUP_REQUIRED');
@@ -615,7 +728,7 @@ export function createRequestHandler({ db, cfg, routes }) {
         let authCtx = null;
         try {
           authCtx = matched.skipAuth ? null : authenticateRequest(db, cfg, req);
-        activeAuthCtx = authCtx;
+          activeAuthCtx = authCtx;
         } catch (authErr) {
           if (authErr instanceof HttpError) throw authErr;
           if (['MYSQL_UNAVAILABLE', 'DATABASE_UNAVAILABLE', 'ECONNREFUSED', 'ETIMEDOUT', 'PROTOCOL_CONNECTION_LOST'].includes(authErr?.code)) {
@@ -638,6 +751,22 @@ export function createRequestHandler({ db, cfg, routes }) {
             });
             throw new HttpError(403, 'Недостаточно прав');
           }
+        }
+
+        if (
+          shared
+          && !['/api/health', '/api/internal/health', '/api/admin/health', '/api/client-version'].includes(url.pathname)
+          && (matched.streaming || (authCtx && req.method !== 'GET' && req.method !== 'HEAD'))
+        ) {
+          const admission = admitRequest(shared);
+          if (admission.status.active) {
+            res.setHeader('Retry-After', '2');
+            return sendJson(res, 503, { code: 'UPDATE_IN_PROGRESS', error: 'System update in progress', maintenance: admission.status });
+          }
+          releaseRequest = admission.release;
+        }
+        if (matched.streaming || matched.maxBodyBytes > 512 * 1024) {
+          try { req.setTimeout?.(120_000); } catch { /* ignore */ }
         }
 
         // Enforce CSRF on cookie-authenticated state-changing requests (including backup export POST/etc.)
@@ -708,12 +837,14 @@ export function createRequestHandler({ db, cfg, routes }) {
       } else {
         const setupStaticAllow = new Set([
           '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/countries-flags.js', '/matrix.js',
-          '/qr.js', '/integrations.js', '/info.js', '/support.js', '/task-workspace.js', '/workspace-customizer.js', '/onboarding-tour.js', '/onboarding-admin.js', '/employee-monitoring.js', '/system-admin.js', '/mcp-admin.js', '/work-time-admin.js', '/maintenance.js', '/sw.js', '/logo.svg',
+          '/qr.js', '/file-preview.js', '/office-preview-worker.js', '/sheetjs.js', '/pdfjs.js', '/pdfjs-worker.js',
+          '/integrations.js', '/info.js', '/support.js', '/task-workspace.js', '/workspace-customizer.js', '/onboarding-tour.js', '/onboarding-admin.js', '/employee-monitoring.js', '/system-admin.js', '/mcp-admin.js', '/work-time-admin.js', '/maintenance.js', '/sw.js', '/logo.svg',
           '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
           '/bg-ararat-dawn.svg', '/bg-yerevan-horizon.svg', '/bg-alpine-waves.svg', '/bg-aurora-ribbons.svg', '/bg-geometric-glass.svg', '/bg-nordic-forest.svg',
           '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
           '/manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',
         ]);
+        staticLimiter.check(`st:${ip}`);
         if (cfg.setupMode && !setupStaticAllow.has(url.pathname)) {
           res.writeHead(302, { Location: '/setup' });
           return res.end();

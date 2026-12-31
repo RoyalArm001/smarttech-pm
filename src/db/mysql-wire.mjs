@@ -408,12 +408,13 @@ export async function connectMysqlWire({
       }
       socket.write(buildPacket(seq++, buildSslRequest({ database: cleanDb })));
       reader.detachSocket();
-      const tlsSock = tls.connect({
+      const tlsOpts = {
         socket,
         ca: caPem,
         rejectUnauthorized: true,
-        servername: cleanHost,
-      });
+      };
+      if (cleanHost && !net.isIP(cleanHost)) tlsOpts.servername = cleanHost;
+      const tlsSock = tls.connect(tlsOpts);
       await new Promise((resolve, reject) => {
         tlsSock.once('secureConnect', resolve);
         tlsSock.once('error', reject);

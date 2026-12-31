@@ -821,6 +821,7 @@ export function restoreEncryptedBackup(
 
     let preRestoreBackup = null;
     let safetyBackupId = null;
+    let safetyMeta = null;
     const hasUsers = Boolean(
       mysqlDb.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'users'")
     );
@@ -828,12 +829,28 @@ export function restoreEncryptedBackup(
       const safety = createEncryptedBackup(mysqlDb, cfg, { kind: 'pre_restore', verifyAfter: true });
       preRestoreBackup = safety.filePath;
       safetyBackupId = safety.backupId;
+      safetyMeta = safety;
     }
 
     const restoreRes = restoreSqliteSnapshotIntoMysql(snapDb, mysqlDb, {
       preserveNewerEmployees,
       forceOverwrite,
     });
+
+    // Preserve the newly created pre_restore safety backup row after backup_history was restored from snapshot.
+    if (safetyMeta && safetyBackupId) {
+      try {
+        const hasHistory = Boolean(mysqlDb.get("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'backup_history'"));
+        if (hasHistory) {
+          const nowSql = utcNowSql();
+          mysqlDb.run(
+            `INSERT IGNORE INTO backup_history (backup_id, kind, file_path, sha256, size_bytes, encrypted, verified, schema_version, created_by, created_at, verified_at, format, notes)
+             VALUES (?, 'pre_restore', ?, ?, ?, 1, ?, ?, NULL, ?, ?, ?, 'safety backup before restore')`,
+            safetyMeta.backupId, safetyMeta.filePath, safetyMeta.sha256, safetyMeta.sizeBytes, safetyMeta.verified ? 1 : 0, String(safetyMeta.schemaVersion || MYSQL_SCHEMA_VERSION), nowSql, safetyMeta.verified ? nowSql : null, safetyMeta.format || 'sqlite_enc_v1'
+          );
+        }
+      } catch { /* non-fatal on pre-021 tables */ }
+    }
 
     // H04: Atomically restore backed-up encrypted attachment & document storage files onto target uploadsDir.
     let restoredStorageFiles = 0;

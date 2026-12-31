@@ -611,7 +611,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       },
       nextcloud: {
         defaultBaseUrl: ncCfg.defaultBaseUrl || '',
-        allowedHosts: Array.isArray(ncCfg.allowedHosts) ? ncCfg.allowedHosts : [],
+        allowedHosts: ncCfg.allowedHosts instanceof Set ? [...ncCfg.allowedHosts] : (Array.isArray(ncCfg.allowedHosts) ? ncCfg.allowedHosts : []),
         lockLoginName: Boolean(ncCfg.lockLoginName),
         lockBaseUrl: Boolean(ncCfg.lockBaseUrl),
         connectedUsers: counts.nextcloud.connected,
@@ -629,9 +629,10 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
     rejectUnknownFields(body || {}, ['nextcloudUrl', 'probeRemote']);
     const probeRemote = body?.probeRemote !== false;
     const summary = readIntegrationDiagnosticsSummary(req, user);
-    const ncAllowedHosts = cfg.integrations.nextcloud.allowedHosts?.length
-      ? new Set(cfg.integrations.nextcloud.allowedHosts)
-      : null;
+    const rawAllowed = cfg.integrations.nextcloud.allowedHosts;
+    const ncAllowedHosts = rawAllowed?.size
+      ? new Set(rawAllowed)
+      : (rawAllowed?.length ? new Set(rawAllowed) : null);
 
     // 1. Nextcloud live server & admin-account probe
     const nextcloud = {
@@ -1134,7 +1135,10 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
       pollToken: state.payload.pollToken,
     }, cfg, { db, employeeId: user.id });
     if (polled.pending) return { status: 'pending' };
-    readFlowState(db, cfg, { token: flowId, userId: user.id, provider: 'nextcloud', consume: true });
+    const consumedState = readFlowState(db, cfg, { token: flowId, userId: user.id, provider: 'nextcloud', consume: true });
+    if (!consumedState) {
+      throw new HttpError(409, 'Сессия подключения Nextcloud уже завершена другим запросом.', 'FLOW_ALREADY_CONSUMED');
+    }
     const profile = await fetchNextcloudProfileAndCapabilities({
       baseUrl: polled.baseUrl,
       loginName: polled.loginName,
@@ -1805,7 +1809,7 @@ export function registerIntegrationRoutes(rawRoute, { db, workDb, cfg }) {
 
   route('DELETE', '/api/integrations/google/attachments/:id', {}, ({ user, params, ip, userAgent }) => {
     const id = parseOptionalPositiveId(params.id, 'id');
-    const row = workDb.get('SELECT * FROM external_file_links WHERE id = ?', id);
+    const row = workDb.get("SELECT * FROM external_file_links WHERE id = ? AND provider = 'google_drive'", id);
     if (!row) throw new HttpError(404, 'Ссылка на файл не найдена');
 
     let allowed = Number(row.attached_by) === user.id || isAdminOrAbove(user);

@@ -730,25 +730,31 @@
       bindIncidentActions(dlg, () => loadTabData(), state.incidents);
     };
 
+    let tabLoadSeq = 0;
     const loadTabData = async () => {
+      const seq = ++tabLoadSeq;
       paint();
       try {
         if (!state.overview) state.overview = await api('GET', `/api/employees/${userId}/overview`);
+        if (seq !== tabLoadSeq || !dlg.isConnected) return;
         if ((state.tab === 'integrations') && (isAdminUser || S.me?.id === userId)) {
           state.integrations = await api('GET', `/api/employees/${userId}/integrations`);
         }
+        if (seq !== tabLoadSeq || !dlg.isConnected) return;
         if ((state.tab === 'support' || state.tab === 'archive') && (isAdminUser || S.me?.id === userId)) {
           const res = await api('GET', `/api/support/requests?employeeId=${userId}&pageSize=50`);
+          if (seq !== tabLoadSeq || !dlg.isConnected) return;
           state.supportItems = res?.items || [];
         }
         if (state.tab === 'incidents' && (isAdminUser || S.me?.id === userId)) {
           const res = await api('GET', `/api/employees/${userId}/incidents`);
+          if (seq !== tabLoadSeq || !dlg.isConnected) return;
           state.incidents = res?.incidents || [];
         }
       } catch (err) {
-        toast(err.message, true);
+        if (seq === tabLoadSeq && dlg.isConnected) toast(err.message, true);
       }
-      paint();
+      if (seq === tabLoadSeq && dlg.isConnected) paint();
     };
 
     if (!dlg.open) dlg.showModal();
@@ -1282,7 +1288,7 @@
             <span>📎 ${esc(a.originalName)} (${Math.max(1, Math.round(a.sizeBytes / 1024))} ${esc(tr('КБ'))})</span>
             <div class="hdr-actions">
               <button type="button" class="btn sm" data-sup-prev="${a.fileId}" data-name="${esc(a.originalName)}" data-mime="${esc(a.mimeType)}">${esc(tr('Просмотр'))}</button>
-              <a class="btn sm" href="${esc(a.downloadUrl)}" download="${esc(a.originalName)}">${esc(tr('Скачать'))}</a>
+              <a class="btn sm" href="${esc(/^\/api\/v1\/(?:support\/attachments|files)\/\d+\/download/.test(String(a.downloadUrl || '').trim()) ? String(a.downloadUrl).trim() : '#')}" download="${esc(a.originalName)}">${esc(tr('Скачать'))}</a>
             </div>
           </div>`).join('')}</div>
         </div>` : ''}

@@ -2301,8 +2301,8 @@ function findAuthorizedConcurrentPasswordChanges(db, sinceSql) {
   try {
     const rows = db.all(
       `SELECT target_id, actor_user_id, action FROM audit_logs
-       WHERE status = 'success' AND created_at >= ?
-         AND action IN ('auth.password_changed', 'auth.password_reset', 'auth.account_activated', 'user.update', 'user.password_reset')`,
+       WHERE status = 'success' AND ts >= ?
+         AND action IN ('auth.password_changed', 'auth.password_reset', 'auth.password_reset_completed', 'auth.account_activated', 'user.update', 'user.password_reset')`,
       sinceSql
     );
     for (const r of rows) {

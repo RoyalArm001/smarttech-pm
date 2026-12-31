@@ -170,27 +170,68 @@ export function idList(db, v, field, maxItems = 100) {
 }
 
 /* ================= SSRF Outbound URL Guard ================= */
-function isPrivateOrReservedIp(ip) {
-  const family = net.isIP(ip);
+function expandIpv6Hextets(addr) {
+  const clean = String(addr || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  let work = clean;
+  if (work.includes('.')) {
+    const lastColon = work.lastIndexOf(':');
+    if (lastColon === -1) return null;
+    const v4Part = work.slice(lastColon + 1);
+    if (!net.isIPv4(v4Part)) return null;
+    const [o1, o2, o3, o4] = v4Part.split('.').map(Number);
+    work = `${work.slice(0, lastColon + 1)}${((o1 << 8) | o2).toString(16)}:${((o3 << 8) | o4).toString(16)}`;
+  }
+  const halves = work.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if ((halves.length === 1 && missing !== 0) || missing < 0) return null;
+  const all = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+  if (all.length !== 8) return null;
+  const nums = all.map(h => (/^[0-9a-f]{1,4}$/.test(h) ? parseInt(h, 16) : NaN));
+  return nums.some(Number.isNaN) ? null : nums;
+}
+
+export function isPrivateOrReservedIp(ip) {
+  const clean = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  const family = net.isIP(clean);
   if (!family) return true;
   if (family === 4) {
-    const parts = ip.split('.').map(Number);
-    const [a, b] = parts;
+    const parts = clean.split('.').map(Number);
+    const [a, b, c] = parts;
     if (a === 0 || a === 10 || a === 127) return true;
     if (a === 169 && b === 254) return true; // Cloud metadata / link-local
     if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
     if (a === 192 && b === 168) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
     if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
     if (a >= 224) return true;
     return false;
   }
-  const low = ip.toLowerCase();
-  if (low === '::' || low === '::1' || low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd')) {
-    return true;
+  const h = expandIpv6Hextets(clean);
+  if (!h) return true;
+  // :: / ::1 / ::/96 IPv4-compatible / ::ffff:0:0/96 IPv4-mapped
+  const zeroPrefix = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+  if (zeroPrefix && (h[5] === 0 || h[5] === 0xffff)) {
+    const embeddedV4 = `${h[6] >> 8}.${h[6] & 0xff}.${h[7] >> 8}.${h[7] & 0xff}`;
+    if (h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+    if (h[5] === 0xffff) return isPrivateOrReservedIp(embeddedV4);
+    return isPrivateOrReservedIp(embeddedV4) || h[6] !== 0 || h[7] > 1;
   }
-  if (low.startsWith('::ffff:')) {
-    return isPrivateOrReservedIp(low.slice(7));
-  }
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((h[0] & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10
+  if ((h[0] & 0xff00) === 0xff00) return true; // multicast ff00::/8
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // discard 100::/64
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return true; // NAT64 64:ff9b::/96
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true; // NAT64 local 64:ff9b:1::/48
+  if (h[0] === 0x2002) return true; // 6to4
+  if (h[0] === 0x2001 && h[1] === 0x0000) return true; // Teredo
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // documentation
   return false;
 }
 
@@ -207,8 +248,8 @@ export function assertSafeOutboundUrl(rawUrl, { allowedHosts = null } = {}) {
   if (u.username || u.password) {
     throw new HttpError(400, 'Учётные данные в URL запрещены');
   }
-  const host = u.hostname.toLowerCase();
-  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
     throw new HttpError(400, 'Внутренние хосты запрещены (SSRF)');
   }
   if (net.isIP(host) && isPrivateOrReservedIp(host)) {

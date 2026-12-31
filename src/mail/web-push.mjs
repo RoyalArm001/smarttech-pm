@@ -175,21 +175,15 @@ function isPrivateOrBlockedHost(hostname) {
   if (!h) return true;
   if (isLoopbackHost(h)) return true;
   if (h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.localhost')) return true;
-  const ipVer = net.isIP(h);
-  if (ipVer === 4) {
-    const parts = h.split('.').map(Number);
-    if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return true;
-    if (parts[0] === 169 && parts[1] === 254) return true;
-    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-    if (parts[0] === 192 && parts[1] === 168) return true;
-    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-    if (parts[0] >= 224) return true;
-  } else if (ipVer === 6) {
-    if (h === '::' || h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('::ffff:')) {
-      return true;
-    }
-  }
+  if (net.isIP(h)) return isPrivateOrReservedIp(h);
   return false;
+}
+
+export async function resolveAndValidatePushEndpoint(rawEndpoint, cfg) {
+  const href = validatePushEndpoint(rawEndpoint, cfg);
+  const host = new URL(href).hostname;
+  await resolvePinned(host, cfg, { allowTestLoopback: Boolean(cfg?.isTest) });
+  return href;
 }
 
 export function validatePushEndpoint(rawEndpoint, cfg) {

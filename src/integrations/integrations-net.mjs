@@ -12,11 +12,31 @@ const CIRCUIT_THRESHOLD = 4;
 const CIRCUIT_COOLDOWN_MS = 25_000;
 const MAX_CIRCUIT_ENTRIES = 128;
 
+function expandIpv6Hextets(addr) {
+  const clean = String(addr || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  let work = clean;
+  if (work.includes('.')) {
+    const lastColon = work.lastIndexOf(':');
+    if (lastColon === -1) return null;
+    const v4Part = work.slice(lastColon + 1);
+    if (!net.isIPv4(v4Part)) return null;
+    const [o1, o2, o3, o4] = v4Part.split('.').map(Number);
+    work = `${work.slice(0, lastColon + 1)}${((o1 << 8) | o2).toString(16)}:${((o3 << 8) | o4).toString(16)}`;
+  }
+  const halves = work.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if ((halves.length === 1 && missing !== 0) || missing < 0) return null;
+  const all = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+  if (all.length !== 8) return null;
+  const nums = all.map(h => (/^[0-9a-f]{1,4}$/.test(h) ? parseInt(h, 16) : NaN));
+  return nums.some(Number.isNaN) ? null : nums;
+}
+
 export function isPrivateOrReservedIp(ip) {
-  let s = String(ip || '').trim().toLowerCase();
-  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
-  const zone = s.indexOf('%');
-  if (zone !== -1) s = s.slice(0, zone);
+  const s = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
   const family = net.isIP(s);
   if (!family) return true;
   if (family === 4) {
@@ -33,23 +53,25 @@ export function isPrivateOrReservedIp(ip) {
     if (a >= 224) return true; // multicast / reserved
     return false;
   }
-  if (s.startsWith('::ffff:')) {
-    const mapped = s.slice(7);
-    if (net.isIPv4(mapped)) return isPrivateOrReservedIp(mapped);
-    // Hex-encoded IPv4-mapped form e.g. ::ffff:7f00:1
-    const m = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(mapped);
-    if (m) {
-      const hi = parseInt(m[1], 16);
-      const lo = parseInt(m[2], 16);
-      return isPrivateOrReservedIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-    }
-    return true;
+  const h = expandIpv6Hextets(s);
+  if (!h) return true;
+  const zeroPrefix = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+  if (zeroPrefix && (h[5] === 0 || h[5] === 0xffff)) {
+    const embeddedV4 = `${h[6] >> 8}.${h[6] & 0xff}.${h[7] >> 8}.${h[7] & 0xff}`;
+    if (h[5] === 0 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+    if (h[5] === 0xffff) return isPrivateOrReservedIp(embeddedV4);
+    return isPrivateOrReservedIp(embeddedV4) || h[6] !== 0 || h[7] > 1;
   }
-  if (s === '::' || s === '::1') return true;
-  if (s.startsWith('fc') || s.startsWith('fd')) return true; // ULA fc00::/7
-  if (/^fe[89ab]/.test(s)) return true; // link-local fe80::/10
-  if (s.startsWith('ff')) return true; // multicast
-  if (s.startsWith('2001:db8:') || s.startsWith('2001:0db8:')) return true; // documentation
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((h[0] & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10
+  if ((h[0] & 0xff00) === 0xff00) return true; // multicast ff00::/8
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // discard 100::/64
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return true; // NAT64 64:ff9b::/96
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true; // NAT64 local 64:ff9b:1::/48
+  if (h[0] === 0x2002) return true; // 6to4
+  if (h[0] === 0x2001 && h[1] === 0x0000) return true; // Teredo
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // documentation
   return false;
 }
 
@@ -61,7 +83,7 @@ export function allowLocalIntegrations(cfg) {
  * Validates and parses an outbound integration URL against SSRF rules.
  * Strips trailing slash only when `asBaseUrl` is true.
  */
-export function validateIntegrationUrl(rawUrl, cfg, { allowedHosts = null, asBaseUrl = false } = {}) {
+export function validateIntegrationUrl(rawUrl, cfg, { allowedHosts = null, asBaseUrl = false, allowTestLoopback = false } = {}) {
   let u;
   try {
     u = new URL(String(rawUrl || '').trim());
@@ -72,7 +94,7 @@ export function validateIntegrationUrl(rawUrl, cfg, { allowedHosts = null, asBas
     throw new HttpError(400, 'Учётные данные внутри URL запрещены', 'INVALID_URL');
   }
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  const localAllowed = allowLocalIntegrations(cfg) && isLoopbackHost(host);
+  const localAllowed = (allowLocalIntegrations(cfg) || Boolean(allowTestLoopback && cfg?.isTest)) && isLoopbackHost(host);
   if (u.protocol !== 'https:' && !(localAllowed && u.protocol === 'http:')) {
     throw new HttpError(400, 'Для подключения разрешён только протокол HTTPS', 'SSRF_BLOCKED');
   }
@@ -103,9 +125,9 @@ export function validateIntegrationUrl(rawUrl, cfg, { allowedHosts = null, asBas
   return { url: u, normalized: u.toString(), origin: u.origin, host };
 }
 
-async function resolvePinned(hostname, cfg) {
+export async function resolvePinned(hostname, cfg, { allowTestLoopback = false } = {}) {
   const cleanHost = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
-  const localAllowed = allowLocalIntegrations(cfg) && isLoopbackHost(cleanHost);
+  const localAllowed = (allowLocalIntegrations(cfg) || Boolean(allowTestLoopback && cfg?.isTest)) && isLoopbackHost(cleanHost);
   const ipFamily = net.isIP(cleanHost);
   if (ipFamily) {
     if (!localAllowed && isPrivateOrReservedIp(cleanHost)) {
@@ -535,12 +557,14 @@ export async function safeOutboundRequest(rawUrl, cfg, {
   stream = false,
   skipCircuit = false,
   priority = 'interactive',
+  maxRedirects = MAX_REDIRECTS,
+  allowTestLoopback = false,
 } = {}) {
   let currentUrl = rawUrl;
   let currentMethod = String(method || 'GET').toUpperCase();
   let currentBody = body;
   let currentHeaders = { ...headers };
-  const initial = validateIntegrationUrl(rawUrl, cfg, { allowedHosts });
+  const initial = validateIntegrationUrl(rawUrl, cfg, { allowedHosts, allowTestLoopback });
   const breakerKey = initial.origin;
   const isBg = priority === 'background';
   const activeBreakerKey = isBg ? `bg:${breakerKey}` : breakerKey;
@@ -562,8 +586,8 @@ export async function safeOutboundRequest(rawUrl, cfg, {
       if (isBg) upstreamBreakers.assertClosed(activeBreakerKey);
     }
     let prevOrigin = initial.origin;
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const checked = hop === 0 ? initial : validateIntegrationUrl(currentUrl, cfg, { allowedHosts });
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      const checked = hop === 0 ? initial : validateIntegrationUrl(currentUrl, cfg, { allowedHosts, allowTestLoopback });
       if (hop > 0 && checked.origin !== prevOrigin) {
         // Never leak Authorization or Cookie credentials across origin boundaries.
         for (const k of Object.keys(currentHeaders)) {
@@ -571,7 +595,7 @@ export async function safeOutboundRequest(rawUrl, cfg, {
           if (low === 'authorization' || low === 'cookie') delete currentHeaders[k];
         }
       }
-      const pinned = await resolvePinned(checked.host, cfg);
+      const pinned = await resolvePinned(checked.host, cfg, { allowTestLoopback });
       const res = await sendSingleRequest(checked.url, pinned, {
         method: currentMethod,
         headers: currentHeaders,
@@ -581,7 +605,7 @@ export async function safeOutboundRequest(rawUrl, cfg, {
         maxBytes,
       });
       if (res.redirect) {
-        if (hop === MAX_REDIRECTS) {
+        if (hop === maxRedirects) {
           throw new HttpError(502, 'Слишком много перенаправлений внешнего сервера', 'UPSTREAM_REDIRECT_LIMIT');
         }
         prevOrigin = checked.origin;
@@ -607,6 +631,10 @@ export async function safeOutboundRequest(rawUrl, cfg, {
           upstreamBreakers.recordFailure(activeBreakerKey);
           const cbState = upstreamBreakers.getState(activeBreakerKey);
           if (cbState.open) upstreamHostScheduler.suspendBackgroundForCircuit(breakerKey, cbState.retryAfterSec);
+        }
+      } else if (res.status >= 500) {
+        if (!skipCircuit) {
+          upstreamBreakers.recordFailure(activeBreakerKey);
         }
       } else {
         if (!skipCircuit) {

@@ -1240,6 +1240,19 @@ function showLogin() {
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
   window.SmartTechSystemAdmin?.stopPolling?.();
   window.SmartTechPresence?.stop?.();
+  window.SmartTechWorkspace?.clearSessionCache?.();
+  projectMembersCache.clear();
+  memberNames.clear();
+  mentionUsersCache.clear();
+  Object.assign(boardFilter, { project: '', assignee: '', approval: '', q: '', viewMode: 'kanban', calMonth: '', smartFilter: 'all' });
+  Object.assign(projFilter, { status: '', priority: '', q: '' });
+  Object.assign(archiveFilter, { q: '', employeeId: '', projectId: '', department: '', dateFrom: '', dateTo: '', page: 1 });
+  Object.assign(fileFilter, { folderId: '', status: 'active', q: '' });
+  storageFilter.q = '';
+  const openTwDlg = document.getElementById('taskWsDlg');
+  if (openTwDlg) { try { openTwDlg.close(); } catch { openTwDlg.remove(); } }
+  const openIemDlg = document.getElementById('inviteEmailDlg');
+  if (openIemDlg?.open) { try { openIemDlg.close(); } catch { /* ignore */ } }
   renderRevision++;
   renderedBase = '';
   sessionEpoch++;
@@ -3265,8 +3278,9 @@ const btnNewTask = `<button class="btn primary" data-act="new-task">+ Задач
 /* ---------- Обзор ---------- */
 function renderDashboard() {
   if (window.SmartTechWorkspace?.renderCustomDashboard && S.me?.workspaceConfig) {
+    const isCurrent = beginPageLoad('dashboard');
     window.SmartTechWorkspace.renderCustomDashboard($('#view'), {
-      S, api, toast, hasPerm, isOverdue, who, project, badge, progBar, dueCell, deadlineCell,
+      S, api, toast, hasPerm, isOverdue, who, project, badge, progBar, dueCell, deadlineCell, isCurrent,
       STATUS_P, PSTAT_CLS, PRIO, PRIO_CLS, btnNewTask, setHeader, fmtDateTime, fmtBytes, progress,
       saveWorkspaceConfig: async patch => {
         const r = await api('PUT', '/api/me/workspace-config', patch);
@@ -3964,7 +3978,10 @@ function attachMentionAutocomplete({ textarea, chipsEl = null, getCandidates, on
   });
 
   const onDocPointer = ev => {
-    if (!menu.isConnected) return;
+    if (!menu.isConnected) {
+      document.removeEventListener('pointerdown', onDocPointer, true);
+      return;
+    }
     if (!host.contains(ev.target)) closeMenu();
   };
   document.addEventListener('pointerdown', onDocPointer, true);
@@ -4325,12 +4342,30 @@ async function renderDiscussionDetail(p, discussionId) {
   }
 }
 
-function bindSearch(sel, set, rerender) {
-  $(sel).oninput = e => {
+function bindSearch(sel, set, rerender, { debounceMs = 0 } = {}) {
+  const inp = $(sel);
+  if (!inp) return;
+  let timer = null;
+  inp.oninput = e => {
     set(e.target.value);
     const pos = e.target.selectionStart;
-    rerender();
-    const el = $(sel); el.focus(); el.setSelectionRange(pos, pos);
+    const run = () => {
+      const restore = () => {
+        const el = $(sel);
+        if (!el || !el.isConnected) return;
+        el.focus();
+        try { if (pos !== null) el.setSelectionRange(pos, pos); } catch { /* ignore */ }
+      };
+      const res = rerender();
+      if (res && typeof res.then === 'function') res.then(restore, () => {});
+      else restore();
+    };
+    if (debounceMs > 0) {
+      clearTimeout(timer);
+      timer = setTimeout(run, debounceMs);
+    } else {
+      run();
+    }
   };
 }
 
@@ -4976,10 +5011,14 @@ function emailPreviewCardHtml(emailObj, { showPlainText = false } = {}) {
     </div>`;
 }
 
+let activeInviteModalSeq = 0;
+
 async function openInviteEmailModal(targetUserOrId, { initialTab = 'view', onUpdated = null } = {}) {
   const uid = typeof targetUserOrId === 'object' ? Number(targetUserOrId.id) : Number(targetUserOrId);
   const initialUser = (typeof targetUserOrId === 'object' ? targetUserOrId : user(uid)) || { id: uid, name: '', email: '' };
   if (!uid) return;
+  const modalSeq = ++activeInviteModalSeq;
+  let previewReqSeq = 0;
 
   let dlgEl = $('#inviteEmailDlg');
   if (!dlgEl) {
@@ -5015,6 +5054,7 @@ async function openInviteEmailModal(targetUserOrId, { initialTab = 'view', onUpd
 
   const loadHistoryData = async () => {
     const res = await api('GET', `/api/users/${uid}/welcome-email`);
+    if (modalSeq !== activeInviteModalSeq || !dlgEl.isConnected) return res;
     state.data = res;
     if (!state.selectedLang) {
       state.selectedLang = res.user?.inviteLang || res.defaultLanguage || 'en';
@@ -5028,15 +5068,20 @@ async function openInviteEmailModal(targetUserOrId, { initialTab = 'view', onUpd
   };
 
   const loadLivePreview = async (lang = state.selectedLang) => {
+    const mySeq = ++previewReqSeq;
     state.loadingPreview = true;
     paint();
     try {
-      state.previewRes = await api('POST', `/api/users/${uid}/welcome-email/preview`, {
+      const pvRes = await api('POST', `/api/users/${uid}/welcome-email/preview`, {
         language: lang,
       });
+      if (modalSeq !== activeInviteModalSeq || mySeq !== previewReqSeq || !dlgEl.isConnected) return;
+      state.previewRes = pvRes;
     } finally {
-      state.loadingPreview = false;
-      paint();
+      if (modalSeq === activeInviteModalSeq && mySeq === previewReqSeq && dlgEl.isConnected) {
+        state.loadingPreview = false;
+        paint();
+      }
     }
   };
 
@@ -5668,10 +5713,11 @@ async function downloadSharedFile(fileId) {
     const cd = res.headers.get('content-disposition') || '';
     const m = /filename="([^"]+)"/.exec(cd);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    const objUrl = URL.createObjectURL(blob);
+    a.href = objUrl;
     a.download = m ? m[1] : `file-${fileId}`;
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
   } catch (err) { toast(err.message, true); }
 }
 
@@ -5836,7 +5882,7 @@ async function renderFiles() {
     }
     $('#btnToggleTrash').onclick = () => { fileFilter.status = fileFilter.status === 'trashed' ? 'active' : 'trashed'; renderFiles(); };
     $('#filterFolder').onchange = e => { fileFilter.folderId = e.target.value; renderFiles(); };
-    bindSearch('#fileSearch', v => fileFilter.q = v, renderFiles);
+    bindSearch('#fileSearch', v => fileFilter.q = v, renderFiles, { debounceMs: 220 });
     $('#btnNewFolder').onclick = () => openForm({
       title: 'Новая папка',
       fields: [
@@ -6024,8 +6070,9 @@ async function renderStorage() {
           <h2>Использование пространства по сотрудникам</h2>
           <input id="storageUserSearch" class="w-auto" placeholder="Поиск сотрудника" value="${esc(storageFilter.q)}">
         </div>
-        <table><tr><th class="col-emp">Сотрудник</th><th>Использовано</th><th>Лимит</th><th>Занято %</th><th>За сутки (⬆/⬇)</th><th>Права</th><th></th></tr>
-        ${dash.perUser.filter(u => !storageFilter.q.trim() || `${u.name} ${u.email}`.toLowerCase().includes(storageFilter.q.trim().toLowerCase())).map(u => `<tr>
+        <table><thead><tr><th class="col-emp">Сотрудник</th><th>Использовано</th><th>Лимит</th><th>Занято %</th><th>За сутки (⬆/⬇)</th><th>Права</th><th></th></tr></thead>
+        <tbody id="storageUserTbody">
+        ${dash.perUser.map(u => `<tr data-storage-search="${esc(`${u.name} ${u.email}`.toLowerCase())}"${storageFilter.q.trim() && !`${u.name} ${u.email}`.toLowerCase().includes(storageFilter.q.trim().toLowerCase()) ? ' hidden' : ''}>
           <td class="col-emp"><div class="emp-cell">${whoOrPerson(u.userId, u.name)}${u.email ? `<div class="sub emp-sub" title="${esc(u.email)}">${esc(u.email)}</div>` : ''}</div></td>
           <td>${esc(fmtBytes(u.usedBytes))}<div class="mb-sub">${esc(fmtMb(u.usedBytes))}</div></td>
           <td>${esc(fmtBytes(u.maxStorageBytes))}<div class="mb-sub">${esc(fmtMb(u.maxStorageBytes))}</div></td>
@@ -6033,7 +6080,7 @@ async function renderStorage() {
           <td class="sub">${esc(fmtBytes(u.dailyUploadUsed))} / ${esc(fmtBytes(u.dailyDownloadUsed))}</td>
           <td>${u.canUpload ? badge('⬆') : badge('⬆ нет', 'b-bad')} ${u.canDownload ? badge('⬇') : badge('⬇ нет', 'b-bad')}</td>
           <td class="row-actions">${isSuperAdmin() || u.access !== 'super_admin' ? `<button class="btn sm" data-edit-quota="${u.userId}">Квота (МБ)</button>` : ''}</td>
-        </tr>`).join('')}</table>
+        </tr>`).join('')}</tbody></table>
       </div>
 
       ${dash.alerts.length ? `<div class="panel"><h2>Предупреждения хранилища</h2><table>
@@ -6041,7 +6088,16 @@ async function renderStorage() {
         ${dash.alerts.map(a => `<tr><td class="sub">${esc(fmtDateTime(a.createdAt))}</td><td>${badge(a.level, 'b-warn')}</td><td>${esc(a.usedPct)}%</td><td>${esc(a.message)}</td></tr>`).join('')}
       </table></div>` : ''}`;
 
-    bindSearch('#storageUserSearch', v => storageFilter.q = v, renderStorage);
+    const storageSearchEl = $('#storageUserSearch');
+    if (storageSearchEl) {
+      storageSearchEl.oninput = e => {
+        storageFilter.q = e.target.value;
+        const q = storageFilter.q.trim().toLowerCase();
+        document.querySelectorAll('#storageUserTbody tr[data-storage-search]').forEach(trEl => {
+          trEl.hidden = Boolean(q && !trEl.dataset.storageSearch.includes(q));
+        });
+      };
+    }
     const presetChipsHtml = targetField => `<div class="preset-row">${[
       [50, '50 МБ'], [100, '100 МБ'], [250, '250 МБ'], [500, '500 МБ'], [1024, '1 ГБ'], [2048, '2 ГБ'], [5120, '5 ГБ'],
     ].map(([mb, lbl]) => `<button type="button" class="btn sm preset-btn" data-preset-field="${targetField}" data-preset-val="${mb}">${lbl}</button>`).join('')}</div>`;
@@ -7771,10 +7827,15 @@ function editTask(id, preset = {}) {
   });
 }
 
+let commentLoadSeq = 0;
+
 async function loadComments(taskId) {
   const box = $('#cList');
+  if (!box) return;
+  const seq = ++commentLoadSeq;
   try {
     const list = await api('GET', `/api/tasks/${taskId}/comments`);
+    if (seq !== commentLoadSeq || !box.isConnected) return;
     box.className = '';
     box.innerHTML = list.length ? list.map((c, idx) => {
       const cu = user(c.userId) || { id: c.userId, name: c.userName, gender: c.userGender, nationality: c.userNationality, avatarVersion: c.avatarVersion };
@@ -8541,10 +8602,11 @@ async function downloadDocument(docId) {
     const cd = res.headers.get('content-disposition') || '';
     const m = /filename="([^"]+)"/.exec(cd);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    const objUrl = URL.createObjectURL(blob);
+    a.href = objUrl;
     a.download = m ? m[1] : `document-${docId}`;
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
   } catch (err) { toast(err.message, true); }
 }
 
@@ -8561,10 +8623,11 @@ async function downloadEncryptedBackup() {
     const cd = res.headers.get('content-disposition') || '';
     const m = /filename="([^"]+)"/.exec(cd);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    const objUrl = URL.createObjectURL(blob);
+    a.href = objUrl;
     a.download = m ? m[1] : 'smarttech-backup.db.gz.enc';
     a.click();
-    URL.revokeObjectURL(a.href);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
     toast('Зашифрованная резервная копия скачана');
   } catch (err) { toast(err.message, true); }
 }
@@ -9148,7 +9211,7 @@ async function renderSettings(section) {
                   <div class="field-label">${tr('Разрешение на email-напоминания о задачах')}</div>
                   <div class="sub mt-4">${tr('Если отключить, сотрудник не сможет получать эти письма, даже если включит Email в своих настройках')}</div>
                   <div class="multi mt-4" id="remEmailUsers">
-                    ${(rEmailPrefs?.items || []).map(u => `<label class="chk"><input type="checkbox" data-user-id="${u.userId}" ${u.taskReminderEmailAllowed ? 'checked' : ''}><span>${esc(u.name)}${u.email ? ` · ${esc(u.email)}` : ''} · <span class="sub">${tr(u.notifyEmail ? 'Email: включён пользователем' : 'Email: выключен')}</span></span></label>`).join('')}
+                    ${(rEmailPrefs?.items || []).map(u => `<label class="chk"><input type="checkbox" data-user-id="${u.userId}" data-initial="${u.taskReminderEmailAllowed ? '1' : '0'}" ${u.taskReminderEmailAllowed ? 'checked' : ''}><span>${esc(u.name)}${u.email ? ` · ${esc(u.email)}` : ''} · <span class="sub">${tr(u.notifyEmail ? 'Email: включён пользователем' : 'Email: выключен')}</span></span></label>`).join('')}
                   </div>
                 </div>
                 <div class="actions mt-12"><button type="submit" class="btn sm primary">${tr('Сохранить настройки напоминаний')}</button></div>
@@ -9169,13 +9232,16 @@ async function renderSettings(section) {
               </div>`;
             $('#reminderAdminForm').onsubmit = async ev => {
               ev.preventDefault();
+              const submitBtn = ev.currentTarget.querySelector('button[type="submit"]');
+              if (submitBtn) submitBtn.disabled = true;
               try {
                 const intervalsHours = $('#remIntervals').value.split(/[,;\s]+/).map(Number).filter(n => Number.isFinite(n) && n >= 1 && n <= 720);
                 const escalationUserIds = [...document.querySelectorAll('#remEscUsers input:checked')].map(c => Number(c.value)).filter(Boolean);
-                const emailPreferences = [...document.querySelectorAll('#remEmailUsers input')].map(c => ({
-                  userId: Number(c.dataset.userId),
-                  taskReminderEmailAllowed: c.checked,
-                })).filter(p => p.userId > 0);
+                const emailPrefInputs = [...document.querySelectorAll('#remEmailUsers input')];
+                const changedEmailPrefs = emailPrefInputs
+                  .filter(c => c.dataset.initial === undefined || (c.checked ? '1' : '0') !== c.dataset.initial)
+                  .map(c => ({ el: c, userId: Number(c.dataset.userId), taskReminderEmailAllowed: c.checked }))
+                  .filter(p => p.userId > 0);
                 await api('PUT', '/api/admin/reminders/settings', {
                   enabled: $('#remEnabled').checked,
                   timezone: $('#remTz').value.trim() || 'Asia/Yerevan',
@@ -9190,11 +9256,20 @@ async function renderSettings(section) {
                   channelEmail: $('#remChEmail').checked,
                   escalationUserIds,
                 });
-                await Promise.all(emailPreferences.map(pref =>
-                  api('PUT', '/api/admin/reminders/email-preferences', pref)
-                ));
+                if (changedEmailPrefs.length) {
+                  await Promise.all(changedEmailPrefs.map(pref =>
+                    api('PUT', '/api/admin/reminders/email-preferences', {
+                      userId: pref.userId,
+                      taskReminderEmailAllowed: pref.taskReminderEmailAllowed,
+                    })
+                  ));
+                  for (const pref of changedEmailPrefs) {
+                    pref.el.dataset.initial = pref.taskReminderEmailAllowed ? '1' : '0';
+                  }
+                }
                 toast('Настройки напоминаний сохранены');
               } catch (err) { toast(err.message, true); }
+              finally { if (submitBtn) submitBtn.disabled = false; }
             };
           } catch (err) {
             host.textContent = err.message;
@@ -9278,6 +9353,7 @@ async function renderSettings(section) {
       if (window.SmartTechWorkspace?.renderCustomizerStudio) {
         await window.SmartTechWorkspace.renderCustomizerStudio($('#wsStudioHost'), {
           S, api, toast, canOpenView,
+          isCurrent: () => view === 'settings' || String(view || '').startsWith('settings/'),
           applyAllPrefs: (np, nws, bgv) => {
             applyPreferences(np);
             window.SmartTechWorkspace.applyWorkspacePrefs(nws, bgv);

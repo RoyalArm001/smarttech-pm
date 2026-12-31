@@ -94,8 +94,33 @@ export function buildMessage({ from, to, subject, text, html = '', date = new Da
   ];
   if (attachments.length) {
     const boundary = `----=_Mixed_${crypto.randomBytes(12).toString('hex')}`;
-    const inner = buildMessage({ from, to, subject, text, html, date });
-    const parts = [inner.slice(inner.indexOf('Content-Type:'))];
+    const bodyPart = html
+      ? (() => {
+          const altB = `----=_Part_${crypto.randomBytes(12).toString('hex')}`;
+          return [
+            `Content-Type: multipart/alternative; boundary="${altB}"`,
+            '',
+            `--${altB}`,
+            'Content-Type: text/plain; charset=UTF-8',
+            'Content-Transfer-Encoding: base64',
+            '',
+            encodeBase64Body(text),
+            `--${altB}`,
+            'Content-Type: text/html; charset=UTF-8',
+            'Content-Transfer-Encoding: base64',
+            '',
+            encodeBase64Body(html),
+            `--${altB}--`,
+            '',
+          ].join('\r\n');
+        })()
+      : [
+          'Content-Type: text/plain; charset=UTF-8',
+          'Content-Transfer-Encoding: base64',
+          '',
+          encodeBase64Body(text),
+        ].join('\r\n');
+    const parts = [bodyPart];
     for (const attachment of attachments) {
       if (!Buffer.isBuffer(attachment.content) || !/^image\/(png|jpeg|webp)$/.test(attachment.contentType)) {
         throw new Error('Invalid mail attachment');
@@ -242,6 +267,7 @@ class SmtpConnection {
       plain.removeAllListeners('data');
       plain.removeAllListeners('close');
       plain.removeAllListeners('error');
+      plain.removeAllListeners('timeout');
       plain.setTimeout(0);
       this.buffer = '';
       const secure = tls.connect(tlsOptionsFor(this.smtp, plain), () => { secure.off('error', onError); resolve(); });

@@ -27,7 +27,8 @@ import { migrateSqliteToMysql } from '../db/mysql-migrate.mjs';
 import { probeMysqlConnection } from '../db/mysql-probe.mjs';
 import { initializeMysqlSchema } from '../db/mysql-schema.mjs';
 import { inspectEncryptedRecords, validateDataKeyAgainstEncryptedStore } from '../auth/key-validation.mjs';
-import { HttpError, emailStr, str } from '../core/validation.mjs';
+import { HttpError, emailStr, str, validatePassword } from '../core/validation.mjs';
+import { revokeUserMcpConnectionsSafe } from '../auth/auth.mjs';
 
 const SETUP_TOKEN_PREFIX = 'st2_';
 export const SETUP_TOKEN_TTL_MS = 60 * 60 * 1000;
@@ -355,8 +356,8 @@ export async function recoverSuperAdminAccess(db, cfg, { setupToken, email, newP
   if (!verifySetupToken(cfg, setupToken)) {
     throw new HttpError(403, 'Неверный или просроченный код настройки.');
   }
-  const cleanPw = str(newPassword, 'Новый пароль', { required: true, min: 10, max: 128 });
   const normEmail = email ? emailStr(email) : '';
+  const cleanPw = validatePassword(str(newPassword, 'Новый пароль', { required: true, min: 10, max: 128 }), 'Новый пароль', { emailHint: normEmail });
   if (!consumeSetupToken(cfg, setupToken)) throw new HttpError(403, 'Неверный или просроченный код настройки.');
 
   if (db.isSetupMemory) {
@@ -370,13 +371,17 @@ export async function recoverSuperAdminAccess(db, cfg, { setupToken, email, newP
       passwordHash: pwHash,
     });
     db.appendAuditLog({ actorUserId: admin.id, actorRole: 'super_admin', action: 'setup.super_admin_recovered', status: 'success', ipAddress: ip, userAgent });
-    return { id: admin.id, name: admin.name, email: admin.email, access: 'super_admin' };
+    return { id: admin.id, name: admin.name, email: admin.email, access: 'super_admin', mfaEnabled: false };
   }
 
-  let target = db.get("SELECT id, name, email, access FROM users WHERE access = 'super_admin' ORDER BY id LIMIT 1");
-  if (normEmail) {
-    const byEmail = db.get("SELECT id, name, email, access FROM users WHERE lower(email) = ? AND access = 'super_admin'", normEmail);
-    if (byEmail) target = byEmail;
+  let target = normEmail
+    ? db.get("SELECT id, name, email, access, mfa_enabled AS mfaEnabled FROM users WHERE lower(email) = ? AND access = 'super_admin' AND deleted_at IS NULL", normEmail)
+    : db.get("SELECT id, name, email, access, mfa_enabled AS mfaEnabled FROM users WHERE access = 'super_admin' AND deleted_at IS NULL ORDER BY id LIMIT 1");
+  if (normEmail && !target) {
+    const anySa = db.get("SELECT id FROM users WHERE access = 'super_admin' AND deleted_at IS NULL LIMIT 1");
+    if (anySa) {
+      throw new HttpError(404, 'Super Admin с указанным email не найден');
+    }
   }
   if (!target) {
     const anySaEmail = normEmail || cfg.adminEmail;
@@ -391,17 +396,21 @@ export async function recoverSuperAdminAccess(db, cfg, { setupToken, email, newP
       return id;
     });
     db.appendAuditLog({ actorUserId: createdId, actorRole: 'super_admin', action: 'setup.super_admin_created', status: 'success', ipAddress: ip, userAgent });
-    return { id: createdId, name: 'Супер Администратор', email: anySaEmail, access: 'super_admin' };
+    return { id: createdId, name: 'Супер Администратор', email: anySaEmail, access: 'super_admin', mfaEnabled: false };
   }
 
-  const finalEmail = normEmail || target.email;
+  const finalEmail = target.email;
   const pwHash = await hashPassword(cleanPw);
   const nowSql = utcNowSql();
+  const nowMs = Date.now();
   db.tx(() => {
     db.run(
-      'UPDATE users SET email = ?, password_hash = ?, active = 1, must_change_password = 0, password_changed_at = ?, updated_at = ? WHERE id = ?',
-      finalEmail, pwHash, nowSql, nowSql, target.id
+      'UPDATE users SET password_hash = ?, active = 1, must_change_password = 0, password_changed_at = ?, updated_at = ? WHERE id = ?',
+      pwHash, nowSql, nowSql, target.id
     );
+    db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'setup_access_recovered' WHERE user_id = ? AND revoked_at IS NULL", nowMs, target.id);
+    db.run('DELETE FROM trusted_devices WHERE user_id = ?', target.id);
+    revokeUserMcpConnectionsSafe(db, target.id, 'setup_access_recovered');
     db.run('DELETE FROM login_rate_limits');
   });
   db.appendAuditLog({
@@ -414,7 +423,7 @@ export async function recoverSuperAdminAccess(db, cfg, { setupToken, email, newP
     ipAddress: ip,
     userAgent,
   });
-  return { id: target.id, name: target.name, email: finalEmail, access: target.access };
+  return { id: target.id, name: target.name, email: finalEmail, access: target.access, mfaEnabled: Boolean(target.mfaEnabled) };
 }
 
 function resolveSavedPassword(cfg, db = null, rawEnv = {}) {

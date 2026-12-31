@@ -590,8 +590,8 @@ export function spawnRecurringTaskOccurrence(db, ruleRow, occurrenceDate, {
   const coassignees = parseJsonArray(ruleRow.coassignees_json).map(Number).filter(n => n > 0);
   const watchers = parseJsonArray(ruleRow.watchers_json).map(Number).filter(n => n > 0);
   const dueDate = shiftYmdDays(occurrenceDate, Number(ruleRow.due_offset_days || 0)) || occurrenceDate;
-  const workflowType = ruleRow.workflow_type === 'request' ? 'request' : 'task';
-  const approvalStage = workflowType === 'request' ? 'pending_manager' : 'none';
+  const workflowType = ruleRow.workflow_type === 'request' ? 'ticket' : 'task';
+  const approvalStage = workflowType === 'ticket' ? 'manager_review' : 'none';
   const creatorId = actorUserId || (ruleRow.created_by ? Number(ruleRow.created_by) : null);
 
   let createdTaskId = null;
@@ -643,12 +643,12 @@ export function spawnRecurringTaskOccurrence(db, ruleRow, occurrenceDate, {
     for (const cid of coassignees) {
       if (cid === Number(ruleRow.assignee_id || 0)) continue;
       try {
-        db.run("INSERT OR IGNORE INTO task_members (task_id, user_id, role, created_at) VALUES (?, ?, 'coassignee', ?)", createdTaskId, cid, nowSql);
+        db.run("INSERT OR IGNORE INTO task_members (task_id, user_id, role) VALUES (?, ?, 'coassignee')", createdTaskId, cid);
       } catch { /* ignore inactive/missing user */ }
     }
     for (const wid of watchers) {
       try {
-        db.run("INSERT OR IGNORE INTO task_members (task_id, user_id, role, created_at) VALUES (?, ?, 'watcher', ?)", createdTaskId, wid, nowSql);
+        db.run("INSERT OR IGNORE INTO task_members (task_id, user_id, role) VALUES (?, ?, 'watcher')", createdTaskId, wid);
       } catch { /* ignore */ }
     }
     for (let i = 0; i < checklist.length; i++) {

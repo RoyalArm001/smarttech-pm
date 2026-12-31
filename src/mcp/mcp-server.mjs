@@ -42,6 +42,7 @@ import {
   authenticateMcpBearer,
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
+  checkDistributedMcpRateLimit,
   createPersonalMcpToken,
   evaluateEmployeeMcpAccess,
   getDepartmentMcpPolicy,
@@ -64,6 +65,7 @@ import {
 import { isTemporaryUpstreamError, sanitizeErrorMessage } from '../diagnostics/monitoring-and-incidents.mjs';
 import {
   ROLES,
+  accessibleProjectIds,
   canAccessProject,
   canActorManageUser,
   canDeleteProject,
@@ -77,6 +79,7 @@ import {
   isMissingSchemaError,
   sanitizePermissionsInput,
 } from '../auth/rbac.mjs';
+import { validateHierarchyLinks } from '../routes/positions.mjs';
 import { handleStreamingUpload } from '../storage/storage.mjs';
 import { HttpError, str } from '../core/validation.mjs';
 
@@ -167,6 +170,7 @@ function normalizeTaskForRbac(workDb, task) {
     projectId: Number(task.projectId ?? task.project_id ?? 0),
     assigneeId: (task.assigneeId ?? task.assignee_id) ? Number(task.assigneeId ?? task.assignee_id) : null,
     createdBy: (task.createdBy ?? task.created_by) ? Number(task.createdBy ?? task.created_by) : null,
+    reviewerId: (task.reviewerId ?? task.reviewer_id) ? Number(task.reviewerId ?? task.reviewer_id) : null,
     managerId: (task.managerId ?? task.manager_id) ? Number(task.managerId ?? task.manager_id) : null,
     directorId: (task.directorId ?? task.director_id) ? Number(task.directorId ?? task.director_id) : null,
     coassignees,
@@ -175,15 +179,54 @@ function normalizeTaskForRbac(workDb, task) {
 }
 
 function authorizedProjectIds(workDb, user) {
-  if (isAdminOrAbove(user)) {
-    return workDb.all('SELECT id FROM projects').map(r => Number(r.id));
+  const vis = accessibleProjectIds(workDb, user);
+  if (vis === null) {
+    return workDb.all('SELECT id FROM projects ORDER BY id').map(r => Number(r.id));
   }
-  return workDb.all(
-    `SELECT DISTINCT p.id FROM projects p
-     LEFT JOIN project_members pm ON pm.project_id = p.id
-     WHERE p.owner_id = ? OR pm.user_id = ?`,
-    user.id, user.id
-  ).map(r => Number(r.id));
+  return [...vis].map(Number);
+}
+
+const VALID_MCP_PROJECT_STATUSES = ['active', 'planning', 'on_hold', 'hold', 'completed', 'done', 'archived'];
+function normalizeMcpProjectStatus(s) {
+  if (s === 'hold') return 'on_hold';
+  if (s === 'done') return 'completed';
+  return s;
+}
+function isProjectCompletedStatus(s) {
+  return s === 'completed' || s === 'done';
+}
+function isMcpRequestTask(t) {
+  const wf = String(t?.workflowType ?? t?.workflow_type ?? 'task');
+  return wf === 'request' || wf === 'ticket';
+}
+function normalizeApprovalStageVal(st) {
+  const s = String(st || 'none');
+  if (s === 'pending_manager') return 'manager_review';
+  if (s === 'pending_director') return 'director_review';
+  return s;
+}
+function canActAsTaskManager(workDb, user, taskRow) {
+  if (!user || !taskRow) return false;
+  if (isAdminOrAbove(user)) return true;
+  const pid = Number(taskRow.project_id ?? taskRow.projectId ?? 0);
+  if (user.access === 'manager' && canAccessProject(workDb, user, pid)) return true;
+  if (Number(taskRow.manager_id ?? taskRow.managerId ?? 0) === Number(user.id)) {
+    const p = pid ? workDb.get('SELECT owner_id FROM projects WHERE id = ?', pid) : null;
+    if (p && Number(p.owner_id) === Number(user.id)) return true;
+    const lead = pid ? workDb.get("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ? AND role = 'lead'", pid, user.id) : null;
+    if (lead || user.access === 'manager') return true;
+  }
+  return false;
+}
+function assertActiveManagerAssignee(workDb, rawId, projectId, fieldLabel) {
+  const uid = assertActiveUserId(workDb, rawId, fieldLabel);
+  const u = workDb.get('SELECT id, access FROM users WHERE id = ?', uid);
+  if (u && ['manager', 'admin', 'super_admin'].includes(u.access)) return uid;
+  const proj = projectId ? workDb.get('SELECT owner_id FROM projects WHERE id = ?', projectId) : null;
+  if (proj && Number(proj.owner_id) === uid) return uid;
+  const lead = projectId ? workDb.get("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ? AND role = 'lead'", projectId, uid) : null;
+  if (lead) return uid;
+  throw new HttpError(400, `${fieldLabel}: проверять может руководитель проекта или пользователь с ролью Manager/Admin`);
 }
 
 function computeProjectProgress(workDb, projectId) {
@@ -525,7 +568,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
   {
     name: 'update_project',
     scope: 'pm.write',
-    description: 'Update authorized project fields (name, description, status, priority, deadline, progress).',
+    description: 'Update authorized project fields (name, description, status, priority, deadline).',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',
@@ -534,10 +577,9 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
         projectId: { type: 'integer', minimum: 1 },
         name: { type: 'string', minLength: 1, maxLength: 200 },
         description: { type: 'string', maxLength: 5000 },
-        status: { type: 'string', enum: ['active', 'planning', 'on_hold', 'completed', 'archived'] },
+        status: { type: 'string', enum: ['active', 'planning', 'on_hold', 'hold', 'completed', 'done', 'archived'] },
         priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
         deadline: { type: ['string', 'null'], maxLength: 32 },
-        progress: { type: 'integer', minimum: 0, maximum: 100 },
         expectedUpdatedAt: { type: 'string', maxLength: 64 },
         idempotencyKey: { type: 'string', maxLength: 128 },
       },
@@ -557,7 +599,7 @@ export const MCP_TOOL_DEFINITIONS = Object.freeze([
         name: { type: 'string', minLength: 1, maxLength: 200 },
         client: { type: 'string', maxLength: 200 },
         description: { type: 'string', maxLength: 5000 },
-        status: { type: 'string', enum: ['active', 'planning', 'on_hold', 'completed', 'archived'] },
+        status: { type: 'string', enum: ['active', 'planning', 'on_hold', 'hold', 'completed', 'done', 'archived'] },
         priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
         startDate: { type: 'string', maxLength: 32 },
         deadline: { type: 'string', maxLength: 32 },
@@ -1238,11 +1280,14 @@ function syncMcpTaskChecklistSummary(workDb, taskId) {
 }
 
 function assertChecklistEditable(workDb, user, task) {
+  if (!isAdminOrAbove(user) && !hasPermission(user, 'tasks_manage')) {
+    throw new HttpError(403, 'Недостаточно прав для изменения чек-листа', 'FORBIDDEN');
+  }
   const normalized = normalizeTaskForRbac(workDb, task);
   if (!canEditTask(workDb, user, normalized)) {
     throw new HttpError(403, 'Недостаточно прав для изменения чек-листа этой задачи', 'FORBIDDEN');
   }
-  const stage = task.approval_stage || 'none';
+  const stage = normalizeApprovalStageVal(task.approval_stage);
   if (['director_review', 'approved'].includes(stage) && !['super_admin', 'admin', 'manager'].includes(user.access) && Number(user.id) !== Number(task.manager_id || 0)) {
     throw new HttpError(403, 'Чек-лист зафиксирован на этапе утверждения', 'FORBIDDEN');
   }
@@ -1260,6 +1305,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
 
   switch (toolName) {
     case 'get_overview': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'dashboard')) {
+        throw new HttpError(403, 'Нет доступа к модулю «Обзор»', 'FORBIDDEN');
+      }
       const projIds = authorizedProjectIds(workDb, user);
       const overdueLimit = Math.min(50, Math.max(1, Math.trunc(Number(a.overdueLimit || 15))));
       if (!projIds.length) {
@@ -1285,8 +1333,8 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
          WHERE t.project_id IN (${ph})`,
         ...projIds
       );
-      const normalTasks = tasks.filter(t => t.workflowType !== 'request');
-      const requests = tasks.filter(t => t.workflowType === 'request');
+      const normalTasks = tasks.filter(t => !isMcpRequestTask(t));
+      const requests = tasks.filter(isMcpRequestTask);
       const overdue = normalTasks
         .filter(t => t.dueDate && t.dueDate < todayYerevan && !['done', 'cancelled'].includes(t.status))
         .sort((x, y) => String(x.dueDate).localeCompare(String(y.dueDate)));
@@ -1300,7 +1348,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         projects: {
           total: projects.length,
           active: projects.filter(p => p.status === 'active').length,
-          completed: projects.filter(p => p.status === 'completed').length,
+          completed: projects.filter(p => isProjectCompletedStatus(p.status)).length,
         },
         tasks: {
           total: normalTasks.length,
@@ -1312,7 +1360,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         },
         requests: {
           total: requests.length,
-          pending: requests.filter(r => ['pending_manager', 'pending_director'].includes(r.approvalStage)).length,
+          pending: requests.filter(r => ['manager_review', 'director_review', 'pending_manager', 'pending_director'].includes(r.approvalStage)).length,
         },
         unreadNotifications: unreadNotifs,
         overdueTasks: overdue.slice(0, overdueLimit).map(t => ({
@@ -1330,6 +1378,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
     }
 
     case 'list_projects': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'projects')) {
+        throw new HttpError(403, 'Нет доступа к модулю «Проекты»', 'FORBIDDEN');
+      }
       const projIds = authorizedProjectIds(workDb, user);
       if (!projIds.length) return { items: [], total: 0, limit: clampLimit(a.limit), nextCursor: null };
       const ph = projIds.map(() => '?').join(',');
@@ -1342,7 +1393,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
          ORDER BY p.id DESC`,
         ...projIds
       ).filter(p => {
-        if (a.status && p.status !== a.status) return false;
+        if (a.status && normalizeMcpProjectStatus(p.status) !== normalizeMcpProjectStatus(a.status)) return false;
         if (a.priority && p.priority !== a.priority) return false;
         if (a.managerId && Number(p.managerId) !== Number(a.managerId)) return false;
         if (a.search && !matchesSearch(`${p.name} ${p.description} ${p.managerName || ''}`, a.search)) return false;
@@ -1414,7 +1465,11 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
 
     case 'list_tasks':
     case 'list_requests': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'board')) {
+        throw new HttpError(403, 'Нет доступа к модулю «Задачи»', 'FORBIDDEN');
+      }
       const isReq = toolName === 'list_requests';
+      const reminderTz = getReminderSettings(workDb).timezone || DEFAULT_REMINDER_TIMEZONE;
       const projIds = authorizedProjectIds(workDb, user);
       if (!projIds.length) return { items: [], total: 0, limit: clampLimit(a.limit), nextCursor: null };
       if (a.projectId && !projIds.includes(Number(a.projectId))) {
@@ -1441,14 +1496,14 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
          ORDER BY t.id DESC`,
         ...targetProjIds
       ).filter(t => {
-        if (isReq ? t.workflowType !== 'request' : t.workflowType === 'request') return false;
+        if (isReq ? !isMcpRequestTask(t) : isMcpRequestTask(t)) return false;
         if (a.status && t.status !== a.status) return false;
         if (a.priority && t.priority !== a.priority) return false;
-        if (isReq && a.approvalStage && t.approvalStage !== a.approvalStage) return false;
+        if (isReq && a.approvalStage && normalizeApprovalStageVal(t.approvalStage) !== normalizeApprovalStageVal(a.approvalStage)) return false;
         if (a.assigneeId && Number(t.assigneeId) !== Number(a.assigneeId)) return false;
         if (a.managerId && Number(t.managerId || t.projectManagerId) !== Number(a.managerId)) return false;
         const taskWin = t.dueDate && !['done', 'cancelled'].includes(t.status)
-          ? evaluateDeadlineWindow(t.dueDate, Date.now(), getReminderSettings(workDb).timezone || DEFAULT_REMINDER_TIMEZONE)
+          ? evaluateDeadlineWindow(t.dueDate, Date.now(), reminderTz)
           : { state: 'none' };
         if (a.overdueOnly && taskWin.state !== 'overdue') return false;
         if (a.dueFrom && (!t.dueDate || t.dueDate.slice(0, 10) < String(a.dueFrom).slice(0, 10))) return false;
@@ -1463,7 +1518,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         status: t.status,
         priority: t.priority,
         dueDate: t.dueDate || null,
-        overdue: Boolean(t.dueDate && !['done', 'cancelled'].includes(t.status) && evaluateDeadlineWindow(t.dueDate, Date.now(), getReminderSettings(workDb).timezone || DEFAULT_REMINDER_TIMEZONE).state === 'overdue'),
+        overdue: Boolean(t.dueDate && !['done', 'cancelled'].includes(t.status) && evaluateDeadlineWindow(t.dueDate, Date.now(), reminderTz).state === 'overdue'),
         assigneeId: t.assigneeId ? Number(t.assigneeId) : null,
         assigneeName: t.assigneeName || null,
         managerId: t.managerId ? Number(t.managerId) : null,
@@ -1476,6 +1531,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
     }
 
     case 'get_task': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'board')) {
+        throw new HttpError(403, 'Нет доступа к модулю «Задачи»', 'FORBIDDEN');
+      }
       const taskId = Math.trunc(Number(a.taskId));
       if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный taskId');
       const task = workDb.get(
@@ -1532,6 +1590,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
     }
 
     case 'list_users': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'team')) {
+        throw new HttpError(403, 'Нет доступа к списку сотрудников', 'FORBIDDEN');
+      }
       // Work directory only — NEVER expose private PII (addresses, phones, emergency contacts, credentials).
       const rows = workDb.all(
         `SELECT u.id, u.name, u.title, u.access, u.active,
@@ -1565,6 +1626,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
     }
 
     case 'list_time_entries': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'worklogs')) {
+        throw new HttpError(403, 'Нет доступа к учёту времени', 'FORBIDDEN');
+      }
       const projIds = authorizedProjectIds(workDb, user);
       if (!projIds.length) return { items: [], total: 0, limit: clampLimit(a.limit), nextCursor: null };
       if (a.projectId && !projIds.includes(Number(a.projectId))) {
@@ -1659,7 +1723,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         throw new HttpError(400, 'Срок должен быть в формате YYYY-MM-DD или YYYY-MM-DDTHH:mm');
       }
       const estimate = !isReq && a.estimate !== undefined && a.estimate !== null ? Number(a.estimate) : null;
-      const managerId = a.managerId ? assertActiveUserId(workDb, a.managerId, 'Проверяющий (managerId)') : null;
+      const managerId = a.managerId ? assertActiveManagerAssignee(workDb, a.managerId, projectId, 'Проверяющий (managerId)') : null;
       const directorId = a.directorId ? assertActiveUserId(workDb, a.directorId, 'Утверждающий (directorId)') : null;
       const workflowType = isReq
         ? 'request'
@@ -1677,49 +1741,52 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       }
       const nowSql = utcNowSql();
 
-      const res = workDb.run(
-        `INSERT INTO tasks (
-           project_id, title, description, status, priority, assignee_id, due_date, estimate,
-           created_by, workflow_type, approval_stage, manager_id, director_id,
-           checklist_total, checklist_done,
-           created_source, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-        projectId,
-        title,
-        description,
-        status,
-        priority,
-        assigneeId,
-        dueDate,
-        estimate,
-        user.id,
-        workflowType,
-        isReq ? 'pending_manager' : 'none',
-        managerId,
-        directorId,
-        initialChecklist.length,
-        auth.sourceLabel,
-        nowSql,
-        nowSql
-      );
-      const newId = Number(res.lastInsertRowid);
-      if (coassignees.length) replaceTaskMembersByRole(workDb, newId, 'coassignee', coassignees);
-      if (watchers.length) replaceTaskMembersByRole(workDb, newId, 'watcher', watchers);
-      if (initialChecklist.length) {
-        for (let i = 0; i < initialChecklist.length; i++) {
-          workDb.run(
-            'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
-            newId,
-            i + 1,
-            initialChecklist[i],
-            user.id,
-            nowSql
-          );
+      const newId = workDb.tx(() => {
+        const res = workDb.run(
+          `INSERT INTO tasks (
+             project_id, title, description, status, priority, assignee_id, due_date, estimate,
+             created_by, workflow_type, approval_stage, manager_id, director_id,
+             checklist_total, checklist_done,
+             created_source, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+          projectId,
+          title,
+          description,
+          status,
+          priority,
+          assigneeId,
+          dueDate,
+          estimate,
+          user.id,
+          workflowType,
+          isReq ? 'pending_manager' : 'none',
+          managerId,
+          directorId,
+          initialChecklist.length,
+          auth.sourceLabel,
+          nowSql,
+          nowSql
+        );
+        const tid = Number(res.lastInsertRowid);
+        if (coassignees.length) replaceTaskMembersByRole(workDb, tid, 'coassignee', coassignees);
+        if (watchers.length) replaceTaskMembersByRole(workDb, tid, 'watcher', watchers);
+        if (initialChecklist.length) {
+          for (let i = 0; i < initialChecklist.length; i++) {
+            workDb.run(
+              'INSERT INTO task_checklist_items (task_id, position, title, done, created_by, created_at) VALUES (?, ?, ?, 0, ?, ?)',
+              tid,
+              i + 1,
+              initialChecklist[i],
+              user.id,
+              nowSql
+            );
+          }
         }
-      }
-      try {
-        workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', nowSql, projectId);
-      } catch { /* non-fatal */ }
+        try {
+          workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', nowSql, projectId);
+        } catch { /* non-fatal */ }
+        return tid;
+      });
 
       if (assigneeId && assigneeId !== user.id && typeof notify === 'function') {
         try {
@@ -1757,6 +1824,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
 
     case 'update_task':
     case 'update_request': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'tasks_manage')) {
+        throw new HttpError(403, 'Недостаточно прав для изменения задач', 'FORBIDDEN');
+      }
       const isReq = toolName === 'update_request';
       const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
       if (idem?.hit) return { ...idem.response, idempotentReplay: true };
@@ -1765,9 +1835,21 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный ID');
       const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
       if (!task) throw new HttpError(404, isReq ? 'Заявка не найдена' : 'Задача не найдена');
-      if (isReq && task.workflow_type !== 'request') throw new HttpError(400, 'Указанный ID не является заявкой');
+      if (isReq && !isMcpRequestTask(task)) throw new HttpError(400, 'Указанный ID не является заявкой');
       if (!canEditTask(workDb, user, normalizeTaskForRbac(workDb, task))) {
         throw new HttpError(403, 'Недостаточно прав для изменения этой задачи', 'FORBIDDEN');
+      }
+      const activeStage = normalizeApprovalStageVal(task.approval_stage);
+      const isApprovalLocked = ['manager_review', 'director_review'].includes(activeStage);
+      const projMeta = workDb.get('SELECT owner_id AS ownerId FROM projects WHERE id = ?', task.project_id);
+      const canBypassApprovalLock = isAdminOrAbove(user) || user.access === 'manager' || Number(projMeta?.ownerId) === user.id;
+      if (isApprovalLocked && !canBypassApprovalLock) {
+        if (a.status === 'done') {
+          throw new HttpError(409, 'Задача находится на согласовании и не может быть завершена напрямую', 'APPROVAL_STAGE_ACTIVE');
+        }
+        if (a.managerId !== undefined || a.directorId !== undefined || a.projectId !== undefined) {
+          throw new HttpError(403, 'Недостаточно прав для изменения согласующих или проекта во время согласования', 'FORBIDDEN');
+        }
       }
       if (a.expectedUpdatedAt) {
         const curIso = toIsoTimestamp(task.updated_at);
@@ -1841,7 +1923,8 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         bumpReminder = true;
       }
       if (a.managerId !== undefined) {
-        const nextManager = a.managerId === null ? null : assertActiveUserId(workDb, a.managerId, 'Проверяющий (managerId)');
+        const targetProjForMgr = a.projectId !== undefined ? Number(a.projectId) : task.project_id;
+        const nextManager = a.managerId === null ? null : assertActiveManagerAssignee(workDb, a.managerId, targetProjForMgr, 'Проверяющий (managerId)');
         updates.push('manager_id = ?');
         params.push(nextManager);
         changedFields.push('managerId');
@@ -1898,13 +1981,15 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       updates.push('updated_at = ?');
       params.push(nowSql, taskId);
 
-      workDb.run(`UPDATE tasks SET ${updates.join(', ')} WHERE id = ?`, ...params);
-      if (nextCoassignees !== null) replaceTaskMembersByRole(workDb, taskId, 'coassignee', nextCoassignees);
-      if (nextWatchers !== null) replaceTaskMembersByRole(workDb, taskId, 'watcher', nextWatchers);
-      try {
-        workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', nowSql, a.projectId !== undefined ? Number(a.projectId) : task.project_id);
-        if (movedFromProjectId) workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', nowSql, movedFromProjectId);
-      } catch { /* non-fatal */ }
+      workDb.tx(() => {
+        workDb.run(`UPDATE tasks SET ${updates.join(', ')} WHERE id = ?`, ...params);
+        if (nextCoassignees !== null) replaceTaskMembersByRole(workDb, taskId, 'coassignee', nextCoassignees);
+        if (nextWatchers !== null) replaceTaskMembersByRole(workDb, taskId, 'watcher', nextWatchers);
+        try {
+          workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', nowSql, a.projectId !== undefined ? Number(a.projectId) : task.project_id);
+          if (movedFromProjectId) workDb.run('UPDATE projects SET updated_at = ? WHERE id = ?', nowSql, movedFromProjectId);
+        } catch { /* non-fatal */ }
+      });
 
       const updated = workDb.get(
         `SELECT id, project_id AS projectId, title, status, priority, assignee_id AS assigneeId,
@@ -1968,6 +2053,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
       if (idem?.hit) return { ...idem.response, idempotentReplay: true };
 
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'projects_manage')) {
+        throw new HttpError(403, 'Недостаточно прав для изменения проектов', 'FORBIDDEN');
+      }
       const projectId = Math.trunc(Number(a.projectId));
       if (!Number.isInteger(projectId) || projectId <= 0) throw new HttpError(400, 'Некорректный projectId');
       const proj = workDb.get('SELECT * FROM projects WHERE id = ?', projectId);
@@ -1996,7 +2084,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         changedFields.push('description');
       }
       if (a.status !== undefined) {
-        if (!['active', 'planning', 'on_hold', 'completed', 'archived'].includes(a.status)) {
+        if (!VALID_MCP_PROJECT_STATUSES.includes(a.status)) {
           throw new HttpError(400, 'Недопустимый статус проекта');
         }
         updates.push('status = ?');
@@ -2049,7 +2137,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       const name = str(a.name, 'Название проекта', { required: true, max: MAX_TITLE_LEN });
       const client = str(a.client || '', 'Клиент', { required: false, max: MAX_TITLE_LEN });
       const description = str(a.description || '', 'Описание проекта', { required: false, max: MAX_TEXT_LEN });
-      const status = ['active', 'planning', 'on_hold', 'completed', 'archived'].includes(a.status) ? a.status : 'active';
+      const status = VALID_MCP_PROJECT_STATUSES.includes(a.status) ? a.status : 'active';
       const priority = ['low', 'medium', 'high', 'critical'].includes(a.priority) ? a.priority : 'medium';
       const startDate = a.startDate ? str(a.startDate, 'Дата начала', { required: false, max: 32 }) : null;
       if (startDate && !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) throw new HttpError(400, 'Дата начала должна быть в формате YYYY-MM-DD');
@@ -2158,6 +2246,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
 
     case 'delete_task':
     case 'delete_request': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'tasks_manage')) {
+        throw new HttpError(403, 'Недостаточно прав для удаления задач', 'FORBIDDEN');
+      }
       const isReq = toolName === 'delete_request';
       const idem = checkIdempotency(db, user.id, toolName, a.idempotencyKey, a);
       if (idem?.hit) return { ...idem.response, idempotentReplay: true };
@@ -2166,7 +2257,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный ID');
       const task = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
       if (!task) throw new HttpError(404, isReq ? 'Заявка не найдена' : 'Задача не найдена');
-      if (isReq && task.workflow_type !== 'request') throw new HttpError(400, 'Указанный ID не является заявкой');
+      if (isReq && !isMcpRequestTask(task)) throw new HttpError(400, 'Указанный ID не является заявкой');
       if (!canDeleteTask(workDb, user, normalizeTaskForRbac(workDb, task))) {
         throw new HttpError(403, 'Удалять задачу может её автор, руководитель проекта или администратор', 'FORBIDDEN');
       }
@@ -2222,19 +2313,21 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       if (!Number.isInteger(taskId) || taskId <= 0) throw new HttpError(400, 'Некорректный taskId');
       const cur = workDb.get('SELECT * FROM tasks WHERE id = ?', taskId);
       if (!cur) throw new HttpError(404, 'Задача не найдена');
+      const normalizedCur = normalizeTaskForRbac(workDb, cur);
+      if (!canViewTask(workDb, user, normalizedCur)) {
+        throw new HttpError(403, 'Нет доступа к указанной задаче', 'FORBIDDEN');
+      }
       const action = String(a.action || '').trim();
       if (!['submit_manager', 'manager_approve', 'director_approve', 'reject', 'reopen'].includes(action)) {
         throw new HttpError(400, 'Укажите корректное действие согласования');
       }
       const note = a.note !== undefined ? str(a.note, 'Комментарий согласования', { max: 1000 }) : '';
       const rawStage = String(cur.approval_stage || 'none');
-      const normStage = rawStage === 'pending_manager'
-        ? 'manager_review'
-        : (rawStage === 'pending_director' ? 'director_review' : rawStage);
+      const normStage = normalizeApprovalStageVal(rawStage);
       const nowSql = utcNowSql();
 
       const isDirectorRole = ['super_admin', 'admin'].includes(user.access);
-      const isManagerActor = ['manager', 'admin', 'super_admin'].includes(user.access) || Number(cur.manager_id) === user.id;
+      const isManagerActor = canActAsTaskManager(workDb, user, cur);
 
       let nextStage = normStage;
       let nextWorkflow = cur.workflow_type || 'task';
@@ -2256,7 +2349,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
           throw new HttpError(409, 'Заявка уже находится на этапе согласования или утверждена', 'CONFLICT');
         }
         if (a.managerId !== undefined && a.managerId !== null) {
-          nextManagerId = assertActiveUserId(workDb, a.managerId, 'Проверяющий менеджер');
+          nextManagerId = assertActiveManagerAssignee(workDb, a.managerId, cur.project_id, 'Проверяющий менеджер');
         } else if (!nextManagerId) {
           const pRow = workDb.get('SELECT owner_id AS ownerId FROM projects WHERE id = ?', cur.project_id);
           nextManagerId = pRow?.ownerId ? Number(pRow.ownerId) : user.id;
@@ -2598,6 +2691,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       }
       const nextRole = a.access !== undefined ? String(a.access) : cur.access;
       if (!ROLES.includes(nextRole)) throw new HttpError(400, 'Недопустимая роль');
+      if (uid === user.id && (nextRole !== cur.access || a.active === false)) {
+        throw new HttpError(403, 'Нельзя деактивировать или понижать собственную учётную запись', 'FORBIDDEN');
+      }
       if (!canActorManageUser(user, cur, nextRole)) {
         throw new HttpError(403, 'Недостаточно прав для изменения этой учётной записи или назначения этой роли', 'FORBIDDEN');
       }
@@ -2648,8 +2744,8 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       }
       if (a.departmentId !== undefined) {
         if (a.departmentId === null) {
-          updates.push('department_id = NULL');
-          changedFields.push('departmentId');
+          updates.push('department_id = NULL', "department = ''");
+          changedFields.push('departmentId', 'department');
         } else {
           const deptId = Math.trunc(Number(a.departmentId));
           const dept = db.get('SELECT id, name FROM departments WHERE id = ?', deptId);
@@ -2675,17 +2771,24 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
         }
         changedFields.push('positionId');
       }
-      if (a.managerId !== undefined) {
-        const nextMgr = a.managerId === null ? null : assertActiveUserId(db, a.managerId, 'Руководитель');
-        updates.push('manager_id = ?');
-        params.push(nextMgr);
-        changedFields.push('managerId');
-      }
-      if (a.directorId !== undefined) {
-        const nextDir = a.directorId === null ? null : assertActiveUserId(db, a.directorId, 'Директор');
-        updates.push('director_id = ?');
-        params.push(nextDir);
-        changedFields.push('directorId');
+      if (a.managerId !== undefined || a.directorId !== undefined) {
+        const nextMgrRaw = a.managerId !== undefined
+          ? (a.managerId === null ? null : assertActiveUserId(db, a.managerId, 'Руководитель'))
+          : (cur.manager_id ? Number(cur.manager_id) : null);
+        const nextDirRaw = a.directorId !== undefined
+          ? (a.directorId === null ? null : assertActiveUserId(db, a.directorId, 'Директор'))
+          : (cur.director_id ? Number(cur.director_id) : null);
+        const hier = validateHierarchyLinks(db, uid, nextMgrRaw, nextDirRaw);
+        if (a.managerId !== undefined) {
+          updates.push('manager_id = ?');
+          params.push(hier.managerId);
+          changedFields.push('managerId');
+        }
+        if (a.directorId !== undefined) {
+          updates.push('director_id = ?');
+          params.push(hier.directorId);
+          changedFields.push('directorId');
+        }
       }
       if (a.preferredLanguage !== undefined) {
         if (!['', 'ru', 'en', 'am'].includes(a.preferredLanguage)) {
@@ -2702,11 +2805,14 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       params.push(nowSql, uid);
       db.run(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, ...params);
 
-      if (nextActive === 0 && Number(cur.active) === 1) {
+      const deactivated = nextActive === 0 && Number(cur.active) === 1;
+      const privilegesChanged = nextRole !== cur.access || a.permissions !== undefined;
+      if (deactivated || privilegesChanged) {
+        const revReason = deactivated ? 'account_deactivated' : 'account_or_role_changed';
         try {
-          db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'account_deactivated' WHERE user_id = ? AND revoked_at IS NULL", Date.now(), uid);
+          db.run('UPDATE sessions SET revoked_at = ?, revoked_reason = ? WHERE user_id = ? AND revoked_at IS NULL', Date.now(), revReason, uid);
         } catch { /* non-fatal */ }
-        revokeAllUserMcpConnections(db, uid, 'account_deactivated', user.id, ip, userAgent);
+        revokeAllUserMcpConnections(db, uid, revReason, user.id, ip, userAgent);
       }
 
       try {
@@ -2901,6 +3007,9 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
     }
 
     case 'search_files': {
+      if (!isAdminOrAbove(user) && !hasPermission(user, 'files')) {
+        throw new HttpError(403, 'Нет доступа к модулю «Файлы»', 'FORBIDDEN');
+      }
       const query = str(a.query, 'query', { required: true, max: 200 });
       const projIds = authorizedProjectIds(workDb, user);
       if (a.projectId && !projIds.includes(Number(a.projectId))) {
@@ -2917,7 +3026,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
                     f.project_id AS projectId, p.name AS projectName, f.task_id AS taskId, f.created_at AS createdAt
              FROM files f
              LEFT JOIN projects p ON p.id = f.project_id
-             WHERE f.project_id IN (${ph}) AND f.deleted_at IS NULL
+             WHERE f.project_id IN (${ph}) AND COALESCE(f.status, 'active') = 'active'
              ORDER BY f.id DESC LIMIT 200`,
             ...targetProjIds
           );
@@ -3290,7 +3399,7 @@ async function executeMcpTool({ db, workDb, cfg, auth, toolName, args = {}, noti
       if (a.status) { where.push('lower(a.status) = ?'); params.push(String(a.status).trim().toLowerCase()); }
       if (a.userId) { where.push('a.actor_user_id = ?'); params.push(Math.trunc(Number(a.userId))); }
       if (a.dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(String(a.dateFrom))) { where.push('a.ts >= ?'); params.push(`${a.dateFrom} 00:00:00`); }
-      if (a.dateTo && /^\d{4}-\d{2}-\d{2}$/.test(String(a.dateTo))) { where.push('a.ts <= ?'); params.push(`${a.dateTo} 23:59:59`); }
+      if (a.dateTo && /^\d{4}-\d{2}-\d{2}$/.test(String(a.dateTo))) { where.push('a.ts <= ?'); params.push(`${a.dateTo}T23:59:59.999Z`); }
       const sqlWhere = where.length ? `WHERE ${where.join(' AND ')}` : '';
       let rows = [];
       try {
@@ -3658,21 +3767,53 @@ function isAllowedMcpOrigin(cfg, req) {
   return false;
 }
 
-function readRawRequestBody(req, maxBytes = 256 * 1024) {
+function readRawRequestBody(req, maxBytes = 256 * 1024, timeoutMs = 30_000) {
+  const declaredLen = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    req.destroy();
+    return Promise.reject(new HttpError(413, 'Слишком большой запрос'));
+  }
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
-    req.on('data', chunk => {
+    let done = false;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          finish(new HttpError(408, 'Превышено время чтения тела запроса', 'REQUEST_TIMEOUT'));
+          req.destroy();
+        }, timeoutMs)
+      : null;
+    if (timer?.unref) timer.unref();
+    const finish = (err, val = '') => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onErr);
+      req.removeListener('aborted', onAbort);
+      req.removeListener('close', onClose);
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const onData = chunk => {
       size += chunk.length;
       if (size > maxBytes) {
         req.destroy();
-        reject(new HttpError(413, 'Слишком большой запрос'));
+        finish(new HttpError(413, 'Слишком большой запрос'));
         return;
       }
       chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', () => reject(new HttpError(400, 'Ошибка чтения тела запроса')));
+    };
+    const onEnd = () => finish(null, Buffer.concat(chunks).toString('utf8'));
+    const onErr = () => finish(new HttpError(400, 'Ошибка чтения тела запроса'));
+    const onAbort = () => finish(new HttpError(499, 'Соединение прервано клиентом', 'CLIENT_ABORTED'));
+    const onClose = () => { if (!req.complete) finish(new HttpError(400, 'Соединение закрыто до завершения передачи')); };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onErr);
+    req.on('aborted', onAbort);
+    req.on('close', onClose);
   });
 }
 
@@ -3864,6 +4005,22 @@ export async function handleMcpProtocolHttp({ db, workDb, cfg, req, res, url, ip
       if (!parsed.length || parsed.length > 20) {
         sendJsonResponse(res, 400, jsonRpcError(null, -32600, 'Invalid batch size'), { 'MCP-Protocol-Version': respProtoVer });
         return true;
+      }
+      if (parsed.length > 1) {
+        const settings = getMcpSettings(db);
+        try {
+          checkDistributedMcpRateLimit(db, `mcp:u:${auth.user.id}`, settings.rateLimitPerMin, parsed.length - 1);
+        } catch (err) {
+          if (err instanceof HttpError) {
+            const extra = {
+              'MCP-Protocol-Version': respProtoVer,
+              ...(err.retryAfterSec ? { 'Retry-After': String(err.retryAfterSec) } : {}),
+            };
+            sendJsonResponse(res, err.status, { error: err.message, code: err.code || 'MCP_RATE_LIMIT' }, extra);
+            return true;
+          }
+          throw err;
+        }
       }
       const results = [];
       for (const item of parsed) {
@@ -4422,7 +4579,7 @@ export function registerMcpManagementRoutes(route, { db, cfg }) {
     }
     if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
       where.push('a.ts <= ?');
-      args.push(`${dateTo} 23:59:59`);
+      args.push(`${dateTo}T23:59:59.999Z`);
     }
 
     const eventTypeMap = {

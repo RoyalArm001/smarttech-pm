@@ -139,10 +139,10 @@
       const f = ev.currentTarget;
       const roleTemplates = {};
       for (const r of Object.keys(ROLE_LABELS)) roleTemplates[r] = f.querySelector(`[name="tpl_${r}"]`)?.value || 'standard';
-      const defaultVisibleSections = [...f.querySelectorAll('[name="defSec"]:checked')].map(el => el.value);
-      const enabledBackgrounds = ['default', ...[...f.querySelectorAll('[name="defBg"]:checked')].map(el => el.value)];
-      const enabledSteps = ['welcome', ...[...f.querySelectorAll('[name="enStep"]:checked')].map(el => el.value), 'complete'];
-      const mandatorySteps = [...f.querySelectorAll('[name="mandStep"]:checked')].map(el => el.value);
+      const defaultVisibleSections = [...new Set([...f.querySelectorAll('[name="defSec"]:checked')].map(el => el.value))];
+      const enabledBackgrounds = [...new Set(['default', ...[...f.querySelectorAll('[name="defBg"]:checked')].map(el => el.value)])];
+      const enabledSteps = [...new Set(['welcome', ...[...f.querySelectorAll('[name="enStep"]:checked')].map(el => el.value), 'complete'])];
+      const mandatorySteps = [...new Set([...f.querySelectorAll('[name="mandStep"]:checked')].map(el => el.value))];
       try {
         await api('PUT', '/api/admin/onboarding/defaults', {
           onboardingEnabled: Boolean(f.querySelector('[name="onboardingEnabled"]').checked),

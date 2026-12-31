@@ -203,7 +203,7 @@
     if (!/^[A-Z]{2}$/.test(clean) || !COUNTRY_MAP.has(clean)) return '';
     const clipId = `stFlag_${clean}_${++flagUid}`;
     const w = Math.round(size * 4 / 3);
-    return `<svg class="country-flag-svg ${cls}" width="${w}" height="${size}" viewBox="0 0 24 18" aria-hidden="true"><defs><clipPath id="${clipId}"><rect width="24" height="18" rx="2.4"/></clipPath></defs><g clip-path="url(#${clipId})">${innerFlagShapes(clean)}</g><rect x="0.35" y="0.35" width="23.3" height="17.3" rx="2.2" fill="none" stroke="rgba(128,128,128,0.28)" stroke-width="0.7"/></svg>`;
+    return `<svg class="country-flag-svg ${escHtml(cls)}" width="${w}" height="${size}" viewBox="0 0 24 18" aria-hidden="true"><defs><clipPath id="${clipId}"><rect width="24" height="18" rx="2.4"/></clipPath></defs><g clip-path="url(#${clipId})">${innerFlagShapes(clean)}</g><rect x="0.35" y="0.35" width="23.3" height="17.3" rx="2.2" fill="none" stroke="rgba(128,128,128,0.28)" stroke-width="0.7"/></svg>`;
   }
 
   function getCountryName(code, lang = currentLang()) {

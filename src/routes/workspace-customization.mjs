@@ -415,7 +415,7 @@ export function registerWorkspaceCustomizationRoutes(route, { db, workDb, settin
       try {
         recentFiles = workDb.all(
           `SELECT id, original_name AS name, mime_type AS mimeType, size_bytes AS sizeBytes, created_at AS createdAt
-           FROM files WHERE owner_id = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 6`,
+           FROM files WHERE owner_id = ? AND COALESCE(status, 'active') = 'active' ORDER BY id DESC LIMIT 6`,
           user.id
         );
       } catch { /* ignore */ }
@@ -429,7 +429,7 @@ export function registerWorkspaceCustomizationRoutes(route, { db, workDb, settin
             `SELECT id, subject, status, priority, created_at AS createdAt FROM support_requests ORDER BY id DESC LIMIT 5`
           )
         : workDb.all(
-            `SELECT id, subject, status, priority, created_at AS createdAt FROM support_requests WHERE user_id = ? ORDER BY id DESC LIMIT 5`,
+            `SELECT id, subject, status, priority, created_at AS createdAt FROM support_requests WHERE employee_id = ? ORDER BY id DESC LIMIT 5`,
             user.id
           );
     } catch { /* ignore */ }

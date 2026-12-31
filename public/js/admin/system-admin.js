@@ -956,7 +956,7 @@
                 <h3>${esc(tr('История диагностики'))}</h3>
                 <div class="diag-filters mt-12">
                   <input type="date" id="diagHistFrom" value="${esc(histFilter.from)}" aria-label="${esc(tr('Дата с'))}">
-                  <input type="date" id="diagHistTo" value="${esc(histFilter.to)}" aria-label="${esc(tr('Дата по'))}">
+                  <input type="date" id="diagHistTo" value="${esc(String(histFilter.to || '').slice(0, 10))}" aria-label="${esc(tr('Дата по'))}">
                   <input type="text" id="diagHistComp" value="${esc(histFilter.component)}" placeholder="${esc(tr('Компонент'))}">
                   <input type="text" id="diagHistVer" value="${esc(histFilter.version)}" placeholder="${esc(tr('Версия'))}">
                   <select id="diagHistSev">
@@ -1829,10 +1829,11 @@
               }
               const blob = await res.blob();
               const a = document.createElement('a');
-              a.href = URL.createObjectURL(blob);
+              const objUrl = URL.createObjectURL(blob);
+              a.href = objUrl;
               a.download = `${id}.db.gz.enc`;
               a.click();
-              URL.revokeObjectURL(a.href);
+              setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
             } catch (err) { toast(err.message, true); }
           };
         });
@@ -2036,7 +2037,9 @@
           </section>`;
         wireTabClicks(viewEl, { isCurrent });
 
+        let sysLogSeq = 0;
         const loadLogs = async () => {
+          const seq = ++sysLogSeq;
           const host = document.getElementById('sysLogsListHost');
           if (!host || !isCurrent()) return;
           const qs = new URLSearchParams({
@@ -2054,7 +2057,7 @@
 
           try {
             const data = await api('GET', `/api/admin/system/logs?${qs.toString()}`);
-            if (!isCurrent() || !host.isConnected) return;
+            if (seq !== sysLogSeq || !isCurrent() || !host.isConnected) return;
             const items = data.items || [];
             host.innerHTML = `
               ${items.length ? `<div class="inc-list">

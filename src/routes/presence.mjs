@@ -688,9 +688,11 @@ export function computePresenceMapForUsers(db, userIds = [], { nowMs = Date.now(
   const authSessFallbackByUid = new Map();
 
   try {
+    const uidPh = cleanIds.map(() => '?').join(',');
     if (dbHasTable(db, 'employee_presence')) {
       for (const r of db.all(
-        'SELECT user_id, last_login_at, last_heartbeat_at, last_activity_at, last_online_at, disconnected_at FROM employee_presence'
+        `SELECT user_id, last_login_at, last_heartbeat_at, last_activity_at, last_online_at, disconnected_at FROM employee_presence WHERE user_id IN (${uidPh})`,
+        ...cleanIds
       )) {
         empRowsByUid.set(Number(r.user_id), r);
       }
@@ -700,9 +702,9 @@ export function computePresenceMapForUsers(db, userIds = [], { nowMs = Date.now(
       for (const s of db.all(
         `SELECT session_id, user_id, client_type, device_label, started_at, last_heartbeat_at, last_activity_at, is_away
          FROM employee_presence_sessions
-         WHERE ended_at IS NULL AND last_heartbeat_at >= ?
+         WHERE user_id IN (${uidPh}) AND ended_at IS NULL AND last_heartbeat_at >= ?
          ORDER BY last_heartbeat_at DESC`,
-        cutoff
+        ...cleanIds, cutoff
       )) {
         const uid = Number(s.user_id);
         if (!activeSessByUid.has(uid)) activeSessByUid.set(uid, []);
@@ -713,6 +715,7 @@ export function computePresenceMapForUsers(db, userIds = [], { nowMs = Date.now(
 
   // Seamless compatibility with existing sessions table (pre-upgrade or non-heartbeat sessions)
   try {
+    const uidPh = cleanIds.map(() => '?').join(',');
     for (const s of db.all(
       `SELECT user_id AS userId,
               MAX(created_at) AS maxCreatedAt,
@@ -722,8 +725,9 @@ export function computePresenceMapForUsers(db, userIds = [], { nowMs = Date.now(
               SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? AND last_used_at >= ? THEN 1 ELSE 0 END) AS activeCount,
               MAX(revoked_at) AS maxRevokedAt
        FROM sessions
+       WHERE user_id IN (${uidPh})
        GROUP BY user_id`,
-      nowMs, nowMs, nowMs - offlineMs, nowMs, nowMs - offlineMs
+      nowMs, nowMs, nowMs - offlineMs, nowMs, nowMs - offlineMs, ...cleanIds
     )) {
       authSessFallbackByUid.set(Number(s.userId), s);
     }

@@ -13,9 +13,21 @@ import {
   verifyPassword,
 } from '../auth/crypto.mjs';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
-import { PUBLIC_DIR } from '../core/config.mjs';
-import { authenticateRequest, mfaSubkey } from '../auth/auth.mjs';
+import { normalizeIp, PUBLIC_DIR } from '../core/config.mjs';
+import {
+  accountUnderAttack,
+  assertNotBlocked,
+  authenticateRequest,
+  blockBucket,
+  bumpBucket,
+  consumeTotp,
+  mfaSubkey,
+  newRecoveryCodes,
+  revokeUserMcpConnectionsSafe,
+  storeRecoveryCodes,
+} from '../auth/auth.mjs';
 import { utcNowSql, utcShiftSql } from '../db/db.mjs';
 import { allowLocalIntegrations, safeOutboundRequest } from '../integrations/integrations-net.mjs';
 import { isMissingSchemaError, resolveUserPermissions } from '../auth/rbac.mjs';
@@ -76,13 +88,29 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function isTrustedMcpProxyPeer(cfg, req) {
+  if (!cfg?.trustProxy) return false;
+  const raw = req?.socket?.remoteAddress;
+  if (raw === undefined || raw === null || raw === '') return true;
+  const ip = normalizeIp(raw);
+  if (!ip) return false;
+  if (cfg.trustedProxies?.has(ip)) return true;
+  if (cfg.trustedProxyBlockList) {
+    const family = net.isIPv4(ip) ? 'ipv4' : (net.isIPv6(ip) ? 'ipv6' : '');
+    if (family && cfg.trustedProxyBlockList.check(ip, family)) return true;
+  }
+  return false;
+}
+
 export function resolveMcpOrigin(cfg, req) {
   if (cfg?.appOrigin) return cfg.appOrigin.replace(/\/+$/, '');
-  const proto = req?.socket?.encrypted || String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase() === 'https'
-    ? 'https'
-    : 'http';
-  const host = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || 'localhost').split(',')[0].trim();
-  return `${proto}://${host}`;
+  const trusted = isTrustedMcpProxyPeer(cfg, req);
+  const protoHdr = trusted ? String(req?.headers?.['x-forwarded-proto'] || '').split(',').pop().trim().toLowerCase() : '';
+  const proto = req?.socket?.encrypted || protoHdr === 'https' ? 'https' : 'http';
+  const rawHost = (trusted ? String(req?.headers?.['x-forwarded-host'] || '').split(',').pop().trim() : '')
+    || String(req?.headers?.host || 'localhost').trim();
+  const cleanHost = rawHost.replace(/[\s\r\n"<>\\]/g, '').slice(0, 200) || 'localhost';
+  return `${proto}://${cleanHost}`;
 }
 
 export function resolveMcpResource(cfg, req) {
@@ -423,21 +451,22 @@ export function parseScopesString(rawScope, allowedList = MCP_SCOPES) {
   return [...new Set(parts.filter(s => allowedList.includes(s)))];
 }
 
-function parseCookiesSimple(header) {
+export function parseCookiesSimple(header) {
   const out = Object.create(null);
   for (const part of String(header || '').split(';')) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
+    if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    try { out[k] = decodeURIComponent(v); } catch { /* ignore malformed cookie */ }
   }
   return out;
 }
 
 function buildOAuthCsrfCookie(cfg, value) {
   const parts = [`${OAUTH_CSRF_COOKIE}=${encodeURIComponent(value)}`, 'Path=/oauth/authorize', 'HttpOnly', 'SameSite=Lax', 'Max-Age=900'];
-  if (cfg?.isProduction) parts.push('Secure');
+  if (cfg?.cookieSecure || cfg?.isProduction) parts.push('Secure');
   return parts.join('; ');
 }
 
@@ -595,11 +624,12 @@ function loadActiveBrowserSessionUser(db, cfg, req) {
   const userRow = db.get(
     `SELECT id, name, email, access, active, mfa_enabled, mfa_secret_enc,
             mfa_pending_secret_enc, mfa_pending_expires_at, mfa_last_used_step,
+            must_change_password,
             COALESCE(account_status, 'active') AS account_status, deleted_at
      FROM users WHERE id = ?`,
     auth.user.id
   );
-  if (!userRow || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active') return null;
+  if (!userRow || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active' || Number(userRow.must_change_password) === 1) return null;
   return { auth, userRow };
 }
 
@@ -1044,6 +1074,7 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
     const userRow = db.get(
       `SELECT id, name, email, access, active, mfa_enabled, mfa_secret_enc,
               mfa_pending_secret_enc, mfa_pending_expires_at, mfa_last_used_step,
+              must_change_password,
               COALESCE(account_status, 'active') AS account_status, deleted_at
        FROM users WHERE id = ?`,
       tokenPayload.userId
@@ -1059,6 +1090,19 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
         errorMessage: 'Учётная запись не найдена или отключена.',
       });
     }
+    if (Number(userRow.must_change_password) === 1) {
+      return renderOAuthAuthorizePage({
+        db,
+        cfg,
+        req,
+        res,
+        authParams,
+        switchAccount: true,
+        prefillEmail: userRow.email,
+        errorMessage: 'Сначала смените временный пароль в веб-интерфейсе SmartTech PM.',
+      });
+    }
+    assertNotBlocked(db, `oauth:mfa:${userRow.id}`, 'Слишком много неудачных попыток 2FA. Попробуйте позже.');
     const accessEval = evaluateEmployeeMcpAccess(db, userRow, authParams.settings, { requireMfa: false });
     if (!accessEval.allowed) {
       db.appendAuditLog({
@@ -1100,8 +1144,9 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
           errorMessage: 'Локальная ошибка расшифровки настроек 2FA. Обратитесь к администратору (проверьте ключ шифрования).',
         });
       }
-      const matchedStep = matchTotpStep(activeSecret, totpCode);
-      if (matchedStep === null || (userRow.mfa_last_used_step !== null && matchedStep <= Number(userRow.mfa_last_used_step))) {
+      if (!consumeTotp(db, userRow.id, activeSecret, totpCode)) {
+        const mfaFails = bumpBucket(db, `oauth:mfa:${userRow.id}`, 15 * 60_000);
+        if (mfaFails >= 5) blockBucket(db, `oauth:mfa:${userRow.id}`, Date.now() + 15 * 60_000);
         return renderOAuthAuthorizePage({
           db,
           cfg,
@@ -1114,7 +1159,7 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
           errorMessage: '2FA уже включена для этого аккаунта. Введите актуальный 6-значный код из приложения-аутентификатора.',
         });
       }
-      db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', matchedStep, userRow.id);
+      db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', `oauth:mfa:${userRow.id}`);
       return issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApprovedInput, ip, userAgent, res, { authMode: 'inline_mfa_already_enabled' });
     }
 
@@ -1149,6 +1194,8 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
     }
     const matchedStep = matchTotpStep(pendingSecret, totpCode);
     if (matchedStep === null) {
+      const mfaFails = bumpBucket(db, `oauth:mfa:${userRow.id}`, 15 * 60_000);
+      if (mfaFails >= 5) blockBucket(db, `oauth:mfa:${userRow.id}`, Date.now() + 15 * 60_000);
       db.appendAuditLog({
         actorUserId: userRow.id,
         actorRole: userRow.access,
@@ -1173,16 +1220,28 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
       });
     }
 
-    db.run(
-      `UPDATE users
-       SET mfa_secret_enc = ?, mfa_enabled = 1, mfa_pending_secret_enc = NULL,
-           mfa_pending_expires_at = NULL, mfa_last_used_step = ?, updated_at = ?
-       WHERE id = ?`,
-      encryptField(pendingSecret, mfaSubkey(cfg), `user:${userRow.id}`),
-      matchedStep,
-      utcNowSql(),
-      userRow.id
-    );
+    const recoveryCodes = newRecoveryCodes();
+    const nowMs = Date.now();
+    const nowSql = utcNowSql();
+    db.tx(() => {
+      const upd = db.run(
+        `UPDATE users
+         SET mfa_secret_enc = ?, mfa_enabled = 1, mfa_pending_secret_enc = NULL,
+             mfa_pending_expires_at = NULL, mfa_last_used_step = ?, updated_at = ?
+         WHERE id = ? AND mfa_pending_secret_enc IS NOT NULL`,
+        encryptField(pendingSecret, mfaSubkey(cfg), `user:${userRow.id}`),
+        matchedStep,
+        nowSql,
+        userRow.id
+      );
+      if (upd.changes !== 1) throw new HttpError(400, 'Время настройки 2FA истекло.');
+      storeRecoveryCodes(db, userRow.id, recoveryCodes);
+      db.run(
+        "UPDATE sessions SET revoked_at = ?, revoked_reason = 'mfa_changed' WHERE user_id = ? AND revoked_at IS NULL",
+        nowMs, userRow.id
+      );
+    });
+    db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', `oauth:mfa:${userRow.id}`);
     db.appendAuditLog({
       actorUserId: userRow.id,
       actorRole: userRow.access,
@@ -1200,20 +1259,37 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
   // Mode 3: Standard email + password + TOTP credentials (backward-compatible default)
   const email = String(body.email || '').trim().toLowerCase();
   const password = String(body.password || '');
+  const nowCredMs = Date.now();
+  const ipKey = `ip:${ip || 'unknown'}`;
+  const pairKey = `pair:${ip || 'unknown'}|${email || 'empty'}`;
+  const acctKey = `acct:${email || 'empty'}`;
+  assertNotBlocked(db, ipKey, 'Слишком много неудачных попыток входа с вашего адреса. Попробуйте позже.', nowCredMs);
+  assertNotBlocked(db, pairKey, 'Слишком много неудачных попыток. Повторите позже.', nowCredMs);
+  if (accountUnderAttack(db, email, nowCredMs)) {
+    throw new HttpError(429, 'Вход временно ограничен из-за подозрительной активности.', 'ACCOUNT_PROTECTED');
+  }
 
   const userRow = db.get(
     `SELECT id, name, email, password_hash, access, active, mfa_enabled, mfa_secret_enc,
             mfa_pending_secret_enc, mfa_pending_expires_at, mfa_last_used_step,
+            must_change_password,
             COALESCE(account_status, 'active') AS account_status, deleted_at
      FROM users WHERE lower(email) = ?`,
     email
   );
-  const passCheck = userRow
+  const isNonLoginHash = Boolean(userRow && /^!(?:pending|deleted):/.test(String(userRow.password_hash || '')));
+  const passCheck = (userRow && !isNonLoginHash)
     ? await verifyPassword(password, userRow.password_hash)
     : await verifyPassword(password, DUMMY_PASSWORD_HASH).then(() => ({ valid: false }));
   const passOk = Boolean(passCheck?.valid);
 
   if (!userRow || !passOk || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active') {
+    const ipFails = bumpBucket(db, ipKey, 15 * 60_000, nowCredMs);
+    if (ipFails >= 30) blockBucket(db, ipKey, nowCredMs + 15 * 60_000);
+    const pairFails = bumpBucket(db, pairKey, 15 * 60_000, nowCredMs);
+    if (pairFails >= 5) blockBucket(db, pairKey, nowCredMs + 15 * 60_000);
+    else if (pairFails > 2) blockBucket(db, pairKey, nowCredMs + Math.min(30_000, 1000 * 2 ** (pairFails - 2)));
+    bumpBucket(db, acctKey, 60 * 60_000, nowCredMs);
     db.appendAuditLog({
       actorUserId: userRow?.id || null,
       actorRole: userRow?.access || null,
@@ -1235,6 +1311,18 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
       prefillEmail: email,
       selectedScopes: requestedPreCheck,
       errorMessage: 'Неверный email, пароль или учётная запись отключена',
+    });
+  }
+  if (Number(userRow.must_change_password) === 1) {
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      errorMessage: 'Необходимо сначала сменить временный пароль в веб-интерфейсе SmartTech PM.',
     });
   }
 
@@ -1330,31 +1418,9 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
   }
 
   const matchedStep = matchTotpStep(totpSecret, totpCode);
-  if (matchedStep !== null && userRow.mfa_last_used_step !== null && matchedStep <= Number(userRow.mfa_last_used_step)) {
-    db.appendAuditLog({
-      actorUserId: userRow.id,
-      actorRole: userRow.access,
-      action: 'mcp.oauth_authorize_denied',
-      targetType: 'mcp_oauth_client',
-      targetId: authParams.client.clientId,
-      status: 'denied',
-      ipAddress: ip,
-      userAgent,
-      details: { reason: 'replayed_totp' },
-    });
-    return renderOAuthAuthorizePage({
-      db,
-      cfg,
-      req,
-      res,
-      authParams,
-      switchAccount: true,
-      prefillEmail: email,
-      selectedScopes: requestedPreCheck,
-      errorMessage: 'Этот код 2FA уже был использован в текущем 30-секундном интервале (например, при входе в SmartTech PM). Подождите 5–25 секунд до появления следующего кода или войдите в SmartTech PM в этом же браузере.',
-    });
-  }
   if (matchedStep === null) {
+    const pairFails = bumpBucket(db, pairKey, 15 * 60_000, Date.now());
+    if (pairFails >= 5) blockBucket(db, pairKey, Date.now() + 15 * 60_000);
     db.appendAuditLog({
       actorUserId: userRow.id,
       actorRole: userRow.access,
@@ -1378,8 +1444,35 @@ export async function handleOAuthAuthorizePost(db, cfg, req, res, body, ip, user
       errorMessage: 'Неверный код 2FA (TOTP). Проверьте время на устройстве и введите актуальный 6-значный код.',
     });
   }
-
-  db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', matchedStep, userRow.id);
+  const cas = db.run(
+    'UPDATE users SET mfa_last_used_step = ? WHERE id = ? AND (mfa_last_used_step IS NULL OR mfa_last_used_step < ?)',
+    matchedStep, userRow.id, matchedStep
+  );
+  if (cas.changes !== 1) {
+    db.appendAuditLog({
+      actorUserId: userRow.id,
+      actorRole: userRow.access,
+      action: 'mcp.oauth_authorize_denied',
+      targetType: 'mcp_oauth_client',
+      targetId: authParams.client.clientId,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { reason: 'replayed_totp' },
+    });
+    return renderOAuthAuthorizePage({
+      db,
+      cfg,
+      req,
+      res,
+      authParams,
+      switchAccount: true,
+      prefillEmail: email,
+      selectedScopes: requestedPreCheck,
+      errorMessage: 'Этот код 2FA уже был использован в текущем 30-секундном интервале (например, при входе в SmartTech PM). Подождите 5–25 секунд до появления следующего кода или войдите в SmartTech PM в этом же браузере.',
+    });
+  }
+  db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', pairKey);
   return issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApprovedInput, ip, userAgent, res, { authMode: 'credentials' });
 }
 
@@ -1754,33 +1847,30 @@ export function revokeAllUserMcpConnections(db, userId, reason = 'security_chang
 /**
  * Distributed per-user rate limit across multiple Passenger workers (default 120 req/min).
  */
-export function checkDistributedMcpRateLimit(db, bucketKey, maxPerMin = 120) {
+export function checkDistributedMcpRateLimit(db, bucketKey, maxPerMin = 120, cost = 1) {
   const windowMs = 60_000;
   const nowMs = Date.now();
   const windowStart = Math.floor(nowMs / windowMs) * windowMs;
   const nowSql = utcNowSql();
-  const existing = db.get('SELECT window_start AS windowStart, request_count AS requestCount FROM mcp_rate_limits WHERE bucket_key = ?', bucketKey);
-  if (!existing || Number(existing.windowStart) !== windowStart) {
-    db.run(
-      `INSERT INTO mcp_rate_limits (bucket_key, window_start, request_count, updated_at)
-       VALUES (?, ?, 1, ?)
-       ON CONFLICT(bucket_key) DO UPDATE SET window_start = excluded.window_start, request_count = 1, updated_at = excluded.updated_at`,
-      bucketKey, windowStart, nowSql
-    );
-    return { allowed: true, remaining: Math.max(0, maxPerMin - 1), retryAfterSec: 0 };
-  }
-  const nextCount = Number(existing.requestCount || 0) + 1;
+  const delta = Math.max(1, Math.trunc(Number(cost) || 1));
   db.run(
-    'UPDATE mcp_rate_limits SET request_count = ?, updated_at = ? WHERE bucket_key = ?',
-    nextCount, nowSql, bucketKey
+    `INSERT INTO mcp_rate_limits (bucket_key, window_start, request_count, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(bucket_key) DO UPDATE SET
+       request_count = CASE WHEN window_start = excluded.window_start THEN request_count + ? ELSE ? END,
+       window_start = excluded.window_start,
+       updated_at = excluded.updated_at`,
+    bucketKey, windowStart, delta, nowSql, delta, delta
   );
-  if (nextCount > maxPerMin) {
+  const row = db.get('SELECT window_start AS windowStart, request_count AS requestCount FROM mcp_rate_limits WHERE bucket_key = ?', bucketKey);
+  const curCount = Number(row?.requestCount || delta);
+  if (curCount > maxPerMin) {
     const retryAfterSec = Math.max(1, Math.ceil((windowStart + windowMs - nowMs) / 1000));
     const err = new HttpError(429, `Превышен лимит запросов MCP (${maxPerMin}/мин). Повторите через ${retryAfterSec} сек.`, 'MCP_RATE_LIMIT');
     err.retryAfterSec = retryAfterSec;
     throw err;
   }
-  return { allowed: true, remaining: Math.max(0, maxPerMin - nextCount), retryAfterSec: 0 };
+  return { allowed: true, remaining: Math.max(0, maxPerMin - curCount), retryAfterSec: 0 };
 }
 
 /**
@@ -1821,6 +1911,9 @@ export function authenticateMcpBearer(db, cfg, req) {
     throw new HttpError(403, 'Персональные API-токены MCP отключены администратором', 'MCP_PERSONAL_TOKENS_DISABLED');
   }
   if (!row.active || !row.mfaEnabled || row.deletedAt || row.accountStatus !== 'active') return null;
+  if (Number(row.mustChangePassword) === 1) {
+    throw new HttpError(403, 'Необходимо сначала сменить временный пароль', 'MUST_CHANGE_PASSWORD');
+  }
   const bearerAccess = evaluateEmployeeMcpAccess(db, {
     id: row.userId,
     access: row.access,
@@ -1891,10 +1984,14 @@ export function createPersonalMcpToken(db, cfg, req, user, input = {}, ip = '', 
   if (!ptAccess.allowed) {
     throw new HttpError(403, 'Для вашего аккаунта или роли не разрешено создавать MCP токены');
   }
-  const uRow = db.get('SELECT id, mfa_enabled, mfa_secret_enc, mfa_last_used_step FROM users WHERE id = ?', user.id);
+  const uRow = db.get('SELECT id, mfa_enabled, mfa_secret_enc, mfa_last_used_step, must_change_password FROM users WHERE id = ?', user.id);
+  if (Number(uRow?.must_change_password) === 1) {
+    throw new HttpError(403, 'Необходимо сначала сменить временный пароль', 'MUST_CHANGE_PASSWORD');
+  }
   if (!uRow?.mfa_enabled || !uRow.mfa_secret_enc) {
     throw new HttpError(403, 'Для создания персонального токена MCP обязательна 2FA (TOTP)', 'MFA_REQUIRED');
   }
+  assertNotBlocked(db, `mcp:ptoken_mfa:${user.id}`, 'Слишком много неудачных попыток 2FA. Попробуйте позже.');
   const totpCode = String(input.totpCode || '').replace(/\s+/g, '');
   let secret = '';
   try {
@@ -1902,11 +1999,12 @@ export function createPersonalMcpToken(db, cfg, req, user, input = {}, ip = '', 
   } catch {
     throw new HttpError(500, 'Локальная ошибка расшифровки настроек 2FA (проверьте ключ шифрования)', 'MFA_DECRYPT_ERROR');
   }
-  const step = matchTotpStep(secret, totpCode);
-  if (step === null || (uRow.mfa_last_used_step !== null && step <= Number(uRow.mfa_last_used_step))) {
+  if (!consumeTotp(db, user.id, secret, totpCode)) {
+    const fails = bumpBucket(db, `mcp:ptoken_mfa:${user.id}`, 15 * 60_000);
+    if (fails >= 5) blockBucket(db, `mcp:ptoken_mfa:${user.id}`, Date.now() + 15 * 60_000);
     throw new HttpError(401, 'Неверный или уже использованный код 2FA (TOTP)', 'INVALID_TOTP');
   }
-  db.run('UPDATE users SET mfa_last_used_step = ? WHERE id = ?', step, user.id);
+  db.run('DELETE FROM login_rate_limits WHERE bucket_key = ?', `mcp:ptoken_mfa:${user.id}`);
 
   const label = str(input.label || 'Claude Code Token', 'Название токена', { required: true, max: 120 });
   const rawScopes = Array.isArray(input.scopes) ? input.scopes.join(' ') : String(input.scopes || 'pm.read');
@@ -1975,11 +2073,11 @@ export function detectMcpClientFamily(clientName = '', label = '', isVerifiedCla
 
 export function listMcpConnections(db, { userId = null, includeRevoked = false } = {}) {
   try {
-    const where = [];
+    const where = ['u.deleted_at IS NULL', 'u.active = 1'];
     const args = [];
     if (userId) { where.push('c.user_id = ?'); args.push(userId); }
     if (!includeRevoked) where.push('c.revoked_at IS NULL');
-    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const whereSql = `WHERE ${where.join(' AND ')}`;
     const rows = db.all(
       `SELECT c.id, c.user_id AS userId, u.name AS userName, u.email AS userEmail, u.access AS userRole,
               c.client_id AS clientId, c.client_name AS clientName, c.connection_type AS connectionType,
@@ -2040,14 +2138,14 @@ export function getEmployeeMcpPolicy(db, userId) {
     let policyMode = MCP_POLICY_MODES.includes(row.policyMode) ? row.policyMode : (Number(row.enabled) === 1 ? 'allow' : 'deny');
     if (policyMode === 'inherit' && Number(row.enabled) === 0 && !row.policyMode) policyMode = 'deny';
     let allowedScopes = null;
-    if (row.allowedScopesJson) {
+    if (row.allowedScopesJson !== null && row.allowedScopesJson !== undefined && String(row.allowedScopesJson).trim() !== '') {
+      allowedScopes = [];
       try {
         const parsed = JSON.parse(row.allowedScopesJson);
         if (Array.isArray(parsed)) {
-          const clean = [...new Set(parsed.filter(s => MCP_SCOPES.includes(s)))];
-          if (clean.length) allowedScopes = clean;
+          allowedScopes = [...new Set(parsed.filter(s => MCP_SCOPES.includes(s)))];
         }
-      } catch { /* corrupt scopes JSON fails closed below if needed */ }
+      } catch { allowedScopes = []; }
     }
     return {
       exists: true,
@@ -2323,7 +2421,6 @@ export function saveEmployeeMcpPermission(db, actor, userId, input, ip = '', use
     : (curPolicy.allowedScopes ? JSON.stringify(curPolicy.allowedScopes) : null);
 
   const settings = getMcpSettings(db);
-  const willBeDenied = nextPolicyMode === 'deny' || (nextPolicyMode === 'inherit' && !settings.allowedRoles.includes(targetUser.access));
   const nowSql = utcNowSql();
 
   db.tx(() => {
@@ -2332,7 +2429,8 @@ export function saveEmployeeMcpPermission(db, actor, userId, input, ip = '', use
       'UPDATE mcp_employee_permissions SET enabled = ?, policy_mode = ?, allowed_scopes_json = ?, updated_by = ?, updated_at = ? WHERE user_id = ?',
       nextEnabledBit, nextPolicyMode, finalScopesJson, actor.id, nowSql, userId
     );
-    if (willBeDenied) {
+    const evalAfter = evaluateEmployeeMcpAccess(db, targetUser, settings, { requireMfa: false });
+    if (!evalAfter.allowed) {
       db.run(
         "UPDATE mcp_connections SET revoked_at = ?, revoked_by = ?, revoked_reason = 'employee_permission_revoked', updated_at = ? WHERE user_id = ? AND revoked_at IS NULL",
         nowSql, actor.id, nowSql, userId
@@ -2352,7 +2450,7 @@ export function saveEmployeeMcpPermission(db, actor, userId, input, ip = '', use
         enabled: nextEnabledBit === 1,
         policyMode: nextPolicyMode,
         allowedScopes: finalScopesJson ? JSON.parse(finalScopesJson) : null,
-        revokedExisting: willBeDenied,
+        revokedExisting: !evalAfter.allowed,
       },
     });
   });

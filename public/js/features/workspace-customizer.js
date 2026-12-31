@@ -135,6 +135,13 @@
 
   let cachedFeed = null;
   let cachedFeedAt = 0;
+  let cachedFeedUserId = 0;
+
+  function clearSessionCache() {
+    cachedFeed = null;
+    cachedFeedAt = 0;
+    cachedFeedUserId = 0;
+  }
 
   function normalizeClientConfig(raw, bgVersion = 0) {
     const src = raw && typeof raw === 'object' ? raw : {};
@@ -369,6 +376,7 @@
       STATUS_P, PSTAT_CLS, PRIO, PRIO_CLS, btnNewTask, setHeader, fmtDateTime, fmtBytes,
       saveWorkspaceConfig,
     } = host;
+    const isCurrent = typeof host.isCurrent === 'function' ? host.isCurrent : () => true;
     const cfg = normalizeClientConfig(S.me?.workspaceConfig, S.me?.backgroundVersion);
     const dashPrefs = S.me?.preferences?.dashboard || {};
     const meId = Number(S.me?.id || 0);
@@ -404,13 +412,15 @@
     }
 
     const needFeed = visibleWidgets.some(w => ['notifications', 'recent_files', 'support_requests', 'recent_activity'].includes(w.id));
-    let feed = cachedFeed;
-    if (needFeed && (!cachedFeed || Date.now() - cachedFeedAt > 30_000)) {
+    let feed = cachedFeedUserId === meId ? cachedFeed : null;
+    if (needFeed && (cachedFeedUserId !== meId || !cachedFeed || Date.now() - cachedFeedAt > 30_000)) {
       try {
         feed = await api('GET', '/api/workspace/dashboard-feed');
         cachedFeed = feed;
+        cachedFeedUserId = meId;
         cachedFeedAt = Date.now();
       } catch { feed = null; }
+      if (!isCurrent() || !container.isConnected) return;
     }
 
     const scope = dashPrefs.mineOnly
@@ -996,8 +1006,9 @@
       return;
     }
 
-    const originalPrefs = clone(data.preferences);
-    const originalWs = clone(normalizeClientConfig(data.workspaceConfig, data.backgroundVersion));
+    let originalPrefs = clone(data.preferences);
+    let originalWs = clone(normalizeClientConfig(data.workspaceConfig, data.backgroundVersion));
+    if (host.isCurrent && (!host.isCurrent() || !container.isConnected)) return;
     let draftPrefs = clone(data.preferences);
     let draftWs = clone(originalWs);
     let bgVersion = Number(data.backgroundVersion || 0);
@@ -1254,7 +1265,10 @@
           renderCustomizerStudio(container, host);
         } catch (err) { toast(err.message, true); }
       });
-      container.querySelector('#wsSaveBtn')?.addEventListener('click', async () => {
+      container.querySelector('#wsSaveBtn')?.addEventListener('click', async ev => {
+        const saveBtn = ev.currentTarget;
+        if (saveBtn.disabled) return;
+        saveBtn.disabled = true;
         try {
           const r = await api('PUT', '/api/me/workspace-config', {
             fontSize: draftWs.fontSize,
@@ -1285,12 +1299,17 @@
             S.me.workspaceConfig = r.workspaceConfig;
             S.me.preferencesStored = true;
           }
+          originalPrefs = clone(r.preferences);
+          originalWs = clone(normalizeClientConfig(r.workspaceConfig, bgVersion));
           history = [];
           dirty = false;
           applyAllPrefs(r.preferences, r.workspaceConfig, bgVersion);
           toast(tr('Настройки рабочего пространства сохранены'));
           paint();
-        } catch (err) { toast(err.message, true); }
+        } catch (err) {
+          toast(err.message, true);
+          saveBtn.disabled = false;
+        }
       });
 
       // Template cards
@@ -1333,9 +1352,11 @@
           e.dataTransfer?.setData('text/plain', `nav:${navDragId}`);
         });
         row.addEventListener('dragend', () => {
+          navDragId = null;
           row.classList.remove('is-dragging');
           visListEl?.classList.remove('is-drop-zone');
           hidListEl?.classList.remove('is-drop-zone');
+          container.querySelectorAll('.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
         });
         row.addEventListener('dragover', e => {
           if (!navDragId) return;
@@ -1450,7 +1471,11 @@
           row.classList.add('is-dragging');
           e.dataTransfer?.setData('text/plain', `wid:${widgetDragId}`);
         });
-        row.addEventListener('dragend', () => row.classList.remove('is-dragging'));
+        row.addEventListener('dragend', () => {
+          widgetDragId = null;
+          row.classList.remove('is-dragging');
+          container.querySelectorAll('.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
+        });
         row.addEventListener('dragover', e => {
           if (!widgetDragId) return;
           e.preventDefault();
@@ -1539,6 +1564,7 @@
     WIDGET_META,
     TEMPLATE_META,
     DEFAULT_WS_CONFIG,
+    clearSessionCache,
     normalizeClientConfig,
     applyWorkspacePrefs,
     applyPreviewElement,

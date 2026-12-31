@@ -374,6 +374,7 @@ export async function runTaskRemindersSweep(db, cfg, {
        LEFT JOIN projects p ON p.id = t.project_id
        WHERE t.due_date IS NOT NULL AND t.due_date <> ''
          AND COALESCE(t.status, 'todo') NOT IN ('done', 'cancelled')
+         AND COALESCE(t.workflow_status, 'assigned') <> 'archived'
          AND COALESCE(t.approval_stage, 'none') <> 'approved'`
     );
     if (!tasks.length) return stats;

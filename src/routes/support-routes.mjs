@@ -206,13 +206,17 @@ export function registerInternalSupportRoutes(route, { db, workDb, cfg, notify =
     const fileId = Number(params.fileId);
     if (!Number.isInteger(fileId) || fileId <= 0) throw new HttpError(400, 'Некорректный ID файла');
     const att = effectiveDb.get(
-      `SELECT sr.employee_id AS employeeId
+      `SELECT sr.employee_id AS employeeId, COALESCE(m.message_type, '') AS messageType
        FROM support_request_attachments sra
        JOIN support_requests sr ON sr.id = sra.request_id
+       LEFT JOIN support_request_messages m ON m.id = sra.message_id
        WHERE sra.file_id = ? LIMIT 1`,
       fileId
     );
     if (!att) throw new HttpError(404, 'Вложение обращения не найдено');
+    if (att.messageType === 'internal_note' && user.access !== 'super_admin') {
+      throw new HttpError(403, 'Внутреннее вложение доступно только Super Admin');
+    }
     if (!isAdminOrAbove(user) && Number(att.employeeId) !== user.id) {
       throw new HttpError(403, 'Нет доступа к вложению этого обращения');
     }
@@ -543,8 +547,9 @@ export function registerInternalSupportRoutes(route, { db, workDb, cfg, notify =
               sra.uploaded_by AS uploadedBy, COALESCE(u.name, '') AS uploadedByName, sra.created_at AS createdAt
        FROM support_request_attachments sra
        JOIN files f ON f.id = sra.file_id
+       LEFT JOIN support_request_messages m ON m.id = sra.message_id
        LEFT JOIN users u ON u.id = sra.uploaded_by
-       WHERE sra.request_id = ? AND f.status = 'active'
+       WHERE sra.request_id = ? AND f.status = 'active'${user.access === 'super_admin' ? '' : " AND (sra.message_id IS NULL OR COALESCE(m.message_type, '') <> 'internal_note')"}
        ORDER BY sra.id ASC`,
       rid
     ).map(a => ({

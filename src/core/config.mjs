@@ -524,11 +524,26 @@ export function loadConfig(env = process.env, { allowSetupMode = false, lenientS
 
   const host = (env.HOST || '127.0.0.1').trim();
   const trustProxy = env.TRUST_PROXY === '1' || (setupMode && env.TRUST_PROXY !== '0');
+  const trustCloudflare = env.TRUST_CLOUDFLARE === '1';
   const trustedProxies = [];
+  const trustedProxyBlockList = new net.BlockList();
   for (const raw of (env.TRUSTED_PROXIES || '127.0.0.1,::1').split(',').map(s => s.trim()).filter(Boolean)) {
-    const ip = normalizeIp(raw);
-    if (!ip) throw new Error(`TRUSTED_PROXIES must contain literal IP addresses, got: ${raw}`);
-    trustedProxies.push(ip);
+    const slash = raw.indexOf('/');
+    if (slash !== -1) {
+      const netIp = normalizeIp(raw.slice(0, slash));
+      const prefix = Number(raw.slice(slash + 1));
+      const family = netIp ? (net.isIPv4(netIp) ? 'ipv4' : 'ipv6') : '';
+      const maxPrefix = family === 'ipv4' ? 32 : 128;
+      if (!family || !Number.isInteger(prefix) || prefix < 0 || prefix > maxPrefix) {
+        throw new Error(`TRUSTED_PROXIES must contain literal IP addresses or valid CIDRs, got: ${raw}`);
+      }
+      trustedProxyBlockList.addSubnet(netIp, prefix, family);
+    } else {
+      const ip = normalizeIp(raw);
+      if (!ip) throw new Error(`TRUSTED_PROXIES must contain literal IP addresses, got: ${raw}`);
+      trustedProxies.push(ip);
+      trustedProxyBlockList.addAddress(ip, net.isIPv4(ip) ? 'ipv4' : 'ipv6');
+    }
   }
 
   const normalizeOriginEntry = raw => {
@@ -680,7 +695,9 @@ export function loadConfig(env = process.env, { allowSetupMode = false, lenientS
     backupKey,
     cookieSecure,
     trustProxy,
+    trustCloudflare,
     trustedProxies: new Set(trustedProxies),
+    trustedProxyBlockList,
     corsOrigins: new Set(corsOrigins),
     accessTokenTtlSec: Math.max(60, Number(env.ACCESS_TOKEN_TTL_SEC) || 900),
     refreshTokenDays: Math.max(1, Number(env.REFRESH_TOKEN_DAYS) || 14),

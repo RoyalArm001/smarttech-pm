@@ -5,6 +5,7 @@
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   let activeTourEl = null;
+  let activeTourCleanup = null;
   let activeWizardDlg = null;
 
   function buildPlatformTourSteps({ canOpenView, isReviewer }) {
@@ -117,10 +118,15 @@
     overlay.querySelector('#obTourSkip').onclick = () => finish('skip');
     overlay.querySelector('#obTourPause').onclick = () => finish('pause');
     window.addEventListener('resize', positionStep);
+    activeTourCleanup = () => window.removeEventListener('resize', positionStep);
     positionStep();
   }
 
   function stopTour() {
+    if (activeTourCleanup) {
+      activeTourCleanup();
+      activeTourCleanup = null;
+    }
     if (activeTourEl) {
       activeTourEl.remove();
       activeTourEl = null;

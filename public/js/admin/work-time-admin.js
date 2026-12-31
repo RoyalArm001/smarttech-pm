@@ -183,7 +183,9 @@
       `<button type="button" class="btn sm" id="wtExportCsvBtn">${esc(tr('Экспорт CSV'))}</button> <button type="button" class="btn sm" id="wtRefreshBtn">${esc(tr('Обновить'))}</button>`
     );
 
+    let wtLoadSeq = 0;
     const loadAndPaint = async () => {
+      const seq = ++wtLoadSeq;
       const qs = new URLSearchParams({ period: uiState.period });
       if (uiState.period === 'custom' && uiState.dateFrom && uiState.dateTo) {
         qs.set('dateFrom', uiState.dateFrom);
@@ -197,11 +199,11 @@
       try {
         data = await api('GET', `/api/admin/work-time?${qs.toString()}`);
       } catch (err) {
-        if (!isCurrent()) return;
+        if (seq !== wtLoadSeq || !isCurrent()) return;
         root.innerHTML = `<div class="alert-banner alert-bad">${esc(err?.message || tr('Не удалось загрузить отчёт рабочего времени'))}</div>`;
         return;
       }
-      if (!isCurrent()) return;
+      if (seq !== wtLoadSeq || !isCurrent() || !root.isConnected) return;
       uiState.data = data;
 
       const s = data.summary || {};

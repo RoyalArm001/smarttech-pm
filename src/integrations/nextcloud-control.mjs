@@ -1227,6 +1227,8 @@ export async function governedNextcloudRequest(rawUrl, cfg, {
         });
       } else if (status === 502 || status === 503 || status === 504) {
         recordRuntimeUpstreamFailure(activeDb, origin, `HTTP_${status}`, settings, { isHalfOpenProbe: claimedHalfOpen, isBg });
+      } else if (status >= 500) {
+        recordRuntimeUpstreamFailure(activeDb, origin, `HTTP_${status}`, settings, { isHalfOpenProbe: claimedHalfOpen, isBg });
       } else {
         recordRuntimeSuccess(activeDb, origin, durationMs, settings);
       }

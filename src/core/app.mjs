@@ -336,6 +336,14 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
 
   const handler = createRequestHandler({ db: dbProxy, cfg, routes });
   const server = http.createServer(handler);
+  // Protect standalone/upstream listeners from Slowloris and hung sockets while allowing slow authenticated transfers.
+  server.headersTimeout = 15_000;
+  server.requestTimeout = 120_000;
+  server.keepAliveTimeout = 5_000;
+  server.maxHeadersCount = 64;
+  server.maxRequestsPerSocket = 1000;
+  server.maxConnections = 512;
+  server.setTimeout(30_000);
 
   return {
     cfg,
@@ -369,10 +377,23 @@ export function createApp(env = process.env, { allowSetupMode = false, strictSmt
       if (startupAutoUpdateTimer) clearTimeout(startupAutoUpdateTimer);
       if (autoUpdateTimer) clearInterval(autoUpdateTimer);
       return new Promise(resolve => {
-        server.close(() => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
           try { dbProxy.close(); } catch { /* ignore */ }
           resolve();
+        };
+        const forceTimer = setTimeout(() => {
+          try { server.closeAllConnections?.(); } catch { /* ignore */ }
+          finish();
+        }, 3000);
+        forceTimer.unref();
+        server.close(() => {
+          clearTimeout(forceTimer);
+          finish();
         });
+        try { server.closeIdleConnections?.(); } catch { /* ignore */ }
       });
     },
   };

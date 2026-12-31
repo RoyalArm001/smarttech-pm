@@ -587,6 +587,7 @@
     let selectedSubmitLinkIds = new Set();
     let editPanelOpen = false;
     let pendingCommentDrive = [];
+    let savedCommentText = '';
     let commentMentionCtrl = null;
     let loadedCommentsOnce = false;
 
@@ -601,6 +602,8 @@
       if (!closeCheck()) ev.preventDefault();
     });
     dlg.addEventListener('close', () => {
+      commentMentionCtrl?.destroy?.();
+      commentMentionCtrl = null;
       if (activeWsDlg === dlg) activeWsDlg = null;
       dlg.remove();
     });
@@ -637,6 +640,7 @@
       } else {
         draftValue = prevDraft;
       }
+      if (activeTab === 'comments') loadedCommentsOnce = false;
       render();
       onBoardRefresh?.();
     };
@@ -1227,6 +1231,10 @@
       const t = ws.task;
       const p = ws.permissions;
       const shell = dlg.querySelector('.tw-ws-shell');
+      const liveCommentInput = shell?.querySelector('#cText');
+      if (liveCommentInput) savedCommentText = liveCommentInput.value;
+      commentMentionCtrl?.destroy?.();
+      commentMentionCtrl = null;
       const rem = fmtRemaining(t);
       const prioText = tr(t.priority === 'low' ? 'Низкий' : (t.priority === 'medium' ? 'Средний' : (t.priority === 'high' ? 'Высокий' : 'Критичный')));
       const prioCls = t.priority === 'critical' ? 'b-bad' : (t.priority === 'high' ? 'b-warn' : (t.priority === 'low' ? 'b-mute' : ''));
@@ -1298,7 +1306,11 @@
       shell.querySelectorAll('[data-tw-act]').forEach(btn => {
         btn.onclick = async () => {
           const act = btn.dataset.twAct;
-          if (act === 'toggle-fs') { isFullscreen = !isFullscreen; render(); }
+          if (act === 'toggle-fs') {
+            isFullscreen = !isFullscreen;
+            if (activeTab === 'comments') loadedCommentsOnce = false;
+            render();
+          }
           else if (act === 'close') requestClose();
           else if (act === 'start') {
             try {
@@ -1536,7 +1548,11 @@
         const cText = shell.querySelector('#cText');
         const cSend = shell.querySelector('#cSend');
         if (cText) {
-          cText.oninput = () => { commentDirty = Boolean(cText.value.trim() || pendingCommentDrive.length); };
+          cText.value = savedCommentText;
+          cText.oninput = () => {
+            savedCommentText = cText.value;
+            commentDirty = Boolean(cText.value.trim() || pendingCommentDrive.length);
+          };
           commentMentionCtrl = attachMentionAutocomplete({
             textarea: cText, chipsEl: shell.querySelector('#cMentionChips'),
             getCandidates: () => api('GET', `/api/mentions/candidates?taskId=${t.id}`).catch(() => []),
@@ -1550,6 +1566,8 @@
             btn.onclick = () => { pendingCommentDrive.splice(Number(btn.dataset.gdChipDel), 1); commentDirty = Boolean(cText?.value.trim() || pendingCommentDrive.length); renderPendingGd(); };
           });
         };
+        renderPendingGd();
+        commentDirty = Boolean(savedCommentText.trim() || pendingCommentDrive.length);
         shell.querySelector('#cGoogleDriveBtn')?.addEventListener('click', () => {
           window.SmartTechIntegrations?.pickGoogleDriveFile?.({
             returnView: getCurrentView(),
@@ -1582,7 +1600,7 @@
                 }
                 await sendDeferredNotification(`/api/tasks/${t.id}/comments/${created.id}/notify`, {}, '');
               }
-              cText.value = ''; commentMentionCtrl?.reset?.(); pendingCommentDrive = []; commentDirty = false;
+              cText.value = ''; savedCommentText = ''; commentMentionCtrl?.reset?.(); pendingCommentDrive = []; commentDirty = false;
               renderPendingGd();
               ws.commentCount = Number(ws.commentCount || 0) + 1;
               await loadComments(t.id);

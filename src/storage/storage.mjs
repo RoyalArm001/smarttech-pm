@@ -471,32 +471,50 @@ export function runStorageCleanup(db, cfg, { reason = 'scheduled' } = {}) {
   return report;
 }
 
+function withBlobLock(db, sha256, fn) {
+  if (db?.engine !== 'mysql' || !sha256) return fn();
+  const lockName = `st_blob_${String(sha256).slice(0, 48)}`;
+  const res = db.get('SELECT GET_LOCK(?, 10) AS acquired', lockName);
+  if (!res || Number(res.acquired) !== 1) {
+    throw new HttpError(503, 'Хранилище временно занято, повторите попытку');
+  }
+  try {
+    return fn();
+  } finally {
+    try { db.get('SELECT RELEASE_LOCK(?) AS released', lockName); } catch { /* ignore release failure */ }
+  }
+}
+
 export function purgeFileRecord(db, cfg, fileId, { report = null } = {}) {
+  const initial = db.get('SELECT id, blob_sha256 FROM files WHERE id = ?', fileId);
+  if (!initial) return;
   let orphanStored = null;
-  db.tx(() => {
-    const file = db.get('SELECT id, blob_sha256 FROM files WHERE id = ?', fileId);
-    if (!file) return;
-    try {
-      db.run("DELETE FROM external_file_links WHERE provider = 'platform' AND remote_file_id = ?", String(fileId));
-    } catch (err) {
-      if (!isMissingSchemaError(err)) throw err;
-    }
-    db.run('DELETE FROM files WHERE id = ?', fileId);
-    db.run('UPDATE file_blobs SET ref_count = CASE WHEN ref_count > 1 THEN ref_count - 1 ELSE 0 END WHERE sha256 = ?', file.blob_sha256);
-    const blob = db.get('SELECT sha256, stored_name, ref_count FROM file_blobs WHERE sha256 = ?', file.blob_sha256);
-    if (blob && blob.ref_count <= 0) {
-      db.run('DELETE FROM file_blobs WHERE sha256 = ?', blob.sha256);
-      orphanStored = blob.stored_name;
+  withBlobLock(db, initial.blob_sha256, () => {
+    db.tx(() => {
+      const file = db.get('SELECT id, blob_sha256 FROM files WHERE id = ?', fileId);
+      if (!file) return;
+      try {
+        db.run("DELETE FROM external_file_links WHERE provider = 'platform' AND remote_file_id = ?", String(fileId));
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+      }
+      db.run('DELETE FROM files WHERE id = ?', fileId);
+      db.run('UPDATE file_blobs SET ref_count = CASE WHEN ref_count > 1 THEN ref_count - 1 ELSE 0 END WHERE sha256 = ?', file.blob_sha256);
+      const blob = db.get('SELECT sha256, stored_name, ref_count FROM file_blobs WHERE sha256 = ?', file.blob_sha256);
+      if (blob && blob.ref_count <= 0) {
+        db.run('DELETE FROM file_blobs WHERE sha256 = ?', blob.sha256);
+        orphanStored = blob.stored_name;
+      }
+    });
+    if (orphanStored) {
+      const blobsRoot = path.resolve(cfg.uploadsDir, 'blobs');
+      const target = path.resolve(cfg.uploadsDir, orphanStored);
+      if (target.startsWith(blobsRoot + path.sep)) {
+        fs.rmSync(target, { force: true });
+        if (report) report.freedBlobFiles++;
+      }
     }
   });
-  if (orphanStored) {
-    const blobsRoot = path.resolve(cfg.uploadsDir, 'blobs');
-    const target = path.resolve(cfg.uploadsDir, orphanStored);
-    if (target.startsWith(blobsRoot + path.sep)) {
-      fs.rmSync(target, { force: true });
-      if (report) report.freedBlobFiles++;
-    }
-  }
 }
 
 /* ================= Streaming Encrypted Upload & Download ================= */
@@ -644,6 +662,10 @@ export async function handleStreamingUpload(db, cfg, req, user, {
         throw new HttpError(413, 'Превышен допустимый размер файла или квота пользователя/диска');
       }
 
+      if ((ext === '.txt' || ext === '.csv') && buf.includes(0x00)) {
+        throw new HttpError(400, 'Текстовый файл содержит бинарные NUL-байты');
+      }
+
       if (headBuf.length < 64) {
         headBuf = Buffer.concat([headBuf, buf.subarray(0, 64 - headBuf.length)]);
         if (!headerChecked && headBuf.length >= 12) {
@@ -687,53 +709,55 @@ export async function handleStreamingUpload(db, cfg, req, user, {
     let deduplicated = false;
     let fileId;
 
-    db.tx(() => {
-      db.run('DELETE FROM upload_reservations WHERE reservation_id = ?', reservationId);
+    withBlobLock(db, sha256, () => {
+      db.tx(() => {
+        db.run('DELETE FROM upload_reservations WHERE reservation_id = ?', reservationId);
 
-      // Final atomic quota + disk protection re-check before committing metadata
-      const finalQuota = getEffectiveUserQuota(db, user.id);
-      if (totalPlainBytes > finalQuota.freeBytes) {
-        throw new HttpError(413, 'Превышена квота дискового пространства пользователя');
-      }
-      if (totalPlainBytes > finalQuota.dailyUploadRemaining) {
-        throw new HttpError(429, 'Превышен дневной лимит загрузки');
-      }
-      const freshDisk = getDiskAndStorageStats(db, cfg);
-      if (freshDisk.protectionLevel === 'upload_blocked' || freshDisk.protectionLevel === 'critical' || totalPlainBytes > freshDisk.availableBytes) {
-        throw new HttpError(507, 'Недостаточно свободного места на диске');
-      }
-
-      const existingBlob = db.get('SELECT sha256 FROM file_blobs WHERE sha256 = ?', sha256);
-      if (existingBlob && fs.existsSync(blobFullPath)) {
-        db.run('UPDATE file_blobs SET ref_count = ref_count + 1 WHERE sha256 = ?', sha256);
-        deduplicated = true;
-      } else {
-        if (existingBlob) {
-          db.run('UPDATE file_blobs SET ref_count = ref_count + 1, encrypted_bytes = ? WHERE sha256 = ?', totalEncryptedBytes, sha256);
-        } else {
-          db.run(
-            'INSERT INTO file_blobs (sha256, stored_name, size_bytes, encrypted_bytes, ref_count) VALUES (?, ?, ?, ?, 1)',
-            sha256, storedName, totalPlainBytes, totalEncryptedBytes
-          );
+        // Final atomic quota + disk protection re-check before committing metadata
+        const finalQuota = getEffectiveUserQuota(db, user.id);
+        if (totalPlainBytes > finalQuota.freeBytes) {
+          throw new HttpError(413, 'Превышена квота дискового пространства пользователя');
         }
-      }
+        if (totalPlainBytes > finalQuota.dailyUploadRemaining) {
+          throw new HttpError(429, 'Превышен дневной лимит загрузки');
+        }
+        const freshDisk = getDiskAndStorageStats(db, cfg);
+        if (freshDisk.protectionLevel === 'upload_blocked' || freshDisk.protectionLevel === 'critical' || totalPlainBytes > freshDisk.availableBytes) {
+          throw new HttpError(507, 'Недостаточно свободного места на диске');
+        }
 
-      const ins = db.run(
-        `INSERT INTO files (uuid, owner_id, folder_id, task_id, project_id, blob_sha256, original_name, mime_type, ext, size_bytes, status, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
-        fileUuid, user.id, folderId, taskId, resolvedProjectId, sha256, safeName, mimeType, ext, totalPlainBytes, expiresAt
-      );
-      fileId = Number(ins.lastInsertRowid);
-      onStored?.({ id: fileId, sizeBytes: totalPlainBytes, mimeType, name: safeName });
+        const existingBlob = db.get('SELECT sha256 FROM file_blobs WHERE sha256 = ?', sha256);
+        if (existingBlob && fs.existsSync(blobFullPath)) {
+          db.run('UPDATE file_blobs SET ref_count = ref_count + 1 WHERE sha256 = ?', sha256);
+          deduplicated = true;
+        } else {
+          if (existingBlob) {
+            db.run('UPDATE file_blobs SET ref_count = ref_count + 1, encrypted_bytes = ? WHERE sha256 = ?', totalEncryptedBytes, sha256);
+          } else {
+            db.run(
+              'INSERT INTO file_blobs (sha256, stored_name, size_bytes, encrypted_bytes, ref_count) VALUES (?, ?, ?, ?, 1)',
+              sha256, storedName, totalPlainBytes, totalEncryptedBytes
+            );
+          }
+        }
 
-      db.run(
-        "INSERT INTO file_transfer_logs (user_id, file_id, direction, bytes, status, ip_address) VALUES (?, ?, 'upload', ?, 'completed', ?)",
-        user.id, fileId, totalPlainBytes, ip
-      );
-      if (!deduplicated) {
-        fs.renameSync(tmpPath, blobFullPath);
-        hardenFilePermissions(blobFullPath);
-      }
+        const ins = db.run(
+          `INSERT INTO files (uuid, owner_id, folder_id, task_id, project_id, blob_sha256, original_name, mime_type, ext, size_bytes, status, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+          fileUuid, user.id, folderId, taskId, resolvedProjectId, sha256, safeName, mimeType, ext, totalPlainBytes, expiresAt
+        );
+        fileId = Number(ins.lastInsertRowid);
+        onStored?.({ id: fileId, sizeBytes: totalPlainBytes, mimeType, name: safeName });
+
+        db.run(
+          "INSERT INTO file_transfer_logs (user_id, file_id, direction, bytes, status, ip_address) VALUES (?, ?, 'upload', ?, 'completed', ?)",
+          user.id, fileId, totalPlainBytes, ip
+        );
+        if (!deduplicated) {
+          fs.renameSync(tmpPath, blobFullPath);
+          hardenFilePermissions(blobFullPath);
+        }
+      });
     });
 
     if (deduplicated) {
@@ -778,8 +802,21 @@ export async function handleStreamingUpload(db, cfg, req, user, {
 
 export function canUserAccessFile(db, user, file, { requireDownload = false } = {}) {
   if (!user || !file) return false;
-  if (isAdminOrAbove(user)) return true;
+  if (user.access === 'super_admin') return true;
   if (file.ownerId === user.id) return true;
+  try {
+    const internalNoteAtt = db.get(
+      `SELECT m.message_type AS messageType
+       FROM support_request_attachments sra
+       JOIN support_request_messages m ON m.id = sra.message_id
+       WHERE sra.file_id = ? AND m.message_type = 'internal_note' LIMIT 1`,
+      file.id
+    );
+    if (internalNoteAtt) return false;
+  } catch (err) {
+    if (!isMissingSchemaError(err)) throw err;
+  }
+  if (isAdminOrAbove(user)) return true;
   if (file.status !== 'active') return false;
 
   const share = db.get(
@@ -862,13 +899,14 @@ export function canUserAccessFile(db, user, file, { requireDownload = false } = 
   } catch (err) {
     if (!isMissingSchemaError(err)) throw err;
   }
-  // v018: a file attached to a support request is readable by the request owner (and admins/super_admins handled above).
+  // v018: a file attached to a support request is readable by the request owner (and super_admin / admins for public replies).
   try {
     const sAtt = db.get(
       `SELECT sr.employee_id AS employeeId
        FROM support_request_attachments sra
        JOIN support_requests sr ON sr.id = sra.request_id
-       WHERE sra.file_id = ? LIMIT 1`,
+       LEFT JOIN support_request_messages m ON m.id = sra.message_id
+       WHERE sra.file_id = ? AND COALESCE(m.message_type, '') <> 'internal_note' LIMIT 1`,
       file.id
     );
     if (sAtt && Number(sAtt.employeeId) === user.id) return true;

@@ -192,7 +192,7 @@ const LEGACY_TASK_COLS = `t.id, t.project_id AS projectId, t.title, t.descriptio
 function hydrateTaskDefaults(t) {
   if (!t) return t;
   const { reminderTz, ...rest } = t;
-  const doneOrCancelled = rest.status === 'done' || rest.status === 'cancelled' || rest.approvalStage === 'approved';
+  const doneOrCancelled = rest.status === 'done' || rest.status === 'cancelled' || rest.approvalStage === 'approved' || rest.workflowStatus === 'archived';
   const win = doneOrCancelled || !rest.due
     ? { state: 'none', overdueDays: 0, overdueMinutes: 0 }
     : evaluateDeadlineWindow(rest.due, Date.now(), reminderTz || DEFAULT_REMINDER_TIMEZONE);
@@ -699,13 +699,17 @@ export function createRoutes(db, cfg, opts = {}) {
       ip,
       userAgent,
     });
+    if (updatedUser.mfaEnabled) {
+      clearWebAuthCookies(res, cfg);
+      return { ok: true, user: updatedUser, mfaRequired: true };
+    }
     const session = issueDirectWebSession(db, cfg, { user: updatedUser, ip, userAgent });
     attachWebAuthCookies(res, cfg, session.issued);
     attachDeviceCookie(res, cfg, session.deviceToken);
     return { ok: true, user: updatedUser, csrfToken: session.issued.csrfToken };
   });
 
-  route('GET', '/api/setup/config', { roles: ['super_admin'], allowDuringSetup: true }, () => ({
+  route('GET', '/api/setup/config', { roles: ['super_admin'], allowDuringSetup: true, allowRestricted: true }, () => ({
     ...setupStatusPayload({ includeDefaults: true }),
     smtp: getSmtpStatusSummary(cfg),
   }));
@@ -763,12 +767,16 @@ export function createRoutes(db, cfg, opts = {}) {
     }
   });
 
-  route('POST', '/api/setup/test-db', { roles: ['super_admin'], allowDuringSetup: true }, async ({ body }) => {
+  route('POST', '/api/setup/test-db', { roles: ['super_admin'], allowDuringSetup: true, allowRestricted: true }, async ({ body }) => {
     const clean = pickAllowed(body, ['dbType', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile']);
     return testDatabaseConnection(cfg, clean, db);
   });
 
-  route('POST', '/api/setup/save', { roles: ['super_admin'], allowDuringSetup: true }, async ({ res, auth, user, body, ip, userAgent }) => {
+  route('POST', '/api/setup/save', { roles: ['super_admin'], allowDuringSetup: true, allowRestricted: true }, async ({ res, auth, user, body, ip, userAgent }) => {
+    const wasSetupMode = Boolean(cfg.setupMode);
+    if (!wasSetupMode && auth.mfaRestricted) {
+      throw new HttpError(403, 'Для изменения настроек системы сначала завершите настройку 2FA', 'MFA_SETUP_REQUIRED');
+    }
     const clean = pickAllowed(body, [
       'appUrl', 'adminEmail', 'adminPassword', 'currentPassword',
       'dbType', 'dbHost', 'dbPort', 'dbName', 'dbUser', 'dbPassword', 'dbSslCaFile',
@@ -824,11 +832,21 @@ export function createRoutes(db, cfg, opts = {}) {
 
     const sessionUser = result.adminUser || user;
     let nextCsrf = createCsrfToken(auth.sessionId, cfg.authSecret);
+    let mfaSetupRequired = false;
+    let requiresLogin = false;
     if (auth.authType === 'cookie' && db.isConnected()) {
-      const nextSess = issueDirectWebSession(db, cfg, { user: sessionUser, ip, userAgent });
-      attachWebAuthCookies(res, cfg, nextSess.issued);
-      attachDeviceCookie(res, cfg, nextSess.deviceToken);
-      nextCsrf = nextSess.issued.csrfToken;
+      if (sessionUser.mfaEnabled && wasSetupMode && auth.mfaRestricted) {
+        clearWebAuthCookies(res, cfg);
+        nextCsrf = '';
+        requiresLogin = true;
+      } else {
+        const restricted = !sessionUser.mfaEnabled && needsMfaEnrollment(cfg, sessionUser);
+        mfaSetupRequired = Boolean(restricted);
+        const nextSess = issueDirectWebSession(db, cfg, { user: sessionUser, ip, userAgent, restricted });
+        attachWebAuthCookies(res, cfg, nextSess.issued);
+        if (!restricted && nextSess.deviceToken) attachDeviceCookie(res, cfg, nextSess.deviceToken);
+        nextCsrf = nextSess.issued.csrfToken;
+      }
     }
 
     clearSetupArtifacts(cfg);
@@ -843,6 +861,8 @@ export function createRoutes(db, cfg, opts = {}) {
       migrated: result.migrated,
       keySources: result.keySources,
       csrfToken: nextCsrf,
+      ...(mfaSetupRequired ? { mfaSetupRequired: true } : {}),
+      ...(requiresLogin ? { requiresLogin: true } : {}),
     };
   });
 
@@ -1736,6 +1756,7 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/auth/logout-all', { allowWhenMustChangePassword: true, allowRestricted: true }, ({ res, user, ip, userAgent }) => {
     const now = Date.now();
     db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'logout_all' WHERE user_id = ? AND revoked_at IS NULL", now, user.id);
+    revokeAllUserMcpConnections(db, user.id, 'logout_all', user.id, ip, userAgent);
     markPresenceSessionEnded(db, { userId: user.id, reason: 'logout_all', nowMs: now });
     clearWebAuthCookies(res, cfg);
     db.appendAuditLog({
@@ -2421,13 +2442,27 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   function pickDefaultManagerId(projectId, preferredId = null) {
-    if (preferredId) {
-      const u = workDb.get('SELECT id, active FROM users WHERE id = ?', preferredId);
-      if (u && u.active) return u.id;
-    }
     const proj = workDb.get('SELECT owner_id AS ownerId FROM projects WHERE id = ?', projectId);
+    const isEligibleManager = u => {
+      if (!u || !u.active) return false;
+      if (['manager', 'admin', 'super_admin'].includes(u.access) || Number(proj?.ownerId) === u.id) return true;
+      try {
+        const lead = workDb.get("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ? AND role = 'lead'", projectId, u.id);
+        return Boolean(lead);
+      } catch (err) {
+        if (!isMissingSchemaError(err)) throw err;
+        return false;
+      }
+    };
+    if (preferredId) {
+      const u = workDb.get('SELECT id, access, active FROM users WHERE id = ?', preferredId);
+      if (!isEligibleManager(u)) {
+        throw new HttpError(400, 'Проверяющим менеджером может быть только активный руководитель проекта, менеджер или администратор');
+      }
+      return u.id;
+    }
     if (proj?.ownerId) {
-      const owner = workDb.get('SELECT id, active FROM users WHERE id = ?', proj.ownerId);
+      const owner = workDb.get('SELECT id, access, active FROM users WHERE id = ?', proj.ownerId);
       if (owner && owner.active) return owner.id;
     }
     const mgr = workDb.get("SELECT id FROM users WHERE active = 1 AND access IN ('manager','admin','super_admin') ORDER BY CASE access WHEN 'manager' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, id LIMIT 1");
@@ -3167,7 +3202,7 @@ export function createRoutes(db, cfg, opts = {}) {
     const visible = accessibleProjectIds(workDb, user);
     let rawTasks = [];
     const runArchiveQuery = (scopeWhere = '', legacyScopeWhere = scopeWhere, params = [], legacyParams = params) => {
-      const archiveCond = "(t.status IN ('done', 'cancelled') OR t.approval_stage = 'approved')";
+      const archiveCond = "(t.status IN ('done', 'cancelled') OR t.approval_stage = 'approved' OR COALESCE(t.workflow_status, 'assigned') = 'archived')";
       const legacyArchiveCond = "t.status = 'done'";
       const fullWhere = scopeWhere ? `WHERE ${archiveCond} AND (${scopeWhere})` : `WHERE ${archiveCond}`;
       const fullLegacyWhere = legacyScopeWhere ? `WHERE ${legacyArchiveCond} AND (${legacyScopeWhere})` : `WHERE ${legacyArchiveCond}`;
@@ -4197,11 +4232,28 @@ export function createRoutes(db, cfg, opts = {}) {
         .filter(id => Number.isInteger(id) && id > 0)
     );
     const t = validateTaskFields(merged, allowExistingTaskUsers);
+    if (t.managerId && Number(t.managerId) !== Number(cur.managerId)) {
+      t.managerId = pickDefaultManagerId(t.projectId, t.managerId);
+    }
     if (t.directorId) pickDefaultDirectorId(t.directorId);
     if (t.projectId !== cur.projectId && !isAdminOrAbove(user) && !canAccessProject(workDb, user, t.projectId)) {
       throw new HttpError(403, 'Нельзя переносить задачу в недоступный проект');
     }
     const proj = workDb.get('SELECT id, name, owner_id AS ownerId FROM projects WHERE id = ?', cur.projectId);
+    const curApprovalStage = cur.approvalStage || 'none';
+    const isUnderApproval = ['manager_review', 'director_review', 'pending_manager', 'pending_director'].includes(curApprovalStage);
+    const isApprovalSupervisor = isAdminOrAbove(user)
+      || (user.access === 'manager' && canAccessProject(workDb, user, cur.projectId))
+      || Number(proj?.ownerId) === user.id;
+    if (isUnderApproval && !isApprovalSupervisor) {
+      const touchesCompletion = (cur.status !== 'done' && t.status === 'done') || t.workflowStatus === 'completed';
+      const altersWorkflowRouting = Number(t.managerId || 0) !== Number(cur.managerId || 0)
+        || Number(t.directorId || 0) !== Number(cur.directorId || 0)
+        || t.projectId !== cur.projectId;
+      if (touchesCompletion || altersWorkflowRouting) {
+        throw new HttpError(403, 'Задача находится на согласовании и не может быть завершена или изменена в обход проверяющего');
+      }
+    }
     const wasArchived = isArchivedTaskRecord(cur);
     const isReopeningArchived = wasArchived && !['done', 'cancelled'].includes(t.status);
     if (isReopeningArchived && !canReopenArchivedTask(user, cur, proj?.ownerId ?? 0)) {
@@ -4481,16 +4533,30 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/tasks/:id/approval', {}, ({ user, params, body, ip, userAgent }) => {
     return requireApprovalSchema(() => {
     const cur = getTaskOrThrow(params.id);
+    if (!canViewTask(workDb, user, cur)) {
+      throw new HttpError(403, 'Нет доступа к этой задаче');
+    }
     const clean = pickAllowed(body, ['action', 'managerId', 'directorId', 'note', 'markDone']);
     const action = oneOf(clean.action, APPROVAL_ACTIONS, '', 'Действие согласования');
     if (!action) throw new HttpError(400, 'Укажите корректное действие согласования');
     const note = clean.note !== undefined ? str(clean.note, 'Комментарий согласования', { max: 1000 }) : '';
-    const stage = cur.approvalStage || 'none';
+    const rawStage = cur.approvalStage || 'none';
+    const stage = rawStage === 'pending_manager'
+      ? 'manager_review'
+      : (rawStage === 'pending_director' ? 'director_review' : rawStage);
     const nowSql = utcNowSql();
-    const proj = workDb.get('SELECT name FROM projects WHERE id = ?', cur.projectId);
+    const proj = workDb.get('SELECT name, owner_id AS ownerId FROM projects WHERE id = ?', cur.projectId);
+    let isProjLead = false;
+    try {
+      isProjLead = Boolean(workDb.get("SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ? AND role = 'lead'", cur.projectId, user.id));
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
 
     const isDirectorRole = ['super_admin', 'admin'].includes(user.access);
-    const isManagerActor = ['manager', 'admin', 'super_admin'].includes(user.access) || cur.managerId === user.id;
+    const isManagerActor = isAdminOrAbove(user)
+      || (user.access === 'manager' && canAccessProject(workDb, user, cur.projectId))
+      || (cur.managerId === user.id && (['manager', 'admin', 'super_admin'].includes(user.access) || Number(proj?.ownerId) === user.id || isProjLead));
 
     let nextStage = stage;
     let nextWorkflow = cur.workflowType || 'task';
@@ -4929,38 +4995,41 @@ export function createRoutes(db, cfg, opts = {}) {
       }
     }
     const mentionedIds = extractMentionedUserIdsForTask(task, text, user.id, rawMentionIds);
-    let r;
-    try {
-      r = workDb.run(
-        'INSERT INTO comments (task_id, user_id, body, mentions_json) VALUES (?, ?, ?, ?)',
-        params.id, user.id, text, JSON.stringify(mentionedIds)
-      );
-    } catch (err) {
-      if (!isMissingSchemaError(err)) throw err;
-      r = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
-    }
-    const commentId = Number(r.lastInsertRowid);
-    for (const f of commentFiles) {
+    const { r } = workDb.tx(() => {
+      let ins;
       try {
-        workDb.run(
-          `INSERT INTO external_file_links (
-             provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
-             internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
-           ) VALUES ('platform', ?, ?, ?, ?, '', '', ?, 'comment', ?, ?, ?, NULL, '', ?)`,
-          String(f.id),
-          String(f.originalName || 'file').slice(0, 255),
-          String(f.mimeType || 'application/octet-stream').slice(0, 120),
-          Number(f.sizeBytes || 0),
-          f.id,
-          task.projectId,
-          task.id,
-          commentId,
-          user.id
+        ins = workDb.run(
+          'INSERT INTO comments (task_id, user_id, body, mentions_json) VALUES (?, ?, ?, ?)',
+          params.id, user.id, text, JSON.stringify(mentionedIds)
         );
       } catch (err) {
         if (!isMissingSchemaError(err)) throw err;
+        ins = workDb.run('INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)', params.id, user.id, text);
       }
-    }
+      const commentId = Number(ins.lastInsertRowid);
+      for (const f of commentFiles) {
+        try {
+          workDb.run(
+            `INSERT INTO external_file_links (
+               provider, remote_file_id, file_name, mime_type, size_bytes, web_url, preview_url,
+               internal_file_id, target_type, project_id, task_id, comment_id, owner_user_id, doc_scope, attached_by
+             ) VALUES ('platform', ?, ?, ?, ?, '', '', ?, 'comment', ?, ?, ?, NULL, '', ?)`,
+            String(f.id),
+            String(f.originalName || 'file').slice(0, 255),
+            String(f.mimeType || 'application/octet-stream').slice(0, 120),
+            Number(f.sizeBytes || 0),
+            f.id,
+            task.projectId,
+            task.id,
+            commentId,
+            user.id
+          );
+        } catch (err) {
+          if (!isMissingSchemaError(err)) throw err;
+        }
+      }
+      return { r: ins };
+    });
     const dispatchCommentNotifications = () => {
       const res = { inserted: 0, errors: [] };
       if (mentionedIds.length) {
@@ -5109,13 +5178,13 @@ export function createRoutes(db, cfg, opts = {}) {
     };
   });
 
-  route('POST', '/api/push/subscribe', { maxBodyBytes: 16 * 1024 }, ({ user, body, ip, userAgent }) => {
+  route('POST', '/api/push/subscribe', { maxBodyBytes: 16 * 1024 }, async ({ user, body, ip, userAgent }) => {
     rejectUnknownFields(body || {}, ['endpoint', 'keys', 'appVersion']);
     const vapid = ensureVapidKeys(db, cfg);
     if (!vapid?.configured) {
       throw new HttpError(503, 'Web Push VAPID недоступен');
     }
-    const saved = upsertPushSubscription(workDb, cfg, {
+    const saved = await upsertPushSubscription(workDb, cfg, {
       userId: user.id,
       endpoint: body?.endpoint,
       keys: body?.keys,
@@ -6255,10 +6324,15 @@ export function createRoutes(db, cfg, opts = {}) {
         );
         if (uid !== user.id) {
           db.run("UPDATE sessions SET revoked_at=?, revoked_reason='admin_password_reset' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
+          revokeAllUserMcpConnections(db, uid, 'admin_password_reset', user.id, ip, userAgent);
         }
       }
+      const permsChanged = (u.permissionsJson ?? null) !== (cur.permissions_json ?? null);
       if (!u.active || u.access !== cur.access || (emailChanged && uid !== user.id)) {
         db.run("UPDATE sessions SET revoked_at=?, revoked_reason='account_or_role_changed' WHERE user_id=? AND revoked_at IS NULL", Date.now(), uid);
+      }
+      if (!u.active || u.access !== cur.access || emailChanged || permsChanged) {
+        revokeAllUserMcpConnections(db, uid, 'account_or_role_changed', user.id, ip, userAgent);
       }
       if (emailChanged) {
         const nowMs = Date.now();
@@ -6350,6 +6424,7 @@ export function createRoutes(db, cfg, opts = {}) {
       "UPDATE sessions SET revoked_at = ?, revoked_reason = 'admin_revoked' WHERE user_id = ? AND revoked_at IS NULL",
       Date.now(), uid
     );
+    revokeAllUserMcpConnections(db, uid, 'admin_revoked', user.id, ip, userAgent);
     db.appendAuditLog({
       actorUserId: user.id,
       actorRole: user.access,

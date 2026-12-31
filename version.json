@@ -1,6 +1,6 @@
 {
-  "version": "2.2.4",
-  "releaseTitle": "v2.2.4 — High-Fidelity OpenXML Excel Preview & Zoom Controls (Schema 031)",
+  "version": "2.2.5",
+  "releaseTitle": "v2.2.5 — HTTP/DDoS Hardening, Auth/MCP/Storage Security & Full-Stack Bug Fixes (Schema 031)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,

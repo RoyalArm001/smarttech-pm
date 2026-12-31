@@ -25,4 +25,23 @@
   </IfModule>
 </FilesMatch>
 
+# Ingress DDoS / Slowloris & oversized header/body protection (Apache / LiteSpeed)
+# Limits request body to 64 MiB (above max encrypted upload default 50 MiB, below unbounded multi-GB floods)
+LimitRequestBody 67108864
+LimitRequestFields 64
+LimitRequestFieldSize 16384
+
+<IfModule mod_reqtimeout.c>
+  RequestReadTimeout header=10-20,MinRate=500 body=20,MinRate=500
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "DENY"
+  Header always set Referrer-Policy "same-origin"
+</IfModule>
+
+# NOTE: If bebest.am is routed through Cloudflare, enable Apache mod_remoteip (RemoteIPHeader CF-Connecting-IP
+# + Cloudflare IP ranges) OR set TRUST_CLOUDFLARE=1 and add Cloudflare CIDRs to TRUSTED_PROXIES in shared/.env.
+
 Options -Indexes -ExecCGI

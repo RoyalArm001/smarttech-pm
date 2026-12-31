@@ -88,11 +88,6 @@
     } catch {
       return '';
     }
-
-    function safeInternalFileUrl(raw) {
-      const value = String(raw || '').trim();
-      return /^\/api\/v1\/files\/\d+\/download(?:\?inline=1)?$/.test(value) ? value : '';
-    }
   }
 
   function safeInternalFileUrl(raw) {
@@ -2111,7 +2106,9 @@
       if (typeof opts.onCancel === 'function') opts.onCancel();
     };
 
+    let pickerLoadSeq = 0;
     const load = async () => {
+      const seq = ++pickerLoadSeq;
       try {
         let items = [];
         let showingDrives = false;
@@ -2129,6 +2126,7 @@
           else if (curFolder) q.set('folderId', curFolder);
           items = (await ctx.api('GET', `/api/integrations/google/files?${q.toString()}`)).items || [];
         }
+        if (seq !== pickerLoadSeq || !opened.dlg?.isConnected) return;
         const footNote = provider === 'nextcloud'
           ? (opts.mode === 'attach'
               ? 'Файл скачивается и сохраняется в хранилище Smart Tech; исходный файл Nextcloud не изменяется.'

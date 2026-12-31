@@ -647,7 +647,7 @@ export function softDeleteEmployee(db, cfg, {
       actorUser.id, nowSql, uid
     );
 
-    // Immediately revoke all sessions, refresh tokens, trusted devices, activation links, reset tokens & MFA challenges.
+    // Immediately revoke all sessions, refresh tokens, trusted devices, MCP tokens, activation links, reset tokens & MFA challenges.
     const revokedSessions = Number(db.run(
       `UPDATE sessions
        SET revoked_at = ?, revoked_reason = 'user_deleted', refresh_token_hash = NULL
@@ -655,6 +655,37 @@ export function softDeleteEmployee(db, cfg, {
       nowMs, uid
     ).changes || 0);
     db.run('DELETE FROM trusted_devices WHERE user_id = ?', uid);
+    try {
+      db.run(
+        "UPDATE mcp_connections SET revoked_at = ?, revoked_reason = 'user_deleted', updated_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        nowSql, nowSql, uid
+      );
+      db.run('UPDATE mcp_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL', nowSql, uid);
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
+    try {
+      const nextFallbackId = replacement?.id ? Number(replacement.id) : null;
+      if (nextFallbackId) {
+        db.run(
+          'UPDATE tasks SET reviewer_id = ? WHERE reviewer_id = ? AND status NOT IN (\'done\', \'cancelled\')',
+          nextFallbackId, uid
+        );
+        db.run(
+          'UPDATE recurring_tasks SET assignee_id = ? WHERE assignee_id = ?',
+          nextFallbackId, uid
+        );
+        db.run(
+          'UPDATE recurring_tasks SET manager_id = ? WHERE manager_id = ?',
+          nextFallbackId, uid
+        );
+      } else {
+        db.run('UPDATE tasks SET reviewer_id = NULL WHERE reviewer_id = ? AND status NOT IN (\'done\', \'cancelled\')', uid);
+        db.run('UPDATE recurring_tasks SET active = 0 WHERE assignee_id = ? OR created_by = ?', uid, uid);
+      }
+    } catch (err) {
+      if (!isMissingSchemaError(err)) throw err;
+    }
     db.run(
       'UPDATE account_activations SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL',
       nowMs, uid
