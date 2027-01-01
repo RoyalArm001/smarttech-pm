@@ -260,6 +260,46 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
       fs.rmSync(v252Dir, { recursive: true, force: true });
     }
   }
+
+  // Verify app.js boots two-part releases (2.6) cleanly and scripts/build.mjs preserves 1.x deployment fixture compatibility
+  const bootTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-appjs-26-'));
+  try {
+    const appRoot = path.join(bootTmp, 'employees-app');
+    const relId = '11111111-1111-4111-8111-111111111111';
+    const relDir = path.join(appRoot, 'releases', relId);
+    fs.mkdirSync(path.join(appRoot, 'shared'), { recursive: true });
+    fs.mkdirSync(path.join(relDir, 'src', 'core'), { recursive: true });
+    fs.mkdirSync(path.join(relDir, 'public'), { recursive: true });
+    fs.copyFileSync(path.join(root, 'app.js'), path.join(appRoot, 'app.js'));
+    fs.writeFileSync(path.join(relDir, 'version.json'), JSON.stringify({ version: '2.6', schema: { min: 11, target: 36, max: 36 } }));
+    fs.writeFileSync(path.join(relDir, 'package.json'), JSON.stringify({ name: 'smarttech-pm', version: '2.6.0' }));
+    fs.writeFileSync(path.join(relDir, 'src', 'core', 'app.mjs'), 'export {};\n');
+    fs.writeFileSync(path.join(relDir, 'public', 'index.html'), '<!doctype html><html></html>\n');
+    fs.writeFileSync(
+      path.join(relDir, 'server.mjs'),
+      "import fs from 'node:fs';\nfs.writeFileSync(process.env.BOOT_MARKER, process.env.RELEASE_INSTANCE || '');\nsetTimeout(() => process.exit(0), 20);\n"
+    );
+    const bootMarker = path.join(bootTmp, 'booted.txt');
+    execFileSync(process.execPath, ['app.js'], {
+      cwd: appRoot,
+      env: { ...process.env, BOOT_MARKER: bootMarker },
+    });
+    assert.equal(fs.readFileSync(bootMarker, 'utf8'), relId);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(appRoot, 'active.json'), 'utf8')).current, relId);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(appRoot, 'shared', 'active.json'), 'utf8')).version, '2.6');
+
+    const legacyFixtureDir = path.join(bootTmp, 'legacy-160');
+    const b160 = cloneWithVersions('1.6.0', '1.6.0');
+    const parsed160 = JSON.parse(b160.bytes.toString('utf8'));
+    for (const [name, data] of Object.entries(parsed160.files)) {
+      const dst = path.join(legacyFixtureDir, name);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, Buffer.from(data, 'base64'));
+    }
+    execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: legacyFixtureDir });
+  } finally {
+    fs.rmSync(bootTmp, { recursive: true, force: true });
+  }
 });
 
 test('1b. Static HTML, Service Workers and both PWA manifests display 2.5 for 2.5.2 and 2.6 for 2.6', () => {

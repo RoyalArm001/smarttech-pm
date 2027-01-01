@@ -14,3 +14,6 @@
 3. **Verification & Release:**
    - Verified `MailBebest.exe --test` (`Smoke.cs`), Velopack `.msi` + `Setup.exe` `build.ps1`, backend `webmail.test.mjs`, `system-admin-center.test.mjs`, `i18n-ui.test.mjs`, and Playwright `browser-system-admin.mjs` + `browser-webmail-connection.mjs`.
    - Committed and pushed `main` and tag `mail-win-v2.3` to `origin`.
+4. **Two-Part `v2.6` CI & Passenger Boot Fix (`app.js`, `scripts/build.mjs`, `scripts/package.mjs`, `tests/deployment/v2-versioning-and-update-notifications.test.mjs`):**
+   - Root cause of `v2.6` CI `hosting` / `server` failures: `app.js` (`verifyReleaseCandidate` `semverRe`) still required 3-part versions and rejected two-part `2.6`, while `scripts/build.mjs` had `requireV2Policy: true` which rejected historical `1.6.0`/`1.6.1` fixtures run inside `lib/deployment.mjs`.
+   - Updated `app.js` `semverRe` to accept both 2-part and 3-part release versions, moved `requireV2Policy: true` to `scripts/package.mjs` (`assertValidReleaseVersion(manifest.version)` retained in `scripts/build.mjs`), added regression assertions booting `app.js` on `2.6` and building `1.6.0`, and verified before pushing to `main`.

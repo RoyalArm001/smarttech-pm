@@ -6,7 +6,7 @@ import { assertValidReleaseVersion, manifest, toTechnicalVersion } from '../lib/
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const json = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
-assertValidReleaseVersion(manifest.version, { requireV2Policy: true });
+assertValidReleaseVersion(manifest.version);
 const expectedPkgVersion = toTechnicalVersion(manifest.version);
 const pkgVer = json('package.json').version;
 const lockVer = json('package-lock.json').version;

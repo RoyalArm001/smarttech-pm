@@ -47,7 +47,7 @@ function writeAtomic(file, text) {
 
 function verifyReleaseCandidate(root, shared, id, schemaVer, { allowLegacyWithoutReceipt = false, allowMinimalEntry = false } = {}) {
   const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-  const semverRe = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+  const semverRe = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})(?:\.(0|[1-9]\d{0,7}))?$/;
   if (!uuidRe.test(String(id || ''))) return null;
   const releasesDir = path.join(root, 'releases');
   const dir = path.join(releasesDir, id);
