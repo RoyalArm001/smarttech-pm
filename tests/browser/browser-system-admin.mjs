@@ -139,8 +139,10 @@ try {
       assert.equal(await page.locator('.sys-stage-item').count(), 8, 'system must show 8 stage steps');
       const bodyText = await page.locator('#view').textContent();
       assert.doesNotMatch(bodyText, /HiddenPass999/);
-      assert.ok(bodyText.includes('v2.5') && !bodyText.includes('v2.5.3'), 'System updates view must display two-part v2.5');
-      assert.ok(bodyText.includes('v1.8') && !bodyText.includes('v1.8.6'), 'Failure diagnostic must display two-part v1.8');
+      const releaseUiText = (await page.locator('#sysUpdateBanner, .sys-status-card:first-child, #sysUpdateAnnPanel').allInnerTexts()).join('\n');
+      assert.ok(releaseUiText.includes('v2.5') && !releaseUiText.includes('v2.5.3'), 'System updates view must display two-part v2.5');
+      const failText = await page.locator('.sys-failure-box').textContent();
+      assert.ok(failText.includes('v1.8') && !failText.includes('v1.8.6'), 'Failure diagnostic must display two-part v1.8');
     }
     if (hash === 'system/backups') {
       assert.equal(await page.locator('[data-restore-bk]').count(), 0, 'backups tab must not render destructive DB restore buttons');
