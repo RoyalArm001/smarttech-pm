@@ -17,6 +17,7 @@ import { openDatabase } from '../../src/db/db.mjs';
 import { initSqliteBackupSchema } from '../../src/db/sqlite-backup.mjs';
 import { createRoutes } from '../../src/routes/routes.mjs';
 import { saveMailSystemSettings, saveUserMailAccount } from '../../src/webmail/webmail-store.mjs';
+import { formatDisplayVersion } from '../../lib/versioning.mjs';
 import { createTestMysqlDb } from '../helpers/helpers.mjs';
 
 const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -104,7 +105,7 @@ async function startFakeImaps({ cert, key, mailboxEmail, mailboxPass }) {
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-mail-pwa-'));
 const password = 'MailPwaStrong#2026!';
-const versionPkg = JSON.parse(fs.readFileSync(path.resolve('version.json'), 'utf8')).version;
+const versionPkg = formatDisplayVersion(JSON.parse(fs.readFileSync(path.resolve('version.json'), 'utf8')).version);
 const { key: keyPath, cert: certPath } = makeSelfSignedCert(dir);
 const cert = fs.readFileSync(certPath, 'utf8');
 const key = fs.readFileSync(keyPath, 'utf8');

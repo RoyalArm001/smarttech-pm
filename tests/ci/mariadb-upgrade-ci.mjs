@@ -207,18 +207,23 @@ const releaseObj = { version: targetMeta.version, digest: bundleDigest, publishe
 
 // Verify genuine v1.7.9 release.mjs inspect() rejects direct two-part targets and accepts the 2.5.3 bridge cleanly
 const { inspect: inspect179 } = await import(pathToFileURL(path.join(v179Dir, 'lib', 'release.mjs')).href);
-assert.throws(() => inspect179(bundleBytes, releaseObj), /Release version mismatch/);
+const cloneBundleVer = (metaVer, pkgVer = metaVer) => {
+  const b = JSON.parse(bundleBytes.toString('utf8'));
+  for (const [f, val] of [['version.json', metaVer], ['package.json', pkgVer], ['package-lock.json', pkgVer]]) {
+    const obj = JSON.parse(Buffer.from(b.files[f], 'base64'));
+    obj.version = val;
+    if (obj.packages?.['']) obj.packages[''].version = val;
+    b.files[f] = Buffer.from(JSON.stringify(obj)).toString('base64');
+  }
+  const bytes = Buffer.from(JSON.stringify(b));
+  return { bytes, rel: { version: metaVer, digest: 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex'), published: new Date().toISOString() } };
+};
+const twoPartObj = targetMeta.version === '2.5.3' ? cloneBundleVer('2.6', '2.6.0') : { bytes: bundleBytes, rel: releaseObj };
+assert.throws(() => inspect179(twoPartObj.bytes, twoPartObj.rel), /Release version mismatch/);
 
-const bridgeBundle = JSON.parse(bundleBytes.toString('utf8'));
-for (const f of ['version.json', 'package.json', 'package-lock.json']) {
-  const obj = JSON.parse(Buffer.from(bridgeBundle.files[f], 'base64'));
-  obj.version = '2.5.3';
-  if (obj.packages?.['']) obj.packages[''].version = '2.5.3';
-  bridgeBundle.files[f] = Buffer.from(JSON.stringify(obj)).toString('base64');
-}
-const bridgeBytes = Buffer.from(JSON.stringify(bridgeBundle));
-const bridgeDigest = 'sha256:' + crypto.createHash('sha256').update(bridgeBytes).digest('hex');
-const bridgeReleaseObj = { version: '2.5.3', digest: bridgeDigest, published: new Date().toISOString() };
+const bridgeBuilt = targetMeta.version === '2.5.3' ? { bytes: bundleBytes, rel: releaseObj } : cloneBundleVer('2.5.3', '2.5.3');
+const bridgeBytes = bridgeBuilt.bytes;
+const bridgeReleaseObj = bridgeBuilt.rel;
 const inspectedBridge = inspect179(bridgeBytes, bridgeReleaseObj);
 assert.equal(inspectedBridge.meta.version, '2.5.3');
 
@@ -283,16 +288,19 @@ assert.equal(quickProbeData.ok, true);
 assert.equal(quickProbeData.instance, vBridgeId);
 
 // Now step from 2.5.3 bridge to two-part target release using two-part-capable worker
+const twoPartTargetRel = twoPartObj.rel;
+const twoPartTargetBytes = twoPartObj.bytes;
+const finalTargetVer = twoPartTargetRel.version;
 const opsDbV26 = openOperations(ctx.shared);
 try {
-  save(opsDbV26, 'latest', releaseObj);
+  save(opsDbV26, 'latest', twoPartTargetRel);
 } finally {
   opsDbV26.close();
 }
 await runWorker(ctx, {
-  latest: async () => releaseObj,
-  byVersion: async ver => (ver === '2.5.3' ? bridgeReleaseObj : releaseObj),
-  download: async rel => (rel?.version === '2.5.3' ? bridgeBytes : bundleBytes),
+  latest: async () => twoPartTargetRel,
+  byVersion: async ver => (ver === '2.5.3' ? bridgeReleaseObj : twoPartTargetRel),
+  download: async rel => (rel?.version === '2.5.3' ? bridgeBytes : twoPartTargetBytes),
   health: async (_ctx, id) => {
     restartPassenger();
     const expectedVer = JSON.parse(fs.readFileSync(path.join(ctx.releases, id, 'version.json'), 'utf8')).version;
@@ -325,19 +333,19 @@ for (const docPath of ['/robots.txt', '/.well-known/security.txt']) {
 fs.appendFileSync(envPath, 'SMTP_HOST=smtp.example.invalid\nSMTP_USER=bot@bebest.am\nSMTP_CA_FILE=/nonexistent/optional-ca.pem\n');
 
 const upgradeServices = {
-  latest: async () => releaseObj,
-  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : releaseObj)),
-  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === '2.5.3' ? bridgeBytes : bundleBytes)),
+  latest: async () => twoPartTargetRel,
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : twoPartTargetRel)),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === '2.5.3' ? bridgeBytes : twoPartTargetBytes)),
   health: async (_ctx, id) => {
     restartPassenger();
-    const ver = id === v179Id ? '1.7.9' : (id === vBridgeId ? '2.5.3' : targetMeta.version);
+    const ver = id === v179Id ? '1.7.9' : (id === vBridgeId ? '2.5.3' : finalTargetVer);
     return (await probePassengerHealth(ctx, id, ver)).verdict;
   },
 };
 
-const postHealth = await probePassengerHealth(ctx, vNewId, targetMeta.version);
+const postHealth = await probePassengerHealth(ctx, vNewId, finalTargetVer);
 assert.equal(postHealth.secure, true);
-assert.equal(postHealth.data.version, targetMeta.version);
+assert.equal(postHealth.data.version, finalTargetVer);
 assert.equal(Number(postHealth.data.schema), Number(targetMeta.schema?.target || 32));
 assert.match(String(postHealth.data.dbVersion || ''), /10\.11.*MariaDB/i);
 
@@ -399,11 +407,11 @@ try {
 let quarantineDownloadCount = 0;
 const failServices = {
   latest: async () => failRelease,
-  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : (ver === targetMeta.version ? releaseObj : failRelease))),
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : (ver === finalTargetVer ? twoPartTargetRel : failRelease))),
   download: async rel => {
     if (rel?.version === '1.7.9') return v179Bytes;
     if (rel?.version === '2.5.3') return bridgeBytes;
-    if (rel?.version === targetMeta.version) return bundleBytes;
+    if (rel?.version === finalTargetVer) return twoPartTargetBytes;
     quarantineDownloadCount++;
     return failBytes;
   },
@@ -455,14 +463,14 @@ try {
 
 const rollbackServices = {
   latest: async () => badActRelease,
-  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : (ver === targetMeta.version ? releaseObj : badActRelease))),
-  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === '2.5.3' ? bridgeBytes : (rel?.version === targetMeta.version ? bundleBytes : badActBytes))),
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : (ver === finalTargetVer ? twoPartTargetRel : badActRelease))),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === '2.5.3' ? bridgeBytes : (rel?.version === finalTargetVer ? twoPartTargetBytes : badActBytes))),
   health: async (_ctx, id) => {
     if (id !== vNewId && id !== vBridgeId && id !== v179Id) {
       throw new Error('Simulated post-cutover Passenger startup failure');
     }
     restartPassenger();
-    const ver = id === v179Id ? '1.7.9' : (id === vBridgeId ? '2.5.3' : targetMeta.version);
+    const ver = id === v179Id ? '1.7.9' : (id === vBridgeId ? '2.5.3' : finalTargetVer);
     return (await probePassengerHealth(ctx, id, ver)).verdict;
   },
 };
@@ -472,8 +480,8 @@ await assert.rejects(
   /previous state restored/i
 );
 assert.equal(readValidPointer(ctx)?.current, vNewId, 'automatic rollback must restore active release back to v1.8.3');
-const rolledBackHealth = await probePassengerHealth(ctx, vNewId, targetMeta.version);
-assert.equal(rolledBackHealth.data.version, targetMeta.version);
+const rolledBackHealth = await probePassengerHealth(ctx, vNewId, finalTargetVer);
+assert.equal(rolledBackHealth.data.version, finalTargetVer);
 
 // Confirm zero artificial 30s/60s sleep waits in maintenance UI reload path while using server-authoritative countdown & jittered refresh
 const maintJs = fs.readFileSync(path.join(repoDir, 'public', 'js', 'core', 'maintenance.js'), 'utf8');

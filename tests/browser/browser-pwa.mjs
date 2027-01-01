@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createApp } from '../../src/core/app.mjs';
+import { formatDisplayVersion } from '../../lib/versioning.mjs';
 import { createTestMysqlDb } from '../helpers/helpers.mjs';
 
 const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -13,7 +14,7 @@ const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE || 'pla
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-pwa-'));
 const mysql = createTestMysqlDb('pwa');
 const password = 'PwaStrong#User2026!';
-const versionPkg = JSON.parse(fs.readFileSync(path.resolve('version.json'), 'utf8')).version;
+const versionPkg = formatDisplayVersion(JSON.parse(fs.readFileSync(path.resolve('version.json'), 'utf8')).version);
 
 const app = createApp({
   NODE_ENV: 'test',

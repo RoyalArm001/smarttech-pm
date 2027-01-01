@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.3 — 2027-01-02
+
+**Transition Bridge Release for Two-Part Versioning & Mail Bebest V2.3 (`2.5.2 → 2.5.3 [display 2.5] → 2.6`, Schema `036`)**
+
+- **Two-Part Transition Compatibility (`v2.5.2 → v2.5.3 → v2.6`):** Packages the complete `v2.6` application (Two-Part Release Versioning updater in `lib/versioning.mjs`, `lib/release.mjs`, `app.js`, Mail Bebest Windows V2.3 `Program Files` MSI + AES-256-GCM vault + `/api/webmail/contacts` DB directory, reliable update checks, and platform download menu) with `2.5.3` three-part package metadata (displayed as `2.5`) so existing `v2.5.2` and `v1.x` installations upgrade directly through GitHub Releases without SSH/cPanel intervention.
+
 ## 2.6 — 2027-01-01
 
 **Two-Part Release Versioning & Automatic Mail Server Discovery Improvements (Schema `036`)**

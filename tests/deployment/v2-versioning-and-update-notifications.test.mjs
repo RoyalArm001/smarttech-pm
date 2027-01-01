@@ -161,18 +161,19 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
   const mailManifest = JSON.parse(fs.readFileSync(path.join(root, 'public/mail-manifest.webmanifest'), 'utf8'));
   const currentVer = verJson.version;
   const expectedPkgVer = toTechnicalVersion(currentVer);
+  const expectedDispVer = formatDisplayVersion(currentVer);
   assert.equal(verJson.api, 1);
   assert.equal(verJson.schema.target, 36);
   assert.equal(pkgJson.version, expectedPkgVer);
   assert.equal(lockJson.version, expectedPkgVer);
   assert.equal(lockJson.packages[''].version, expectedPkgVer);
-  assert.equal(manifest.version, currentVer);
-  assert.equal(manifest.version_name, `v${currentVer}`);
-  assert.equal(mailManifest.version, currentVer);
-  assert.equal(mailManifest.version_name, `v${currentVer}`);
-  assertValidReleaseVersion(verJson.version, { requireV2Policy: true, requireTwoPart: true });
+  assert.equal(manifest.version, expectedDispVer);
+  assert.equal(manifest.version_name, `v${expectedDispVer}`);
+  assert.equal(mailManifest.version, expectedDispVer);
+  assert.equal(mailManifest.version_name, `v${expectedDispVer}`);
+  assertValidReleaseVersion(verJson.version, { requireV2Policy: true, requireTwoPart: isTwoPartPolicyVersion(currentVer) });
 
-  // Current two-part release bundle packs & inspects cleanly while mismatched npm/invalid bundles fail
+  // Current release bundle packs & inspects cleanly while mismatched npm/invalid bundles fail
   const packed = pack(root);
   const digest = 'sha256:' + createHash('sha256').update(packed).digest('hex');
   assert.ok(packed.length <= maxAssetBytes, `Release asset ${packed.length} exceeds maxAssetBytes ${maxAssetBytes}`);
@@ -180,11 +181,11 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
   assert.equal(okRes.meta.version, currentVer);
   assert.equal(JSON.parse(okRes.files.get('package.json')).version, expectedPkgVer);
 
-  const mockSource = (ver = currentVer, sizeOverride = packed.length) => githubSource('RoyalArm001/smarttech-pm', '', {
+  const mockSource = (ver = currentVer, sizeOverride = packed.length, digestOverride = digest) => githubSource('RoyalArm001/smarttech-pm', '', {
     fetchImpl: async () => new Response(JSON.stringify({
       tag_name: `v${ver}`,
       published_at: '2027-01-01T00:00:00Z',
-      assets: [{ id: 1, state: 'uploaded', name: 'smarttech-pm.json', size: sizeOverride, digest }],
+      assets: [{ id: 1, state: 'uploaded', name: 'smarttech-pm.json', size: sizeOverride, digest: digestOverride }],
     }), { status: 200, headers: { 'content-type': 'application/json' } }),
   });
   const latestRel = await mockSource().latest();
@@ -218,11 +219,11 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
   const synth27 = cloneWithVersions('2.7', '2.7');
   assert.equal(inspect(synth27.bytes, { version: '2.7', digest: synth27.digest }).meta.version, '2.7');
 
-  // Verify CI publish CHANGELOG extraction regex finds the two-part ## 2.6 section cleanly
+  // Verify CI publish CHANGELOG extraction regex finds the current release section cleanly
   const changelog = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
   const ciRe = new RegExp('(?:^|\\n)## v?' + currentVer.replace(/\./g, '\\.') + '(?=$|[\\s—-])([\\s\\S]*?)(?=\\n## |$)');
   const ciMatch = changelog.match(ciRe);
-  assert.ok(ciMatch && ciMatch[0].includes('Two-Part Release Versioning'), 'CI CHANGELOG extractor must match ## ' + currentVer);
+  assert.ok(ciMatch && ciMatch[0].includes('Two-Part'), 'CI CHANGELOG extractor must match ## ' + currentVer);
 
   // Verify immutable v2.5.2 updater behavior and working bridge transition (v2.5.2 -> v2.5.3 [display 2.5] -> v2.6)
   let hasV252Tag = false;
@@ -245,7 +246,8 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
         }), { status: 200, headers: { 'content-type': 'application/json' } }),
       });
       // Untouched v2.5.2 rejects direct 2-part tag v2.6 because old stable regex requires 3 parts
-      await assert.rejects(() => mkMock('2.6', packed, digest).latest(), /No approved stable release with a verified deployment asset/);
+      const v26Bundle = cloneWithVersions('2.6', '2.6.0');
+      await assert.rejects(() => mkMock('2.6', v26Bundle.bytes, v26Bundle.digest).latest(), /No approved stable release with a verified deployment asset/);
       // Working bridge release 2.5.3 (containing the new two-part-capable codebase, still shown as 2.5) passes old v2.5.2 updater cleanly
       const bridge253 = cloneWithVersions('2.5.3', '2.5.3');
       const bridgeRel = await mkMock('2.5.3', bridge253.bytes, bridge253.digest).latest();
@@ -255,7 +257,7 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
       assert.equal(oldInspect(bridge253.bytes, bridgeRel).meta.version, '2.5.3');
       // Upgraded bridge then accepts 2-part v2.6 + technical 2.6.0
       assert.equal(compareVersions('2.5.3', '2.6'), -1);
-      assert.equal(inspect(packed, await mockSource('2.6', packed.length).latest()).meta.version, '2.6');
+      assert.equal(inspect(v26Bundle.bytes, await mockSource('2.6', v26Bundle.bytes.length, v26Bundle.digest).latest()).meta.version, '2.6');
     } finally {
       fs.rmSync(v252Dir, { recursive: true, force: true });
     }

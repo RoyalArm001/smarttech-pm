@@ -66,21 +66,26 @@ test('genuine installed v1.10.2 worker upgrades with historical audit rows; new 
   const targetVersion = JSON.parse(fs.readFileSync(path.join(root, 'version.json'))).version;
   let release = { version: targetVersion, digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
 
+  const cloneBundle = (metaVer, pkgVer = metaVer) => {
+    const b = JSON.parse(bytes.toString('utf8'));
+    for (const [name, val] of [['version.json', metaVer], ['package.json', pkgVer], ['package-lock.json', pkgVer]]) {
+      const meta = JSON.parse(Buffer.from(b.files[name], 'base64'));
+      meta.version = val; if (meta.packages) meta.packages[''].version = val;
+      b.files[name] = Buffer.from(JSON.stringify(meta)).toString('base64');
+    }
+    const buf = Buffer.from(JSON.stringify(b));
+    return { bytes: buf, release: { version: metaVer, digest: 'sha256:' + createHash('sha256').update(buf).digest('hex') } };
+  };
+  const bridge = targetVersion === '2.5.3' ? { bytes, release } : cloneBundle('2.5.3', '2.5.3');
+  const twoPartTarget = targetVersion === '2.5.3' ? cloneBundle('2.6', '2.6.0') : { bytes, release };
+
   // Genuine v1.10.2 rejects a direct 2-part target version and must transition via a 3-part 2.5.3 bridge containing the new updater.
-  assert.throws(() => oldInspect(bytes, release), /Release version mismatch/);
-  const bridgeBundle = JSON.parse(bytes.toString('utf8'));
-  for (const name of ['version.json', 'package.json', 'package-lock.json']) {
-    const meta = JSON.parse(Buffer.from(bridgeBundle.files[name], 'base64'));
-    meta.version = '2.5.3'; if (meta.packages) meta.packages[''].version = '2.5.3';
-    bridgeBundle.files[name] = Buffer.from(JSON.stringify(meta)).toString('base64');
-  }
-  const bridgeBytes = Buffer.from(JSON.stringify(bridgeBundle));
-  const bridgeRelease = { version: '2.5.3', digest: 'sha256:' + createHash('sha256').update(bridgeBytes).digest('hex') };
+  assert.throws(() => oldInspect(twoPartTarget.bytes, twoPartTarget.release), /Release version mismatch/);
 
   const services = {
-    latest: async () => release,
-    download: async r => (r.version === '1.10.2' ? oldBytes : (r.version === '2.5.3' ? bridgeBytes : bytes)),
-    byVersion: async v => (v === '1.10.2' ? oldRelease : (v === '2.5.3' ? bridgeRelease : release)),
+    latest: async () => twoPartTarget.release,
+    download: async r => (r.version === '1.10.2' ? oldBytes : (r.version === '2.5.3' ? bridge.bytes : twoPartTarget.bytes)),
+    byVersion: async v => (v === '1.10.2' ? oldRelease : (v === '2.5.3' ? bridge.release : twoPartTarget.release)),
     health: async (_ctx, id) => {
       await server?.stop(); server = await start(path.join(ctx.root, 'app.js'), {});
       const response = await diagnosticHealth(server.url, ctx, { 'X-Forwarded-Proto': 'https' });
@@ -89,9 +94,9 @@ test('genuine installed v1.10.2 worker upgrades with historical audit rows; new 
     },
   };
   await services.health(ctx, oldId);
-  save(ops, 'latest', bridgeRelease);
+  save(ops, 'latest', bridge.release);
   const { runWorker: oldWorker } = await import(pathToFileURL(path.join(oldInstalled, 'lib/deployment.mjs')));
-  await oldWorker(ctx, { ...services, latest: async () => bridgeRelease }, 'install');
+  await oldWorker(ctx, { ...services, latest: async () => bridge.release }, 'install');
   const bridged = JSON.parse(fs.readFileSync(ctx.pointer));
   assert.notEqual(bridged.current, oldId); assert.equal(bridged.previous, oldId);
   assert.equal(verifyAuditLogChain(appDb).ok, true);
@@ -100,7 +105,7 @@ test('genuine installed v1.10.2 worker upgrades with historical audit rows; new 
   assert.equal(verifyEncryptedBackup(path.join(cfg.backupsDir, setting(ops, 'backup').filename), cfg).ok, true);
 
   // Now upgrade from the 2.5.3 bridge to two-part v2.6 using the two-part-capable worker
-  save(ops, 'latest', release);
+  save(ops, 'latest', twoPartTarget.release);
   await runWorker(ctx, services, 'install');
   const upgraded = JSON.parse(fs.readFileSync(ctx.pointer));
   assert.notEqual(upgraded.current, bridged.current); assert.equal(upgraded.previous, bridged.current);

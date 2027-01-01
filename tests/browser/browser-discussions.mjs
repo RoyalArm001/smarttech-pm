@@ -9,10 +9,11 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { createTestMysqlDb } from '../helpers/helpers.mjs';
 import { createApp } from '../../src/core/app.mjs';
+import { formatDisplayVersion } from '../../lib/versioning.mjs';
 import { hashPasswordSync } from '../../src/auth/crypto.mjs';
 const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
-const version = JSON.parse(fs.readFileSync(new URL('../../version.json', import.meta.url), 'utf8')).version;
+const version = formatDisplayVersion(JSON.parse(fs.readFileSync(new URL('../../version.json', import.meta.url), 'utf8')).version);
 const year = String(new Date().getFullYear());
 const shots = process.env.SCREENSHOT_DIR || '';
 if (shots) fs.mkdirSync(shots, { recursive: true });
