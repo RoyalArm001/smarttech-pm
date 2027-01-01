@@ -145,7 +145,11 @@ internal sealed class Composer : Window
         var initial = (to.Text, cc.Text, subject.Text, body.Text);
         Loaded += (_, _) => {
             if (Owner != null) {
-                foreach (var key in new object[] { typeof(Button), typeof(TextBox), "Blue", "CardBg", "TextBrush", "MutedBrush", "LineBrush", "InputBg" })
+                foreach (var key in new object[] {
+                    typeof(Button), typeof(TextBox), typeof(ComboBox), typeof(ComboBoxItem), typeof(System.Windows.Controls.Primitives.ScrollBar),
+                    "Blue", "AppBg", "CardBg", "HeaderBg", "TextBrush", "SubTextBrush", "MutedBrush", "LineBrush", "InputBg",
+                    "HoverBrush", "RowHoverBrush", "RowSelectBrush", "AccentBrush", "AccentHoverBrush", "AccentSoftBrush", "ScrollThumbBrush"
+                })
                     if (Owner.Resources.Contains(key)) Resources[key] = Owner.Resources[key];
                 send.Style = (Style)Resources["Blue"];
             }
@@ -225,7 +229,14 @@ internal sealed class Composer : Window
             if (paths.Contains(path)) continue;
             if (paths.Count == 10) { error.Text = "Կարելի է կցել մինչև 10 ֆայլ։"; break; }
             paths.Add(path);
-            var chip = new Button { Content = Path.GetFileName(path) + "  ×", Margin = new Thickness(0, 0, 5, 5), Background = Brushes.AliceBlue, Foreground = Brushes.Black };
+            var chip = new Button {
+                Content = Path.GetFileName(path) + "  ×",
+                Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 4, 10, 4),
+                Background = Resources.Contains("AccentSoftBrush") ? (Brush)Resources["AccentSoftBrush"] : Brushes.AliceBlue,
+                Foreground = Resources.Contains("TextBrush") ? (Brush)Resources["TextBrush"] : Brushes.Black,
+                BorderBrush = Resources.Contains("LineBrush") ? (Brush)Resources["LineBrush"] : Brushes.LightGray,
+                BorderThickness = new Thickness(1),
+            };
             chip.Click += (_, _) => { paths.Remove(path); files.Children.Remove(chip); UpdateAttachmentSummary(); };
             files.Children.Add(chip);
         }

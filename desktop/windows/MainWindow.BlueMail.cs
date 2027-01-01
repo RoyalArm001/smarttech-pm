@@ -34,15 +34,20 @@ public partial class MainWindow
     {
         void StyleRail(Button? b, bool active) {
             if (b == null) return;
-            b.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
-            b.Background = active ? (Brush)(Resources["RowSelectBrush"] ?? Brushes.LightBlue) : Brushes.Transparent;
+            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            b.Background = active ? (Brush)(Resources["AccentSoftBrush"] ?? Brushes.LightBlue) : Brushes.Transparent;
+            b.Foreground = active ? (Brush)(Resources["AccentBrush"] ?? Brushes.DodgerBlue) : (Brush)(Resources["SubTextBrush"] ?? Brushes.Gray);
         }
         StyleRail(NavMailBtn, activeModule == "mail");
         StyleRail(NavCalendarBtn, activeModule == "calendar");
         StyleRail(NavContactsBtn, activeModule == "contacts");
         StyleRail(NavTasksBtn, activeModule == "tasks");
         StyleRail(NavPmBtn, activeModule == "pm");
+        if (LockPinTopBtn != null)
+            LockPinTopBtn.Visibility = preferences.HasPasscode ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    void LockPinClick(object sender, RoutedEventArgs e) => LockWorkspaceIfConfigured();
 
     void NavMailClick(object sender, RoutedEventArgs e) => SwitchModule("mail");
     void NavCalendarClick(object sender, RoutedEventArgs e) => SwitchModule("calendar");
@@ -156,8 +161,33 @@ public partial class MainWindow
         ContactDetailCard.Visibility = Visibility.Visible;
         ContactDetailName.Text = c.DisplayName;
         ContactDetailEmail.Text = c.Email;
+        ContactDetailInitials.Text = c.Initials;
+        if (ContactDetailAvatar != null) {
+            ContactDetailAvatar.Background = new BrushConverter().ConvertFromString(c.Tint) as Brush
+                ?? (Brush)(Resources["AccentSoftBrush"] ?? Brushes.LightBlue);
+        }
         ContactDetailSub.Text = c.Subtitle.Length > 0 ? c.Subtitle : (c.Source == "corporate" ? "Կորպորատիվ կոնտակտ" : "Վերջին զրուցակից");
         ContactDetailLastMail.Text = c.LastSubject.Length > 0 ? $"Վերջին նամակ՝ «{c.LastSubject}»" : "";
+    }
+
+    void ContactRowQuickEmailClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not ContactEntry c) return;
+        SwitchModule("mail");
+        Compose(ComposeMode.New, c.Email);
+    }
+
+    void ContactRowQuickTaskClick(object sender, RoutedEventArgs e)
+    {
+        if ((sender as Button)?.Tag is not ContactEntry c) return;
+        OpenQuickTaskDialog(initialTitle: "", initialDesc: $"Կոնտակտ՝ {c.DisplayName} <{c.Email}>", assigneeId: c.UserId);
+    }
+
+    void CopyContactEmailClick(object sender, RoutedEventArgs e)
+    {
+        if (ContactsList.SelectedItem is not ContactEntry c || string.IsNullOrWhiteSpace(c.Email)) return;
+        try { Clipboard.SetText(c.Email); Feedback($"Պատճենված է՝ {c.Email}", toast: true); }
+        catch { Feedback(c.Email, toast: true); }
     }
 
     void ComposeToSelectedContactClick(object sender, RoutedEventArgs e)
@@ -193,8 +223,14 @@ public partial class MainWindow
         pmTasks = tasks;
         pmMeId = meId;
 
+        int openCnt = tasks.Count(t => t.Status != "done");
+        int overdueCnt = tasks.Count(t => t.IsOverdue);
+        int contactsCnt = BlueMailData.BuildContactList(api.Inbox.ReadContacts()).Count;
+        if (PmKpiProjects != null) PmKpiProjects.Text = projects.Count.ToString();
+        if (PmKpiOpenTasks != null) PmKpiOpenTasks.Text = openCnt.ToString();
+        if (PmKpiOverdue != null) PmKpiOverdue.Text = overdueCnt.ToString();
+        if (PmKpiContacts != null) PmKpiContacts.Text = contactsCnt.ToString();
         if (PmUserSummary != null) {
-            int openCnt = tasks.Count(t => t.Status != "done");
             PmUserSummary.Text = meName.Length > 0
                 ? $"{meName} ({meEmail})  ·  Նախագծեր՝ {projects.Count}  ·  Ակտիվ առաջադրանքներ՝ {openCnt}"
                 : "Աշխատեք ձեր Smart Tech PM հաշվով և անցեք Mail Bebest մեկ սեղմումով։";

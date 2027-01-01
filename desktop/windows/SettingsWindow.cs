@@ -75,7 +75,11 @@ internal sealed class SettingsWindow : Window
         MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        foreach (var k in new object[] { typeof(Button), typeof(TextBox), typeof(ListBoxItem), "AppBg", "CardBg", "InputBg", "TextBrush", "SubTextBrush", "muted", "LineBrush", "HoverBrush", "RowHoverBrush", "RowSelectBrush", "Blue" })
+        foreach (var k in new object[] {
+            typeof(Button), typeof(TextBox), typeof(PasswordBox), typeof(ComboBox), typeof(ComboBoxItem), typeof(System.Windows.Controls.Primitives.ScrollBar), typeof(ListBoxItem),
+            "AppBg", "CardBg", "HeaderBg", "InputBg", "TextBrush", "SubTextBrush", "muted", "LineBrush", "HoverBrush", "RowHoverBrush", "RowSelectBrush",
+            "AccentBrush", "AccentHoverBrush", "AccentSoftBrush", "ScrollThumbBrush", "Blue"
+        })
             if (owner.Resources.Contains(k)) Resources[k] = owner.Resources[k];
 
         Background = (Brush)(Resources["AppBg"] ?? Brushes.White);

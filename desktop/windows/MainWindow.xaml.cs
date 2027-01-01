@@ -24,6 +24,7 @@ internal sealed record Account(string Id, string Email, bool IsDirect = false)
     public string Query => IsDirect || Id == "" ? "" : "accountId=" + Uri.EscapeDataString(Id);
     public string Url(string path, string args = "") =>
         path + "?" + string.Join("&", new[] { Query, args }.Where(s => s.Length > 0));
+    public override string ToString() => IsDirect ? $"{Email} (IMAP)" : Email;
 }
 
 internal sealed record Folder(string Path, string Role, string Label, string Icon, string Badge)
@@ -40,6 +41,7 @@ internal sealed record Folder(string Path, string Role, string Label, string Ico
         };
         return new(path, role, label, glyph, row.Str("unseen") is "" or "0" ? "" : row.Str("unseen"));
     }
+    public Visibility BadgeVisibility => Badge == "" ? Visibility.Collapsed : Visibility.Visible;
 }
 
 internal sealed record Letter(JsonNode Row, bool Outgoing)
@@ -58,6 +60,8 @@ internal sealed record Letter(JsonNode Row, bool Outgoing)
         ? date.LocalDateTime.ToString(date.LocalDateTime.Date == DateTime.Today ? "HH:mm" : "dd.MM.yy") : "";
     public FontWeight Weight => Row.Yes("seen") ? FontWeights.Normal : FontWeights.Bold;
     public Visibility Dot => Row.Yes("seen") ? Visibility.Hidden : Visibility.Visible;
+    public string PreviewText => (Row.Str("preview") is { Length: > 0 } preview ? preview : Row.Str("snippet")).Trim();
+    public Visibility PreviewVisibility => PreviewText == "" ? Visibility.Collapsed : Visibility.Visible;
 }
 
 public partial class MainWindow : Window
@@ -73,7 +77,7 @@ public partial class MainWindow : Window
     JsonNode? latestSignature;
     List<Letter> allRows = [];
     string mailbox = "INBOX", search = "", listFilter = "all", activeModule = "mail";
-    int page = 1, revision, readId;
+    int page = 1, revision, readId, toastRevision;
     bool updatingList, loading, closing, checking, offline, preCaching;
     bool busy {
         get => loading;
@@ -179,34 +183,47 @@ public partial class MainWindow : Window
     {
         void Set(string key, byte r, byte g, byte b) => Resources[key] = new SolidColorBrush(Color.FromRgb(r, g, b));
         if (dark) {
-            Set("AppBg", 20, 23, 28);
-            Set("RailBg", 17, 19, 24);
-            Set("CardBg", 27, 31, 38);
-            Set("InputBg", 37, 42, 51);
+            Set("AppBg", 15, 20, 29);
+            Set("RailBg", 19, 25, 36);
+            Set("HeaderBg", 21, 28, 40);
+            Set("CardBg", 26, 33, 47);
+            Set("InputBg", 35, 44, 62);
             Set("TextBrush", 241, 245, 249);
-            Set("SubTextBrush", 181, 196, 218);
-            Set("muted", 140, 158, 184);
-            Set("LineBrush", 42, 50, 64);
-            Set("HoverBrush", 41, 61, 102);
-            Set("RowHoverBrush", 33, 39, 50);
-            Set("RowSelectBrush", 34, 65, 126);
-            Set("StatusBarBg", 17, 19, 24);
+            Set("SubTextBrush", 182, 196, 218);
+            Set("muted", 138, 155, 180);
+            Set("LineBrush", 44, 54, 72);
+            Set("HoverBrush", 40, 55, 84);
+            Set("RowHoverBrush", 33, 42, 59);
+            Set("RowSelectBrush", 35, 62, 114);
+            Set("StatusBarBg", 17, 22, 31);
+            Set("AccentBrush", 59, 130, 246);
+            Set("AccentHoverBrush", 37, 99, 235);
+            Set("AccentSoftBrush", 29, 49, 86);
+            Set("ScrollThumbBrush", 72, 89, 118);
             ThemeButton.Content = "☀";
         } else {
-            Set("AppBg", 245, 247, 251);
-            Set("RailBg", 234, 240, 250);
+            Set("AppBg", 243, 246, 251);
+            Set("RailBg", 233, 239, 249);
+            Set("HeaderBg", 255, 255, 255);
             Set("CardBg", 255, 255, 255);
-            Set("InputBg", 247, 249, 252);
-            Set("TextBrush", 24, 37, 63);
-            Set("SubTextBrush", 73, 92, 116);
-            Set("muted", 100, 116, 138);
-            Set("LineBrush", 224, 230, 240);
-            Set("HoverBrush", 221, 233, 255);
-            Set("RowHoverBrush", 241, 245, 252);
-            Set("RowSelectBrush", 220, 233, 255);
+            Set("InputBg", 242, 245, 250);
+            Set("TextBrush", 20, 31, 51);
+            Set("SubTextBrush", 71, 88, 115);
+            Set("muted", 105, 120, 145);
+            Set("LineBrush", 222, 229, 240);
+            Set("HoverBrush", 224, 235, 255);
+            Set("RowHoverBrush", 241, 245, 253);
+            Set("RowSelectBrush", 223, 235, 255);
             Set("StatusBarBg", 236, 241, 248);
+            Set("AccentBrush", 34, 92, 224);
+            Set("AccentHoverBrush", 25, 74, 184);
+            Set("AccentSoftBrush", 230, 239, 255);
+            Set("ScrollThumbBrush", 186, 198, 217);
             ThemeButton.Content = "☾";
         }
+        UpdateFilterButtons();
+        UpdateRailButtons();
+        ApplySignInModeUi();
     }
 
     internal void Restore()
@@ -222,11 +239,22 @@ public partial class MainWindow : Window
             SyncPeriodHint.Text = $"Համաժամացման շրջան՝ {preferences.SyncPeriodLabel} (գաղտնագրված)";
     }
 
-    void Feedback(string message, bool warning = false)
+    void Feedback(string message, bool warning = false, bool toast = false)
     {
         Status.Text = message;
         Light.Fill = warning ? Brushes.DarkOrange : Brushes.MediumSeaGreen;
         if (SignIn.IsVisible) LoginError.Text = message;
+        if (ToastBanner != null && ToastText != null && Workspace.IsVisible && (warning || toast) && !string.IsNullOrWhiteSpace(message)) {
+            int rev = ++toastRevision;
+            ToastText.Text = message;
+            ToastBanner.BorderBrush = warning ? Brushes.DarkOrange : (Brush)(Resources["AccentBrush"] ?? Brushes.DodgerBlue);
+            ToastBanner.Visibility = Visibility.Visible;
+            if (!testing) {
+                _ = Task.Delay(2800).ContinueWith(_ => Dispatcher.InvokeAsync(() => {
+                    if (toastRevision == rev) ToastBanner.Visibility = Visibility.Collapsed;
+                }));
+            }
+        }
     }
 
     async Task Run(Func<Task> work)
@@ -267,12 +295,17 @@ public partial class MainWindow : Window
 
     void ApplySignInModeUi()
     {
+        if (BebestPanel == null) return;
         BebestPanel.Visibility = manualModeActive ? Visibility.Collapsed : Visibility.Visible;
         ManualPanel.Visibility = manualModeActive ? Visibility.Visible : Visibility.Collapsed;
-        ModeBebestBtn.FontWeight = manualModeActive ? FontWeights.Normal : FontWeights.Bold;
-        ModeBebestBtn.Opacity = manualModeActive ? 0.72 : 1.0;
-        ModeManualBtn.FontWeight = manualModeActive ? FontWeights.Bold : FontWeights.Normal;
-        ModeManualBtn.Opacity = manualModeActive ? 1.0 : 0.72;
+        void StyleSeg(Button b, bool active) {
+            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            b.Opacity = active ? 1.0 : 0.75;
+            b.Background = active ? (Brush)(Resources["CardBg"] ?? Brushes.White) : Brushes.Transparent;
+            b.Foreground = active ? (Brush)(Resources["TextBrush"] ?? Brushes.Black) : (Brush)(Resources["SubTextBrush"] ?? Brushes.Gray);
+        }
+        StyleSeg(ModeBebestBtn, !manualModeActive);
+        StyleSeg(ModeManualBtn, manualModeActive);
         Enter.IsDefault = !manualModeActive;
         ManualConnectBtn.IsDefault = manualModeActive;
         BackToWorkspaceBtn.Visibility = api.HasAnyAccount ? Visibility.Visible : Visibility.Collapsed;
@@ -713,8 +746,12 @@ public partial class MainWindow : Window
     {
         void StylePill(Button? btn, bool active) {
             if (btn == null) return;
-            btn.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
-            btn.Opacity = active ? 1.0 : 0.72;
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            btn.Opacity = 1.0;
+            btn.Background = active ? (Brush)(Resources["AccentBrush"] ?? Brushes.DodgerBlue) : (Brush)(Resources["InputBg"] ?? Brushes.LightGray);
+            btn.Foreground = active ? Brushes.White : (Brush)(Resources["SubTextBrush"] ?? Brushes.Black);
+            btn.BorderThickness = new Thickness(active ? 0 : 1);
+            btn.BorderBrush = active ? Brushes.Transparent : (Brush)(Resources["LineBrush"] ?? Brushes.LightGray);
         }
         StylePill(FilterAll, listFilter == "all");
         StylePill(FilterPeople, listFilter == "people");
@@ -872,7 +909,14 @@ public partial class MainWindow : Window
         var atts = mail.Items("attachments").Where(a => !a.Yes("inline")).ToList();
         Files.Children.Clear();
         if (atts.Count > 1 && !offline) {
-            var saveAll = new Button { Content = "↓ Պահպանել բոլորը (" + atts.Count + ")", Background = Brushes.AliceBlue, Foreground = Brushes.Black, Margin = new Thickness(0, 0, 6, 6), FontWeight = FontWeights.SemiBold };
+            var saveAll = new Button {
+                Content = "↓ Պահպանել բոլորը (" + atts.Count + ")",
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(12, 6, 12, 6), FontWeight = FontWeights.SemiBold
+            };
+            saveAll.SetResourceReference(Control.BackgroundProperty, "AccentSoftBrush");
+            saveAll.SetResourceReference(Control.ForegroundProperty, "AccentBrush");
+            saveAll.SetResourceReference(Control.BorderBrushProperty, "LineBrush");
             saveAll.Click += async (_, _) => await Run(async () => {
                 var dlg = new Microsoft.Win32.OpenFolderDialog { Title = "Ընտրեք պանակը բոլոր կցորդները պահպանելու համար" };
                 if (dlg.ShowDialog(this) != true) return;
@@ -882,7 +926,7 @@ public partial class MainWindow : Window
                     var bytes = await api.DownloadAttachmentForAccountAsync(box, folder, item.Id, a.Str("index"));
                     await File.WriteAllBytesAsync(Path.Combine(dlg.FolderName, fname), bytes);
                 }
-                Feedback($"Պահպանվեց {atts.Count} կցորդ։");
+                Feedback($"Պահպանվեց {atts.Count} կցորդ։", toast: true);
             });
             Files.Children.Add(saveAll);
         }
@@ -893,7 +937,14 @@ public partial class MainWindow : Window
             var label = sizeB > 0 ? $"↓  {filename} ({sizeB / 1024.0:0} ԿԲ)" : $"↓  {filename}";
             var attIdx = attachment.Str("index");
             bool attCached = api.Inbox.ReadAttachment(box, folder, item.Id, attIdx) != null;
-            var button = new Button { Content = label, Background = Brushes.AliceBlue, Foreground = Brushes.Black, Margin = new Thickness(0, 0, 6, 6), IsEnabled = !offline || attCached };
+            var button = new Button {
+                Content = label,
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 6, 6), Padding = new Thickness(10, 5, 10, 5), IsEnabled = !offline || attCached
+            };
+            button.SetResourceReference(Control.BackgroundProperty, "InputBg");
+            button.SetResourceReference(Control.ForegroundProperty, "TextBrush");
+            button.SetResourceReference(Control.BorderBrushProperty, "LineBrush");
             button.Click += async (_, _) => await Run(async () => {
                 var dialog = new Microsoft.Win32.SaveFileDialog { FileName = filename };
                 if (dialog.ShowDialog(this) != true) return;
@@ -909,8 +960,12 @@ public partial class MainWindow : Window
             var linkBtn = new Button {
                 Content = "🔗 " + uri.Host + (uri.AbsolutePath.Length > 1 ? "/…" : ""),
                 ToolTip = uri.AbsoluteUri,
-                Margin = new Thickness(0, 0, 6, 4), Padding = new Thickness(8, 4, 8, 4), FontSize = 12
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 6, 4), Padding = new Thickness(10, 4, 10, 4), FontSize = 12
             };
+            linkBtn.SetResourceReference(Control.BackgroundProperty, "InputBg");
+            linkBtn.SetResourceReference(Control.ForegroundProperty, "AccentBrush");
+            linkBtn.SetResourceReference(Control.BorderBrushProperty, "LineBrush");
             linkBtn.Click += (_, _) => {
                 try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
                 catch { Feedback("Հնարավոր չեղավ բացել հղումը։", true); }
@@ -920,6 +975,14 @@ public partial class MainWindow : Window
 
         Scroller.ScrollToHome();
         Feedback(offline ? $"{box.Email}    ·    Առանց կապի" : box.Email);
+    }
+
+    void CopySenderEmailClick(object sender, RoutedEventArgs e)
+    {
+        var addr = current?.Items("from").FirstOrDefault().Str("address");
+        if (string.IsNullOrWhiteSpace(addr)) return;
+        try { Clipboard.SetText(addr); Feedback($"Պատճենված է՝ {addr}", toast: true); }
+        catch { Feedback(addr, toast: true); }
     }
 
     async void LetterChanged(object sender, SelectionChangedEventArgs e)
@@ -1005,7 +1068,7 @@ public partial class MainWindow : Window
     {
         if (account == null || offline) return;
         var compose = new Composer(api, account, mode == ComposeMode.New ? null : current, mode, latestSignature, preferences.DarkTheme, initialTo, initialSubject, initialBody) { Owner = this };
-        if (compose.ShowDialog() == true) Feedback("Նամակն ուղարկված է։");
+        if (compose.ShowDialog() == true) Feedback("Նամակն ուղարկված է։", toast: true);
     }
 
     void ThemeClick(object sender, RoutedEventArgs e)

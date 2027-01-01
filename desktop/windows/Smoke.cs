@@ -78,9 +78,10 @@ internal sealed class Smoke : HttpMessageHandler
                         new { path="Junk", role="junk", unseen=0 }, new { path="Trash", role="trash", unseen=0 },
                     } }; break;
                 case "webmail/messages":
-                    object Row(int uid, string name, string subject, bool read, bool att = false, string addr = "demo@example.org") => new {
+                    object Row(int uid, string name, string subject, bool read, bool att = false, string addr = "demo@example.org", string preview = "") => new {
                         uid, subject, seen = read, hasAttachments = att, from = new[] {new { name, address = addr }},
-                        dateIso=DateTimeOffset.Now.AddMinutes(-uid*3).ToString("O")
+                        dateIso=DateTimeOffset.Now.AddMinutes(-uid*3).ToString("O"),
+                        preview = preview.Length > 0 ? preview : "Աշխատանքային նամակ՝ " + subject + " · մանրամասն տեքստի նախադիտում",
                     };
                     response = new { total=6, messages = new[] {
                         Row(1, "Անի Մելիքյան", "Հինգշաբթի օրվա հանդիպումը", true, true),
@@ -278,11 +279,30 @@ internal sealed class Smoke : HttpMessageHandler
                 if (handler.Moves != 1) throw new Exception("Archive move");
                 window.ApplyTheme(true);
                 window.SwitchModule("contacts");
+                if (window.ContactsList.Items.Count > 0) window.ContactsList.SelectedIndex = 0;
+                await Task.Delay(50);
                 Capture(window, Path.Combine(output, "contacts.png"));
+                window.SwitchModule("calendar");
+                await Task.Delay(50);
+                Capture(window, Path.Combine(output, "calendar.png"));
+                window.SwitchModule("tasks");
+                await Task.Delay(50);
+                Capture(window, Path.Combine(output, "tasks.png"));
                 window.SwitchModule("pm");
+                if (window.PmKpiProjects.Text != "1" || window.PmKpiOpenTasks.Text != "1")
+                    throw new Exception($"PM KPI counters mismatch: projects={window.PmKpiProjects.Text} tasks={window.PmKpiOpenTasks.Text}");
+                await Task.Delay(50);
                 Capture(window, Path.Combine(output, "pm.png"));
                 window.SwitchModule("mail");
+                if (window.Folders.Items.Count == 0 || ((Folder)window.Folders.Items[0]).BadgeVisibility != Visibility.Visible)
+                    throw new Exception("Inbox badge visibility failed");
+                if (window.Letters.Items.Count == 0 || ((Letter)window.Letters.Items[0]).PreviewVisibility != Visibility.Visible)
+                    throw new Exception("Letter preview snippet failed");
+                window.Letters.SelectedIndex = 0;
+                await Task.Delay(250);
+                Capture(window, Path.Combine(output, "mail-dark.png"));
                 window.ApplyTheme(false);
+                await Task.Delay(60);
                 Capture(window, Path.Combine(output, "mail.png"));
 
                 // Switch to the Direct TLS IMAP account & test reading + sending MIME with attachment!

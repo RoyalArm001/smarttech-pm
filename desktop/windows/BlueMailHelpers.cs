@@ -49,7 +49,26 @@ internal sealed record PmTaskRow(
         _ => "Միջին",
     };
 
-    public string SummaryLine => $"{ProjectName}  ·  {StatusLabel}  ·  {PriorityLabel}" + (DueText != "" ? $"  ·  Վերջնաժամկետ՝ {DueText}" : "");
+    public string PriorityColor => Priority switch {
+        "urgent" => "#EF4444",
+        "high" => "#F59E0B",
+        "low" => "#10B981",
+        _ => "#3B82F6",
+    };
+
+    public string StatusColor => Status switch {
+        "done" => "#10B981",
+        "review" => "#8B5CF6",
+        "progress" => "#2563EB",
+        _ => "#64748B",
+    };
+
+    public bool IsOverdue => Status != "done" && DueDate.HasValue && DueDate.Value < DateTime.Now;
+    public string DueDay => DueDate.HasValue ? DueDate.Value.ToString("dd") : "—";
+    public string DueMonth => DueDate.HasValue ? DueDate.Value.ToString("MMM").ToUpperInvariant() : "";
+    public string UrgencyColor => IsOverdue ? "#EF4444" : (DueDate.HasValue && DueDate.Value.Date == DateTime.Today ? "#F59E0B" : "#2563EB");
+
+    public string SummaryLine => $"{ProjectName}  ·  {StatusLabel}  ·  {PriorityLabel}" + (DueText != "" ? $"  ·  {DueText}" : "");
 }
 
 internal sealed record PmProjectRow(
@@ -60,7 +79,9 @@ internal sealed record PmProjectRow(
     int TotalTasks,
     int OpenTasks)
 {
-    public string SummaryLine => $"{Client}  ·  Ակտիվ առաջադրանքներ՝ {OpenTasks} / {TotalTasks}";
+    public int DoneTasks => Math.Max(0, TotalTasks - OpenTasks);
+    public int ProgressPct => TotalTasks <= 0 ? 0 : (int)Math.Round(DoneTasks * 100.0 / TotalTasks);
+    public string SummaryLine => $"{Client}  ·  Ակտիվ՝ {OpenTasks} / {TotalTasks}  ({ProgressPct}%)";
 }
 
 internal static class BlueMailData
