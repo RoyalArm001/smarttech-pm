@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.2 — 2027-01-01
+
+**Stable inbox refresh and independent Mail Bebest windows (Schema `036`)**
+
+- Background updates keep the open email, search text and list position in place. Temporary connection failures leave the current message visible.
+- Opening a link to a removed mailbox now falls back to an available mailbox. A stalled initial inbox request offers a retry after 45 seconds in browsers that support request timeouts.
+- Mail Bebest and Smart Tech PM open in separate windows or tabs. Each app handles its own update messages, notifications and draft recovery.
+- No database migration or API changes are required.
+
 ## 2.5.1 — 2027-01-01
 
 **Voice-to-Text Dictation, Standalone Mail Bebest PWA, Full Claude MCP Mail Suite & On-Device Proofreading (Schema `036`)**

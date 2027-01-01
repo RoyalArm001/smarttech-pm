@@ -14,3 +14,10 @@
 ## 2027-01-01 | Codex | MAIL-REFRESH, MAIL-PWA-ISOLATION | Push-ի թույլտվություն
 
 - Տեղական շտկման ավարտից հետո օգտատերը հստակ հանձնարարել է commit և push անել։ Հեռակա origin/main և տեղական main հիմքը համընկնում են՝ 73caa3c09fba0ae5a0bb1f8f6208c6808b97095c։ Ստուգվել է git diff --check։ Ընտրվել են վերևում նշված վեց ֆայլերը և այս հաշվետվությունը։ Այս գրառման պահին push-ը դեռ կատարված չէ։ Հաստատված արդյունքը և commit-ի հղումը կնշվեն պատասխանով։ GitHub Actions-ի ավտոմատ ստուգումը նախատեսված է push-ի համար։ Ձեռքով CI, tag, release և deployment չեն նախատեսվում։
+
+## 2027-01-01 | Codex | MAIL-REFRESH | v2.5.2
+
+- Օգտատերը լրացուցիչ նշել է թագի թարմացումը։ Նախորդ շտկումը հրապարակվել է main՝ bd6981e41e3d16c4dc1cc040bb5ce33411e8b4dd, GitHub Actions 53114573993՝ success։ Այդ SHA-ն այս քայլի հիմքն է, սկզբում աշխատանքային և staged տարբերությունները դատարկ էին։ v2.5.1-ը մնում է 73caa3c-ի վրա, v2.5.2 անունով նախկին թագ չկա։
+- Թարմացվել են version.json, package.json, package-lock.json, public/manifest.webmanifest, public/mail-manifest.webmanifest և CHANGELOG.md։ Սխեման 036, API 1, հավելվածների նույնացուցիչները և կախվածությունները պահպանված են։
+- Windows / Node 24.19.0, npm.cmd run build և npm.cmd run release՝ հաջող։ node --test tests/deployment/v2-versioning-and-update-notifications.test.mjs՝ 3/3 ժամանակավոր MariaDB-ով։ Տեղական inspect-ի առաջին ստուգմանը փոխանցել էի SHA-256-ի արժեքը առանց պարտադիր sha256: նախածանցի, ստացվեց Release SHA-256 mismatch։ Վերստուգման համար ուղղվել է տեղական հրամանի ձևաչափը։ Հավաքած փաթեթը չի փոփոխվել։
+- Վերստուգման արդյունքը՝ inspect հաջող, 15 744 596 բայթ, երկու PWA manifest-ները 2.5.2։ node tests/browser/browser-mail-pwa.mjs՝ անցել է։ Նախատեսված է main և նոր v2.5.2 թագի միասնական push։ Հեռակա ստուգման արդյունքը կտրամադրվի պատասխանով։ GitHub Actions-ը թողարկման ստուգումը և հրապարակումն իրականացնում է ավտոմատ։ Ձեռքով CI կամ արտադրական տեղակայում չի նախաձեռնվել։

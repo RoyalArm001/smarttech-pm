@@ -1,6 +1,6 @@
 {
-  "version": "2.5.1",
-  "releaseTitle": "v2.5.1 — Voice-to-Text Dictation, Mail Bebest PWA, Claude MCP Mail Suite & Local Proofreading (Schema 036)",
+  "version": "2.5.2",
+  "releaseTitle": "v2.5.2 — Stable inbox refresh and independent Mail Bebest windows (Schema 036)",
   "versionPolicy": {
     "scheme": "three-digit-0-9",
     "minorMax": 9,
