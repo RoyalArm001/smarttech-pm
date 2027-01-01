@@ -200,21 +200,33 @@ const v179Health = await probePassengerHealth(ctx, v179Id, '1.7.9');
 assert.equal(v179Health.data.version, '1.7.9');
 console.log('PASS: v1.7.9 running cleanly under Apache + Phusion Passenger + MariaDB 10.11');
 
-// 3. Direct upgrade v1.7.9 -> target release via genuine v1.7.9 inspect() + v1.7.9 runWorker('install')
+// 3. Upgrade v1.7.9 -> 2.5.3 bridge -> two-part target release on Apache/Passenger + MariaDB 10.11
 const bundleBytes = pack(repoDir);
 const bundleDigest = 'sha256:' + crypto.createHash('sha256').update(bundleBytes).digest('hex');
 const releaseObj = { version: targetMeta.version, digest: bundleDigest, published: new Date().toISOString() };
 
-// Verify genuine v1.7.9 release.mjs inspect() accepts target smarttech-pm.json bundle without 'Invalid release file'
+// Verify genuine v1.7.9 release.mjs inspect() rejects direct two-part targets and accepts the 2.5.3 bridge cleanly
 const { inspect: inspect179 } = await import(pathToFileURL(path.join(v179Dir, 'lib', 'release.mjs')).href);
-const inspectedBy179 = inspect179(bundleBytes, releaseObj);
-assert.equal(inspectedBy179.meta.version, targetMeta.version);
+assert.throws(() => inspect179(bundleBytes, releaseObj), /Release version mismatch/);
+
+const bridgeBundle = JSON.parse(bundleBytes.toString('utf8'));
+for (const f of ['version.json', 'package.json', 'package-lock.json']) {
+  const obj = JSON.parse(Buffer.from(bridgeBundle.files[f], 'base64'));
+  obj.version = '2.5.3';
+  if (obj.packages?.['']) obj.packages[''].version = '2.5.3';
+  bridgeBundle.files[f] = Buffer.from(JSON.stringify(obj)).toString('base64');
+}
+const bridgeBytes = Buffer.from(JSON.stringify(bridgeBundle));
+const bridgeDigest = 'sha256:' + crypto.createHash('sha256').update(bridgeBytes).digest('hex');
+const bridgeReleaseObj = { version: '2.5.3', digest: bridgeDigest, published: new Date().toISOString() };
+const inspectedBridge = inspect179(bridgeBytes, bridgeReleaseObj);
+assert.equal(inspectedBridge.meta.version, '2.5.3');
 
 const { runWorker: runWorker179 } = await import(pathToFileURL(path.join(v179Dir, 'lib', 'deployment.mjs')).href);
 const opsDbInit = openOperations(ctx.shared);
 try {
   save(opsDbInit, `release:${v179Id}`, { version: '1.7.9', digest: v179Digest, published: new Date().toISOString() });
-  save(opsDbInit, 'latest', releaseObj);
+  save(opsDbInit, 'latest', bridgeReleaseObj);
   saveAutoUpdateSettings(opsDbInit, { enabled: true, autoInstall: true, preferredHourLocal: null, intervalMinutes: 5 });
 } finally {
   opsDbInit.close();
@@ -248,9 +260,9 @@ async function probeLegacy179Health(id, expectedVersion, probeValue, { timeoutMs
 }
 
 const v179UpgradeServices = {
-  latest: async () => releaseObj,
-  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : releaseObj),
-  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : bundleBytes),
+  latest: async () => bridgeReleaseObj,
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : releaseObj)),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === '2.5.3' ? bridgeBytes : bundleBytes)),
   health: async (_ctx, id) => {
     restartPassenger();
     const expectedVer = JSON.parse(fs.readFileSync(path.join(ctx.releases, id, 'version.json'), 'utf8')).version;
@@ -260,15 +272,38 @@ const v179UpgradeServices = {
 
 await runWorker179(ctx, v179UpgradeServices, 'install');
 
-const upgradedPtr = readValidPointer(ctx);
-assert.ok(upgradedPtr && upgradedPtr.current !== v179Id, 'pointer must advance from v1.7.9 to new release');
-assert.equal(upgradedPtr.previous, v179Id, 'previous pointer must retain v1.7.9');
-const vNewId = upgradedPtr.current;
+const bridgedPtr = readValidPointer(ctx);
+assert.ok(bridgedPtr && bridgedPtr.current !== v179Id, 'pointer must advance from v1.7.9 to bridge 2.5.3');
+assert.equal(bridgedPtr.previous, v179Id, 'previous pointer must retain v1.7.9');
+const vBridgeId = bridgedPtr.current;
 
 // Confirm v1.7.9's post-install cron quickHealthProbe (?probe=<13-digit-ts>) also succeeds without false auto-rollback
-const quickProbeData = await probeLegacy179Health(vNewId, targetMeta.version, String(Date.now()));
+const quickProbeData = await probeLegacy179Health(vBridgeId, '2.5.3', String(Date.now()));
 assert.equal(quickProbeData.ok, true);
-assert.equal(quickProbeData.instance, vNewId);
+assert.equal(quickProbeData.instance, vBridgeId);
+
+// Now step from 2.5.3 bridge to two-part target release using two-part-capable worker
+const opsDbV26 = openOperations(ctx.shared);
+try {
+  save(opsDbV26, 'latest', releaseObj);
+} finally {
+  opsDbV26.close();
+}
+await runWorker(ctx, {
+  latest: async () => releaseObj,
+  byVersion: async ver => (ver === '2.5.3' ? bridgeReleaseObj : releaseObj),
+  download: async rel => (rel?.version === '2.5.3' ? bridgeBytes : bundleBytes),
+  health: async (_ctx, id) => {
+    restartPassenger();
+    const expectedVer = JSON.parse(fs.readFileSync(path.join(ctx.releases, id, 'version.json'), 'utf8')).version;
+    return (await probePassengerHealth(ctx, id, expectedVer)).verdict;
+  },
+}, 'install');
+
+const upgradedPtr = readValidPointer(ctx);
+assert.ok(upgradedPtr && upgradedPtr.current !== vBridgeId, 'pointer must advance from bridge 2.5.3 to target release');
+assert.equal(upgradedPtr.previous, vBridgeId, 'previous pointer must retain bridge 2.5.3');
+const vNewId = upgradedPtr.current;
 
 // Confirm normal public /api/v1/health (without ?probe=) stays hardened (only { ok, status }), while /robots.txt & security.txt return 200
 const pubHealthRes = await fetch(`${passengerUrl}/api/v1/health`, {
@@ -291,11 +326,12 @@ fs.appendFileSync(envPath, 'SMTP_HOST=smtp.example.invalid\nSMTP_USER=bot@bebest
 
 const upgradeServices = {
   latest: async () => releaseObj,
-  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : releaseObj),
-  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : bundleBytes),
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : releaseObj)),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === '2.5.3' ? bridgeBytes : bundleBytes)),
   health: async (_ctx, id) => {
     restartPassenger();
-    return (await probePassengerHealth(ctx, id, id === v179Id ? '1.7.9' : targetMeta.version)).verdict;
+    const ver = id === v179Id ? '1.7.9' : (id === vBridgeId ? '2.5.3' : targetMeta.version);
+    return (await probePassengerHealth(ctx, id, ver)).verdict;
   },
 };
 
@@ -363,9 +399,10 @@ try {
 let quarantineDownloadCount = 0;
 const failServices = {
   latest: async () => failRelease,
-  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === targetMeta.version ? releaseObj : failRelease)),
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : (ver === targetMeta.version ? releaseObj : failRelease))),
   download: async rel => {
     if (rel?.version === '1.7.9') return v179Bytes;
+    if (rel?.version === '2.5.3') return bridgeBytes;
     if (rel?.version === targetMeta.version) return bundleBytes;
     quarantineDownloadCount++;
     return failBytes;
@@ -418,14 +455,15 @@ try {
 
 const rollbackServices = {
   latest: async () => badActRelease,
-  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === targetMeta.version ? releaseObj : badActRelease)),
-  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === targetMeta.version ? bundleBytes : badActBytes)),
+  byVersion: async ver => (ver === '1.7.9' ? { version: '1.7.9', digest: v179Digest } : (ver === '2.5.3' ? bridgeReleaseObj : (ver === targetMeta.version ? releaseObj : badActRelease))),
+  download: async rel => (rel?.version === '1.7.9' ? v179Bytes : (rel?.version === '2.5.3' ? bridgeBytes : (rel?.version === targetMeta.version ? bundleBytes : badActBytes))),
   health: async (_ctx, id) => {
-    if (id !== vNewId && id !== v179Id) {
+    if (id !== vNewId && id !== vBridgeId && id !== v179Id) {
       throw new Error('Simulated post-cutover Passenger startup failure');
     }
     restartPassenger();
-    return (await probePassengerHealth(ctx, id, targetMeta.version)).verdict;
+    const ver = id === v179Id ? '1.7.9' : (id === vBridgeId ? '2.5.3' : targetMeta.version);
+    return (await probePassengerHealth(ctx, id, ver)).verdict;
   },
 };
 

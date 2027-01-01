@@ -63,22 +63,47 @@ test('genuine installed v1.10.2 worker upgrades with historical audit rows; new 
   fs.mkdirSync(path.join(ctx.shared, 'verified'), { recursive: true });
   fs.writeFileSync(path.join(ctx.shared, 'verified', oldId + '.json'), oldBytes);
   let bytes = pack(root);
-  let release = { version: JSON.parse(fs.readFileSync(path.join(root, 'version.json'))).version,
-    digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
-  const services = { latest: async () => release, download: async r => r.version === '1.10.2' ? oldBytes : bytes,
-    byVersion: async v => v === '1.10.2' ? oldRelease : release,
+  const targetVersion = JSON.parse(fs.readFileSync(path.join(root, 'version.json'))).version;
+  let release = { version: targetVersion, digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
+
+  // Genuine v1.10.2 rejects a direct 2-part target version and must transition via a 3-part 2.5.3 bridge containing the new updater.
+  assert.throws(() => oldInspect(bytes, release), /Release version mismatch/);
+  const bridgeBundle = JSON.parse(bytes.toString('utf8'));
+  for (const name of ['version.json', 'package.json', 'package-lock.json']) {
+    const meta = JSON.parse(Buffer.from(bridgeBundle.files[name], 'base64'));
+    meta.version = '2.5.3'; if (meta.packages) meta.packages[''].version = '2.5.3';
+    bridgeBundle.files[name] = Buffer.from(JSON.stringify(meta)).toString('base64');
+  }
+  const bridgeBytes = Buffer.from(JSON.stringify(bridgeBundle));
+  const bridgeRelease = { version: '2.5.3', digest: 'sha256:' + createHash('sha256').update(bridgeBytes).digest('hex') };
+
+  const services = {
+    latest: async () => release,
+    download: async r => (r.version === '1.10.2' ? oldBytes : (r.version === '2.5.3' ? bridgeBytes : bytes)),
+    byVersion: async v => (v === '1.10.2' ? oldRelease : (v === '2.5.3' ? bridgeRelease : release)),
     health: async (_ctx, id) => {
       await server?.stop(); server = await start(path.join(ctx.root, 'app.js'), {});
       const response = await diagnosticHealth(server.url, ctx, { 'X-Forwarded-Proto': 'https' });
       const result = await response.json();
       assert.equal(response.status, 200); assert.equal(result.instance, id); assert.equal(result.ok, true);
-    } };
+    },
+  };
   await services.health(ctx, oldId);
-  save(ops, 'latest', release);
+  save(ops, 'latest', bridgeRelease);
   const { runWorker: oldWorker } = await import(pathToFileURL(path.join(oldInstalled, 'lib/deployment.mjs')));
-  await oldWorker(ctx, services, 'install');
+  await oldWorker(ctx, { ...services, latest: async () => bridgeRelease }, 'install');
+  const bridged = JSON.parse(fs.readFileSync(ctx.pointer));
+  assert.notEqual(bridged.current, oldId); assert.equal(bridged.previous, oldId);
+  assert.equal(verifyAuditLogChain(appDb).ok, true);
+  assert.equal(appDb.get('SELECT access_secret_enc FROM user_integrations WHERE user_id = 1').access_secret_enc, credentials);
+  assert.equal(getIntegrationWithSecrets(appDb, cfg, 1, 'nextcloud').accessSecret, 'synthetic-existing-secret');
+  assert.equal(verifyEncryptedBackup(path.join(cfg.backupsDir, setting(ops, 'backup').filename), cfg).ok, true);
+
+  // Now upgrade from the 2.5.3 bridge to two-part v2.6 using the two-part-capable worker
+  save(ops, 'latest', release);
+  await runWorker(ctx, services, 'install');
   const upgraded = JSON.parse(fs.readFileSync(ctx.pointer));
-  assert.notEqual(upgraded.current, oldId); assert.equal(upgraded.previous, oldId);
+  assert.notEqual(upgraded.current, bridged.current); assert.equal(upgraded.previous, bridged.current);
   assert.equal(verifyAuditLogChain(appDb).ok, true);
   assert.equal(appDb.get('SELECT access_secret_enc FROM user_integrations WHERE user_id = 1').access_secret_enc, credentials);
   assert.equal(getIntegrationWithSecrets(appDb, cfg, 1, 'nextcloud').accessSecret, 'synthetic-existing-secret');
