@@ -33,7 +33,7 @@ import {
   isUpdatePauseActive,
   maintenanceStatus,
 } from '../../lib/maintenance.mjs';
-import { inspect, pack } from '../../lib/release.mjs';
+import { githubSource, inspect, maxAssetBytes, pack } from '../../lib/release.mjs';
 import { evaluateResourcePressure, WORKLOAD_PRIORITY } from '../../src/diagnostics/diagnostics.mjs';
 import { governedNextcloudRequest } from '../../src/integrations/nextcloud-control.mjs';
 
@@ -68,7 +68,7 @@ async function login(base, email, password) {
   return { cookie, csrf: data.csrfToken || data.user?.csrfToken || '', user: data.user || data };
 }
 
-test('1. Three-digit release versioning policy (0-9 minor/patch) and historical v1.x compatibility', () => {
+test('1. Three-digit release versioning policy (0-9 minor/patch) and historical v1.x compatibility', async () => {
   assert.equal(VERSIONING_POLICY.scheme, 'three-digit-0-9');
   assert.equal(VERSIONING_POLICY.minorMax, 9);
   assert.equal(VERSIONING_POLICY.patchMax, 9);
@@ -127,8 +127,22 @@ test('1. Three-digit release versioning policy (0-9 minor/patch) and historical 
   // Release inspector rejects non-compliant 2.0.10 bundle while accepting valid current bundle
   const packed = pack(root);
   const digest = 'sha256:' + createHash('sha256').update(packed).digest('hex');
+  assert.ok(packed.length <= maxAssetBytes, `Release asset ${packed.length} exceeds maxAssetBytes ${maxAssetBytes}`);
   const okRes = inspect(packed, { version: currentVer, digest });
   assert.equal(okRes.meta.version, currentVer);
+
+  const mockSource = (sizeOverride = packed.length) => githubSource('RoyalArm001/smarttech-pm', '', {
+    fetchImpl: async () => new Response(JSON.stringify({
+      tag_name: `v${currentVer}`,
+      published_at: '2027-01-01T00:00:00Z',
+      assets: [{ id: 1, state: 'uploaded', name: 'smarttech-pm.json', size: sizeOverride, digest }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  const latestRel = await mockSource().latest();
+  assert.equal(latestRel.version, currentVer);
+  const byVerRel = await mockSource().byVersion(currentVer);
+  assert.equal(byVerRel.version, currentVer);
+  await assert.rejects(() => mockSource(maxAssetBytes + 1).latest(), /verified deployment asset/);
 
   const badBundle = JSON.parse(packed);
   for (const name of ['version.json', 'package.json', 'package-lock.json']) {

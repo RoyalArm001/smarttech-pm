@@ -1,8 +1,8 @@
 'use strict';
 // Dictionaries stay in this worker. Lookup never sends text across the network.
 const dictionaries = new Map();
-self.installProofDictionary = (language, alphabet, root, packed) => {
-  const data = Uint8Array.from(atob(packed), c => c.charCodeAt(0));
+
+function buildSuggest(alphabet, root, data) {
   // One header byte, then pairs of letter index and variable-length child offset.
   function next(node, letter) {
     let edges = data[node] >> 1;
@@ -26,7 +26,7 @@ self.installProofDictionary = (language, alphabet, root, packed) => {
     }
     return Boolean(data[node] & 1);
   }
-  function suggest(word) {
+  return function suggest(word) {
     if (accepts(root, word, 0)) return [];
     const options = new Set();
     // Search one transposition, deletion, replacement or insertion away.
@@ -47,11 +47,32 @@ self.installProofDictionary = (language, alphabet, root, packed) => {
       node = next(node, word[i]);
     }
     return [...options].slice(0, 3);
+  };
+}
+
+self.installProofDictionary = (language, alphabet, root, packed, encoding) => {
+  const decodeRaw = () => Uint8Array.from(atob(packed), c => c.charCodeAt(0));
+  if (encoding !== 'deflate-raw') {
+    dictionaries.set(language, buildSuggest(alphabet, root, decodeRaw()));
+    return;
   }
-  dictionaries.set(language, suggest);
+  const pending = (async () => {
+    try {
+      const stream = new Blob([decodeRaw()]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      const data = new Uint8Array(await new Response(stream).arrayBuffer());
+      const suggest = buildSuggest(alphabet, root, data);
+      dictionaries.set(language, suggest);
+      return suggest;
+    } catch {
+      const noop = () => [];
+      dictionaries.set(language, noop);
+      return noop;
+    }
+  })();
+  dictionaries.set(language, pending);
 };
 
-self.onmessage = ({ data: { id, words } }) => {
+self.onmessage = async ({ data: { id, words } }) => {
   const results = [];
   for (const word of words) {
     const lang = /[ա-ֆև]/.test(word) ? 'hy' : /[а-яё]/.test(word) ? 'ru' : 'en';
@@ -59,7 +80,9 @@ self.onmessage = ({ data: { id, words } }) => {
       try { importScripts('/proof-' + lang + '.js' + self.location.search); }
       catch { dictionaries.set(lang, () => []); }
     }
-    const choices = dictionaries.get(lang)(word);
+    const entry = dictionaries.get(lang);
+    const suggest = typeof entry === 'function' ? entry : await entry;
+    const choices = suggest(word);
     if (choices.length) results.push([word, choices]);
   }
   self.postMessage({ id, results });

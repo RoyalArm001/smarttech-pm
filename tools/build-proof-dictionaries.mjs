@@ -4,6 +4,7 @@
 // for en and ru. Neither npm nor any dictionary engine is needed in the running app.
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
 const base = path.resolve(process.argv[2]);
@@ -67,9 +68,10 @@ for (const [language, [source, license, alphabet]] of Object.entries(SOURCES)) {
     root = branch(0, words.length, 0);
   }
   const notice = fs.readFileSync(path.join(base, license), 'utf8').trim().replaceAll('*/', '* /');
-  const packed = Buffer.from(bytes).toString('base64').match(/.{1,120}/g).join('\n');
+  const compressed = zlib.deflateRawSync(Buffer.from(bytes), { level: 9 });
+  const packed = compressed.toString('base64').match(/.{1,120}/g).join('\n');
   const code = '/*! Modified dictionary data, generated from ' + source + ' by tools/build-proof-dictionaries.mjs\n'
-    + notice + '\n*/\nself.installProofDictionary("' + language + '", "' + alphabet + '", ' + root + ', ' + '\u0060\n' + packed + '\n\u0060);\n';
+    + notice + '\n*/\nself.installProofDictionary("' + language + '", "' + alphabet + '", ' + root + ', ' + '\u0060\n' + packed + '\n\u0060, "deflate-raw");\n';
   fs.writeFileSync('public/js/features/proof-' + language + '.js', code);
   console.log(language, nodes.size, bytes.length);
 }
