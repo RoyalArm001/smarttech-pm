@@ -370,7 +370,8 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     return creds;
   }
 
-  route('GET', '/api/webmail/folders', {}, async ({ accountId, user, url }) => {
+  route('GET', '/api/webmail/folders', {}, folders);
+  async function folders({ accountId, user, url }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
     const forceRefresh = url.searchParams.get('refresh') === '1';
@@ -389,9 +390,10 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
-  });
+  }
 
-  route('GET', '/api/webmail/messages', {}, async ({ accountId, user, url }) => {
+  route('GET', '/api/webmail/messages', {}, messages);
+  async function messages({ accountId, user, url, interactive = true }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
     const mailbox = String(url.searchParams.get('mailbox') || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
@@ -404,7 +406,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     if (!refresh) {
       const hit = msgListCache.get(cacheKey);
       if (hit) {
-        if (mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
+        if (interactive && mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
           recordInteractiveInboxBaseline(db, user.id, accountId, hit.messages);
         }
         return hit;
@@ -415,7 +417,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
       if (creds.row.status !== 'connected') {
         updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true }, accountId);
       }
-      if (mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
+      if (interactive && mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
         recordInteractiveInboxBaseline(db, user.id, accountId, data.messages);
       }
       msgListCache.set(cacheKey, data);
@@ -423,7 +425,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
-  });
+  }
 
   route('POST', '/api/webmail/sync-notifications', {}, async ({ user }) => {
     const settings = getMailSystemSettings(db, cfg);
@@ -460,7 +462,8 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     return record;
   }
 
-  route('GET', '/api/webmail/messages/:uid', {}, async ({ accountId, user, params, url }) => {
+  route('GET', '/api/webmail/messages/:uid', {}, readMessage);
+  async function readMessage({ accountId, user, params, url }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
     const mailbox = String(url.searchParams.get('mailbox') || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
@@ -502,7 +505,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
-  });
+  }
 
   route('GET', '/api/webmail/messages/:uid/html', {}, async ({ accountId, user, params, url, res }) => {
     const settings = getMailSystemSettings(db, cfg);
@@ -536,43 +539,48 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
   });
 
   route('GET', '/api/webmail/messages/:uid/attachments/:idx/download', {}, async ({ accountId, user, params, url, res }) => {
+    const inline = url.searchParams.get('inline') === '1' || url.searchParams.get('mode') === 'preview';
+    const att = await readAttachment({ accountId, user, params, url });
+    const baseMime = String(att.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+    const allowInline = inline && SAFE_PREVIEW_MIMES.has(baseMime);
+    const asciiName = att.filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+    const utf8Name = encodeURIComponent(att.filename);
+    const disp = allowInline ? 'inline' : 'attachment';
+
+    res.removeHeader?.('X-Frame-Options');
+    res.removeHeader?.('Content-Security-Policy');
+    res.writeHead(200, {
+      'Content-Type': baseMime || 'application/octet-stream',
+      'Content-Length': String(att.content.length),
+      'Content-Disposition': `${disp}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
+      'Content-Security-Policy': allowInline ? "default-src 'none'; frame-ancestors 'self'" : "default-src 'none'; sandbox",
+      'X-Frame-Options': allowInline ? 'SAMEORIGIN' : 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store',
+    });
+    res.end(att.content);
+    return RAW_RESPONSE;
+  });
+
+  async function readAttachment({ accountId, user, params, url }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
     const mailbox = String(url.searchParams.get('mailbox') || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX';
     const uid = Number(params.uid);
     const idx = Number(params.idx);
     if (!Number.isInteger(idx) || idx < 0) throw new HttpError(400, 'Некорректный индекс вложения');
-    const inline = url.searchParams.get('inline') === '1' || url.searchParams.get('mode') === 'preview';
     try {
       const rec = await loadParsedMessageCached(user, settings, creds, mailbox, uid, { markSeen: false, allowImages: false });
       const att = rec.parsed.attachments.find(a => a.index === idx);
       if (!att) throw new HttpError(404, 'Вложение не найдено');
-
-      const baseMime = String(att.mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
-      const allowInline = inline && SAFE_PREVIEW_MIMES.has(baseMime);
-      const asciiName = att.filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
-      const utf8Name = encodeURIComponent(att.filename);
-      const disp = allowInline ? 'inline' : 'attachment';
-
-      res.removeHeader?.('X-Frame-Options');
-      res.removeHeader?.('Content-Security-Policy');
-      res.writeHead(200, {
-        'Content-Type': baseMime || 'application/octet-stream',
-        'Content-Length': String(att.content.length),
-        'Content-Disposition': `${disp}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
-        'Content-Security-Policy': allowInline ? "default-src 'none'; frame-ancestors 'self'" : "default-src 'none'; sandbox",
-        'X-Frame-Options': allowInline ? 'SAMEORIGIN' : 'DENY',
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'no-store',
-      });
-      res.end(att.content);
-      return RAW_RESPONSE;
+      return att;
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
-  });
+  }
 
-  route('POST', '/api/webmail/messages/:uid/flags', { maxBodyBytes: 4 * 1024 }, async ({ accountId, user, params, body }) => {
+  route('POST', '/api/webmail/messages/:uid/flags', { maxBodyBytes: 4 * 1024 }, setFlags);
+  async function setFlags({ accountId, user, params, body }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
     rejectUnknownFields(body || {}, ['mailbox', 'seen', 'flagged']);
@@ -590,9 +598,10 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
-  });
+  }
 
-  route('POST', '/api/webmail/messages/:uid/move', { maxBodyBytes: 4 * 1024 }, async ({ accountId, user, params, body }) => {
+  route('POST', '/api/webmail/messages/:uid/move', { maxBodyBytes: 4 * 1024 }, moveMessage);
+  async function moveMessage({ accountId, user, params, body }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
     rejectUnknownFields(body || {}, ['mailbox', 'targetMailbox', 'deletePermanent']);
@@ -613,13 +622,15 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
-  });
+  }
 
   /* ==================== Send Email & Convert to Task ==================== */
 
-  route('POST', '/api/webmail/send', { maxBodyBytes: 20 * 1024 * 1024 }, async ({ accountId, user, body, ip, userAgent }) => {
+  route('POST', '/api/webmail/send', { maxBodyBytes: 20 * 1024 * 1024 }, send);
+  async function send({ accountId, user, body, ip, userAgent, expectedSender }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
+    if (expectedSender && creds.email !== expectedSender) throw new HttpError(409, 'Mailbox changed', 'MAIL_ACCOUNT_MISSING');
     rejectUnknownFields(body || {}, ['to', 'cc', 'subject', 'text', 'signatureLang', 'inReplyTo', 'references', 'attachments', 'fileIds']);
 
     const to = str(body?.to, 'Кому', { required: true, max: 1500 });
@@ -709,9 +720,10 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     });
 
     return { ok: true, messageId: sendRes.messageId, recipients: sendRes.recipients, savedSentCopy: sentCopy.saved };
-  });
+  }
 
-  route('POST', '/api/webmail/messages/:uid/prepare-task', { maxBodyBytes: 8 * 1024 }, async ({ accountId, user, params, body, ip, userAgent }) => {
+  route('POST', '/api/webmail/messages/:uid/prepare-task', { maxBodyBytes: 8 * 1024 }, prepareTask);
+  async function prepareTask({ accountId, user, params, body, ip, userAgent }) {
     if (!hasPermission(user, 'tasks_manage') && !isAdminOrAbove(user)) {
       throw new HttpError(403, 'Нет прав на создание задач');
     }
@@ -772,7 +784,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
       fileIds: savedFiles.map(f => f.id),
       files: savedFiles,
     };
-  });
+  }
 
   /* ==================== Super Admin / Admin Mail Policy & Auto-Provisioning ==================== */
 
@@ -1285,5 +1297,26 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
       userAgent,
     });
     return { ok: true };
+  });
+  // Both the web client and MCP use these operations, including all ownership,
+  // host, TLS, signature, attachment and cache checks. Never expose credentials.
+  return Object.freeze({
+    accounts(user) {
+      if (!canUseWebmail(user)) return [];
+      const settings = getMailSystemSettings(db, cfg);
+      if (!settings.enabled) return [];
+      const primary = getPublicMailAccount(db, user.id, settings);
+      return listMailAccounts(db, user.id, settings, primary)
+        .filter(a => a.configured)
+        .map(a => ({
+          accountId: a.accountId || 'primary',
+          email: a.email,
+          displayName: a.displayName || '',
+          status: a.status,
+          isPrimary: !a.accountId || a.accountId === 'primary',
+          lastCheckedAt: a.lastCheckedAt || null,
+        }));
+    },
+    folders, messages, readMessage, readAttachment, setFlags, moveMessage, send, prepareTask,
   });
 }

@@ -128,12 +128,19 @@ test('Personal workspace customization v2.1.7: isolation, validation, background
   assert.ok(empCfg.json.builtinBackgrounds.includes('ararat-dawn'), 'scenic SVG background ararat-dawn must be listed');
   assert.ok(empCfg.json.builtinBackgrounds.includes('nordic-forest'), 'scenic SVG background nordic-forest must be listed');
 
+  assert.equal(empCfg.json.workspaceConfig.proofLevel, 'medium');
+  const badLevel = await reqJson(base, 'PUT', '/api/me/workspace-config', {
+    bearer: emp1.token, body: { proofLevel: 'invalid' },
+  });
+  assert.equal(badLevel.status, 400);
+
   // Save personal workspace config for emp1 only (including fit & position)
   const save1 = await reqJson(base, 'PUT', '/api/me/workspace-config', {
     bearer: emp1.token,
     body: {
       fontSize: 'large',
       sidebarMode: 'compact',
+      proofLevel: 'high',
       template: 'custom',
       background: { type: 'gradient', value: 'emerald-teal', brightness: 95, blur: 4, opacity: 85, fit: 'contain', position: 'top' },
       navigation: { order: ['mine', 'board', 'files'], hidden: ['archive'], pinned: ['mine', 'board'] },
@@ -147,6 +154,7 @@ test('Personal workspace customization v2.1.7: isolation, validation, background
 
   // Verify isolation: emp2 still sees defaults!
   const emp2St = await reqJson(base, 'GET', '/api/state', { bearer: emp2.token });
+  assert.equal(emp2St.json.me.workspaceConfig.proofLevel, 'medium');
   assert.equal(emp2St.json.me.workspaceConfig.fontSize, 'normal');
   assert.equal(emp2St.json.me.workspaceConfig.background.type, 'default');
   assert.equal(emp2St.json.me.preferences.theme, 'system');
@@ -156,6 +164,7 @@ test('Personal workspace customization v2.1.7: isolation, validation, background
     body: { email: 'emp1@st.am', password: 'StrongUserPass!2026', clientType: 'mobile' },
   });
   const emp1St = await reqJson(base, 'GET', '/api/state', { bearer: emp1Mob.json.accessToken });
+  assert.equal(emp1St.json.me.workspaceConfig.proofLevel, 'high');
   assert.equal(emp1St.json.me.workspaceConfig.fontSize, 'large');
   assert.equal(emp1St.json.me.workspaceConfig.sidebarMode, 'compact');
   assert.equal(emp1St.json.me.workspaceConfig.background.value, 'emerald-teal');

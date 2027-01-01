@@ -2,6 +2,35 @@
 
 (() => {
   const entries = [
+    ['Mail Bebest — Корпоративная почта', 'Mail Bebest — Corporate Mail', 'Mail Bebest — Կորպորատիվ փոստ'],
+    ['Установить Mail Bebest', 'Install Mail Bebest', 'Տեղադրել Mail Bebest-ը'],
+    ['Установить приложение Mail Bebest', 'Install Mail Bebest app', 'Տեղադրել Mail Bebest հավելվածը'],
+    ['Приложение Mail Bebest установлено', 'Mail Bebest app installed', 'Mail Bebest հավելվածը տեղադրված է'],
+    ['Открыть отдельное приложение Mail Bebest (PWA)', 'Open standalone Mail Bebest app (PWA)', 'Բացել Mail Bebest առանձին հավելվածը (PWA)'],
+    ['Отдельная PWA-почта с быстрым входом во входящие и уведомлениями.', 'Standalone email PWA with instant inbox launch and push alerts.', 'Առանձին փոստային PWA հավելված՝ մուտքայինների արագ բացումով և ծանուցումներով։'],
+    ['Корпоративная почта пока не подключена для этой учётной записи. Обратитесь к администратору или откройте Smart Tech PM.', 'Corporate mail is not configured for this account yet. Contact your administrator or open Smart Tech PM.', 'Այս հաշվի համար կորպորատիվ փոստը դեռ կարգավորված չէ։ Դիմեք ադմինիստրատորին կամ բացեք Smart Tech PM-ը։'],
+    ['Открыть Smart Tech PM', 'Open Smart Tech PM', 'Բացել Smart Tech PM-ը'],
+    ['Сессии', 'Sessions', 'Սեսիաներ'],
+    ['Первый вход', 'First login', 'Առաջին մուտք'],
+    ['Нет данных для экспорта', 'No data to export', 'Արտահանելու տվյալներ չկան'],
+    ['Удалённый MCP-сервер (OAuth 2.1 + персональные токены + обязательная 2FA) для безопасной работы Claude AI и Google Gemini с проектами, задачами, заявками, почтой и Nextcloud в пределах ваших прав.', 'Remote MCP server (OAuth 2.1 + personal tokens + mandatory 2FA) enabling Claude AI and Google Gemini to securely work with projects, tasks, requests, corporate mail and Nextcloud within your permissions.', 'Հեռակա MCP սերվեր (OAuth 2.1 + անձնական թոքեններ + պարտադիր 2FA)՝ Claude AI-ի և Google Gemini-ի համար ձեր իրավասությունների սահմաններում նախագծերի, առաջադրանքների, դիմումների, փոստի և Nextcloud-ի հետ աշխատելու համար։'],
+    ['Отметить или переместить письма, прикрепить файлы PM', 'Flag or move messages and attach PM files', 'Նշել կամ տեղափոխել նամակները, կցել PM ֆայլեր'],
+    ['Чтение почты', 'Read mail', 'Կարդալ նամակները'],
+    ['Отправка и управление письмами', 'Send and manage mail', 'Ուղարկել և կառավարել նամակները'],
+    ['Искать и читать письма и текстовые вложения только в ящиках сотрудника.', 'Search and read messages and text attachments in the employee’s assigned mailboxes only.', 'Որոնել և կարդալ նամակներն ու տեքստային կցորդները միայն աշխատակցին հատկացված փոստարկղերում։'],
+    ['Отправлять письма от имени сотрудника, в том числе внешним получателям, ставить отметки и перемещать письма.', 'Send mail as the employee, including to external recipients, mark messages and move them between folders.', 'Աշխատակցի անունից նամակներ ուղարկել նաև արտաքին հասցեներին, նշել և տեղափոխել նամակները։'],
+    ['Проверка текста', 'Writing assistance', 'Տեքստի ստուգում'],
+    ['Орфография', 'Spelling', 'Ուղղագրություն'],
+    ['Пунктуация', 'Punctuation', 'Կետադրություն'],
+    ['Проверка на устройстве для армянского, русского и английского языков.', 'Checks Armenian, Russian and English on this device.', 'Հայերեն, ռուսերեն և անգլերեն տեքստերը ստուգվում են այս սարքում։'],
+    ['Не проверять текст при вводе.', 'Skip checks while typing.', 'Մուտքագրելիս չստուգել տեքստը։'],
+    ['Наведите курсор на подчёркнутое слово или коснитесь его и выберите замену.', 'Hover over or tap an underlined word to choose a correction.', 'Մկնիկը պահեք ընդգծված բառի վրա կամ հպվեք դրան և ընտրեք ուղղումը։'],
+    ['Исправлять явные ошибки автоматически. В спорных случаях показывать варианты.', 'Fix clear errors automatically and offer choices when unsure.', 'Ինքնաշխատ ուղղել ակնհայտ սխալները։ Մյուս դեպքերում առաջարկել տարբերակներ։'],
+    ['Попробуйте здесь', 'Try it here', 'Փորձեք այստեղ'],
+    ['Этот текст не сохраняется. Alt + ↓ открывает подсказку, Ctrl + Z отменяет исправление.', 'This sample is not saved. Alt + ↓ opens suggestions. Ctrl + Z undoes the correction.', 'Այս տեքստը չի պահպանվում։ Alt + ↓ բացում է առաջարկները, Ctrl + Z՝ հետ բերում ուղղումը։'],
+    ['Например, «привте,мир»', 'Try “helo,world”', 'Օրինակ՝ «Բարեվ,աշխարհ»'],
+    ['Один пробел', 'One space', 'Մեկ բացատ'],
+
     ['Настройка ящиков и проверка подключения', 'Mailbox setup and connection checks', 'Փոստարկղերի կարգավորում և կապի ստուգում'],
     ['Автоматический учёт времени сотрудников', 'Automatic time tracking for employees', 'Աշխատաժամանակի ավտոմատ հաշվառում'],
     ['Проверка и загрузка зашифрованных копий', 'Verify and download encrypted backups', 'Ստուգեք և ներբեռնեք գաղտնագրված պատճենները'],
@@ -3441,6 +3470,16 @@
     ['Уведомления выкл.', 'Notifications off', 'Ծանուցումները անջատված են'],
     ['Push активен', 'Push active', 'Push-ը ակտիվ է'],
     ['В приложении', 'In app', 'Հավելվածում'],
+    ['Голосовой ввод', 'Voice input', 'Ձայնային տեքստ'],
+    ['Голосовой ввод (диктовка)', 'Voice input (dictation)', 'Ձայնային մուտքագրում'],
+    ['Остановить запись', 'Stop recording', 'Դադարեցնել ձայնագրությունը'],
+    ['Говорите…', 'Listening…', 'Խոսեք…'],
+    ['Язык распознавания', 'Recognition language', 'Ճանաչման լեզու'],
+    ['Голосовой ввод не поддерживается в этом браузере или требует HTTPS', 'Voice input is not supported in this browser or requires HTTPS', 'Ձայնային մուտքագրումը չի աջակցվում այս բրաուզերում կամ պահանջում է HTTPS'],
+    ['Доступ к микрофону запрещён. Разрешите микрофон в настройках браузера.', 'Microphone access denied. Please allow microphone permission in browser settings.', 'Միկրոֆոնի հասանելիությունը արգելված է։ Թույլատրեք միկրոֆոնը բրաուզերի կարգավորումներում։'],
+    ['Микрофон не найден на этом устройстве', 'No microphone found on this device', 'Այս սարքում միկրոֆոն չի հայտնաբերվել'],
+    ['Речь не распознана. Попробуйте говорить ближе к микрофону.', 'No speech detected. Try speaking closer to the microphone.', 'Խոսք չի ճանաչվել։ Փորձեք խոսել միկրոֆոնին ավելի մոտ։'],
+    ['Ошибка сети при распознавании речи', 'Network error during speech recognition', 'Ցանցային սխալ՝ խոսքի ճանաչման ժամանակ'],
   ];
 
   const dictionaries = { en: Object.create(null), am: Object.create(null) };
@@ -3642,12 +3681,24 @@
     }
   }
 
+  function isMailPwaMode() {
+    try {
+      return Boolean(document.querySelector('meta[name="app-mode"][content="mail-pwa"]') || /^\/mail(?:\/)?$/.test(location.pathname));
+    } catch {
+      return false;
+    }
+  }
+
+  function defaultDocTitleKey() {
+    return isMailPwaMode() ? 'Mail Bebest — Корпоративная почта' : 'Smart Tech — Управление проектами';
+  }
+
   function setLanguage(next) {
     if (!supported.has(next)) return;
     language = next;
     localStorage.setItem('smarttech-language', language);
     document.documentElement.lang = language === 'am' ? 'hy' : language;
-    document.title = translate('Smart Tech — Управление проектами');
+    document.title = translate(defaultDocTitleKey());
     localize(document.body);
     updateControls();
   }
@@ -3709,7 +3760,7 @@
   }
 
   document.documentElement.lang = language === 'am' ? 'hy' : language;
-  document.title = translate('Smart Tech — Управление проектами');
+  document.title = translate(defaultDocTitleKey());
   new MutationObserver(records => {
     for (const record of records) {
       for (const node of record.addedNodes) {

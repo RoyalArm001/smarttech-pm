@@ -149,9 +149,14 @@ function toast(msg, isErr = false) {
 }
 
 /* ---------- Состояние ---------- */
+const IS_MAIL_PWA = Boolean(
+  document.querySelector('meta[name="app-mode"][content="mail-pwa"]')
+  || /^\/mail(?:\/)?$/.test(location.pathname)
+);
+if (IS_MAIL_PWA) document.documentElement.dataset.appMode = 'mail-pwa';
 let S = {me:null, users:[], projects:[], tasks:[]};
-let view = location.hash.slice(1) || 'dashboard';
-let lastWorkspaceView = 'dashboard';
+let view = location.hash.slice(1) || (IS_MAIL_PWA ? 'mail' : 'dashboard');
+let lastWorkspaceView = IS_MAIL_PWA ? 'mail' : 'dashboard';
 let lastAdminView = 'admin';
 const adminViews = new Set(['admin', 'users', 'worktime', 'problems', 'storage', 'security', 'mcp', 'onboarding', 'setup', 'system']);
 const viewPermissions = {dashboard:'dashboard', projects:'projects', project:'projects', board:'board', mine:'board', archive:'board', worklogs:'worklogs', files:'files', team:'team', users:'team', storage:'storage_view', security:'security_view'};
@@ -957,7 +962,11 @@ async function handleNotificationNavigation(data) {
   const taskId = Number(data.taskId || 0);
   const projectId = Number(data.projectId || 0);
   const discussionId = Number(data.discussionId || 0);
-  const fallbackRoute = typeof data.url === 'string' && /^\/#[a-z0-9/_-]+$/i.test(data.url) ? data.url.slice(2) : 'board';
+  const fallbackRoute = (typeof data.url === 'string' && /^\/mail#(mail(?:\/[a-z0-9/_-]+)?)$/i.test(data.url))
+    ? data.url.slice(6)
+    : (typeof data.url === 'string' && /^\/#[a-z0-9/_-]+$/i.test(data.url)
+      ? data.url.slice(2)
+      : (IS_MAIL_PWA ? 'mail' : 'board'));
 
   if (!S.me || S.setupMode) {
     const targetRoute = taskId
@@ -1060,7 +1069,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     swHadController = true;
   });
 
-  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(reg => {
+  navigator.serviceWorker.register(IS_MAIL_PWA ? '/mail-sw.js' : '/sw.js', { scope: IS_MAIL_PWA ? '/mail' : '/', updateViaCache: 'none' }).then(reg => {
     swRegistration = reg;
     const handleWaiting = worker => {
       if (!worker) return;
@@ -1092,7 +1101,33 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 }
 
 let deferredPwaInstallPrompt = null;
-const PWA_INSTALL_DISMISSED_KEY = 'smarttech-pwa-install-dismissed';
+const PWA_INSTALL_DISMISSED_KEY = IS_MAIL_PWA ? 'smarttech-mail-pwa-install-dismissed' : 'smarttech-pwa-install-dismissed';
+function canInstallPwa() {
+  return Boolean(!isStandalonePwa() && (deferredPwaInstallPrompt || isIosSafariPwaCandidate()));
+}
+// A second launch can reuse an already open window, even when it is in Settings.
+if (IS_MAIL_PWA && window.launchQueue?.setConsumer) {
+  window.launchQueue.setConsumer(({ targetURL }) => {
+    if (!targetURL || hasUnsavedPwaWork()) return;
+    const target = new URL(targetURL, location.href);
+    if (target.origin !== location.origin || target.pathname !== '/mail') return;
+    const compose = target.searchParams.get('compose') === '1';
+    if (compose) history.replaceState(null, '', '/mail?compose=1' + location.hash);
+    if (S.me && (view !== 'mail' || compose)) go('mail');
+  });
+}
+function consumeAutoComposeQuery() {
+  try {
+    const qs = new URLSearchParams(location.search);
+    if (qs.get('compose') !== '1') return false;
+    qs.delete('compose');
+    const clean = qs.toString();
+    history.replaceState(null, '', location.pathname + (clean ? '?' + clean : '') + location.hash);
+    return true;
+  } catch {
+    return false;
+  }
+}
 function isStandalonePwa() {
   try {
     return Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true);
@@ -1150,8 +1185,8 @@ function renderPwaInstallUi() {
   const iosMode = !deferredPwaInstallPrompt && isIosSafariPwaCandidate();
   banner.innerHTML = `
     <div>
-      <b>${esc(AppI18n.translate('Установить приложение Smart Tech PM'))}</b>
-      <span class="sub">· ${esc(AppI18n.translate(iosMode ? 'В Safari нажмите «Поделиться» → «На экран „Домой“»' : 'Быстрый запуск с рабочего стола или экрана телефона и мгновенные уведомления.'))}</span>
+      <b>${esc(AppI18n.translate(IS_MAIL_PWA ? 'Установить приложение Mail Bebest' : 'Установить приложение Smart Tech PM'))}</b>
+      <span class="sub">· ${esc(AppI18n.translate(iosMode ? 'В Safari нажмите «Поделиться» → «На экран „Домой“»' : (IS_MAIL_PWA ? 'Отдельная PWA-почта с быстрым входом во входящие и уведомлениями.' : 'Быстрый запуск с рабочего стола или экрана телефона и мгновенные уведомления.')))}</span>
     </div>
     <div class="hdr-actions">
       ${iosMode ? '' : `<button type="button" class="btn sm primary" id="btnBannerInstallPwa">${esc(AppI18n.translate('Установить'))}</button>`}
@@ -1181,7 +1216,7 @@ window.addEventListener('appinstalled', () => {
   deferredPwaInstallPrompt = null;
   try { localStorage.removeItem(PWA_INSTALL_DISMISSED_KEY); } catch { /* ignore */ }
   renderPwaInstallUi();
-  toast('Приложение Smart Tech PM установлено');
+  toast(IS_MAIL_PWA ? 'Приложение Mail Bebest установлено' : 'Приложение Smart Tech PM установлено');
   if (typeof view === 'string' && view === 'settings' && String(location.hash || '').startsWith('#settings/notifications')) {
     renderSettings('notifications').catch(() => {});
   }
@@ -1327,6 +1362,7 @@ function showLogin() {
   closeEmpActionMenu();
   window.SmartTechIntegrations?.stopAllTimers({ resetState: true });
   window.SmartTechWebmail?.clearState?.();
+  window.SmartTechProof?.configure(null);
   window.SmartTechWorkspace?.snow?.useAccount(null);
   window.SmartTechSystemAdmin?.stopPolling?.();
   window.SmartTechPresence?.stop?.();
@@ -2678,6 +2714,7 @@ function canOpenView(name) {
   if (base === 'archive') return hasPerm('board') || hasPerm('projects');
   if (base === 'chat') return ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm); // unified Nextcloud Talk chat
   if (base === 'mail') {
+    if (IS_MAIL_PWA) return true;
     const mail = S.me?.webmail;
     return Boolean(mail?.enabled && mail.configured && (isAdmin() || ['dashboard', 'projects', 'board', 'worklogs', 'files', 'team'].some(hasPerm)));
   }
@@ -2700,6 +2737,7 @@ function canOpenView(name) {
 }
 function navigationFallback() {
   if (S.setupMode && isSuperAdmin()) return 'setup';
+  if (IS_MAIL_PWA) return 'mail';
   return ['dashboard', 'mine', 'projects', 'board', 'worklogs', 'files', 'team', 'admin'].find(canOpenView) || 'unavailable';
 }
 const SIDEBAR_STORAGE_KEY = 'smarttech-sidebar-collapsed';
@@ -2930,6 +2968,10 @@ function render() {
       setHeader,
       hasPerm,
       openPlatformFilePickerModal,
+      isMailPwa: IS_MAIL_PWA,
+      canInstallPwa,
+      installPwa: triggerPwaInstallFlow,
+      consumeAutoCompose: consumeAutoComposeQuery,
     });
   }
   if (base === 'security') return renderSecurity(arg);
@@ -4264,9 +4306,11 @@ function attachmentListHtml(list) {
 function composerHtml(prefix, { placeholder = 'Текст', rows = 4 } = {}) {
   return `<div class="composer" id="${prefix}Composer">
     <textarea id="${prefix}Body" rows="${rows}" maxlength="10000" placeholder="${esc(AppI18n.translate(placeholder))}"></textarea>
+    <div class="st-voice-host" id="${prefix}VoiceHost" hidden></div>
     <div class="composer-tools">
       <select id="${prefix}Mention" aria-label="${esc(AppI18n.translate('Упомянуть сотрудника'))}"><option value="">@ ${esc(AppI18n.translate('Упомянуть сотрудника'))}</option></select>
       <label class="btn sm composer-attach">${discIco(ICO_CLIP)}<span>${esc(AppI18n.translate('Прикрепить файлы'))}</span><input type="file" id="${prefix}Files" multiple hidden></label>
+      <button type="button" class="btn sm st-voice-btn st-voice-pill-btn" id="${prefix}Voice"></button>
     </div>
     <div class="composer-chips" id="${prefix}Chips"></div>
   </div>`;
@@ -4277,6 +4321,13 @@ function bindComposer(root, prefix, projectId) {
   const sel = root.querySelector(`#${prefix}Mention`);
   const chips = root.querySelector(`#${prefix}Chips`);
   const fileInput = root.querySelector(`#${prefix}Files`);
+  const voiceCtrl = window.SmartTechVoiceInput?.attach?.({
+    button: root.querySelector(`#${prefix}Voice`),
+    textarea: body,
+    statusHost: root.querySelector(`#${prefix}VoiceHost`),
+    toast,
+    compact: false,
+  });
   const drawChips = () => {
     chips.innerHTML = [
       ...state.mentions.map(id => `<span class="chip">@<span data-no-translate>${esc(personName(id) || id)}</span><button type="button" class="chip-x" data-rm-mention="${id}" aria-label="${esc(AppI18n.translate('Убрать'))}">×</button></span>`),
@@ -4326,7 +4377,7 @@ function bindComposer(root, prefix, projectId) {
       }
       return ids;
     },
-    reset() { body.value = ''; state.mentions = []; state.files = []; drawChips(); },
+    reset() { voiceCtrl?.stop?.(); body.value = ''; state.mentions = []; state.files = []; drawChips(); },
   };
 }
 
@@ -7420,10 +7471,12 @@ function editTask(id, preset = {}) {
       <div class="c-new">
         <div class="c-compose">
           <textarea id="cText" placeholder="${esc(AppI18n.translate('Написать комментарий…'))}" maxlength="5000"></textarea>
+          <div id="cVoiceHost" class="st-voice-host" hidden></div>
           <div id="cMentionChips" class="composer-chips"></div>
           <div class="sub">${esc(AppI18n.translate('Подсказка: введите @ для упоминания сотрудника'))}</div>
           <div id="cPendingDrive"></div>
           <div class="hdr-actions mt-4">
+            <button type="button" class="btn sm st-voice-btn st-voice-pill-btn" id="cVoice"></button>
             <button type="button" class="btn sm gdrive-btn" id="cGoogleDriveBtn">${esc(AppI18n.translate('Прикрепить из Google Drive'))}</button>
             <button type="button" class="btn primary" id="cSend">${esc(AppI18n.translate('Отправить'))}</button>
           </div>
@@ -7884,6 +7937,13 @@ function editTask(id, preset = {}) {
           },
         });
       }
+      const cVoiceCtrl = window.SmartTechVoiceInput?.attach?.({
+        button: $('#cVoice'),
+        textarea: $('#cText'),
+        statusHost: $('#cVoiceHost'),
+        toast,
+        compact: false,
+      });
       const commentMentionCtrl = attachMentionAutocomplete({
         textarea: $('#cText'),
         chipsEl: $('#cMentionChips'),
@@ -7912,6 +7972,7 @@ function editTask(id, preset = {}) {
             }
             await sendDeferredNotification(`/api/tasks/${t.id}/comments/${created.id}/notify`, {}, 'Не удалось отправить уведомление о комментарии');
           }
+          cVoiceCtrl?.stop?.();
           $('#cText').value = '';
           commentMentionCtrl.reset();
           pendingCommentDrive = [];
@@ -8959,10 +9020,14 @@ async function syncPreferencesOnLoad(prevPrefs, seqAtStart) {
     const w = S.me.preferences.workspace;
     boardFilter.assignee = w.boardAssignee === 'me' ? String(S.me.id) : '';
     projFilter.status = w.projectsStatus || '';
-    if (startViewPending && canOpenView(S.me.preferences.startView)) view = S.me.preferences.startView;
+    if (startViewPending) {
+      if (IS_MAIL_PWA && canOpenView('mail')) view = 'mail';
+      else if (canOpenView(S.me.preferences.startView)) view = S.me.preferences.startView;
+    }
     // Launch interactive onboarding wizard on first login (never interferes with password change / mandatory 2FA).
     if (
-      window.SmartTechOnboarding?.openWizard
+      !IS_MAIL_PWA
+      && window.SmartTechOnboarding?.openWizard
       && S.me.onboardingEnabled !== false
       && S.me.onboarding?.status === 'not_started'
       && !S.me.mustChangePassword
@@ -9039,6 +9104,7 @@ function setMyAvatarVersion(v) {
 }
 function renderMe() {
   if (!S.me) return;
+  window.SmartTechProof?.configure(S.me.workspaceConfig?.proofLevel || 'medium');
   window.SmartTechWorkspace?.snow?.useAccount(S.me.id);
   $('#me').innerHTML = `<span class="me-row">${avatarHtml(S.me)}<span><span class="who" title="${esc(S.me.name)}"><span class="who-name" title="${esc(S.me.name)}">${esc(S.me.name)}</span>${flagHtml(S.me, { size: 12 })}</span><small>${esc(ACCESS[S.me.access] || S.me.access)}</small></span></span>`;
   const topWrap = $('#topProfileAvatarWrap');
@@ -9085,6 +9151,7 @@ const SETTINGS_SECTIONS = [
   ['profile', 'Профиль', '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'],
   ['security', 'Безопасность и 2FA', '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'],
   ['appearance', 'Оформление', '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'],
+  ['proofreading', 'Проверка текста', '<path d="m3 15 5-12 5 12M5 11h6m1 7 3 3 6-7M17 5h4m-4 4h4"/>'],
   ['interface', 'Язык и макет', '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>'],
   ['dashboard', 'Обзор', '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>'],
   ['notifications', 'Уведомления', '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>'],
@@ -9341,6 +9408,39 @@ async function renderSettings(section) {
           },
         });
       }
+      return;
+    } else if (sec === 'proofreading') {
+      const modes = [
+        ['off', 'Отключено', 'Не проверять текст при вводе.'],
+        ['medium', 'Средний', 'Наведите курсор на подчёркнутое слово или коснитесь его и выберите замену.'],
+        ['high', 'Высокий', 'Исправлять явные ошибки автоматически. В спорных случаях показывать варианты.'],
+      ];
+      let level = S.me.workspaceConfig?.proofLevel || 'medium';
+      shell(`<section class="panel proof-settings">
+        <h2>${tr('Проверка текста')}</h2>
+        <p class="sub">${tr('Проверка на устройстве для армянского, русского и английского языков.')}</p>
+        <fieldset id="proofLevels" aria-label="${tr('Проверка текста')}">
+          ${modes.map(([id, label, help]) => `<label><input type="radio" name="proofLevel" value="${id}" ${id === level ? 'checked' : ''}>
+            <span><b>${tr(label)}</b><span class="sub">${tr(help)}</span></span></label>`).join('')}
+        </fieldset>
+        <label for="proofSample">${tr('Попробуйте здесь')}</label>
+        <textarea id="proofSample" rows="4" data-no-draft maxlength="2000" placeholder="${tr('Например, «привте,мир»')}"></textarea>
+        <p class="sub">${tr('Этот текст не сохраняется. Alt + ↓ открывает подсказку, Ctrl + Z отменяет исправление.')}</p>
+      </section>`);
+      const levels = $('#proofLevels');
+      levels.onchange = async event => {
+        levels.disabled = true;
+        try {
+          const result = await api('PUT', '/api/me/workspace-config', { proofLevel: event.target.value });
+          S.me.workspaceConfig = result.workspaceConfig;
+          level = result.workspaceConfig.proofLevel;
+          window.SmartTechProof.configure(level);
+          toast('Настройки сохранены');
+        } catch (err) {
+          levels.querySelector(`input[value="${level}"]`).checked = true;
+          toast(err.message, true);
+        } finally { levels.disabled = false; }
+      };
       return;
     } else if (sec === 'interface') {
       const starts = Object.keys(VIEW_LABELS).filter(canOpenView).map(v => [v, VIEW_LABELS[v]]);
@@ -9951,7 +10051,7 @@ document.addEventListener('click', async e => {
       applySidebarState($('#app')?.dataset.sidebar !== 'collapsed', { persist: true });
       break;
     case 'go-home':
-      go(canOpenView('dashboard') ? 'dashboard' : navigationFallback());
+      go(IS_MAIL_PWA ? 'mail' : (canOpenView('dashboard') ? 'dashboard' : navigationFallback()));
       break;
     case 'nav': go(el.dataset.view); break;
     case 'switch-area':

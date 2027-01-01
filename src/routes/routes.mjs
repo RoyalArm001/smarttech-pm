@@ -7541,7 +7541,7 @@ export function createRoutes(db, cfg, opts = {}) {
   registerInternalSupportRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerDiscussionRoutes(route, { db, workDb, notify: sendTaskNotifications });
   registerIntegrationRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
-  registerWebmailRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
+  routes.webmail = registerWebmailRoutes(route, { db, workDb, cfg, notify: sendTaskNotifications });
   registerNextcloudControlRoutes(route, { db, cfg });
   registerMcpManagementRoutes(route, { db, cfg });
   registerPositionRoutes(route, { db, workDb });

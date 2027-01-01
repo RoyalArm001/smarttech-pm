@@ -984,6 +984,23 @@
 
     if (!statusResp.enabled || !acct.configured) {
       clearState();
+      if (baseCtx.isMailPwa) {
+        setHeader(tr('Mail Bebest — Корпоративная почта'), `<div class="hdr-actions"><a class="btn sm" href="/">↗ ${esc(tr('Открыть Smart Tech PM'))}</a></div>`);
+        viewEl.innerHTML = `
+          <section class="panel wm-connect-card">
+            <div class="hdr-actions">
+              <img src="/mail-logo.svg" alt="" class="wm-pwa-hero-ico" aria-hidden="true">
+              <div>
+                <h3>Mail Bebest</h3>
+                <p class="sub">${esc(tr('Корпоративная почта пока не подключена для этой учётной записи. Обратитесь к администратору или откройте Smart Tech PM.'))}</p>
+              </div>
+            </div>
+            <div class="actions mt-12">
+              <a class="btn primary" href="/">↗ ${esc(tr('Открыть Smart Tech PM'))}</a>
+            </div>
+          </section>`;
+        return;
+      }
       ctx.go?.('dashboard');
       return;
     }
@@ -1054,13 +1071,22 @@
     };
 
     const renderShellHeader = () => {
-      setHeader(tr('Корпоративная почта'), `
-        <div class="hdr-actions">
-          <button type="button" class="btn sm" id="wmBtnRefresh" title="${esc(tr('Обновить письма'))}">↻ ${esc(tr('Обновить'))}</button>
-          <button type="button" class="btn sm" id="wmBtnSettings" title="${esc(tr('Настройки почты'))}">⚙ ${esc(tr('Настройки'))}</button>
-          <button type="button" class="btn sm primary" id="wmBtnCompose">+ ${esc(tr('Написать письмо'))}</button>
+      const glyph = path => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${path}"/></svg>`;
+      const action = (id, label, title, path, primary = false) => `<button type="button" class="btn sm${primary ? ' primary' : ''}" id="${id}" title="${esc(tr(title))}" aria-label="${esc(tr(title))}">${glyph(path)}<span>${esc(tr(label))}</span></button>`;
+      const install = baseCtx.isMailPwa && baseCtx.canInstallPwa?.()
+        ? action('wmBtnInstallPwa', 'Установить Mail Bebest', 'Установить Mail Bebest', 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4') : '';
+      const pwaAction = baseCtx.isMailPwa
+        ? `<a class="btn sm wm-pm-jump" href="/" title="${esc(tr('Открыть Smart Tech PM'))}" aria-label="${esc(tr('Открыть Smart Tech PM'))}">${glyph('M14 4h6v6m0-6L10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5')}<span>Smart Tech PM</span></a>`
+        : `<a class="btn sm" id="wmBtnOpenMailApp" href="/mail" title="${esc(tr('Открыть отдельное приложение Mail Bebest (PWA)'))}"><img src="/mail-logo.svg" alt="" class="wm-pwa-ico" aria-hidden="true"><span>Mail Bebest</span></a>`;
+      setHeader(baseCtx.isMailPwa ? 'Mail Bebest' : tr('Корпоративная почта'), `
+        <div class="hdr-actions wm-actions">
+          ${install}${pwaAction}
+          ${action('wmBtnRefresh', 'Обновить', 'Обновить письма', 'M20 10a8 8 0 1 0-1 7M20 4v6h-6')}
+          ${action('wmBtnSettings', 'Настройки', 'Настройки почты', 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0')}
+          ${action('wmBtnCompose', 'Написать письмо', 'Написать письмо', 'm16 4 4 4M4 20l4-1L21 6l-4-4L4 15z', true)}
         </div>
       `);
+      document.getElementById('wmBtnInstallPwa')?.addEventListener('click', () => baseCtx.installPwa?.());
       document.getElementById('wmBtnRefresh')?.addEventListener('click', () => loadMailboxData(true));
       document.getElementById('wmBtnSettings')?.addEventListener('click', () => openSettings('signature'));
       document.getElementById('wmBtnCompose')?.addEventListener('click', () => openCompose({ mode: 'new' }));
@@ -1457,6 +1483,9 @@
       if (typeof isCurrent === 'function' && isCurrent()) loadMailboxData(false);
     };
     await loadMailboxData(false);
+    if (isCurrent() && baseCtx.consumeAutoCompose?.()) {
+      openCompose({ mode: 'new' });
+    }
   }
 
   function mountPersonalSettingsCard(host, ctx) {
@@ -1474,7 +1503,10 @@
             <h2>${esc(tr('Корпоративная почта'))}</h2>
             <p class="sub" data-no-translate>${esc(mail.email || '')}</p>
           </div>
-          <button type="button" class="btn sm primary" id="wmSetOpenMail">${esc(tr('Открыть почту'))}</button>
+          <div class="hdr-actions">
+            <a class="btn sm" href="/mail" title="${esc(tr('Открыть отдельное приложение Mail Bebest (PWA)'))}"><img src="/mail-logo.svg" alt="" class="wm-pwa-ico" aria-hidden="true"><span>Mail Bebest</span></a>
+            <button type="button" class="btn sm primary" id="wmSetOpenMail">${esc(tr('Открыть почту'))}</button>
+          </div>
         </div>
       </section>`;
     host.querySelector('#wmSetOpenMail').onclick = () => go('mail');

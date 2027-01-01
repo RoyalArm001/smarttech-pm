@@ -1188,7 +1188,7 @@ test('v2.0.4 OAuth consent exposes pm.write/chat.read when client omits scope or
     saveMcpSettings(db, { id: saId, access: 'super_admin' }, {
       enabled: true,
       allowedRoles: ['super_admin', 'admin', 'manager'],
-      allowedScopes: ['pm.read', 'pm.write', 'chat.read'],
+      allowedScopes: ['pm.read', 'pm.write', 'chat.read', 'mail.read', 'mail.send'],
       personalTokensEnabled: true,
       rateLimitPerMin: 120,
     });
@@ -1222,6 +1222,9 @@ test('v2.0.4 OAuth consent exposes pm.write/chat.read when client omits scope or
     assert.match(agNoScope.text, /value="pm\.read"\s+checked/, 'pm.read must stay checked by default');
     assert.match(agNoScope.text, /value="pm\.write"(?!\s+checked)/, 'pm.write must be visible and unchecked by default');
     assert.match(agNoScope.text, /value="chat\.read"(?!\s+checked)/, 'chat.read must be visible and unchecked by default');
+
+    assert.match(agNoScope.text, /value="mail\.read"(?!\s+checked)/, 'Mailbox access requires explicit consent');
+    assert.match(agNoScope.text, /value="mail\.send"(?!\s+checked)/, 'Sending email requires separate consent');
 
     // Wrong 2FA preserves checked pm.write + chat.read on re-render
     const ck1 = (agNoScope.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');

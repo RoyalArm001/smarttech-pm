@@ -1,0 +1,64 @@
+{
+  "name": "Mail Bebest",
+  "short_name": "Mail Bebest",
+  "version": "2.5.1",
+  "version_name": "v2.5.1",
+  "description": "Корпоративная почта Mail Bebest — входящие, отправка писем и мгновенные уведомления",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "/mail",
+  "scope": "/mail",
+  "id": "/mail",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0b101c",
+  "theme_color": "#0284c7",
+  "categories": ["business", "productivity", "communication"],
+  "prefer_related_applications": false,
+  "related_applications": [],
+  "launch_handler": {
+    "client_mode": ["focus-existing", "auto"]
+  },
+  "edge_side_panel": {
+    "preferred_width": 440
+  },
+  "icons": [
+    { "src": "/mail-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/mail-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/mail-icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/mail-logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "screenshots": [
+    {
+      "src": "/screenshot-wide.png",
+      "sizes": "1280x720",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Mail Bebest — корпоративная почта и просмотр писем"
+    },
+    {
+      "src": "/screenshot-narrow.png",
+      "sizes": "540x960",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Mail Bebest — мобильная почта PWA"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Входящие",
+      "short_name": "Входящие",
+      "description": "Открыть входящие письма Mail Bebest",
+      "url": "/mail#mail",
+      "icons": [{ "src": "/mail-icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Написать письмо",
+      "short_name": "Написать",
+      "description": "Создать новое корпоративное письмо",
+      "url": "/mail?compose=1#mail",
+      "icons": [{ "src": "/mail-icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.5.1 — 2027-01-01
+
+**Voice-to-Text Dictation, Standalone Mail Bebest PWA, Full Claude MCP Mail Suite & On-Device Proofreading (Schema `036`)**
+
+- **Voice-to-Text Dictation Across All Messaging & Comment Inputs (`public/js/features/voice-input.js`, `public/js/features/integrations.js`, `public/js/features/webmail/webmail-compose.js`, `public/js/core/app.js`, `public/js/features/task-workspace.js`, `public/index.html`, `public/styles/app.css`, `public/sw.js`, `src/core/http.mjs`):**
+  - Added reusable `window.SmartTechVoiceInput` controller using native Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) with live `.st-voice-bar` interim preview, deduplicated continuous phrase commitment, cursor-preserving text insertion dispatching standard `input`/`change` events, instant `hy-AM` / `ru-RU` / `en-US` language switcher pills, automatic stop on send/close/navigation, and localized HY/RU/EN microphone error feedback across `#chat`, `#mail` Compose, Project Discussions/Suggestions, and Task Comments.
+- **Dedicated Mail Bebest Standalone PWA (`/mail`, `public/assets/icons/mail-logo.svg`, `public/assets/icons/mail-icon-*.png`, `public/mail-manifest.webmanifest`, `public/mail-sw.js`, `src/core/http.mjs`, `public/js/core/app.js`, `public/js/features/webmail/webmail-ui.js`, `public/js/core/i18n.js`):**
+  - Designed custom vector **Mail Bebest** SVG logo and raster PNG app icons (`192x192`, `512x512`, `maskable 512x512`, Apple Touch `180x180`).
+  - Added independent `/mail` PWA entry reusing the single HTML shell cleanly via `src/core/http.mjs` (`meta[name="app-mode"][content="mail-pwa"]`, `/mail-manifest.webmanifest` with `id: "/mail"`, `scope: "/mail"`, `start_url: "/mail"`, and scoped `/mail-sw.js` with isolated `mail-bebest-shell-` cache and mail push click routing), landing directly on Corporate Mail (`#mail`) after login while preserving all themes, HY/RU/EN localization (`document.title` branded `Mail Bebest`), voice dictation, compose shortcuts (`?compose=1`), and one-click links between SmartTech PM and Mail Bebest.
+- **Full Claude AI / MCP Corporate Mail Suite (`src/mcp/mcp-server.mjs`, `src/mcp/mcp-oauth.mjs`, `src/webmail/webmail-routes.mjs`, `src/routes/routes.mjs`, `public/js/admin/mcp-admin.js`, `public/js/features/integrations.js`, `tests/features/webmail.test.mjs`):**
+  - Exposed shared `registerWebmailRoutes` operations (`accounts`, `folders`, `messages`, `readMessage`, `readAttachment`, `setFlags`, `moveMessage`, `send`, `prepareTask`) to MCP under strict `mail.read` / `mail.send` (and dual `mail.read` + `pm.write`) scopes, explicit confirmation/idempotency keys, SSRF/host guards, and zero credential/diagnostic exposure.
+  - Added `list_mailboxes`, `list_mail_folders`, `list_emails`, `get_email`, `read_email_attachment` (safe UTF-8 extraction for text formats & clean binary metadata), `send_email` (with `references`, `signatureLang`, and authorized PM `fileIds`), `set_email_flags` (seen/flagged), `move_email` (folder move without permanent expunge), and `import_email_to_task_draft`.
+- **On-Device Multilingual Proofreading, i18n Completeness & CI Hardening (Concurrent Merge + Verification):**
+  - Preserved concurrent on-device Armenian/Russian/English spell & punctuation checking (`public/js/features/proofreading.js`, `proof-worker.js`, `proof-{hy,en,ru}.js`, `tools/build-proof-dictionaries.mjs`, `src/routes/{settings-routes,workspace-customization}.mjs`, `public/js/features/workspace-customizer.js`, `tests/browser/browser-proofreading.mjs`, `tests/features/workspace-onboarding.test.mjs`).
+  - Restored dropped mail directory translations and added missing `work-time-admin.js` translation keys in `public/js/core/i18n.js` (`0` missing keys across all `public/js/` modules), allowed `/mail-*` icons in `public/sw.js` `SHELL_ASSET_RE`, and extended `.github/workflows/ci.yml` + `tests/ci/passenger.sh` to verify `/mail` PWA, webmail UI, sidebar/snow, and proofreading end-to-end.
+
 ## 2.5.0 — 2027-01-01
 
 **Mobile `#chat`/`#mail` Fixed-Viewport Flex Layout & Banner Compacting (`v2.4.9` CI Follow-Up, Schema `036`)**

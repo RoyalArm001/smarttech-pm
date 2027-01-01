@@ -44,6 +44,7 @@ export const AVATAR_MAX_BYTES = 256 * 1024;
 export const BACKGROUND_MAX_BYTES = 2 * 1024 * 1024; // 2 MB compressed raster background max
 
 export const FONT_SIZES = Object.freeze(['small', 'normal', 'large']);
+const PROOF_LEVELS = ['off', 'medium', 'high'];
 export const SIDEBAR_MODES = Object.freeze(['expanded', 'compact']);
 export const TEMPLATE_IDS = Object.freeze(['standard', 'employee', 'project_management', 'management', 'minimal', 'custom']);
 export const BACKGROUND_TYPES = Object.freeze(['default', 'solid', 'gradient', 'builtin', 'custom']);
@@ -361,6 +362,7 @@ export function normalizeWorkspaceConfig(stored, { bgVersion = 0 } = {}) {
     schemaVersion: WORKSPACE_SCHEMA_VERSION,
     fontSize,
     sidebarMode,
+    proofLevel: PROOF_LEVELS.includes(src.proofLevel) ? src.proofLevel : 'medium',
     template,
     background,
     navigation: { order, hidden, pinned, favorites, collapsedGroups },
@@ -398,9 +400,10 @@ export function validatePreferencePatch(body) {
 /** Strictly validates a workspaceConfig patch (zero arbitrary HTML/JS/CSS injection!). */
 export function validateWorkspaceConfigPatch(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Ожидается объект конфигурации рабочего пространства');
-  rejectUnknownFields(body, ['fontSize', 'sidebarMode', 'template', 'background', 'navigation', 'dashboardLayout', 'shortcuts', 'preferences']);
+  rejectUnknownFields(body, ['fontSize', 'sidebarMode', 'proofLevel', 'template', 'background', 'navigation', 'dashboardLayout', 'shortcuts', 'preferences']);
   const out = {};
   if (body.fontSize !== undefined) out.fontSize = pick(body.fontSize, FONT_SIZES, 'fontSize');
+  if (body.proofLevel !== undefined) out.proofLevel = pick(body.proofLevel, PROOF_LEVELS, 'proofLevel');
   if (body.sidebarMode !== undefined) out.sidebarMode = pick(body.sidebarMode, SIDEBAR_MODES, 'sidebarMode');
   if (body.template !== undefined) out.template = pick(body.template, TEMPLATE_IDS, 'template');
 

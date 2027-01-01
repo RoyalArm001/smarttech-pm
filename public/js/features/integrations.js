@@ -179,6 +179,7 @@
       clearTimeout(chat.syncTimer);
       chat.syncTimer = null;
     }
+    window.SmartTechVoiceInput?.stopAll?.();
   }
 
   function stopAllTimers({ resetState = false } = {}) {
@@ -1210,7 +1211,7 @@
                 <label>${tr('Код 2FA (TOTP)')}<input name="totpCode" required maxlength="8" placeholder="000000" inputmode="numeric"></label>
               </div>
               <div class="integ-caps mt-8">
-                ${(mcpStatus.allowedScopes || ['pm.read']).map(sc => `<label class="badge b-mute"><input type="checkbox" name="scopes" value="${esc(sc)}" ${sc === 'pm.read' ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
+                ${(mcpStatus.allowedScopes || ['pm.read']).map(sc => `<label class="badge b-mute" title="${esc(tr(sc === 'mail.read' ? 'Чтение почты' : (sc === 'mail.send' ? 'Отправка и управление письмами' : sc)))}"><input type="checkbox" name="scopes" value="${esc(sc)}" ${sc === 'pm.read' ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
               </div>
               <div class="actions mt-8">
                 <button type="submit" class="btn sm primary">${tr('Создать токен MCP')}</button>
@@ -1292,7 +1293,7 @@
                   </div>
                   <div class="integ-caps mt-8">
                     <span class="sub">${tr('Разрешённые права (Scopes)')}:</span>
-                    ${['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read'].map(sc => `<label class="badge b-mute"><input type="checkbox" name="allowedScopes" value="${sc}" ${(st.allowedScopes || []).includes(sc) ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
+                    ${['pm.read', 'pm.write', 'chat.read', 'chat.write', 'mail.read', 'mail.send', 'system.read'].map(sc => `<label class="badge b-mute"><input type="checkbox" name="allowedScopes" value="${sc}" ${(st.allowedScopes || []).includes(sc) ? 'checked' : ''}> ${esc(sc)}</label>`).join(' ')}
                   </div>
                   <div class="row mt-8">
                     <label>${tr('Лимит запросов в минуту')}<input type="number" name="rateLimitPerMin" min="10" max="1200" value="${Number(st.rateLimitPerMin || 120)}"></label>
@@ -1334,7 +1335,7 @@
           <div class="integ-head">
             <div>
               <h2>${tr('Claude AI & Gemini / MCP')}</h2>
-              <div class="sub">${tr('Удалённый MCP-сервер (OAuth 2.1 + персональные токены + обязательная 2FA) для безопасной работы Claude AI и Google Gemini с проектами, задачами, заявками и Nextcloud в пределах ваших прав.')}</div>
+              <div class="sub">${tr('Удалённый MCP-сервер (OAuth 2.1 + персональные токены + обязательная 2FA) для безопасной работы Claude AI и Google Gemini с проектами, задачами, заявками, почтой и Nextcloud в пределах ваших прав.')}</div>
             </div>
             ${mcpBadge}
           </div>
@@ -2802,6 +2803,7 @@
             ${room.readOnly ? `<div class="sub chat-readonly-note">${tr('Эта комната открыта только для чтения.')}</div>` : `
               <form class="chat-composer" id="chatComposer" novalidate>
                 <div id="chatComposerMeta" class="chat-composer-meta" hidden></div>
+                <div id="chatVoiceHost" class="st-voice-host" hidden></div>
                 <div class="chat-attach-bar">
                   <button type="button" class="btn sm" data-chat-att="nextcloud">📎 Nextcloud Files</button>
                   ${gdConnected ? `<button type="button" class="btn sm" data-chat-att="${pickerEnabled ? 'google_picker' : 'google_drive'}">📎 ${pickerEnabled ? 'Google Picker' : 'Google Drive'}</button>` : ''}
@@ -2809,6 +2811,7 @@
                 </div>
                 <div class="chat-input-row">
                   <textarea id="chatInput" rows="1" maxlength="4000" placeholder="${tr('Напишите сообщение…')}"></textarea>
+                  <button type="button" class="btn st-voice-btn st-voice-icon-btn" id="btnChatVoice" aria-label="${tr('Голосовой ввод')}" title="${tr('Голосовой ввод (диктовка)')}"></button>
                   <button type="submit" class="btn primary" id="btnChatSend">${tr('Отправить')}</button>
                 </div>
               </form>`}
@@ -2848,6 +2851,13 @@
           });
         });
         const input = viewEl.querySelector('#chatInput');
+        const chatVoiceCtrl = window.SmartTechVoiceInput?.attach?.({
+          button: viewEl.querySelector('#btnChatVoice'),
+          textarea: input,
+          statusHost: viewEl.querySelector('#chatVoiceHost'),
+          toast: ctx.toast,
+          compact: true,
+        });
         const autoSizeInput = () => {
           input.style.height = 'auto';
           input.style.height = `${Math.min(108, Math.max(40, input.scrollHeight))}px`;
@@ -2886,6 +2896,7 @@
           }
           try {
             const res = await ctx.api('POST', `/api/chat/talk/${encodeURIComponent(room.token)}/messages`, payload);
+            chatVoiceCtrl?.stop?.();
             input.value = '';
             input.style.height = '';
             chat.replyTo = null;

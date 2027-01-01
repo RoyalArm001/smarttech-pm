@@ -81,6 +81,10 @@ echo "PASS R45 concurrent Passenger health burst (40/40 x HTTP 200)"
 [[ -f "$root/active.json" ]] || { echo "FAIL active.json was not auto-generated"; exit 1; }
 node -e "const fs=require('fs'),r=JSON.parse(fs.readFileSync(process.argv[1],'utf8')),a=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));if(!r.ok||r.status!=='healthy'||Object.keys(r).length!==2||a.current!==process.argv[3])process.exit(1)" "$fixture/response" "$root/active.json" "$id"
 check bebest.am / 200
+check bebest.am /mail 200
+check bebest.am /mail-manifest.webmanifest 200
+check bebest.am /mail-logo.svg 200
+check bebest.am /mail-sw.js 200
 check bebest.am /.well-known/acme-challenge/test-token 200
 check bebest.am /.well-known/oauth-protected-resource 200
 check bebest.am /.well-known/oauth-protected-resource/mcp 200

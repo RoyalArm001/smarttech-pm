@@ -959,6 +959,137 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
   assert.equal(sentExtra.status, 200, sentExtra.text);
   assert.equal(secondary.mailboxes.get('Sent').length, 1);
   assert.match(smtps.messages.at(-1).from, /second@example.org/);
+
+  // Claude/MCP uses real HTTP and the same loopback TLS fixtures as the browser.
+  db.run("UPDATE mcp_settings SET enabled = 1, allowed_roles_json = ?, allowed_scopes_json = ? WHERE id = 1",
+    JSON.stringify(['employee']), JSON.stringify(['pm.read', 'pm.write', 'mail.read', 'mail.send']));
+  function mailClient(uid, scopes) {
+    const token = 'stpm_mcpa_' + crypto.randomBytes(36).toString('base64url');
+    db.run('UPDATE users SET mfa_enabled = 1 WHERE id = ?', uid);
+    db.run("INSERT INTO mcp_connections(user_id,client_id,scopes) VALUES (?, 'test', ?)", uid, scopes);
+    const connection = db.get('SELECT max(id) AS id FROM mcp_connections').id;
+    db.run("INSERT INTO mcp_tokens(connection_id,user_id,token_type,token_hash,scopes,expires_at) VALUES (?,?,'access',?,?,datetime('now','+1 hour'))",
+      connection, uid, crypto.createHash('sha256').update(token).digest('hex'), scopes);
+    return async (name, args = {}, id = 1) => {
+      const rpc = name ? { method: 'tools/call', params: { name, arguments: args } } : { method: 'tools/list' };
+      const response = await fetch(baseUrl + '/mcp', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
+        body: JSON.stringify({ jsonrpc: '2.0', ...(id === null ? {} : { id }), ...rpc }),
+      });
+      if (id === null) return response.status;
+      const json = await response.json();
+      assert.equal(response.status, 200, JSON.stringify(json));
+      assert.ok(json.result, JSON.stringify(json));
+      return json.result;
+    };
+  }
+  const pm = mailClient(2, 'pm.read pm.write');
+  const reader = mailClient(2, 'mail.read');
+  const readerPlusPm = mailClient(2, 'mail.read pm.write');
+  const sender = mailClient(2, 'mail.send');
+  const fullMail = mailClient(2, 'mail.read mail.send pm.write');
+  const other = mailClient(3, 'mail.read mail.send');
+  assert.ok(!(await pm()).tools.some(tool => tool.name === 'list_mailboxes'));
+  assert.equal((await pm('list_mailboxes')).isError, true);
+  assert.deepEqual((await reader()).tools.map(t => t.name), [
+    'list_mailboxes', 'list_mail_folders', 'list_emails', 'get_email', 'read_email_attachment',
+  ]);
+  assert.deepEqual((await sender()).tools.map(t => t.name), [
+    'list_mailboxes', 'send_email', 'set_email_flags', 'move_email',
+  ]);
+  assert.ok((await readerPlusPm()).tools.some(t => t.name === 'import_email_to_task_draft'));
+  const mine = await reader('list_mailboxes');
+  assert.equal(mine.structuredContent.accounts.length, 2);
+  assert.ok(!JSON.stringify(mine).includes(second.password));
+  assert.equal((await other('get_email', { accountId: id, uid: 101 })).isError, true);
+  assert.equal((await sender('get_email', { accountId: id, uid: 101 })).isError, true);
+  const folders = await reader('list_mail_folders', { accountId: 'primary' });
+  assert.equal(folders.isError, false, JSON.stringify(folders.content));
+  const emails = await reader('list_emails', { accountId: id, mailbox: 'INBOX', query: 'Secondary' });
+  assert.equal(emails.isError, false, JSON.stringify(emails.content));
+  const mail = await reader('get_email', { accountId: id, uid: 101 });
+  assert.equal(mail.isError, false, JSON.stringify(mail.content));
+  assert.equal(mail.structuredContent.subject, extraMsg.json.subject);
+  assert.ok(!JSON.stringify(mail).includes('downloadUrl'));
+  // Attachment reading: binary returns metadata cleanly, text returns readable content
+  const mcpPdfAtt = mail.structuredContent.attachments.find(a => a.filename === 'proposal.pdf');
+  const mcpTxtAtt = mail.structuredContent.attachments.find(a => a.filename === 'notes.txt');
+  assert.ok(mcpPdfAtt && mcpTxtAtt);
+  const pdfRead = await reader('read_email_attachment', { accountId: id, uid: 101, attachmentIndex: mcpPdfAtt.index });
+  assert.equal(pdfRead.isError, false, JSON.stringify(pdfRead.content));
+  assert.equal(pdfRead.structuredContent.isText, false);
+  const txtRead = await reader('read_email_attachment', { accountId: id, uid: 101, attachmentIndex: mcpTxtAtt.index });
+  assert.equal(txtRead.isError, false, JSON.stringify(txtRead.content));
+  assert.equal(txtRead.structuredContent.isText, true);
+  assert.ok(txtRead.structuredContent.text.length > 0);
+  assert.equal((await sender('read_email_attachment', { accountId: id, uid: 101, attachmentIndex: mcpTxtAtt.index })).isError, true);
+
+  // Import email + attachment to PM task draft (requires both mail.read and pm.write + tasks_manage)
+  db.run("UPDATE users SET permissions_json = ? WHERE id = 2", JSON.stringify({ tasks_manage: true }));
+  assert.equal((await reader('import_email_to_task_draft', {
+    accountId: id, uid: 101, attachmentIndexes: [mcpTxtAtt.index], idempotencyKey: 'imp-deny-1',
+  })).isError, true);
+  const draftRes = await readerPlusPm('import_email_to_task_draft', {
+    accountId: id, uid: 101, attachmentIndexes: [mcpTxtAtt.index], idempotencyKey: 'imp-ok-0001',
+  });
+  assert.equal(draftRes.isError, false, JSON.stringify(draftRes.content));
+  assert.equal(draftRes.structuredContent.fileIds.length, 1);
+  assert.deepEqual((await fullMail('import_email_to_task_draft', {
+    accountId: id, uid: 101, attachmentIndexes: [mcpTxtAtt.index], idempotencyKey: 'imp-ok-0001',
+  })).structuredContent.fileIds, draftRes.structuredContent.fileIds);
+
+  // Sending with fileIds, references, signatureLang, plus strict RBAC & idempotency
+  const outgoing = { accountId: id, from: second.email, to: 'fixture@example.org', subject: 'MCP fixture',
+    text: 'Only local SMTP', inReplyTo: '<orig-1@example.org>', references: '<root@example.org> <orig-1@example.org>',
+    signatureLang: 'en', fileIds: draftRes.structuredContent.fileIds,
+    confirmed: true, idempotencyKey: 'test-send-0001' };
+  const before = smtps.messages.length;
+  assert.equal((await reader('send_email', outgoing)).isError, true);
+  assert.equal((await other('send_email', outgoing)).isError, true);
+  assert.equal(await sender('send_email', outgoing, null), 202);
+  assert.equal((await sender('send_email', { ...outgoing, to: 'user@example.org <other@example.org>' })).isError, true);
+  assert.equal((await sender('send_email', { ...outgoing, confirmed: false })).isError, true);
+  assert.equal((await sender('send_email', { ...outgoing, from: 'other@example.org' })).isError, true);
+  assert.equal((await sender('send_email', { ...outgoing, password: 'forbidden' })).isError, true);
+  assert.equal(smtps.messages.length, before);
+  const sent = await sender('send_email', outgoing);
+  assert.equal(sent.isError, false, JSON.stringify(sent.content));
+  assert.equal(sent.structuredContent.ok, true);
+  assert.equal(sent.structuredContent.savedSentCopy, true);
+  assert.deepEqual((await sender('send_email', outgoing)).structuredContent, sent.structuredContent);
+  assert.equal((await sender('send_email', { ...outgoing, text: 'Changed' })).isError, true);
+  assert.equal(smtps.messages.length, before + 1);
+  assert.match(smtps.messages.at(-1).from, /second@example.org/);
+  assert.match(smtps.messages.at(-1).data, /In-Reply-To: <orig-1@example\.org>/);
+
+  // Set flags & move_email via MCP
+  assert.equal((await reader('set_email_flags', { accountId: id, uid: 101, seen: true })).isError, true);
+  assert.equal((await sender('set_email_flags', { accountId: id, uid: 101 })).isError, true);
+  const flaggedRes = await sender('set_email_flags', { accountId: id, uid: 101, seen: true, flagged: true });
+  assert.equal(flaggedRes.isError, false, JSON.stringify(flaggedRes.content));
+  assert.equal(secondary.mailboxes.get('INBOX').find(m => m.uid === 101)?.flags.has('\\Flagged'), true);
+
+  assert.equal((await sender('move_email', {
+    accountId: id, mailbox: 'INBOX', uid: 101, targetMailbox: 'Extra', confirmed: false, idempotencyKey: 'mv-0001-bad',
+  })).isError, true);
+  assert.equal((await sender('move_email', {
+    accountId: id, mailbox: 'INBOX', uid: 101, targetMailbox: 'INBOX', confirmed: true, idempotencyKey: 'mv-0002-same',
+  })).isError, true);
+  const movedRes = await sender('move_email', {
+    accountId: id, mailbox: 'INBOX', uid: 101, targetMailbox: 'Extra', confirmed: true, idempotencyKey: 'mv-0003-extra',
+  });
+  assert.equal(movedRes.isError, false, JSON.stringify(movedRes.content));
+  assert.equal(movedRes.structuredContent.movedTo, 'Extra');
+  assert.equal(secondary.mailboxes.get('INBOX').length, 0);
+  assert.equal(secondary.mailboxes.get('Extra').length, 1);
+  // Restore back to INBOX and reset permissions before deleting test extra box
+  const movedUid = secondary.mailboxes.get('Extra')[0].uid;
+  assert.equal((await sender('move_email', {
+    accountId: id, mailbox: 'Extra', uid: movedUid, targetMailbox: 'INBOX', confirmed: true, idempotencyKey: 'mv-0004-back',
+  })).isError, false);
+  assert.equal(secondary.mailboxes.get('INBOX').length, 1);
+  db.run('UPDATE users SET mfa_enabled = 0, permissions_json = ? WHERE id IN (2,3)', '{}');
   assert.equal((await apiReq(adminBox + query, 'DELETE', undefined, adminSess)).status, 200);
   assert.equal((await apiReq('/api/v1/webmail/status' + query, 'GET', undefined, aliceSess)).status, 404);
   assert.equal((await apiReq(adminBox, 'GET', undefined, adminSess)).json.account.email, 'alice@mail.smarttechllc.am');

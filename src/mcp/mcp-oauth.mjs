@@ -39,7 +39,7 @@ const qrScriptPath = fs.existsSync(path.join(PUBLIC_DIR, 'js', 'core', 'qr.js'))
   : path.join(PUBLIC_DIR, 'qr.js');
 const qrEncoder = requireCjs(qrScriptPath);
 
-export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read']);
+export const MCP_SCOPES = Object.freeze(['pm.read', 'pm.write', 'chat.read', 'chat.write', 'mail.read', 'mail.send', 'system.read']);
 export const MCP_ALLOWED_ROLES = Object.freeze(['super_admin', 'admin', 'hr', 'manager', 'employee']);
 export const MCP_POLICY_MODES = Object.freeze(['inherit', 'allow', 'deny']);
 
@@ -661,7 +661,8 @@ function issueOAuthAuthorizationCode(db, authParams, userRow, accessEval, rawApp
   )];
   const finalScopes = approved.length
     ? approved
-    : (accessEval.effectiveScopes.includes('pm.read') ? ['pm.read'] : [accessEval.effectiveScopes[0]]);
+    : (accessEval.effectiveScopes.includes('pm.read') ? ['pm.read'] : accessEval.effectiveScopes.filter(s => !s.startsWith('mail.')).slice(0, 1));
+  if (!finalScopes.length) throw new HttpError(400, 'Выберите разрешения для подключения', 'INVALID_SCOPE');
 
   const rawCode = randomToken(32);
   const codeHash = sha256Hex(rawCode);
@@ -769,6 +770,8 @@ export function renderOAuthAuthorizePage({
     'pm.write': 'Создание, изменение, перенос и удаление проектов/задач/заявок/комментариев, согласования, загрузка файлов, учёт времени, уведомления и изменение сотрудников (по вашим правам) / Full authorized PM write access',
     'chat.read': 'Чтение доступных чатов Nextcloud Talk / Read authorized Nextcloud Talk conversations',
     'chat.write': 'Отправка сообщений и создание комнат Nextcloud Talk / Send messages & create Nextcloud Talk rooms',
+    'mail.read': 'Чтение и поиск писем и текстовых вложений в назначенных вам ящиках / Read and search assigned mailboxes and read text attachments',
+    'mail.send': 'Отправка писем, в том числе внешним получателям, отметки и перемещение писем / Send email including to external recipients, mark and move messages',
     'system.read': 'Системный режим: обновления, диагностика, баги, проблемы сотрудников, аудит и учёт времени (только Admin / Super Admin; учёт времени — только Super Admin) / System mode',
   };
   const baseScopes = Array.isArray(authParams.availableScopes) && authParams.availableScopes.length
@@ -784,6 +787,11 @@ export function renderOAuthAuthorizePage({
   );
   if (preChecked.size === 0 && selectableScopes.length > 0) {
     preChecked.add(selectableScopes.includes('pm.read') ? 'pm.read' : selectableScopes[0]);
+  }
+  // Never infer consent for access to mail from the first available scope.
+  if (!selectedScopes?.length) {
+    preChecked.delete('mail.read');
+    preChecked.delete('mail.send');
   }
   const scopeRows = selectableScopes.map(sc => {
     const checked = preChecked.has(sc) ? 'checked' : '';
@@ -808,7 +816,7 @@ export function renderOAuthAuthorizePage({
   const scopesFieldset = `
       <fieldset style="border:none;padding:0;margin:0 0 16px">
         <legend style="font-size:13px;font-weight:600;margin-bottom:4px">Разрешения / Scopes (по умолчанию отмечено только чтение)</legend>
-        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать, редактировать, переносить и удалять проекты/задачи, управлять согласованиями, файлами, временем, уведомлениями и сотрудниками (по вашим правам), отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>, для отправки сообщений и создания комнат — <strong>chat.write</strong>.</p>
+        <p style="margin:0 0 8px;color:#526075;font-size:12px">Чтобы ИИ мог создавать, редактировать, переносить и удалять проекты/задачи, управлять согласованиями, файлами, временем, уведомлениями и сотрудниками (по вашим правам), отметьте <strong>pm.write</strong>. Для чтения Nextcloud Talk отметьте <strong>chat.read</strong>, для отправки сообщений и создания комнат — <strong>chat.write</strong>. Для чтения почты — <strong>mail.read</strong>, для отправки, отметки и перемещения писем — <strong>mail.send</strong>.</p>
         ${scopeRows}
       </fieldset>`;
 

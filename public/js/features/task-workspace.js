@@ -1174,10 +1174,12 @@
         <div class="c-new mt-8">
           <div class="c-compose">
             <textarea id="cText" placeholder="${esc(tr('Написать комментарий…'))}" maxlength="5000"></textarea>
+            <div id="cVoiceHost" class="st-voice-host" hidden></div>
             <div id="cMentionChips" class="composer-chips"></div>
             <div class="sub">${esc(tr('Подсказка: введите @ для упоминания сотрудника'))}</div>
             <div id="cPendingDrive"></div>
             <div class="hdr-actions mt-4">
+              <button type="button" class="btn sm st-voice-btn st-voice-pill-btn" id="cVoice"></button>
               <button type="button" class="btn sm gdrive-btn" id="cGoogleDriveBtn">${esc(tr('Прикрепить из Google Drive'))}</button>
               <button type="button" class="btn primary" id="cSend">${esc(tr('Отправить'))}</button>
             </div>
@@ -1547,6 +1549,15 @@
       if (activeTab === 'comments') {
         const cText = shell.querySelector('#cText');
         const cSend = shell.querySelector('#cSend');
+        const cVoiceCtrl = cText
+          ? window.SmartTechVoiceInput?.attach?.({
+              button: shell.querySelector('#cVoice'),
+              textarea: cText,
+              statusHost: shell.querySelector('#cVoiceHost'),
+              toast,
+              compact: false,
+            })
+          : null;
         if (cText) {
           cText.value = savedCommentText;
           cText.oninput = () => {
@@ -1600,6 +1611,7 @@
                 }
                 await sendDeferredNotification(`/api/tasks/${t.id}/comments/${created.id}/notify`, {}, '');
               }
+              cVoiceCtrl?.stop?.();
               cText.value = ''; savedCommentText = ''; commentMentionCtrl?.reset?.(); pendingCommentDrive = []; commentDirty = false;
               renderPendingGd();
               ws.commentCount = Number(ws.commentCount || 0) + 1;

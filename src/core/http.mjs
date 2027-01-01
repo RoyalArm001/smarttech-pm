@@ -408,6 +408,8 @@ export function serveStaticFile(cfg, req, res, url) {
     throw new HttpError(400, 'Недопустимый путь');
   }
   if (p === '/' || p === '/setup' || p === '/setup/' || p === '/activate' || p === '/activate/') p = '/index.html';
+  const isMailPwaEntry = p === '/mail' || p === '/mail/';
+  if (isMailPwaEntry) p = '/index.html';
 
   // Explicitly deny dotfiles (.env, .git, etc.) and internal paths except RFC 9116 /.well-known/security.txt.
   const lower = p.toLowerCase();
@@ -499,18 +501,34 @@ function readStaticFileCached(resolvedReal, st) {
       .replace(/<!-- SETUP_FORMS_START -->[\s\S]*?<!-- SETUP_FORMS_END -->/g, '');
     buf = Buffer.from(cleanHtml);
   }
+  if (isMailPwaEntry) {
+    let mailHtml = buf.toString('utf8')
+      .replace('<title>Smart Tech — Управление проектами</title>', '<title>Mail Bebest — Корпоративная почта</title>')
+      .replace('<link rel="icon" type="image/svg+xml" href="/logo.svg">', '<link rel="icon" type="image/svg+xml" href="/mail-logo.svg">')
+      .replace('<link rel="manifest" href="/manifest.webmanifest">', '<link rel="manifest" href="/mail-manifest.webmanifest">')
+      .replace('<link rel="apple-touch-icon" href="/apple-touch-icon.png">', '<link rel="apple-touch-icon" href="/mail-apple-touch-icon.png">')
+      .replace('<meta name="apple-mobile-web-app-title" content="SmartTech PM">', '<meta name="apple-mobile-web-app-title" content="Mail Bebest">')
+      .replace('content="#2563eb"', 'content="#0284c7"')
+      .replace('</head>', '<meta name="app-mode" content="mail-pwa"></head>')
+      .replace('<img src="/logo.svg" alt="" class="top-bar-logo" aria-hidden="true">\n    <span>Smart Tech</span>', '<img src="/mail-logo.svg" alt="" class="top-bar-logo" aria-hidden="true">\n    <span>Mail Bebest</span>')
+      .replace('<img src="/logo.svg" alt="" class="top-bar-logo" aria-hidden="true">\r\n    <span>Smart Tech</span>', '<img src="/mail-logo.svg" alt="" class="top-bar-logo" aria-hidden="true">\r\n    <span>Mail Bebest</span>')
+      .replace('<img src="/logo.svg" alt="" class="brand-logo-sm" aria-hidden="true">\n        <div class="brand-text">\n          <span>Smart Tech</span>', '<img src="/mail-logo.svg" alt="" class="brand-logo-sm" aria-hidden="true">\n        <div class="brand-text">\n          <span>Mail Bebest</span>')
+      .replace('<img src="/logo.svg" alt="" class="brand-logo-sm" aria-hidden="true">\r\n        <div class="brand-text">\r\n          <span>Smart Tech</span>', '<img src="/mail-logo.svg" alt="" class="brand-logo-sm" aria-hidden="true">\r\n        <div class="brand-text">\r\n          <span>Mail Bebest</span>')
+      .replace(/<div class="logo-wrap" aria-hidden="true">[\s\S]*?<\/div>\s*<div class="brand-text">\s*<span>Smart Tech<\/span>\s*<small>Управление проектами и командой<\/small>\s*<\/div>/, '<div class="logo-wrap" aria-hidden="true"><img src="/mail-logo.svg" alt="" class="brand-logo"></div>\n      <div class="brand-text">\n        <span>Mail Bebest</span>\n        <small>Корпоративная почта</small>\n      </div>');
+    buf = Buffer.from(mailHtml);
+  }
   if (ext === '.html' && cfg.webBuildId) {
     const html = buf.toString('utf8')
       .replace('</head>', `<meta name="app-version" content="${appVer}"><meta name="app-build" content="${cfg.webBuildId}"></head>`)
       .replace(/((?:src|href)="\/[^"?]+\.(?:js|css|webmanifest))"/g, `$1?v=${cfg.webBuildId}"`);
     buf = Buffer.from(html);
-  } else if (baseName === 'sw.js') {
+  } else if (baseName === 'sw.js' || baseName === 'mail-sw.js') {
     const swSrc = buf.toString('utf8')
       .replace(/const APP_VERSION = '[^']*';/, `const APP_VERSION = '${appVer}';`)
       .replace(/const APP_BUILD = '[^']*';/, `const APP_BUILD = '${cfg.webBuildId || 'dev'}';`);
     buf = Buffer.from(swSrc);
-    extraHeaders['Service-Worker-Allowed'] = '/';
-  } else if (baseName === 'manifest.webmanifest') {
+    extraHeaders['Service-Worker-Allowed'] = baseName === 'mail-sw.js' ? '/mail' : '/';
+  } else if (baseName === 'manifest.webmanifest' || baseName === 'mail-manifest.webmanifest') {
     try {
       const m = JSON.parse(buf.toString('utf8'));
       m.version = appVer;
@@ -554,14 +572,16 @@ export function createRequestHandler({ db, cfg, routes }) {
   const buildHash = createHash('sha256').update(version);
   const publicRealForHash = cfg.publicDir && fs.existsSync(cfg.publicDir) ? fs.realpathSync(cfg.publicDir) : null;
   for (const name of [
-    'file-preview.js', 'office-preview-worker.js', 'sheetjs.js', 'task-workspace.js', 'workspace-customizer.js', 'onboarding-tour.js', 'onboarding-admin.js',
+    'proofreading.js', 'proof-worker.js', 'proof-en.js', 'proof-hy.js', 'proof-ru.js',
+    'file-preview.js', 'office-preview-worker.js', 'sheetjs.js', 'task-workspace.js', 'workspace-customizer.js', 'voice-input.js', 'onboarding-tour.js', 'onboarding-admin.js',
     'webmail-viewer.js', 'webmail-compose.js', 'webmail-ui.js', 'pdfjs.js', 'pdfjs-worker.js', 'support.js',
     'employee-monitoring.js', 'system-admin.js', 'mcp-admin.js', 'work-time-admin.js',
     'index.html', 'app.js', 'integrations.js', 'info.js', 'countries-flags.js', 'app.css',
-    'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'manifest.webmanifest',
-    'logo.svg', 'mail-company-logo.png', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
+    'i18n.js', 'maintenance.js', 'matrix.js', 'qr.js', 'sw.js', 'mail-sw.js', 'manifest.webmanifest', 'mail-manifest.webmanifest',
+    'logo.svg', 'mail-logo.svg', 'mail-company-logo.png', 'avatar-male.svg', 'avatar-female.svg', 'avatar-neutral.svg',
     'bg-ararat-dawn.svg', 'bg-yerevan-horizon.svg', 'bg-alpine-waves.svg', 'bg-aurora-ribbons.svg', 'bg-geometric-glass.svg', 'bg-nordic-forest.svg',
     'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png',
+    'mail-icon-192.png', 'mail-icon-512.png', 'mail-icon-maskable-512.png', 'mail-apple-touch-icon.png',
     'screenshot-wide.png', 'screenshot-narrow.png',
   ]) {
     const file = publicRealForHash ? resolvePublicAssetPath(publicRealForHash, '/' + name) : null;
@@ -676,6 +696,7 @@ export function createRequestHandler({ db, cfg, routes }) {
           url,
           ip,
           userAgent: String(req.headers['user-agent'] || '').slice(0, 250),
+          webmail: routes.webmail,
           notify: routes.sendTaskNotifications || null,
         });
         if (handled) return;
@@ -839,12 +860,14 @@ export function createRequestHandler({ db, cfg, routes }) {
       } else {
         const setupStaticAllow = new Set([
           '/setup', '/setup/', '/app.js', '/app.css', '/i18n.js', '/countries-flags.js', '/matrix.js',
+          '/proofreading.js', '/proof-worker.js', '/proof-en.js', '/proof-hy.js', '/proof-ru.js',
           '/qr.js', '/file-preview.js', '/office-preview-worker.js', '/sheetjs.js', '/pdfjs.js', '/pdfjs-worker.js',
-          '/integrations.js', '/info.js', '/support.js', '/task-workspace.js', '/workspace-customizer.js', '/onboarding-tour.js', '/onboarding-admin.js', '/employee-monitoring.js', '/system-admin.js', '/mcp-admin.js', '/work-time-admin.js', '/maintenance.js', '/sw.js', '/logo.svg',
+          '/integrations.js', '/info.js', '/support.js', '/task-workspace.js', '/workspace-customizer.js', '/voice-input.js', '/onboarding-tour.js', '/onboarding-admin.js', '/employee-monitoring.js', '/system-admin.js', '/mcp-admin.js', '/work-time-admin.js', '/maintenance.js', '/sw.js', '/mail-sw.js', '/logo.svg', '/mail-logo.svg',
           '/avatar-male.svg', '/avatar-female.svg', '/avatar-neutral.svg',
           '/bg-ararat-dawn.svg', '/bg-yerevan-horizon.svg', '/bg-alpine-waves.svg', '/bg-aurora-ribbons.svg', '/bg-geometric-glass.svg', '/bg-nordic-forest.svg',
           '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png',
-          '/manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',
+          '/mail-icon-192.png', '/mail-icon-512.png', '/mail-icon-maskable-512.png', '/mail-apple-touch-icon.png',
+          '/manifest.webmanifest', '/mail-manifest.webmanifest', '/favicon.ico', '/robots.txt', '/.well-known/security.txt',
         ]);
         staticLimiter.check(`st:${ip}`);
         if (cfg.setupMode && !setupStaticAllow.has(url.pathname)) {

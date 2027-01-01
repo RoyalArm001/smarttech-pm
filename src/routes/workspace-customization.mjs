@@ -287,6 +287,7 @@ export function registerWorkspaceCustomizationRoutes(route, { db, workDb, settin
       ...nextPrefs,
       workspaceConfig: {
         ...curWs,
+        ...(patch.proofLevel !== undefined ? { proofLevel: patch.proofLevel } : {}),
         ...(patch.fontSize !== undefined ? { fontSize: patch.fontSize } : {}),
         ...(patch.sidebarMode !== undefined ? { sidebarMode: patch.sidebarMode } : {}),
         ...(patch.template !== undefined ? { template: patch.template } : {}),

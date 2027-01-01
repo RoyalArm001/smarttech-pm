@@ -223,7 +223,9 @@
             <div class="wm-field-group">
               <div class="wm-field-label-row">
                 <label for="wmCompText">${esc(tr('Сообщение'))} *</label>
+                <button type="button" class="wm-chip-action st-voice-btn st-voice-pill-btn" id="wmBtnVoice"></button>
               </div>
+              <div id="wmVoiceStatus" class="st-voice-host" hidden></div>
               <textarea id="wmCompText" rows="6" required></textarea>
             </div>
           </div>
@@ -271,6 +273,13 @@
     document.body.appendChild(dlg);
     const textEl = dlg.querySelector('#wmCompText');
     textEl.value = init.text;
+    const voiceCtrl = window.SmartTechVoiceInput?.attach?.({
+      button: dlg.querySelector('#wmBtnVoice'),
+      textarea: textEl,
+      statusHost: dlg.querySelector('#wmVoiceStatus'),
+      toast,
+      compact: false,
+    });
     if (opts?.mode === 'reply' || opts?.mode === 'replyAll') {
       textEl.setSelectionRange?.(0, 0);
     }
@@ -350,7 +359,10 @@
       if (isDirty() && !window.confirm(tr('Закрыть окно и отменить черновик?'))) return;
       dlg.close();
     };
-    dlg.addEventListener('close', () => dlg.remove());
+    dlg.addEventListener('close', () => {
+      voiceCtrl?.stop?.();
+      dlg.remove();
+    });
     window.SmartTechDialog?.ensureCloseButton(dlg);
 
     dlg.querySelector('#wmBtnComposeCancel').onclick = () => dlg._requestClose();

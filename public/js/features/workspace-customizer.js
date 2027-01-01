@@ -112,6 +112,7 @@
     schemaVersion: 2,
     fontSize: 'normal',
     sidebarMode: 'expanded',
+    proofLevel: 'medium',
     template: 'standard',
     background: { type: 'default', value: 'default', brightness: 100, blur: 0, opacity: 100, fit: 'cover', position: 'center', version: 0 },
     navigation: {
@@ -149,6 +150,7 @@
     const src = raw && typeof raw === 'object' ? raw : {};
     const out = clone(DEFAULT_WS_CONFIG);
     if (['small', 'normal', 'large'].includes(src.fontSize)) out.fontSize = src.fontSize;
+    if (['off', 'medium', 'high'].includes(src.proofLevel)) out.proofLevel = src.proofLevel;
     if (['expanded', 'compact'].includes(src.sidebarMode)) out.sidebarMode = src.sidebarMode;
     if (src.template && src.template in TEMPLATE_META) out.template = src.template;
     if (src.background && typeof src.background === 'object') {
@@ -197,6 +199,7 @@
     const root = document.documentElement;
     root.dataset.fontSize = cfg.fontSize;
     root.dataset.wsSidebar = cfg.sidebarMode;
+    window.SmartTechProof?.configure(cfg.proofLevel);
 
     const bg = cfg.background;
     const activeType = (bg.type === 'custom' && Number(bgVersion || bg.version || 0) <= 0) ? 'default' : bg.type;

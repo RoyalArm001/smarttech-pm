@@ -55,6 +55,16 @@
       desc: 'Отправка сообщений и создание комнат Nextcloud Talk от имени подключённого сотрудника.',
       recommended: false,
     },
+    'mail.read': {
+      title: 'Чтение почты',
+      desc: 'Искать и читать письма и текстовые вложения только в ящиках сотрудника.',
+      recommended: false,
+    },
+    'mail.send': {
+      title: 'Отправка и управление письмами',
+      desc: 'Отправлять письма от имени сотрудника, в том числе внешним получателям, ставить отметки и перемещать письма.',
+      recommended: false,
+    },
     'system.read': {
       title: 'Системный режим (Admin / Super Admin)',
       desc: 'Просмотр обновлений, диагностики, багов, проблем сотрудников, пользователей и аудита. Учёт рабочего времени на платформе доступен только Super Admin.',
@@ -263,7 +273,7 @@
           <span>${esc(tr('Ограничить индивидуальный набор областей (по умолчанию — только чтение pm.read для индивидуального разрешения)'))}</span>
         </label>
         <div class="mcp-modal-scopes" id="mcpEmpScopesList">
-          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read']).map(sc => {
+          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'mail.read', 'mail.send', 'system.read']).map(sc => {
             const globalAllowed = globalScopes.includes(sc);
             const checked = selectedScopes.includes(sc) && globalAllowed;
             const meta = SCOPE_META[sc] || { title: sc, desc: '' };
@@ -393,7 +403,7 @@
           <span>${esc(tr('Ограничить набор областей для этого отдела (иначе действуют глобальные области)'))}</span>
         </label>
         <div class="mcp-modal-scopes">
-          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read']).map(sc => {
+          ${(overview?.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'mail.read', 'mail.send', 'system.read']).map(sc => {
             const globalAllowed = globalScopes.includes(sc);
             const checked = selectedScopes.includes(sc) && globalAllowed;
             const meta = SCOPE_META[sc] || { title: sc, desc: '' };
@@ -677,7 +687,7 @@
     const settings = data.settings || {};
     const canEdit = isSuperAdmin();
     const roles = data.availableRoles || ['super_admin', 'admin', 'hr', 'manager', 'employee'];
-    const scopes = data.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'system.read'];
+    const scopes = data.availableScopes || ['pm.read', 'pm.write', 'chat.read', 'chat.write', 'mail.read', 'mail.send', 'system.read'];
     const allowedRoles = new Set(settings.allowedRoles || []);
     const allowedScopes = new Set(settings.allowedScopes || ['pm.read']);
     const departments = Array.isArray(data.departments) ? data.departments : [];
@@ -784,7 +794,7 @@
                     <td><strong>${esc(d.name)}</strong>${d.description ? `<div class="sub">${esc(d.description)}</div>` : ''}</td>
                     <td>${Number(d.employeeCount || 0)} <span class="sub">(${esc(tr('подкл.'))}: ${Number(d.connectedCount || 0)})</span></td>
                     <td>${badge(tr(dMeta.label), dMeta.cls)}</td>
-                    <td><div class="mcp-scope-badges">${(d.effectiveScopes || []).map(sc => badge(sc, sc === 'pm.write' || sc === 'chat.write' ? 'b-warn' : 'b-ok')).join('') || '<span class="muted">—</span>'}</div></td>
+                    <td><div class="mcp-scope-badges">${(d.effectiveScopes || []).map(sc => badge(sc, sc === 'pm.write' || sc === 'chat.write' || sc === 'mail.send' ? 'b-warn' : 'b-ok')).join('') || '<span class="muted">—</span>'}</div></td>
                     ${canEdit ? `<td><button type="button" class="btn sm" data-mcp-edit-dept="${d.departmentId}">${esc(tr('Настроить'))}</button></td>` : ''}
                   </tr>`;
                 }).join('')}

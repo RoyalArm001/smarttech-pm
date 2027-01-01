@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <defs>
+    <linearGradient id="mbBg" x1="3" y1="2" x2="45" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="46%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1e3a8a"/>
+    </linearGradient>
+    <radialGradient id="mbGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(12 10) rotate(40) scale(30)">
+      <stop offset="0%" stop-color="#a5f3fc" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mbRim" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.5"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="mbEnv" x1="10" y1="14" x2="38" y2="35" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#e0f2fe"/>
+    </linearGradient>
+    <linearGradient id="mbFlap" x1="12" y1="16" x2="36" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <clipPath id="mbClip">
+      <rect x="2" y="2" width="44" height="44" rx="13"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#mbClip)">
+    <rect x="2" y="2" width="44" height="44" fill="url(#mbBg)"/>
+    <rect x="2" y="2" width="44" height="44" fill="url(#mbGlow)"/>
+  </g>
+  <rect x="2.6" y="2.6" width="42.8" height="42.8" rx="12.4" stroke="url(#mbRim)" stroke-width="1.2"/>
+  <rect x="9.5" y="14.5" width="29" height="20" rx="4.2" fill="url(#mbEnv)"/>
+  <path d="M12.2 17.4L24 25.6L35.8 17.4" stroke="url(#mbFlap)" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12.5 31.2L18.4 25.8M35.5 31.2L29.6 25.8" stroke="#93c5fd" stroke-width="2.1" stroke-linecap="round"/>
+  <circle cx="37.5" cy="12" r="4.4" fill="#22d3ee" stroke="#0f172a" stroke-opacity="0.24" stroke-width="1.2"/>
+  <circle cx="37.5" cy="12" r="2" fill="#ffffff"/>
+</svg>
