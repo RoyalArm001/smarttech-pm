@@ -82,10 +82,12 @@ test('genuine installed v1.10.2 worker upgrades with historical audit rows; new 
   // Genuine v1.10.2 rejects a direct 2-part target version and must transition via a 3-part 2.5.3 bridge containing the new updater.
   assert.throws(() => oldInspect(twoPartTarget.bytes, twoPartTarget.release), /Release version mismatch/);
 
+  let activeBytes = twoPartTarget.bytes;
+  let activeRelease = twoPartTarget.release;
   const services = {
-    latest: async () => twoPartTarget.release,
-    download: async r => (r.version === '1.10.2' ? oldBytes : (r.version === '2.5.3' ? bridge.bytes : twoPartTarget.bytes)),
-    byVersion: async v => (v === '1.10.2' ? oldRelease : (v === '2.5.3' ? bridge.release : twoPartTarget.release)),
+    latest: async () => activeRelease,
+    download: async r => (r.version === '1.10.2' ? oldBytes : (r.version === '2.5.3' ? bridge.bytes : activeBytes)),
+    byVersion: async v => (v === '1.10.2' ? oldRelease : (v === '2.5.3' ? bridge.release : activeRelease)),
     health: async (_ctx, id) => {
       await server?.stop(); server = await start(path.join(ctx.root, 'app.js'), {});
       const response = await diagnosticHealth(server.url, ctx, { 'X-Forwarded-Proto': 'https' });
@@ -123,9 +125,9 @@ test('genuine installed v1.10.2 worker upgrades with historical audit rows; new 
     bundle.files[name] = Buffer.from(JSON.stringify(meta)).toString('base64');
   }
   bundle.files['scripts/backup.mjs'] = Buffer.from("console.error(JSON.stringify({ok:false,phase:'backup',error:'TARGET_BACKUP_SENTINEL',table:'audit_logs',constraint:'fixture CHECK'})); process.exitCode=1;").toString('base64');
-  bytes = Buffer.from(JSON.stringify(bundle));
-  release = { version: '9.0.0', digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
-  save(ops, 'latest', release);
+  activeBytes = Buffer.from(JSON.stringify(bundle));
+  activeRelease = { version: '9.0.0', digest: 'sha256:' + createHash('sha256').update(activeBytes).digest('hex') };
+  save(ops, 'latest', activeRelease);
   await assert.rejects(runWorker(ctx, services, 'install'), /TARGET_BACKUP_SENTINEL/);
   assert.deepEqual(JSON.parse(fs.readFileSync(ctx.pointer)), upgraded);
   assert.equal(setting(ops, 'lastFailure').phase, 'backup');
