@@ -1234,16 +1234,17 @@ export function createRoutes(db, cfg, opts = {}) {
     return { winVer, androidVer };
   }
 
-  function findLocalPlatformInstaller(kind) {
+  function findLocalPlatformInstaller(kind, variant = 'default') {
     const sharedDl = cfg.sharedDir ? path.join(cfg.sharedDir, 'downloads') : '';
     const pubDl = path.join(PUBLIC_DIR, 'downloads');
     const distPubDl = path.join(DIST_PUBLIC_DIR, 'downloads');
     if (kind === 'windows') {
+      const targetName = variant === 'msi' ? 'MailBebest-win.msi' : 'MailBebest-win-Setup.exe';
       const candidates = [
-        sharedDl ? path.join(sharedDl, 'MailBebest-win-Setup.exe') : '',
-        path.join(appRootDir, 'dist/windows/MailBebest-win-Setup.exe'),
-        path.join(pubDl, 'MailBebest-win-Setup.exe'),
-        path.join(distPubDl, 'MailBebest-win-Setup.exe'),
+        sharedDl ? path.join(sharedDl, targetName) : '',
+        path.join(appRootDir, 'dist/windows', targetName),
+        path.join(pubDl, targetName),
+        path.join(distPubDl, targetName),
       ].filter(Boolean);
       for (const filePath of candidates) {
         try {
@@ -1263,7 +1264,7 @@ export function createRoutes(db, cfg, opts = {}) {
               filename: path.basename(filePath),
               sizeBytes: st.size,
               version,
-              contentType: 'application/vnd.microsoft.portable-executable',
+              contentType: variant === 'msi' ? 'application/x-msi' : 'application/vnd.microsoft.portable-executable',
               source: 'local',
             };
           }
@@ -1315,10 +1316,12 @@ export function createRoutes(db, cfg, opts = {}) {
     return null;
   }
 
-  async function resolveRemotePlatformInstaller(kind) {
+  async function resolveRemotePlatformInstaller(kind, variant = 'default') {
     const tag = kind === 'windows' ? 'mail-windows' : 'mail-android';
     const fallbackVer = kind === 'windows' ? readAppPackageVersions().winVer : readAppPackageVersions().androidVer;
-    const envUrl = kind === 'windows' ? process.env.MAIL_WINDOWS_DOWNLOAD_URL : process.env.ANDROID_DOWNLOAD_URL;
+    const envUrl = kind === 'windows'
+      ? (variant === 'msi' ? process.env.MAIL_WINDOWS_MSI_URL : process.env.MAIL_WINDOWS_DOWNLOAD_URL)
+      : process.env.ANDROID_DOWNLOAD_URL;
     if (envUrl) {
       try {
         const cleanUrl = validateHttpsUrl(envUrl);
@@ -1326,7 +1329,7 @@ export function createRoutes(db, cfg, opts = {}) {
           return {
             kind,
             redirectUrl: cleanUrl,
-            filename: kind === 'windows' ? 'MailBebest-win-Setup.exe' : 'MailBebest.apk',
+            filename: kind === 'windows' ? (variant === 'msi' ? 'MailBebest-win.msi' : 'MailBebest-win-Setup.exe') : 'MailBebest.apk',
             sizeBytes: null,
             version: fallbackVer,
             source: 'configured',
@@ -1336,11 +1339,12 @@ export function createRoutes(db, cfg, opts = {}) {
     }
 
     if (typeof opts.appReleaseResolver === 'function') {
-      return opts.appReleaseResolver(kind, tag);
+      return opts.appReleaseResolver(kind, tag, variant);
     }
     if (cfg.isTest) return null;
 
-    const cached = appReleaseCache.get(kind);
+    const cacheKey = `${kind}:${variant}`;
+    const cached = appReleaseCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < 10 * 60_000) return cached.value;
 
     const { repo, token } = resolveWorkerRepoAndToken(cfg.sharedDir || cfg.dataRoot);
@@ -1358,9 +1362,19 @@ export function createRoutes(db, cfg, opts = {}) {
         let picked = null;
         let version = fallbackVer;
         if (kind === 'windows') {
-          picked = assets.find(a => a.name === 'MailBebest-win-Setup.exe')
-            || assets.find(a => /\.exe$/i.test(a.name || ''))
-            || assets.find(a => /\.msi$/i.test(a.name || ''));
+          if (variant === 'msi') {
+            picked = assets.find(a => a.name === 'MailBebest-win.msi')
+              || assets.find(a => /\.msi$/i.test(a.name || ''));
+          } else {
+            picked = assets.find(a => a.name === 'MailBebest-win-Setup.exe')
+              || assets.find(a => /\.exe$/i.test(a.name || ''))
+              || assets.find(a => /\.msi$/i.test(a.name || ''));
+          }
+          const nupkg = assets.find(a => /^MailBebest-([0-9]+\.[0-9]+)(?:\.[0-9]+)?-full\.nupkg$/i.test(a.name || ''));
+          if (nupkg) {
+            const nm = String(nupkg.name).match(/^MailBebest-([0-9]+\.[0-9]+)/i);
+            if (nm) version = nm[1];
+          }
         } else {
           picked = assets
             .filter(a => /\.apk$/i.test(a.name || ''))
@@ -1382,12 +1396,12 @@ export function createRoutes(db, cfg, opts = {}) {
         await r.body?.cancel();
       }
     } catch { /* offline or timeout */ }
-    appReleaseCache.set(kind, { ts: Date.now(), value: resolved });
+    appReleaseCache.set(cacheKey, { ts: Date.now(), value: resolved });
     return resolved;
   }
 
-  async function resolvePlatformInstaller(kind) {
-    return findLocalPlatformInstaller(kind) || await resolveRemotePlatformInstaller(kind);
+  async function resolvePlatformInstaller(kind, variant = 'default') {
+    return findLocalPlatformInstaller(kind, variant) || await resolveRemotePlatformInstaller(kind, variant);
   }
 
   function sendPlatformInstaller(res, info) {
@@ -1417,20 +1431,26 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   route('GET', '/api/apps/downloads', {}, async () => {
-    const [win, android] = await Promise.all([
-      resolvePlatformInstaller('windows').catch(() => null),
-      resolvePlatformInstaller('android').catch(() => null),
+    const [win, winMsi, android] = await Promise.all([
+      resolvePlatformInstaller('windows', 'exe').catch(() => null),
+      resolvePlatformInstaller('windows', 'msi').catch(() => null),
+      resolvePlatformInstaller('android', 'default').catch(() => null),
     ]);
     const vers = readAppPackageVersions();
     const { repo } = resolveWorkerRepoAndToken(cfg.sharedDir || cfg.dataRoot);
     return {
       windows: {
-        available: Boolean(win),
-        version: win?.version || vers.winVer,
+        available: Boolean(win || winMsi),
+        version: winMsi?.version || win?.version || vers.winVer,
         filename: win?.filename || 'MailBebest-win-Setup.exe',
         sizeBytes: win?.sizeBytes || null,
-        source: win?.source || null,
-        downloadUrl: win ? '/api/apps/windows/download' : `https://github.com/${repo}/releases`,
+        source: win?.source || winMsi?.source || null,
+        downloadUrl: win ? '/api/apps/windows/download' : (winMsi ? '/api/apps/windows/download?format=msi' : `https://github.com/${repo}/releases`),
+        msiAvailable: Boolean(winMsi),
+        msiFilename: winMsi?.filename || 'MailBebest-win.msi',
+        msiSizeBytes: winMsi?.sizeBytes || null,
+        msiDownloadUrl: winMsi ? '/api/apps/windows/download?format=msi' : null,
+        installLocation: 'Program Files',
       },
       android: {
         available: Boolean(android),
@@ -1448,8 +1468,9 @@ export function createRoutes(db, cfg, opts = {}) {
     };
   });
 
-  route('GET', '/api/apps/windows/download', {}, async ({ user, res, ip, userAgent }) => {
-    const info = await resolvePlatformInstaller('windows');
+  route('GET', '/api/apps/windows/download', {}, async ({ user, url, res, ip, userAgent }) => {
+    const format = url?.searchParams?.get('format') === 'msi' ? 'msi' : 'exe';
+    const info = await resolvePlatformInstaller('windows', format);
     if (info) {
       db.appendAuditLog({
         actorUserId: user.id,

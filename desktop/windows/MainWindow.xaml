@@ -1,11 +1,12 @@
 <Window x:Class="MailBebest.MainWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="Mail Bebest" Width="1280" Height="820" MinWidth="960" MinHeight="620"
+ Title="Mail Bebest" Width="1340" Height="840" MinWidth="980" MinHeight="640"
  Icon="Mail.png" WindowStartupLocation="CenterScreen" Background="{DynamicResource AppBg}" FontFamily="Segoe UI" FontSize="14"
  Foreground="{DynamicResource TextBrush}" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
   <SolidColorBrush x:Key="AppBg" Color="#F5F7FB"/>
+  <SolidColorBrush x:Key="RailBg" Color="#EAF0FA"/>
   <SolidColorBrush x:Key="CardBg" Color="#FFFFFF"/>
   <SolidColorBrush x:Key="InputBg" Color="#F7F9FC"/>
   <SolidColorBrush x:Key="TextBrush" Color="#18253F"/>
@@ -24,15 +25,19 @@
      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
     </Border>
     <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="button" Property="Background" Value="{DynamicResource HoverBrush}"/><Setter Property="Foreground" Value="White"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="button" Property="Background" Value="{DynamicResource HoverBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
      <Trigger Property="IsPressed" Value="True"><Setter TargetName="button" Property="Opacity" Value=".7"/></Trigger>
      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="button" Property="Opacity" Value=".48"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
+  <Style x:Key="RailButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+   <Setter Property="Padding" Value="2,9"/><Setter Property="Margin" Value="5,3"/>
+   <Setter Property="HorizontalAlignment" Value="Stretch"/>
+  </Style>
   <Style x:Key="FilterPill" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-   <Setter Property="Padding" Value="10,5"/><Setter Property="FontSize" Value="12.5"/>
-   <Setter Property="Margin" Value="0,0,6,0"/><Setter Property="Background" Value="{DynamicResource InputBg}"/>
+   <Setter Property="Padding" Value="10,5"/><Setter Property="FontSize" Value="12"/>
+   <Setter Property="Margin" Value="0,0,5,0"/><Setter Property="Background" Value="{DynamicResource InputBg}"/>
   </Style>
   <Style x:Key="Blue" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="Background" Value="#225CE0"/><Setter Property="Foreground" Value="White"/>
@@ -66,7 +71,9 @@
    </ControlTemplate></Setter.Value></Setter>
   </Style>
  </Window.Resources>
+
  <Grid Background="{DynamicResource AppBg}">
+  <!-- 1. Sign In -->
   <Grid x:Name="SignIn" Width="448" VerticalAlignment="Center" Margin="16">
    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="760">
     <StackPanel>
@@ -83,7 +90,7 @@
        </Grid>
 
        <StackPanel x:Name="BebestPanel">
-        <TextBlock Text="Ավտոմատ կստանաք ձեր կորպորատիվ փոստերը Smart Tech PM-ից։" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,12"/>
+        <TextBlock Text="Ավտոմատ կստանաք ձեր կորպորատիվ փոստերը, կոնտակտները, օրացույցն ու առաջադրանքները Smart Tech PM-ից։" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,12"/>
         <Button x:Name="BrowserLoginBtn" Style="{StaticResource Blue}" Click="BrowserLoginClick" Content="🌐 Մուտք bebest.am-ով (1 սեղմում)"/>
         <Border x:Name="BrowserWaitPanel" Visibility="Collapsed" Background="{DynamicResource InputBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,10,0,0">
          <DockPanel>
@@ -155,6 +162,7 @@
    </ScrollViewer>
   </Grid>
 
+  <!-- 2. BlueMail Sync / Notifications Setup -->
   <Grid x:Name="NotificationsSetup" Visibility="Collapsed" Width="430" VerticalAlignment="Center" Margin="16">
    <Border Background="{DynamicResource CardBg}" CornerRadius="16" Padding="28" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
     <StackPanel>
@@ -199,142 +207,371 @@
     </StackPanel>
    </Border>
   </Grid>
+
+  <!-- 3. BlueMail 4-Column Desktop Workspace -->
   <Grid x:Name="Workspace" Visibility="Collapsed">
    <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-   <Grid.ColumnDefinitions><ColumnDefinition Width="236"/><ColumnDefinition Width="340" MinWidth="270" MaxWidth="500"/><ColumnDefinition Width="5"/><ColumnDefinition MinWidth="360"/></Grid.ColumnDefinitions>
-   <DockPanel Margin="14,17,13,10">
-    <StackPanel DockPanel.Dock="Top">
-     <DockPanel Margin="3,0,0,18">
-      <Button x:Name="ThemeButton" DockPanel.Dock="Right" ToolTip="Փոխել թեման" Content="☾" FontSize="15" Padding="8,4" Click="ThemeClick"/>
-      <StackPanel Orientation="Horizontal">
-       <Image Source="Mail.png" Width="36" Height="36"/><TextBlock Text="Mail Bebest" VerticalAlignment="Center" FontSize="20" FontWeight="Bold" Margin="10,0"/>
-      </StackPanel>
-     </DockPanel>
-     <Button x:Name="NewMail" Style="{StaticResource Blue}" Click="ComposeClick">
-      <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="16" Text="&#xE70F;" VerticalAlignment="Center" Margin="0,0,10,0"/><TextBlock Text="Գրել նամակ"/></StackPanel>
+   <Grid.ColumnDefinitions><ColumnDefinition Width="74"/><ColumnDefinition/></Grid.ColumnDefinitions>
+
+   <!-- Left App Navigation Rail -->
+   <Border Grid.Column="0" Background="{DynamicResource RailBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+    <DockPanel Margin="0,12,0,10">
+     <Button DockPanel.Dock="Top" Click="NavMailClick" ToolTip="Mail Bebest" Padding="6" Margin="6,0,6,14">
+      <Image Source="Mail.png" Width="32" Height="32"/>
      </Button>
-     <TextBlock Text="Փոստարկղ" Foreground="{DynamicResource muted}" Margin="6,20,0,7" FontSize="12"/>
-     <ComboBox x:Name="Accounts" DisplayMemberPath="Email" Padding="7" Height="36" SelectionChanged="AccountChanged" Margin="0,0,0,6"/>
-     <DockPanel Margin="0,0,0,12">
-      <Button x:Name="RemoveMailboxBtn" DockPanel.Dock="Right" Content="Հեռացնել" Visibility="Collapsed" Click="RemoveMailboxClick" Padding="8,4" FontSize="11.5" Foreground="#D94B43"/>
-      <Button x:Name="AddMailboxBtn" Content="＋ Ավելացնել փոստարկղ" Click="AddMailboxClick" HorizontalAlignment="Left" Padding="8,4" FontSize="12"/>
-     </DockPanel>
-    </StackPanel>
-    <StackPanel DockPanel.Dock="Bottom">
-     <Button x:Name="UpdateButton" Click="UpdateClick" Content="Ստուգել թարմացումները" FontSize="12"/>
-     <Button x:Name="Options" Click="OptionsClick" Content="Կարգավորումներ" FontSize="13"/>
-     <Button x:Name="ExitAccount" Content="Դուրս գալ հաշվից" Click="SignOutClick" FontSize="12" Foreground="{DynamicResource muted}"/>
-    </StackPanel>
-    <ListBox Name="Folders" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="FolderChanged">
-     <ListBox.ItemTemplate><DataTemplate>
-      <DockPanel Margin="10,9">
-       <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" FontSize="17" VerticalAlignment="Center" Margin="0,0,11,0"/>
-       <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
-       <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
-      </DockPanel>
-     </DataTemplate></ListBox.ItemTemplate>
-    </ListBox>
-   </DockPanel>
-   <Border Grid.Column="1" Background="{DynamicResource CardBg}" BorderThickness="1,0" BorderBrush="{DynamicResource LineBrush}">
-    <DockPanel Margin="10,14,10,8">
-     <StackPanel DockPanel.Dock="Top">
-      <DockPanel Margin="6,0,0,10">
-       <Button DockPanel.Dock="Right" x:Name="RefreshButton" FontFamily="Segoe MDL2 Assets" FontSize="17" Content="&#xE72C;" ToolTip="Թարմացնել (F5)" Click="RefreshClick"/>
-       <TextBlock x:Name="Heading" FontSize="21" Text="Մուտքային" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-      </DockPanel>
-      <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Margin="4,0,4,8" Background="{DynamicResource InputBg}">
-       <DockPanel>
-        <Button x:Name="ClearQuery" DockPanel.Dock="Right" Content="×" Padding="9,3" Visibility="Collapsed" ToolTip="Մաքրել" Click="ClearQueryClick"/>
-        <Button DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" Content="&#xE721;" ToolTip="Որոնել (Ctrl+F)" Click="FindClick"/>
-        <Grid>
-         <TextBox x:Name="Query" KeyDown="QueryKey" Background="Transparent" BorderThickness="0" MaxLength="160"/>
-         <TextBlock Foreground="{DynamicResource muted}" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False" Text="Որոնել նամակներում">
-          <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=Query}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-         </TextBlock>
-        </Grid>
-       </DockPanel>
-      </Border>
-      <StackPanel Orientation="Horizontal" Margin="4,0,4,8">
-       <Button x:Name="FilterAll" Style="{StaticResource FilterPill}" Content="Բոլորը" Click="FilterAllClick"/>
-       <Button x:Name="FilterUnread" Style="{StaticResource FilterPill}" Content="Չկարդացված" Click="FilterUnreadClick"/>
-       <Button x:Name="FilterStarred" Style="{StaticResource FilterPill}" Content="★ Կարևոր" Click="FilterStarClick"/>
-      </StackPanel>
+     <StackPanel DockPanel.Dock="Bottom">
+      <Button x:Name="ThemeButton" Click="ThemeClick" Style="{StaticResource RailButton}" ToolTip="Փոխել թեման" Content="☾" FontSize="16"/>
+      <Button x:Name="RailSettingsBtn" Click="OptionsClick" Style="{StaticResource RailButton}" ToolTip="Կարգավորումներ">
+       <StackPanel HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="17" HorizontalAlignment="Center"/>
+       </StackPanel>
+      </Button>
      </StackPanel>
-     <DockPanel DockPanel.Dock="Bottom" Margin="4,8">
-      <Button x:Name="NextPage" DockPanel.Dock="Right" Content="›" FontSize="20" Padding="11,2" Click="NextClick"/>
-      <Button x:Name="PrevPage" DockPanel.Dock="Right" Content="‹" FontSize="20" Padding="11,2" Click="PrevClick"/>
-      <TextBlock x:Name="Count" FontSize="12" Foreground="{DynamicResource muted}" VerticalAlignment="Center"/>
-     </DockPanel>
-     <ListBox x:Name="Letters" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="LetterChanged">
+     <StackPanel DockPanel.Dock="Top">
+      <Button x:Name="NavMailBtn" Click="NavMailClick" Style="{StaticResource RailButton}" ToolTip="Փոստ">
+       <StackPanel HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE715;" FontSize="18" HorizontalAlignment="Center"/>
+        <TextBlock Text="Փոստ" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+       </StackPanel>
+      </Button>
+      <Button x:Name="NavCalendarBtn" Click="NavCalendarClick" Style="{StaticResource RailButton}" ToolTip="Օրացույց">
+       <StackPanel HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE787;" FontSize="18" HorizontalAlignment="Center"/>
+        <TextBlock Text="Օրացույց" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+       </StackPanel>
+      </Button>
+      <Button x:Name="NavContactsBtn" Click="NavContactsClick" Style="{StaticResource RailButton}" ToolTip="Կոնտակտներ (բազայից)">
+       <StackPanel HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE77B;" FontSize="18" HorizontalAlignment="Center"/>
+        <TextBlock Text="Կոնտակտ" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+       </StackPanel>
+      </Button>
+      <Button x:Name="NavTasksBtn" Click="NavTasksClick" Style="{StaticResource RailButton}" ToolTip="Առաջադրանքներ">
+       <StackPanel HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE762;" FontSize="18" HorizontalAlignment="Center"/>
+        <TextBlock Text="Առաջ․" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+       </StackPanel>
+      </Button>
+      <Button x:Name="NavPmBtn" Click="NavPmClick" Style="{StaticResource RailButton}" ToolTip="Smart Tech PM (bebest.am)">
+       <StackPanel HorizontalAlignment="Center">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE80F;" FontSize="18" HorizontalAlignment="Center"/>
+        <TextBlock Text="Bebest PM" FontSize="10" Margin="0,3,0,0" HorizontalAlignment="Center"/>
+       </StackPanel>
+      </Button>
+     </StackPanel>
+    </DockPanel>
+   </Border>
+
+   <!-- Module A: Mail Client -->
+   <Grid x:Name="MailModuleGrid" Grid.Column="1">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="228"/><ColumnDefinition Width="360" MinWidth="275" MaxWidth="520"/><ColumnDefinition Width="5"/><ColumnDefinition MinWidth="360"/></Grid.ColumnDefinitions>
+    <DockPanel Margin="12,14,12,10">
+     <StackPanel DockPanel.Dock="Top">
+      <DockPanel Margin="3,0,0,12">
+       <TextBlock Text="Mail Bebest" VerticalAlignment="Center" FontSize="18" FontWeight="Bold"/>
+      </DockPanel>
+      <Button x:Name="NewMail" Style="{StaticResource Blue}" Click="ComposeClick">
+       <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="15" Text="&#xE70F;" VerticalAlignment="Center" Margin="0,0,8,0"/><TextBlock Text="Գրել նամակ"/></StackPanel>
+      </Button>
+      <TextBlock Text="Փոստարկղ" Foreground="{DynamicResource muted}" Margin="4,16,0,6" FontSize="12"/>
+      <ComboBox x:Name="Accounts" DisplayMemberPath="Email" Padding="7" Height="36" SelectionChanged="AccountChanged" Margin="0,0,0,6"/>
+      <DockPanel Margin="0,0,0,10">
+       <Button x:Name="RemoveMailboxBtn" DockPanel.Dock="Right" Content="Հեռացնել" Visibility="Collapsed" Click="RemoveMailboxClick" Padding="8,4" FontSize="11.5" Foreground="#D94B43"/>
+       <Button x:Name="AddMailboxBtn" Content="＋ Ավելացնել փոստարկղ" Click="AddMailboxClick" HorizontalAlignment="Left" Padding="6,4" FontSize="12"/>
+      </DockPanel>
+     </StackPanel>
+     <StackPanel DockPanel.Dock="Bottom">
+      <Button x:Name="UpdateButton" Click="UpdateClick" Content="Ստուգել թարմացումները" FontSize="12"/>
+      <Button x:Name="Options" Click="OptionsClick" Content="Կարգավորումներ" FontSize="12.5"/>
+      <Button x:Name="ExitAccount" Content="Դուրս գալ հաշվից" Click="SignOutClick" FontSize="12" Foreground="{DynamicResource muted}"/>
+     </StackPanel>
+     <ListBox Name="Folders" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="FolderChanged">
       <ListBox.ItemTemplate><DataTemplate>
-       <Grid Margin="10,11">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="9"/><ColumnDefinition Width="38"/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <Ellipse Fill="#2165EC" Width="6" Height="6" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,7,0,0" Visibility="{Binding Dot}"/>
-        <Border Grid.Column="1" CornerRadius="17" Width="34" Height="34" Background="{Binding Tint}">
-         <TextBlock Text="{Binding Initial}" Foreground="#243E62" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-        </Border>
-        <StackPanel Grid.Column="2" Margin="6,0,0,0">
-         <DockPanel>
-          <TextBlock DockPanel.Dock="Right" Text="{Binding Time}" FontSize="12" Foreground="{DynamicResource muted}" Margin="5,2,0,0"/>
-          <TextBlock Text="{Binding Sender}" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis"/>
-         </DockPanel>
-         <DockPanel Margin="0,4,0,0">
-          <TextBlock DockPanel.Dock="Right" Text="{Binding Clip}" FontSize="12" Foreground="{DynamicResource muted}" Margin="4,0,0,0"/>
-          <TextBlock Text="{Binding Subject}" FontSize="13" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SubTextBrush}"/>
-         </DockPanel>
-        </StackPanel>
-       </Grid>
+       <DockPanel Margin="8,8">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Icon}" FontSize="16" VerticalAlignment="Center" Margin="0,0,10,0"/>
+        <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
+        <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
+       </DockPanel>
       </DataTemplate></ListBox.ItemTemplate>
      </ListBox>
     </DockPanel>
-   </Border>
-   <GridSplitter Grid.Column="2" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource LineBrush}"/>
-   <Grid Grid.Column="3" Background="{DynamicResource CardBg}">
-    <StackPanel Name="Placeholder" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20">
-     <Path Stroke="#96ABD1" StrokeThickness="2.6" StrokeLineJoin="Round" HorizontalAlignment="Center" Data="M2 5 H56 V42 H2 Z M2 6 L29 27 L56 6 M3 41 L20 23 M55 41 L38 23"/>
-     <TextBlock Name="EmptyText" Text="Ընտրեք նամակ" TextAlignment="Center" TextWrapping="Wrap" FontSize="18" FontWeight="SemiBold" Margin="0,18,0,0"/>
-    </StackPanel>
-    <DockPanel x:Name="Reader" Visibility="Collapsed" Margin="22,12">
-     <StackPanel DockPanel.Dock="Top">
-      <WrapPanel VerticalAlignment="Center">
-       <Button x:Name="ReplyBtn" Content="↩ Պատասխանել" Click="ReplyClick" ToolTip="Պատասխանել (Ctrl+R)"/>
-       <Button x:Name="ReplyAllBtn" Content="↩ Պատ․ բոլորին" Click="ReplyAllClick" ToolTip="Պատասխանել բոլորին"/>
-       <Button x:Name="ForwardBtn" Content="↪ Փոխանցել" Click="ForwardClick"/>
-       <Button x:Name="SeenBtn" Content="✉ Կարդացված" Click="SeenClick" ToolTip="Նշել կարդացված կամ չկարդացված (Ctrl+U)"/>
-       <Button x:Name="Star" Content="☆ Կարևոր" Click="FlagClick" ToolTip="Կարևոր"/>
-       <Button x:Name="ArchiveBtn" Content="Արխիվ" Click="ArchiveClick"/>
-       <Button x:Name="SpamBtn" Content="Սպամ" Click="SpamClick"/>
-       <Button x:Name="MoveBtn" Content="Տեղափոխել ▾" Click="MoveMenuClick"/>
-       <Button x:Name="DeleteBtn" Content="🗑 Ջնջել" Foreground="#D94B43" Click="DeleteClick" ToolTip="Տեղափոխել աղբարկղ (Del)"/>
-      </WrapPanel>
-      <Separator Margin="0,8,0,16" Background="{DynamicResource LineBrush}"/>
-     </StackPanel>
-     <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto">
-      <StackPanel Margin="0,0,10,0">
-       <TextBlock Name="Subject" TextWrapping="Wrap" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,14"/>
-       <DockPanel>
-        <Border Background="#E0EAFF" CornerRadius="21" Height="42" Width="42" Margin="0,0,12,0">
-         <TextBlock Name="Initial" Foreground="#204BB6" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="18"/>
-        </Border>
-        <StackPanel>
-         <TextBlock Name="Author" FontWeight="SemiBold" TextWrapping="Wrap"/>
-         <TextBlock Name="SentAt" Foreground="{DynamicResource muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
-         <TextBlock Name="Recipients" Foreground="{DynamicResource muted}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
-        </StackPanel>
+
+    <Border Grid.Column="1" Background="{DynamicResource CardBg}" BorderThickness="1,0" BorderBrush="{DynamicResource LineBrush}">
+     <DockPanel Margin="10,14,10,8">
+      <StackPanel DockPanel.Dock="Top">
+       <DockPanel Margin="6,0,0,10">
+        <Button DockPanel.Dock="Right" x:Name="RefreshButton" FontFamily="Segoe MDL2 Assets" FontSize="16" Content="&#xE72C;" ToolTip="Թարմացնել (F5)" Click="RefreshClick" Background="#1E9E75" Foreground="White" Padding="8,6"/>
+        <TextBlock x:Name="Heading" FontSize="20" Text="Մուտքային" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
        </DockPanel>
-       <WrapPanel Name="Files" Margin="0,14,0,6"/>
-       <TextBox Name="Body" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="Wrap" Padding="0" FontSize="15" TextBlock.LineHeight="24"/>
-       <WrapPanel Name="Links" Margin="0,12,0,4"/>
+       <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="16" Margin="4,0,4,8" Background="{DynamicResource InputBg}">
+        <DockPanel>
+         <Button x:Name="ClearQuery" DockPanel.Dock="Right" Content="×" Padding="9,3" Visibility="Collapsed" ToolTip="Մաքրել" Click="ClearQueryClick"/>
+         <Button DockPanel.Dock="Right" FontFamily="Segoe MDL2 Assets" Content="&#xE721;" ToolTip="Որոնել (Ctrl+F)" Click="FindClick"/>
+         <Grid>
+          <TextBox x:Name="Query" KeyDown="QueryKey" Background="Transparent" BorderThickness="0" MaxLength="160"/>
+          <TextBlock Foreground="{DynamicResource muted}" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False" Text="Որոնել նամակներում">
+           <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=Query}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+          </TextBlock>
+         </Grid>
+        </DockPanel>
+       </Border>
+       <WrapPanel Margin="4,0,4,8">
+        <Button x:Name="FilterAll" Style="{StaticResource FilterPill}" Content="Բոլորը" Click="FilterAllClick"/>
+        <Button x:Name="FilterPeople" Style="{StaticResource FilterPill}" Content="Մարդիկ" Click="FilterPeopleClick"/>
+        <Button x:Name="FilterServices" Style="{StaticResource FilterPill}" Content="Ծառայ․" Click="FilterServicesClick"/>
+        <Button x:Name="FilterUnread" Style="{StaticResource FilterPill}" Content="Չկարդ․" Click="FilterUnreadClick"/>
+        <Button x:Name="FilterStarred" Style="{StaticResource FilterPill}" Content="★" Click="FilterStarClick" ToolTip="Կարևոր"/>
+       </WrapPanel>
       </StackPanel>
-     </ScrollViewer>
+
+      <StackPanel DockPanel.Dock="Bottom" Margin="4,6,4,2">
+       <Button x:Name="SyncPeriodBtn" Click="OpenStorageSettingsClick" HorizontalContentAlignment="Left" Background="{DynamicResource InputBg}" Padding="10,8" Margin="0,0,0,6">
+        <StackPanel>
+         <TextBlock Text="⟳ Կարգավորել ավելին ներբեռնելու համար" Foreground="#225CE0" FontWeight="SemiBold" FontSize="12"/>
+         <TextBlock x:Name="SyncPeriodHint" Text="Համաժամացման շրջան՝ 2 շաբաթ (գաղտնագրված)" Foreground="{DynamicResource muted}" FontSize="11"/>
+        </StackPanel>
+       </Button>
+       <DockPanel>
+        <Button x:Name="NextPage" DockPanel.Dock="Right" Content="›" FontSize="19" Padding="11,2" Click="NextClick"/>
+        <Button x:Name="PrevPage" DockPanel.Dock="Right" Content="‹" FontSize="19" Padding="11,2" Click="PrevClick"/>
+        <TextBlock x:Name="Count" FontSize="12" Foreground="{DynamicResource muted}" VerticalAlignment="Center"/>
+       </DockPanel>
+      </StackPanel>
+
+      <ListBox x:Name="Letters" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled" SelectionChanged="LetterChanged">
+       <ListBox.ItemTemplate><DataTemplate>
+        <Grid Margin="10,11">
+         <Grid.ColumnDefinitions><ColumnDefinition Width="9"/><ColumnDefinition Width="38"/><ColumnDefinition/></Grid.ColumnDefinitions>
+         <Ellipse Fill="#2165EC" Width="6" Height="6" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,7,0,0" Visibility="{Binding Dot}"/>
+         <Border Grid.Column="1" CornerRadius="17" Width="34" Height="34" Background="{Binding Tint}">
+          <TextBlock Text="{Binding Initial}" Foreground="#243E62" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+         </Border>
+         <StackPanel Grid.Column="2" Margin="6,0,0,0">
+          <DockPanel>
+           <TextBlock DockPanel.Dock="Right" Text="{Binding Time}" FontSize="12" Foreground="{DynamicResource muted}" Margin="5,2,0,0"/>
+           <TextBlock Text="{Binding Sender}" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis"/>
+          </DockPanel>
+          <DockPanel Margin="0,4,0,0">
+           <TextBlock DockPanel.Dock="Right" Text="{Binding Clip}" FontSize="12" Foreground="{DynamicResource muted}" Margin="4,0,0,0"/>
+           <TextBlock Text="{Binding Subject}" FontSize="13" FontWeight="{Binding Weight}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SubTextBrush}"/>
+          </DockPanel>
+         </StackPanel>
+        </Grid>
+       </DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+     </DockPanel>
+    </Border>
+
+    <GridSplitter Grid.Column="2" Width="5" HorizontalAlignment="Stretch" Background="{DynamicResource LineBrush}"/>
+
+    <Grid Grid.Column="3" Background="{DynamicResource CardBg}">
+     <StackPanel Name="Placeholder" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20">
+      <Path Stroke="#96ABD1" StrokeThickness="2.6" StrokeLineJoin="Round" HorizontalAlignment="Center" Data="M2 5 H56 V42 H2 Z M2 6 L29 27 L56 6 M3 41 L20 23 M55 41 L38 23"/>
+      <TextBlock Name="EmptyText" Text="Ընտրեք նամակ" TextAlignment="Center" TextWrapping="Wrap" FontSize="18" FontWeight="SemiBold" Margin="0,18,0,0"/>
+     </StackPanel>
+     <DockPanel x:Name="Reader" Visibility="Collapsed" Margin="22,12">
+      <StackPanel DockPanel.Dock="Top">
+       <WrapPanel VerticalAlignment="Center">
+        <Button x:Name="ReplyBtn" Content="↩ Պատասխանել" Click="ReplyClick" ToolTip="Պատասխանել (Ctrl+R)"/>
+        <Button x:Name="ReplyAllBtn" Content="↩ Պատ․ բոլորին" Click="ReplyAllClick" ToolTip="Պատասխանել բոլորին"/>
+        <Button x:Name="ForwardBtn" Content="↪ Փոխանցել" Click="ForwardClick"/>
+        <Button x:Name="SeenBtn" Content="✉ Կարդացված" Click="SeenClick" ToolTip="Նշել կարդացված կամ չկարդացված (Ctrl+U)"/>
+        <Button x:Name="Star" Content="☆ Կարևոր" Click="FlagClick" ToolTip="Կարևոր"/>
+        <Button x:Name="ArchiveBtn" Content="Արխիվ" Click="ArchiveClick"/>
+        <Button x:Name="SpamBtn" Content="Սպամ" Click="SpamClick"/>
+        <Button x:Name="MoveBtn" Content="Տեղափոխել ▾" Click="MoveMenuClick"/>
+        <Button x:Name="CreateTaskFromMailBtn" Content="✓ + Առաջադրանք" Click="CreateTaskFromMailClick" ToolTip="Ստեղծել առաջադրանք Smart Tech PM-ում"/>
+        <Button x:Name="DeleteBtn" Content="🗑 Ջնջել" Foreground="#D94B43" Click="DeleteClick" ToolTip="Տեղափոխել աղբարկղ (Del)"/>
+       </WrapPanel>
+       <Separator Margin="0,8,0,16" Background="{DynamicResource LineBrush}"/>
+      </StackPanel>
+      <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto">
+       <StackPanel Margin="0,0,10,0">
+        <TextBlock Name="Subject" TextWrapping="Wrap" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,14"/>
+        <DockPanel>
+         <Border Background="#E0EAFF" CornerRadius="21" Height="42" Width="42" Margin="0,0,12,0">
+          <TextBlock Name="Initial" Foreground="#204BB6" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="18"/>
+         </Border>
+         <StackPanel>
+          <TextBlock Name="Author" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <TextBlock Name="SentAt" Foreground="{DynamicResource muted}" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+          <TextBlock Name="Recipients" Foreground="{DynamicResource muted}" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
+         </StackPanel>
+        </DockPanel>
+        <WrapPanel Name="Files" Margin="0,14,0,6"/>
+        <TextBox Name="Body" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="Wrap" Padding="0" FontSize="15" TextBlock.LineHeight="24"/>
+        <WrapPanel Name="Links" Margin="0,12,0,4"/>
+       </StackPanel>
+      </ScrollViewer>
+     </DockPanel>
+    </Grid>
+   </Grid>
+
+   <!-- Module B: BlueMail Contacts Directory (Auto-read from PM DB + Email Correspondents) -->
+   <Grid x:Name="ContactsModuleGrid" Grid.Column="1" Visibility="Collapsed">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="410"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+     <DockPanel Margin="14">
+      <StackPanel DockPanel.Dock="Top">
+       <DockPanel Margin="0,0,0,10">
+        <Button DockPanel.Dock="Right" Content="↻" FontSize="16" Click="SyncContactsClick" ToolTip="Թարմացնել բազայից"/>
+        <TextBlock Text="Կոնտակտներ" FontSize="22" FontWeight="Bold"/>
+       </DockPanel>
+       <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10" Margin="0,0,0,10" Background="{DynamicResource InputBg}">
+        <Grid>
+         <TextBox x:Name="ContactSearchBox" Background="Transparent" BorderThickness="0" TextChanged="ContactSearchChanged" ToolTip="Որոնել անունով կամ էլ․ փոստով"/>
+         <TextBlock Foreground="{DynamicResource muted}" Margin="10,0" VerticalAlignment="Center" IsHitTestVisible="False" Text="Որոնել կոնտակտ կամ էլ․ փոստ">
+          <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text,ElementName=ContactSearchBox}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+         </TextBlock>
+        </Grid>
+       </Border>
+      </StackPanel>
+      <ListBox x:Name="ContactsList" BorderThickness="0" Background="Transparent" SelectionChanged="ContactSelectionChanged">
+       <ListBox.ItemTemplate><DataTemplate>
+        <DockPanel Margin="8,9">
+         <Border CornerRadius="19" Width="38" Height="38" Margin="0,0,12,0" Background="{Binding Tint}">
+          <TextBlock Text="{Binding Initials}" Foreground="White" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+         </Border>
+         <StackPanel>
+          <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis"/>
+          <TextBlock Text="{Binding MetaLine}" FontSize="12" Foreground="{DynamicResource muted}" TextTrimming="CharacterEllipsis"/>
+         </StackPanel>
+        </DockPanel>
+       </DataTemplate></ListBox.ItemTemplate>
+      </ListBox>
+     </DockPanel>
+    </Border>
+    <Grid Grid.Column="1" Background="{DynamicResource AppBg}">
+     <StackPanel x:Name="ContactDetailEmpty" Margin="28" VerticalAlignment="Center" HorizontalAlignment="Center">
+      <TextBlock Text="Ընտրեք կոնտակտ՝ նամակ գրելու կամ հանձնարարություն տալու համար" FontSize="16" Foreground="{DynamicResource muted}" TextWrapping="Wrap" TextAlignment="Center"/>
+     </StackPanel>
+     <Border x:Name="ContactDetailCard" Margin="28" Visibility="Collapsed" VerticalAlignment="Top" MaxWidth="540" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="24">
+      <StackPanel>
+       <TextBlock x:Name="ContactDetailName" FontSize="24" FontWeight="Bold" Margin="0,0,0,4"/>
+       <TextBlock x:Name="ContactDetailEmail" FontSize="14" Foreground="#225CE0" FontWeight="SemiBold" Margin="0,0,0,6"/>
+       <TextBlock x:Name="ContactDetailSub" FontSize="13" Foreground="{DynamicResource muted}" Margin="0,0,0,16" TextWrapping="Wrap"/>
+       <WrapPanel Margin="0,0,0,14">
+        <Button Style="{StaticResource Blue}" Content="✉ Գրել նամակ" Click="ComposeToSelectedContactClick" Margin="0,0,8,0"/>
+        <Button Content="✓ + Առաջադրանք PM-ում" Click="AssignTaskToContactClick"/>
+       </WrapPanel>
+       <TextBlock x:Name="ContactDetailLastMail" FontSize="12.5" Foreground="{DynamicResource SubTextBrush}" TextWrapping="Wrap"/>
+      </StackPanel>
+     </Border>
+    </Grid>
+   </Grid>
+
+   <!-- Module C: Calendar (PM Deadlines & Agenda) -->
+   <Grid x:Name="CalendarModuleGrid" Grid.Column="1" Visibility="Collapsed">
+    <DockPanel Margin="24">
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+      <Button DockPanel.Dock="Right" Content="↻ Թարմացնել" Click="RefreshPmModuleClick"/>
+      <TextBlock Text="Օրացույց և վերջնաժամկետներ (Smart Tech PM)" FontSize="22" FontWeight="Bold"/>
+     </DockPanel>
+     <ListBox x:Name="CalendarList" BorderThickness="0" Background="Transparent">
+      <ListBox.ItemTemplate><DataTemplate>
+       <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,8">
+        <DockPanel>
+         <TextBlock DockPanel.Dock="Right" Text="{Binding DueText}" FontWeight="Bold" Foreground="#225CE0" VerticalAlignment="Center"/>
+         <StackPanel>
+          <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"/>
+          <TextBlock Text="{Binding SummaryLine}" FontSize="12" Foreground="{DynamicResource muted}" Margin="0,3,0,0"/>
+         </StackPanel>
+        </DockPanel>
+       </Border>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
     </DockPanel>
    </Grid>
-   <Border Grid.Row="1" Grid.ColumnSpan="4" Background="{DynamicResource StatusBarBg}" Padding="15,7">
+
+   <!-- Module D: Tasks (PM Tasks Workspace) -->
+   <Grid x:Name="TasksModuleGrid" Grid.Column="1" Visibility="Collapsed">
+    <DockPanel Margin="24">
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+       <Button Style="{StaticResource Blue}" Content="＋ Նոր առաջադրանք" Click="NewPmTaskClick" Margin="0,0,8,0"/>
+       <Button Content="↻ Թարմացնել" Click="RefreshPmModuleClick"/>
+      </StackPanel>
+      <TextBlock Text="Իմ առաջադրանքները (Smart Tech PM)" FontSize="22" FontWeight="Bold"/>
+     </DockPanel>
+     <ListBox x:Name="TasksList" BorderThickness="0" Background="Transparent">
+      <ListBox.ItemTemplate><DataTemplate>
+       <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,8">
+        <DockPanel>
+         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button Content="✉" ToolTip="Գրել կատարողին" Tag="{Binding}" Click="TaskEmailAssigneeClick" Padding="8,5" Margin="0,0,6,0"/>
+          <Button Content="✓ Ավարտել" Tag="{Binding}" Click="TaskCompleteClick" Padding="10,5"/>
+         </StackPanel>
+         <StackPanel>
+          <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"/>
+          <TextBlock Text="{Binding SummaryLine}" FontSize="12" Foreground="{DynamicResource muted}" Margin="0,3,0,0"/>
+         </StackPanel>
+        </DockPanel>
+       </Border>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+    </DockPanel>
+   </Grid>
+
+   <!-- Module E: Bebest PM Desktop Hub (Launch Mail -> opens integrated Mail Bebest) -->
+   <Grid x:Name="PmModuleGrid" Grid.Column="1" Visibility="Collapsed">
+    <DockPanel Margin="28">
+     <Border DockPanel.Dock="Top" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="20" Margin="0,0,0,16">
+      <DockPanel>
+       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Style="{StaticResource Blue}" Content="✉ Բացել Mail Bebest (ներդրված փոստ)" Click="NavMailClick" Margin="0,0,10,0"/>
+        <Button Content="↗ Բացել bebest.am դիտարկիչում" Click="OpenWebPmClick"/>
+       </StackPanel>
+       <StackPanel>
+        <TextBlock Text="Smart Tech PM (Bebest Desktop)" FontSize="22" FontWeight="Bold"/>
+        <TextBlock x:Name="PmUserSummary" Text="Միացված է bebest.am հաշվին" FontSize="13" Foreground="{DynamicResource muted}" Margin="0,4,0,0"/>
+       </StackPanel>
+      </DockPanel>
+     </Border>
+     <TextBlock DockPanel.Dock="Top" Text="Ակտիվ նախագծեր" FontSize="16" FontWeight="SemiBold" Margin="2,0,0,10"/>
+     <ListBox x:Name="PmProjectsList" BorderThickness="0" Background="Transparent">
+      <ListBox.ItemTemplate><DataTemplate>
+       <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="10" Padding="14" Margin="0,0,0,8">
+        <StackPanel>
+         <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold"/>
+         <TextBlock Text="{Binding SummaryLine}" FontSize="12" Foreground="{DynamicResource muted}" Margin="0,4,0,0"/>
+        </StackPanel>
+       </Border>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+    </DockPanel>
+   </Grid>
+
+   <!-- Status Bar -->
+   <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource StatusBarBg}" Padding="15,7">
     <DockPanel>
      <TextBlock x:Name="Version" DockPanel.Dock="Right" Foreground="{DynamicResource muted}" FontSize="12"/>
      <Ellipse x:Name="Light" Width="7" Height="7" Fill="#1FBA87" Margin="0,0,8,0"/>
      <TextBlock x:Name="Status" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SubTextBrush}"/>
     </DockPanel>
+   </Border>
+  </Grid>
+
+  <!-- 4. Passcode Lock Overlay -->
+  <Grid x:Name="PasscodeOverlay" Visibility="Collapsed" Background="{DynamicResource AppBg}">
+   <Border Width="360" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="14" Padding="24">
+    <StackPanel>
+     <Image Source="Mail.png" Width="48" Height="48" HorizontalAlignment="Center" Margin="0,0,0,10"/>
+     <TextBlock Text="Mail Bebest-ը կողպված է" FontSize="19" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,6"/>
+     <TextBlock Text="Մուտքագրեք ձեր PIN կոդը՝ շարունակելու համար" FontSize="12.5" Foreground="{DynamicResource muted}" HorizontalAlignment="Center" Margin="0,0,0,14"/>
+     <PasswordBox x:Name="PasscodeInput" Height="38" Padding="9,7" Margin="0,0,0,10" KeyDown="PasscodeKey"/>
+     <TextBlock x:Name="PasscodeError" Foreground="#D94B43" FontSize="12" Margin="0,0,0,8"/>
+     <Button Style="{StaticResource Blue}" Content="Բացել" Click="UnlockPasscodeClick"/>
+    </StackPanel>
+   </Border>
+  </Grid>
+
+  <!-- 5. Splash Overlay -->
+  <Grid x:Name="SplashOverlay" Visibility="Collapsed" Background="{DynamicResource AppBg}">
+   <Border Width="290" Height="270" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="18" Padding="28">
+    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+     <Image Source="Mail.png" Width="76" Height="76" Margin="0,0,0,18"/>
+     <TextBlock Text="Մեկնարկում է…" FontSize="20" FontStyle="Italic" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+    </StackPanel>
    </Border>
   </Grid>
  </Grid>

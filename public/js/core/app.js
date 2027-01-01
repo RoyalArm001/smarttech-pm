@@ -1235,13 +1235,14 @@ function renderQuickAppsPopover() {
   const pop = $('#quickAppsPopover');
   if (!pop || !S.me) return;
   const cat = quickAppsCatalog || {};
-  const win = cat.windows || { version: '2.2', available: true };
+  const win = cat.windows || { version: '2.3', available: true };
   const andr = cat.android || { version: '2.2', available: true };
   const pwaVer = cat.pwa?.version || (window.SmartTechVersion?.format?.(S.serverVersion) || '');
+  const preferMsi = Boolean(win.msiAvailable && win.msiDownloadUrl);
   const winSub = [
-    AppI18n.translate('Установщик для Windows x64 (.exe)'),
+    AppI18n.translate(preferMsi ? 'Установщик для Windows x64 (.msi · Program Files)' : 'Установщик для Windows x64 (.exe)'),
     win.version ? `v${esc(win.version)}` : '',
-    formatAppBytesMb(win.sizeBytes),
+    formatAppBytesMb(preferMsi ? win.msiSizeBytes : win.sizeBytes),
   ].filter(Boolean).join(' · ');
   const andrSub = [
     AppI18n.translate('Android APK · Установить на телефон'),
@@ -1329,8 +1330,12 @@ async function handleQuickAppDownloadAction(kind) {
       toast(AppI18n.translate('Установщик Windows пока не загружен'), true);
       return;
     }
+    const useMsi = Boolean(win?.msiAvailable && win?.msiDownloadUrl);
     toast(AppI18n.translate('Скачивание Mail Bebest для Windows…'));
-    triggerFileBrowserDownload(win?.downloadUrl || '/api/apps/windows/download', win?.filename || 'MailBebest-win-Setup.exe');
+    triggerFileBrowserDownload(
+      useMsi ? win.msiDownloadUrl : (win?.downloadUrl || '/api/apps/windows/download'),
+      useMsi ? (win.msiFilename || 'MailBebest-win.msi') : (win?.filename || 'MailBebest-win-Setup.exe')
+    );
     return;
   }
   if (kind === 'android') {

@@ -72,7 +72,7 @@ public partial class MainWindow : Window
     Account? account;
     JsonNode? latestSignature;
     List<Letter> allRows = [];
-    string mailbox = "INBOX", search = "", listFilter = "all";
+    string mailbox = "INBOX", search = "", listFilter = "all", activeModule = "mail";
     int page = 1, revision, readId;
     bool updatingList, loading, closing, checking, offline, preCaching;
     bool busy {
@@ -88,27 +88,37 @@ public partial class MainWindow : Window
     string offeredVersion = "";
     CancellationTokenSource? browserAuthCts;
     bool manualModeActive, manualServersExpanded;
+    string pendingLaunchArg;
 
-    internal MainWindow(MailApi api, bool testing = false)
+    internal MainWindow(MailApi api, bool testing = false, string launchArg = "")
     {
         this.api = api;
         this.testing = testing;
+        this.pendingLaunchArg = launchArg ?? "";
         InitializeComponent();
         preferences = testing ? new() : DesktopOptions.Read();
+        if (string.IsNullOrWhiteSpace(pendingLaunchArg) && !testing) {
+            activeModule = preferences.DefaultStartModule == "pm" ? "pm" : "mail";
+        }
         timer.Interval = preferences.SyncInterval;
         ApplyTheme(preferences.DarkTheme);
         UpdateFilterButtons();
+        UpdateRailButtons();
+        UpdateSyncPeriodLabel();
         ApplySignInModeUi();
         UpdateSyncModeUi();
         var v = Assembly.GetExecutingAssembly().GetName().Version!;
         Title = Version.Text = $"Mail Bebest V{v.Major}.{v.Minor}";
         LoginVersion.Text = $"bebest.am    ·    V{v.Major}.{v.Minor}";
         if (testing) return;
+
         tray = new Forms.NotifyIcon {
             Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
             Text = "Mail Bebest", Visible = true, ContextMenuStrip = new Forms.ContextMenuStrip()
         };
-        tray.ContextMenuStrip.Items.Add("Բացել փոստը", null, (_, _) => Restore());
+        tray.ContextMenuStrip.Items.Add("Բացել փոստը", null, (_, _) => { Restore(); SwitchModule("mail"); });
+        tray.ContextMenuStrip.Items.Add("Smart Tech PM", null, (_, _) => { Restore(); SwitchModule("pm"); });
+        tray.ContextMenuStrip.Items.Add("Կողպել (PIN)", null, (_, _) => LockWorkspaceIfConfigured());
         tray.ContextMenuStrip.Items.Add("Ելք", null, (_, _) => { if (IsEnabled) { closing = true; Close(); } });
         tray.DoubleClick += (_, _) => Restore();
         tray.BalloonTipClicked += (_, _) => Restore();
@@ -124,21 +134,41 @@ public partial class MainWindow : Window
         Loaded += async (_, _) => {
             timer.Start();
             _ = Updates(false);
-            if (api.HasAnyAccount) { Remember.IsChecked = true; await Run(() => Sync(false)); }
-            else Email.Focus();
+            if (!string.IsNullOrWhiteSpace(pendingLaunchArg)) ApplyLaunchStateBeforeLoad(pendingLaunchArg);
+            if (preferences.HasPasscode) {
+                PasscodeOverlay.Visibility = Visibility.Visible;
+                PasscodeInput.Focus();
+            } else {
+                SplashOverlay.Visibility = Visibility.Visible;
+                await Task.Delay(240);
+                SplashOverlay.Visibility = Visibility.Collapsed;
+            }
+            if (api.HasAnyAccount) {
+                Remember.IsChecked = true;
+                await Run(() => Sync(false));
+                if (!string.IsNullOrWhiteSpace(pendingLaunchArg)) HandleLaunchArgument(pendingLaunchArg);
+                pendingLaunchArg = "";
+            } else {
+                Email.Focus();
+            }
         };
         PreviewKeyDown += (_, e) => {
-            if (!Workspace.IsVisible) return;
+            if (!Workspace.IsVisible || PasscodeOverlay.IsVisible) return;
             if (e.Key == Key.F5) { RefreshClick(this, new()); e.Handled = true; return; }
-            if (e.Key == Key.Delete && current != null && !Query.IsKeyboardFocused) { DeleteClick(this, new()); e.Handled = true; return; }
-            if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.R && current != null && !offline) {
+            if (e.Key == Key.Delete && current != null && !Query.IsKeyboardFocused && activeModule == "mail") { DeleteClick(this, new()); e.Handled = true; return; }
+            if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.R && current != null && !offline && activeModule == "mail") {
                 ReplyAllClick(this, new()); e.Handled = true; return;
             }
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
             if (e.Key == Key.N && NewMail.IsEnabled) { ComposeClick(this, new()); e.Handled = true; }
-            if (e.Key == Key.F) { Query.Focus(); Query.SelectAll(); e.Handled = true; }
-            if (e.Key == Key.R && current != null && !offline) { ReplyClick(this, new()); e.Handled = true; }
-            if (e.Key == Key.U && current != null && !offline) { SeenClick(this, new()); e.Handled = true; }
+            if (e.Key == Key.F) {
+                if (activeModule == "contacts") { ContactSearchBox.Focus(); ContactSearchBox.SelectAll(); }
+                else { Query.Focus(); Query.SelectAll(); }
+                e.Handled = true;
+            }
+            if (e.Key == Key.R && current != null && !offline && activeModule == "mail") { ReplyClick(this, new()); e.Handled = true; }
+            if (e.Key == Key.U && current != null && !offline && activeModule == "mail") { SeenClick(this, new()); e.Handled = true; }
+            if (e.Key == Key.L && preferences.HasPasscode) { LockWorkspaceIfConfigured(); e.Handled = true; }
         };
     }
 
@@ -149,27 +179,29 @@ public partial class MainWindow : Window
     {
         void Set(string key, byte r, byte g, byte b) => Resources[key] = new SolidColorBrush(Color.FromRgb(r, g, b));
         if (dark) {
-            Set("AppBg", 15, 22, 35);
-            Set("CardBg", 22, 31, 48);
-            Set("InputBg", 29, 41, 63);
-            Set("TextBrush", 232, 240, 253);
+            Set("AppBg", 20, 23, 28);
+            Set("RailBg", 17, 19, 24);
+            Set("CardBg", 27, 31, 38);
+            Set("InputBg", 37, 42, 51);
+            Set("TextBrush", 241, 245, 249);
             Set("SubTextBrush", 181, 196, 218);
             Set("muted", 140, 158, 184);
-            Set("LineBrush", 42, 55, 80);
-            Set("HoverBrush", 38, 63, 114);
-            Set("RowHoverBrush", 30, 42, 66);
+            Set("LineBrush", 42, 50, 64);
+            Set("HoverBrush", 41, 61, 102);
+            Set("RowHoverBrush", 33, 39, 50);
             Set("RowSelectBrush", 34, 65, 126);
-            Set("StatusBarBg", 18, 27, 42);
+            Set("StatusBarBg", 17, 19, 24);
             ThemeButton.Content = "☀";
         } else {
             Set("AppBg", 245, 247, 251);
+            Set("RailBg", 234, 240, 250);
             Set("CardBg", 255, 255, 255);
             Set("InputBg", 247, 249, 252);
             Set("TextBrush", 24, 37, 63);
             Set("SubTextBrush", 73, 92, 116);
             Set("muted", 100, 116, 138);
             Set("LineBrush", 224, 230, 240);
-            Set("HoverBrush", 34, 92, 224);
+            Set("HoverBrush", 221, 233, 255);
             Set("RowHoverBrush", 241, 245, 252);
             Set("RowSelectBrush", 220, 233, 255);
             Set("StatusBarBg", 236, 241, 248);
@@ -182,6 +214,12 @@ public partial class MainWindow : Window
         Show();
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Activate();
+    }
+
+    void UpdateSyncPeriodLabel()
+    {
+        if (SyncPeriodHint != null)
+            SyncPeriodHint.Text = $"Համաժամացման շրջան՝ {preferences.SyncPeriodLabel} (գաղտնագրված)";
     }
 
     void Feedback(string message, bool warning = false)
@@ -202,20 +240,26 @@ public partial class MainWindow : Window
             if (api.HasAnyAccount) {
                 var savedBoxes = api.Inbox.SavedAccounts;
                 var preferred = account ?? api.Inbox.Selected ?? savedBoxes.FirstOrDefault();
-                if (preferred != null && api.Cached(preferred) is JsonNode cache) {
+                if (preferred != null && api.Cached(preferred, mailbox) is JsonNode cache) {
                     ShowWorkspace();
                     offline = true;
                     account = preferred;
                     if (savedBoxes.Count > 0 && !savedBoxes.SequenceEqual(Accounts.Items.Cast<Account>())) Accounts.ItemsSource = savedBoxes;
                     Accounts.SelectedItem = preferred;
                     RemoveMailboxBtn.Visibility = preferred.IsDirect ? Visibility.Visible : Visibility.Collapsed;
-                    Heading.Text = "Մուտքային (Առանց կապի)";
+                    if (api.Inbox.CachedFolders(preferred) is JsonNode fTree) {
+                        var fList = fTree.Items("folders").Select(Folder.Read).ToList();
+                        if (fList.Count > 0) Folders.ItemsSource = fList;
+                    }
+                    Heading.Text = $"{mailbox} (Առանց կապի)";
                     Display(cache["list"]!, false);
-                    Empty("Առանց կապի հասանելի են համաժամացված նամակները։");
+                    Empty("Առանց կապի հասանելի են համաժամացված նամակները և կոնտակտները։");
                     NewMail.IsEnabled = false;
                 }
+                RefreshContactsUi();
+                RefreshPmUiFromCache();
             }
-            Feedback("Կապ չկա։ Նորից կփորձենք շուտով։", true);
+            Feedback("Կապ չկա։ Աշխատում են պահպանված գաղտնագրված տվյալները։", true);
         }
         catch (OperationCanceledException) { }
         catch (Exception) { Feedback("Գործողությունը չհաջողվեց։ Փորձեք նորից։", true); }
@@ -527,6 +571,7 @@ public partial class MainWindow : Window
         NotificationsSetup.Visibility = Visibility.Collapsed;
         Workspace.Visibility = Visibility.Visible;
         Enter.IsDefault = ManualConnectBtn.IsDefault = FinishSetupBtn.IsDefault = false;
+        SwitchModule(activeModule);
     }
 
     async Task Reset(bool notify)
@@ -606,6 +651,7 @@ public partial class MainWindow : Window
             NewMail.IsEnabled = !busy;
             var folderResult = await api.LoadFoldersAsync(next);
             if (ticket != revision) return;
+            api.Inbox.SaveFolders(next, folderResult);
             var dirs = folderResult.Items("folders").Select(Folder.Read).ToList();
             if (dirs.Count == 0) throw new MailError("Թղթապանակները հասանելի չեն։");
             if (!dirs.SequenceEqual(Folders.Items.Cast<Folder>())) Folders.ItemsSource = dirs;
@@ -614,6 +660,10 @@ public partial class MainWindow : Window
             if (dir.Path != mailbox) { mailbox = dir.Path; page = 1; quiet = false; }
             Heading.Text = dir.Label;
             await LoadPage(ticket, quiet);
+            if (api.HasSession) {
+                _ = SyncDirectoryContactsAsync(quiet);
+                _ = SyncPmStateAsync();
+            }
         } finally { if (ticket == revision) busy = false; }
     }
 
@@ -622,34 +672,36 @@ public partial class MainWindow : Window
         if (account == null) return;
         var box = account;
         if (!quiet) { ++readId; Empty("Ընտրեք նամակ"); Letters.ItemsSource = null; Feedback("Թարմացում…"); }
-        var result = await api.LoadMessagesAsync(box, mailbox, page, 30, search);
+        int pageSize = testing ? 30 : preferences.SyncPageSize;
+        var result = await api.LoadMessagesAsync(box, mailbox, page, pageSize, search);
         if (ticket != revision) return;
-        bool isPrimaryInbox = mailbox.Equals("INBOX", StringComparison.OrdinalIgnoreCase) && page == 1 && search == "";
-        if (isPrimaryInbox) {
-            if (quiet && preferences.Notify && allRows.Count > 0 &&
+        bool isPrimaryPage = page == 1 && search == "";
+        if (isPrimaryPage) {
+            if (mailbox.Equals("INBOX", StringComparison.OrdinalIgnoreCase) && quiet && preferences.Notify && allRows.Count > 0 &&
                 result.Items("messages").Any(n => !n.Yes("seen") && long.TryParse(n.Str("uid"), out long id) && id > long.Parse(allRows[0].Id))) {
                 tray?.ShowBalloonTip(3500, "Mail Bebest", "Նոր նամակ ունեք։", Forms.ToolTipIcon.Info);
             }
-            api.Cache(box, result);
-            _ = SyncRecentBodiesAsync(box, result, ticket);
+            api.Cache(box, result, mailbox);
+            _ = SyncRecentBodiesAsync(box, mailbox, result, ticket);
         }
         Display(result, quiet);
         Feedback($"{box.Email}    ·    Թարմացվել է {DateTime.Now:HH:mm}");
     }
 
-    async Task SyncRecentBodiesAsync(Account box, JsonNode listResult, int ticket)
+    async Task SyncRecentBodiesAsync(Account box, string folder, JsonNode listResult, int ticket)
     {
         if (testing || preCaching || offline || !api.HasAnyAccount) return;
         preCaching = true;
         try {
+            int maxSync = preferences.SyncPeriod == "all" ? 40 : 20;
             int synced = 0;
             foreach (var item in listResult.Items("messages").OfType<JsonNode>()) {
-                if (ticket != revision || box != account || offline || synced >= 10) break;
+                if (ticket != revision || box != account || offline || synced >= maxSync) break;
                 if (api.HasCachedBody(box, item)) continue;
                 var uid = item.Str("uid");
                 if (uid == "") continue;
                 try {
-                    var mail = await api.LoadMessageDetailAsync(box, "INBOX", uid, markSeen: false);
+                    var mail = await api.LoadMessageDetailAsync(box, folder, uid, markSeen: false);
                     if (ticket == revision && box == account) api.CacheBody(box, item, mail);
                     synced++;
                 } catch { break; }
@@ -659,11 +711,14 @@ public partial class MainWindow : Window
 
     void UpdateFilterButtons()
     {
-        void StylePill(Button btn, bool active) {
+        void StylePill(Button? btn, bool active) {
+            if (btn == null) return;
             btn.FontWeight = active ? FontWeights.Bold : FontWeights.Normal;
-            btn.Opacity = active ? 1.0 : 0.78;
+            btn.Opacity = active ? 1.0 : 0.72;
         }
         StylePill(FilterAll, listFilter == "all");
+        StylePill(FilterPeople, listFilter == "people");
+        StylePill(FilterServices, listFilter == "services");
         StylePill(FilterUnread, listFilter == "unread");
         StylePill(FilterStarred, listFilter == "starred");
     }
@@ -673,6 +728,8 @@ public partial class MainWindow : Window
         var visible = listFilter switch {
             "unread" => allRows.Where(x => !x.Row.Yes("seen")).ToList(),
             "starred" => allRows.Where(x => x.Row.Yes("flagged")).ToList(),
+            "people" => allRows.Where(x => !BlueMailData.IsServiceAddress(x.Row)).ToList(),
+            "services" => allRows.Where(x => BlueMailData.IsServiceAddress(x.Row)).ToList(),
             _ => allRows,
         };
         var old = Letters.SelectedItem as Letter;
@@ -689,9 +746,10 @@ public partial class MainWindow : Window
     {
         bool outgoing = mailbox.Equals("Sent", StringComparison.OrdinalIgnoreCase);
         allRows = result.Items("messages").OfType<JsonNode>().Select(n => new Letter(n, outgoing)).ToList();
+        int step = testing ? 30 : preferences.SyncPageSize;
         var total = result["total"]?.GetValue<int>() ?? allRows.Count;
-        Count.Text = allRows.Count == 0 ? "Նամակներ չկան" : $"{(page-1)*30+1}–{(page-1)*30+allRows.Count} / {total}";
-        NextPage.IsEnabled = !offline && page*30 < total; PrevPage.IsEnabled = !offline && page > 1;
+        Count.Text = allRows.Count == 0 ? "Նամակներ չկան" : $"{(page-1)*step+1}–{(page-1)*step+allRows.Count} / {total}";
+        NextPage.IsEnabled = !offline && page * step < total; PrevPage.IsEnabled = !offline && page > 1;
         ApplyFilter(quiet);
     }
 
@@ -699,7 +757,7 @@ public partial class MainWindow : Window
     {
         if (Accounts.SelectedItem is not Account next || next == account || busy) return;
         if (offline) {
-            if (api.Cached(next) is JsonNode snap) {
+            if (api.Cached(next, mailbox) is JsonNode snap) {
                 account = next;
                 api.SelectCachedAccount(next);
                 Display(snap["list"]!, false);
@@ -714,9 +772,19 @@ public partial class MainWindow : Window
     }
     async void FolderChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (busy || Folders.SelectedItem is not Folder f || account == null || offline) return;
+        if (busy || Folders.SelectedItem is not Folder f || account == null) return;
         mailbox = f.Path; Heading.Text = f.Label; page = 1;
         Query.Clear(); ClearQuery.Visibility = Visibility.Collapsed; search = ""; listFilter = "all"; UpdateFilterButtons();
+        if (offline) {
+            if (api.Cached(account, mailbox) is JsonNode snap) {
+                Display(snap["list"]!, false);
+                Empty("Առանց կապի հասանելի են այս թղթապանակի պահպանված նամակները։");
+            } else {
+                allRows = []; Letters.ItemsSource = null;
+                Empty("Այս թղթապանակը դեռ համաժամացված չէ անցանց հիշողությունում։");
+            }
+            return;
+        }
         await Browse();
     }
     async Task Browse()
@@ -742,6 +810,9 @@ public partial class MainWindow : Window
         await Browse();
     }
     void FilterAllClick(object sender, RoutedEventArgs e) { listFilter = "all"; UpdateFilterButtons(); ApplyFilter(); }
+    void FilterPeopleClick(object sender, RoutedEventArgs e) { listFilter = "people"; UpdateFilterButtons(); ApplyFilter(); }
+    void FilterServicesClick(object sender, RoutedEventArgs e) { listFilter = "services"; UpdateFilterButtons(); ApplyFilter(); }
+    internal void FilterServicesBtnClickProxy() => FilterServicesClick(this, new RoutedEventArgs());
     void FilterUnreadClick(object sender, RoutedEventArgs e) { listFilter = "unread"; UpdateFilterButtons(); ApplyFilter(); }
     void FilterStarClick(object sender, RoutedEventArgs e) { listFilter = "starred"; UpdateFilterButtons(); ApplyFilter(); }
     void QueryKey(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) FindClick(sender, e); }
@@ -764,7 +835,7 @@ public partial class MainWindow : Window
             Empty("Բեռնվում է…");
             mail = await api.LoadMessageDetailAsync(box, mailbox, item.Id, markSeen: true);
             if (id != readId) return;
-            if (mailbox.Equals("INBOX", StringComparison.OrdinalIgnoreCase) && page == 1 && search == "") {
+            if (page == 1 && search == "") {
                 api.CacheBody(box, item.Row, mail);
             }
         }
@@ -792,6 +863,7 @@ public partial class MainWindow : Window
         SeenBtn.Content = isSeen ? "✉ Դարձնել չկարդացված" : "✉ Նշել կարդացված";
         foreach (var btn in new[] { ReplyBtn, ReplyAllBtn, ForwardBtn, SeenBtn, Star, ArchiveBtn, SpamBtn, MoveBtn, DeleteBtn })
             btn.IsEnabled = !offline;
+        CreateTaskFromMailBtn.IsEnabled = !offline && api.HasSession;
 
         string textBody = mail.Str("text");
         Body.Text = textBody;
@@ -820,7 +892,8 @@ public partial class MainWindow : Window
             var sizeB = attachment["sizeBytes"]?.GetValue<long>() ?? 0;
             var label = sizeB > 0 ? $"↓  {filename} ({sizeB / 1024.0:0} ԿԲ)" : $"↓  {filename}";
             var attIdx = attachment.Str("index");
-            var button = new Button { Content = label, Background = Brushes.AliceBlue, Foreground = Brushes.Black, Margin = new Thickness(0, 0, 6, 6), IsEnabled = !offline };
+            bool attCached = api.Inbox.ReadAttachment(box, folder, item.Id, attIdx) != null;
+            var button = new Button { Content = label, Background = Brushes.AliceBlue, Foreground = Brushes.Black, Margin = new Thickness(0, 0, 6, 6), IsEnabled = !offline || attCached };
             button.Click += async (_, _) => await Run(async () => {
                 var dialog = new Microsoft.Win32.SaveFileDialog { FileName = filename };
                 if (dialog.ShowDialog(this) != true) return;
@@ -928,10 +1001,10 @@ public partial class MainWindow : Window
     void ReplyClick(object sender, RoutedEventArgs e) => Compose(ComposeMode.Reply);
     void ReplyAllClick(object sender, RoutedEventArgs e) => Compose(ComposeMode.ReplyAll);
     void ForwardClick(object sender, RoutedEventArgs e) => Compose(ComposeMode.Forward);
-    void Compose(ComposeMode mode)
+    void Compose(ComposeMode mode, string? initialTo = null, string? initialSubject = null, string? initialBody = null)
     {
         if (account == null || offline) return;
-        var compose = new Composer(api, account, mode == ComposeMode.New ? null : current, mode, latestSignature, preferences.DarkTheme) { Owner = this };
+        var compose = new Composer(api, account, mode == ComposeMode.New ? null : current, mode, latestSignature, preferences.DarkTheme, initialTo, initialSubject, initialBody) { Owner = this };
         if (compose.ShowDialog() == true) Feedback("Նամակն ուղարկված է։");
     }
 
@@ -942,10 +1015,38 @@ public partial class MainWindow : Window
         if (!testing) preferences.SaveQuietly();
     }
 
-    void OptionsClick(object sender, RoutedEventArgs e) => preferences.Edit(this, () => {
-        ApplyTheme(preferences.DarkTheme);
-        timer.Interval = preferences.SyncInterval;
-    });
+    void OptionsClick(object sender, RoutedEventArgs e) => OpenSettings("global");
+    void OpenStorageSettingsClick(object sender, RoutedEventArgs e) => OpenSettings("storage");
+
+    void OpenSettings(string tab)
+    {
+        if (testing) return;
+        var dlg = new SettingsWindow(
+            this,
+            preferences,
+            api,
+            latestSignature,
+            Version.Text,
+            tab,
+            onApplyChanges: () => {
+                ApplyTheme(preferences.DarkTheme);
+                timer.Interval = preferences.SyncInterval;
+                UpdateSyncPeriodLabel();
+            },
+            onAddAccount: () => AddMailboxClick(this, new()),
+            onRemoveDirect: async id => {
+                api.RemoveDirectAccount(id);
+                if (account?.Id == id) account = null;
+                await Run(() => Sync(false));
+            },
+            onSyncNow: () => _ = Run(() => Sync(false)),
+            onCheckUpdates: () => _ = Updates(true),
+            onSignOutAll: () => _ = Run(() => Reset(true)),
+            onSignatureUpdated: nextSig => { latestSignature = nextSig; }
+        );
+        dlg.ShowDialog();
+    }
+
     async void SignOutClick(object sender, RoutedEventArgs e) => await Run(() => Reset(true));
     async void UpdateClick(object sender, RoutedEventArgs e) => await Updates(true);
     async Task Updates(bool manual)
@@ -976,6 +1077,9 @@ public partial class MainWindow : Window
             await manager.DownloadUpdatesAsync(update);
             closing = true;
             manager.ApplyUpdatesAndRestart(update);
+        } catch (UnauthorizedAccessException) {
+            closing = false;
+            if (manual) Feedback("Program Files թարմացման համար անհրաժեշտ է ադմինիստրատորի հաստատում։", true);
         } catch {
             closing = false;
             checkAgain = DateTime.UtcNow.AddMinutes(30);

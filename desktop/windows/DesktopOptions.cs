@@ -1,21 +1,25 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
-using System.Windows;
-using System.Windows.Controls;
 using Microsoft.Win32;
 
 namespace MailBebest;
 
 internal sealed class DesktopOptions
 {
-    const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    internal const string RunPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     static string FilePath => Path.Combine(Program.Data, "settings.json");
     public bool Tray { get; set; } = true;
     public bool Notify { get; set; } = true;
     public bool DarkTheme { get; set; } = false;
     public string SyncMode { get; set; } = "push";
+    public string SyncPeriod { get; set; } = "2w";
+    public bool SyncContactsFromDb { get; set; } = true;
+    public string DefaultStartModule { get; set; } = "mail";
+    public string LockPasscodeSalt { get; set; } = "";
+    public string LockPasscodeHash { get; set; } = "";
     public bool SetupCompleted { get; set; } = false;
 
     internal TimeSpan SyncInterval => SyncMode switch {
@@ -25,50 +29,70 @@ internal sealed class DesktopOptions
     };
     internal bool AutoSyncEnabled => !string.Equals(SyncMode, "manual", StringComparison.OrdinalIgnoreCase);
 
+    internal int SyncPageSize => SyncPeriod switch {
+        "1m" => 50,
+        "3m" => 80,
+        "all" => 100,
+        _ => 30,
+    };
+
+    internal string SyncPeriodLabel => SyncPeriod switch {
+        "1m" => "1 ամիս",
+        "3m" => "3 ամիս",
+        "all" => "Ամբողջը",
+        _ => "2 շաբաթ",
+    };
+
+    internal bool HasPasscode => !string.IsNullOrEmpty(LockPasscodeSalt) && !string.IsNullOrEmpty(LockPasscodeHash);
+
+    internal void SetPasscode(string pin)
+    {
+        string clean = (pin ?? "").Trim();
+        if (clean.Length < 4) throw new ArgumentException("PIN կոդը պետք է լինի առնվազն 4 նիշ");
+        byte[] salt = RandomNumberGenerator.GetBytes(16);
+        byte[] hash = Rfc2898DeriveBytes.Pbkdf2(clean, salt, 100_000, HashAlgorithmName.SHA256, 32);
+        LockPasscodeSalt = Convert.ToBase64String(salt);
+        LockPasscodeHash = Convert.ToBase64String(hash);
+    }
+
+    internal void ClearPasscode()
+    {
+        LockPasscodeSalt = "";
+        LockPasscodeHash = "";
+    }
+
+    internal bool VerifyPasscode(string pin)
+    {
+        if (!HasPasscode) return true;
+        try {
+            byte[] salt = Convert.FromBase64String(LockPasscodeSalt);
+            byte[] expected = Convert.FromBase64String(LockPasscodeHash);
+            byte[] actual = Rfc2898DeriveBytes.Pbkdf2((pin ?? "").Trim(), salt, 100_000, HashAlgorithmName.SHA256, 32);
+            return CryptographicOperations.FixedTimeEquals(actual, expected);
+        } catch { return false; }
+    }
+
+    internal static bool IsLaunchWithWindowsEnabled()
+    {
+        try {
+            using var key = Registry.CurrentUser.OpenSubKey(RunPath);
+            return key?.GetValue("MailBebest") != null;
+        } catch { return false; }
+    }
+
+    internal static void SetLaunchWithWindows(bool enabled)
+    {
+        using var run = Registry.CurrentUser.CreateSubKey(RunPath);
+        if (enabled && !string.IsNullOrWhiteSpace(Environment.ProcessPath))
+            run.SetValue("MailBebest", "\"" + Environment.ProcessPath + "\"");
+        else
+            run.DeleteValue("MailBebest", false);
+    }
+
     public static DesktopOptions Read()
     {
         try { return JsonSerializer.Deserialize<DesktopOptions>(File.ReadAllText(FilePath)) ?? new(); }
         catch { return new(); }
-    }
-
-    public void Edit(Window owner, Action? onSaved = null)
-    {
-        var panel = new StackPanel { Margin = new Thickness(25) };
-        var dialog = new Window { Title = "Կարգավորումներ", Content = panel, Owner = owner,
-            SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, FontSize = 14 };
-        CheckBox Option(string label, bool value)
-        {
-            var box = new CheckBox { Content = label, IsChecked = value, Margin = new Thickness(0,8,0,10) };
-            panel.Children.Add(box); return box;
-        }
-        var tray = Option("Փակելիս թողնել ծանուցումների գոտում", Tray);
-        var notify = Option("Ծանուցել նոր նամակների և թարմացումների մասին", Notify);
-        var dark = Option("Մութ թեմա (Dark mode)", DarkTheme);
-        panel.Children.Add(new TextBlock { Text = "Համաժամացում և ծանուցումներ", Margin = new Thickness(0, 6, 0, 4), FontWeight = FontWeights.SemiBold });
-        var syncCombo = new ComboBox { Margin = new Thickness(0, 0, 0, 10), Padding = new Thickness(8, 5, 8, 5) };
-        syncCombo.Items.Add(new ComboBoxItem { Tag = "push", Content = "Direct Push (ակնթարթային՝ 15 վրկ)" });
-        syncCombo.Items.Add(new ComboBoxItem { Tag = "fetch", Content = "Frequent Fetch (հաճախակի՝ 1 րոպե)" });
-        syncCombo.Items.Add(new ComboBoxItem { Tag = "manual", Content = "Manual (միայն ձեռքով թարմացնելիս)" });
-        syncCombo.SelectedItem = syncCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(x => (string)x.Tag == SyncMode) ?? syncCombo.Items[0];
-        panel.Children.Add(syncCombo);
-        using var key = Registry.CurrentUser.OpenSubKey(RunPath);
-        var launch = Option("Գործարկել Windows-ի հետ", key?.GetValue("MailBebest") != null);
-        var save = new Button { Content = "Պահպանել", Style = (Style)owner.Resources["Blue"], Margin = new Thickness(0,14,0,0) };
-        save.Click += (_, _) => {
-            try {
-                Tray = tray.IsChecked == true; Notify = notify.IsChecked == true; DarkTheme = dark.IsChecked == true;
-                SyncMode = (syncCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "push";
-                new Vault(Program.Data).Prepare();
-                File.WriteAllText(FilePath, JsonSerializer.Serialize(this));
-                using var run = Registry.CurrentUser.CreateSubKey(RunPath);
-                if (launch.IsChecked == true) run.SetValue("MailBebest", "\"" + Environment.ProcessPath + "\"");
-                else run.DeleteValue("MailBebest", false);
-                onSaved?.Invoke();
-                dialog.Close();
-            } catch { MessageBox.Show(dialog, "Չհաջողվեց պահպանել կարգավորումները։"); }
-        };
-        panel.Children.Add(save); dialog.ShowDialog();
     }
 
     public void SaveQuietly()
@@ -81,8 +105,10 @@ internal sealed class DesktopOptions
 
     public static void Uninstall()
     {
-        using var run = Registry.CurrentUser.OpenSubKey(RunPath, true);
-        run?.DeleteValue("MailBebest", false);
+        try {
+            using var run = Registry.CurrentUser.OpenSubKey(RunPath, true);
+            run?.DeleteValue("MailBebest", false);
+        } catch { /* ignore */ }
         var vault = new Vault(Program.Data);
         vault.Remove("session"); vault.Remove("binding"); vault.Remove("inbox"); vault.Remove("direct_accounts");
         var workDir = Path.Combine(Program.Data, "Work");

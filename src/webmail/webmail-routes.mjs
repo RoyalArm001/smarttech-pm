@@ -406,6 +406,112 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     }
   });
 
+  route('GET', '/api/webmail/contacts', {}, ({ user }) => {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const settings = getMailSystemSettings(db, cfg);
+    if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
+
+    const contactsByEmail = new Map();
+    const putContact = row => {
+      const email = String(row?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) return;
+      const uid = Number(row?.userId || 0) || null;
+      const existing = contactsByEmail.get(email);
+      const next = {
+        userId: uid,
+        name: String(row?.name || '').trim() || email.split('@')[0],
+        email,
+        roleTitle: String(row?.roleTitle || '').trim(),
+        department: String(row?.department || '').trim(),
+        source: row?.source === 'mailbox' ? 'mailbox' : 'corporate',
+        isSelf: Boolean(uid && uid === Number(user.id)),
+      };
+      if (!existing) {
+        contactsByEmail.set(email, next);
+        return;
+      }
+      contactsByEmail.set(email, {
+        userId: existing.userId || next.userId,
+        name: (next.source === 'mailbox' && next.name.length >= existing.name.length) ? next.name : (existing.name || next.name),
+        email,
+        roleTitle: existing.roleTitle || next.roleTitle,
+        department: existing.department || next.department,
+        source: existing.source === 'mailbox' || next.source === 'mailbox' ? 'mailbox' : 'corporate',
+        isSelf: existing.isSelf || next.isSelf,
+      });
+    };
+
+    const queries = [
+      {
+        sql: `SELECT uma.user_id AS userId, uma.email AS email,
+                     COALESCE(NULLIF(uma.display_name, ''), u.name, '') AS name,
+                     COALESCE(NULLIF(jp.name, ''), u.title, '') AS roleTitle,
+                     COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
+                     'mailbox' AS source
+              FROM user_mail_accounts uma
+              JOIN users u ON u.id = uma.user_id
+              LEFT JOIN job_positions jp ON jp.id = u.position_id
+              LEFT JOIN departments d ON d.id = u.department_id
+              WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
+                AND COALESCE(uma.status, 'connected') <> 'revoked'`,
+        fallback: `SELECT uma.user_id AS userId, uma.email AS email,
+                          COALESCE(NULLIF(uma.display_name, ''), u.name, '') AS name,
+                          COALESCE(u.title, '') AS roleTitle, '' AS department, 'mailbox' AS source
+                   FROM user_mail_accounts uma
+                   JOIN users u ON u.id = uma.user_id
+                   WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(uma.status, 'connected') <> 'revoked'`,
+      },
+      {
+        sql: `SELECT ume.user_id AS userId, ume.email AS email,
+                     COALESCE(NULLIF(ume.display_name, ''), u.name, '') AS name,
+                     COALESCE(NULLIF(jp.name, ''), u.title, '') AS roleTitle,
+                     COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
+                     'mailbox' AS source
+              FROM user_mail_extras ume
+              JOIN users u ON u.id = ume.user_id
+              LEFT JOIN job_positions jp ON jp.id = u.position_id
+              LEFT JOIN departments d ON d.id = u.department_id
+              WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
+                AND COALESCE(ume.status, 'connected') <> 'revoked'`,
+        fallback: `SELECT ume.user_id AS userId, ume.email AS email,
+                          COALESCE(NULLIF(ume.display_name, ''), u.name, '') AS name,
+                          COALESCE(u.title, '') AS roleTitle, '' AS department, 'mailbox' AS source
+                   FROM user_mail_extras ume
+                   JOIN users u ON u.id = ume.user_id
+                   WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(ume.status, 'connected') <> 'revoked'`,
+      },
+      {
+        sql: `SELECT u.id AS userId, u.email AS email, u.name AS name,
+                     COALESCE(NULLIF(jp.name, ''), u.title, '') AS roleTitle,
+                     COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
+                     'corporate' AS source
+              FROM users u
+              LEFT JOIN job_positions jp ON jp.id = u.position_id
+              LEFT JOIN departments d ON d.id = u.department_id
+              WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'`,
+        fallback: `SELECT u.id AS userId, u.email AS email, u.name AS name,
+                          COALESCE(u.title, '') AS roleTitle, '' AS department, 'corporate' AS source
+                   FROM users u
+                   WHERE u.active = 1 AND u.deleted_at IS NULL`,
+      },
+    ];
+
+    for (const q of queries) {
+      let rows = [];
+      try {
+        rows = db.all(q.sql);
+      } catch {
+        try { rows = db.all(q.fallback); } catch { rows = []; }
+      }
+      for (const r of rows) putContact(r);
+    }
+
+    const contacts = [...contactsByEmail.values()].sort((a, b) =>
+      String(a.name || a.email).localeCompare(String(b.name || b.email), 'hy')
+    );
+    return { contacts, total: contacts.length };
+  });
+
   /* ==================== Folders, Messages & Reading ==================== */
 
   async function requireReadyCredentials(user, settings, accountId) {
@@ -583,6 +689,112 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
+  });
+
+  route('GET', '/api/webmail/contacts', {}, ({ user }) => {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const settings = getMailSystemSettings(db, cfg);
+    if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
+
+    const contactsByEmail = new Map();
+    const putContact = row => {
+      const email = String(row?.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) return;
+      const uid = Number(row?.userId || 0) || null;
+      const existing = contactsByEmail.get(email);
+      const next = {
+        userId: uid,
+        name: String(row?.name || '').trim() || email.split('@')[0],
+        email,
+        roleTitle: String(row?.roleTitle || '').trim(),
+        department: String(row?.department || '').trim(),
+        source: row?.source === 'mailbox' ? 'mailbox' : 'corporate',
+        isSelf: Boolean(uid && uid === Number(user.id)),
+      };
+      if (!existing) {
+        contactsByEmail.set(email, next);
+        return;
+      }
+      contactsByEmail.set(email, {
+        userId: existing.userId || next.userId,
+        name: (next.source === 'mailbox' && next.name.length >= existing.name.length) ? next.name : (existing.name || next.name),
+        email,
+        roleTitle: existing.roleTitle || next.roleTitle,
+        department: existing.department || next.department,
+        source: existing.source === 'mailbox' || next.source === 'mailbox' ? 'mailbox' : 'corporate',
+        isSelf: existing.isSelf || next.isSelf,
+      });
+    };
+
+    const queries = [
+      {
+        sql: `SELECT uma.user_id AS userId, uma.email AS email,
+                     COALESCE(NULLIF(uma.display_name, ''), u.name, '') AS name,
+                     COALESCE(NULLIF(jp.name, ''), u.title, '') AS roleTitle,
+                     COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
+                     'mailbox' AS source
+              FROM user_mail_accounts uma
+              JOIN users u ON u.id = uma.user_id
+              LEFT JOIN job_positions jp ON jp.id = u.position_id
+              LEFT JOIN departments d ON d.id = u.department_id
+              WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
+                AND COALESCE(uma.status, 'connected') <> 'revoked'`,
+        fallback: `SELECT uma.user_id AS userId, uma.email AS email,
+                          COALESCE(NULLIF(uma.display_name, ''), u.name, '') AS name,
+                          COALESCE(u.title, '') AS roleTitle, '' AS department, 'mailbox' AS source
+                   FROM user_mail_accounts uma
+                   JOIN users u ON u.id = uma.user_id
+                   WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(uma.status, 'connected') <> 'revoked'`,
+      },
+      {
+        sql: `SELECT ume.user_id AS userId, ume.email AS email,
+                     COALESCE(NULLIF(ume.display_name, ''), u.name, '') AS name,
+                     COALESCE(NULLIF(jp.name, ''), u.title, '') AS roleTitle,
+                     COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
+                     'mailbox' AS source
+              FROM user_mail_extras ume
+              JOIN users u ON u.id = ume.user_id
+              LEFT JOIN job_positions jp ON jp.id = u.position_id
+              LEFT JOIN departments d ON d.id = u.department_id
+              WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'
+                AND COALESCE(ume.status, 'connected') <> 'revoked'`,
+        fallback: `SELECT ume.user_id AS userId, ume.email AS email,
+                          COALESCE(NULLIF(ume.display_name, ''), u.name, '') AS name,
+                          COALESCE(u.title, '') AS roleTitle, '' AS department, 'mailbox' AS source
+                   FROM user_mail_extras ume
+                   JOIN users u ON u.id = ume.user_id
+                   WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(ume.status, 'connected') <> 'revoked'`,
+      },
+      {
+        sql: `SELECT u.id AS userId, u.email AS email, u.name AS name,
+                     COALESCE(NULLIF(jp.name, ''), u.title, '') AS roleTitle,
+                     COALESCE(NULLIF(d.name, ''), u.department, '') AS department,
+                     'corporate' AS source
+              FROM users u
+              LEFT JOIN job_positions jp ON jp.id = u.position_id
+              LEFT JOIN departments d ON d.id = u.department_id
+              WHERE u.active = 1 AND u.deleted_at IS NULL AND COALESCE(u.account_status, 'active') = 'active'`,
+        fallback: `SELECT u.id AS userId, u.email AS email, u.name AS name,
+                          COALESCE(u.title, '') AS roleTitle, '' AS department, 'corporate' AS source
+                   FROM users u
+                   WHERE u.active = 1 AND u.deleted_at IS NULL`,
+      },
+    ];
+
+    for (const q of queries) {
+      let rows = [];
+      try {
+        rows = db.all(q.sql);
+      } catch {
+        try { rows = db.all(q.fallback); } catch { rows = []; }
+      }
+      for (const r of rows) putContact(r);
+    }
+
+    const contacts = [...contactsByEmail.values()].sort((a, b) =>
+      String(a.name || a.email).localeCompare(String(b.name || b.email), 'hy')
+    );
+    return { contacts, total: contacts.length };
   });
 
   route('GET', '/api/webmail/messages/:uid/attachments/:idx/download', {}, async ({ accountId, user, params, url, res }) => {

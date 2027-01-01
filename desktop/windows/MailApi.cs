@@ -101,11 +101,12 @@ internal sealed class MailApi : IDisposable
         return new LocalInbox(vault, binding);
     }
 
-    async Task<byte[]> Request(string path, object? payload, string token)
+    async Task<byte[]> Request(string path, object? payload, string token, HttpMethod? methodOverride = null)
     {
         if (!Uri.TryCreate(path, UriKind.Relative, out _) || path.StartsWith('/') || path.Contains(".."))
             throw new MailError("Անվավեր հասցե");
-        using var req = new HttpRequestMessage(payload == null ? HttpMethod.Get : HttpMethod.Post, path);
+        var method = methodOverride ?? (payload == null ? HttpMethod.Get : HttpMethod.Post);
+        using var req = new HttpRequestMessage(method, path);
         if (payload != null) req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         if (token != "") req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var res = await client.SendAsync(req);
@@ -332,18 +333,24 @@ internal sealed class MailApi : IDisposable
 
     public async Task<byte[]> DownloadAttachmentForAccountAsync(Account box, string mailbox, string uidStr, string attIndexStr, CancellationToken ct = default)
     {
+        if (remember && Inbox.ReadAttachment(box, mailbox, uidStr, attIndexStr) is byte[] cachedBytes)
+            return cachedBytes;
+        byte[] data;
         if (!box.IsDirect) {
-            return await Download(box.Url("messages/" + uidStr + "/attachments/" + attIndexStr + "/download", "mailbox=" + Uri.EscapeDataString(mailbox)));
-        }
-        if (!long.TryParse(uidStr, out long uid) || !int.TryParse(attIndexStr, out int idx)) throw new MailError("Անվավեր կցորդի տվյալ։");
-        var cfg = RequireDirectConfig(box);
+            data = await Download(box.Url("messages/" + uidStr + "/attachments/" + attIndexStr + "/download", "mailbox=" + Uri.EscapeDataString(mailbox)));
+        } else {
+            if (!long.TryParse(uidStr, out long uid) || !int.TryParse(attIndexStr, out int idx)) throw new MailError("Անվավեր կցորդի տվյալ։");
+            var cfg = RequireDirectConfig(box);
 #if DEBUG
-        await using var imap = new DirectImapSession(cfg, DirectCertValidator);
+            await using var imap = new DirectImapSession(cfg, DirectCertValidator);
 #else
-        await using var imap = new DirectImapSession(cfg);
+            await using var imap = new DirectImapSession(cfg);
 #endif
-        await imap.ConnectAsync(ct);
-        return await imap.DownloadAttachmentAsync(mailbox, uid, idx, ct);
+            await imap.ConnectAsync(ct);
+            data = await imap.DownloadAttachmentAsync(mailbox, uid, idx, ct);
+        }
+        if (remember) Inbox.SaveAttachment(box, mailbox, uidStr, attIndexStr, data);
+        return data;
     }
 
     public async Task SetFlagsForAccountAsync(Account box, string mailbox, string uidStr, bool? seen, bool? flagged, CancellationToken ct = default)
@@ -458,21 +465,39 @@ internal sealed class MailApi : IDisposable
         } finally { rotation.Release(); }
     }
 
-    async Task<byte[]> Authorized(string path, object? body)
+    async Task<byte[]> AuthorizedRoot(string path, object? body, HttpMethod? method = null)
     {
         int id = generation;
         string token = await Access();
-        try { return await Request("webmail/" + path, body, token); }
+        try { return await Request(path, body, token, method); }
         catch (MailError err) when (err.Rejected && id == generation) {
-            // Another in-flight GET may already have rotated this session.
             if (token == access) renew = DateTime.MinValue;
             var fresh = await Access();
-            if (body != null) throw; // Never replay a send or another mutation.
-            return await Request("webmail/" + path, null, fresh);
+            if (body != null) throw;
+            return await Request(path, null, fresh, method);
         }
     }
 
+    async Task<byte[]> Authorized(string path, object? body, HttpMethod? method = null) =>
+        await AuthorizedRoot("webmail/" + path, body, method);
+
     public async Task<JsonNode> Mail(string path, object? body = null) => Parse(await Authorized(path, body));
+    public async Task<JsonNode> PutMailAsync(string path, object body) => Parse(await Authorized(path, body, HttpMethod.Put));
+    public async Task<JsonNode> LoadContactsAsync() => Parse(await Authorized("contacts", null));
+    public async Task<JsonNode> LoadPmStateAsync() => Parse(await AuthorizedRoot("state", null));
+    public async Task<JsonNode> CreatePmTaskAsync(long projectId, string title, string description, string priority = "medium", long? assigneeId = null, string? due = null) =>
+        Parse(await AuthorizedRoot("tasks", new {
+            projectId,
+            title,
+            description,
+            priority,
+            assigneeId,
+            due,
+        }, HttpMethod.Post));
+    public async Task<JsonNode> CompletePmTaskAsync(long taskId) =>
+        Parse(await AuthorizedRoot($"tasks/{taskId}/complete", new { }, HttpMethod.Post));
+    public async Task<JsonNode> UpdateSignatureAsync(string signatureLang, string signaturePhone) =>
+        await PutMailAsync("signature", new { signatureLang, signaturePhone });
 
     public Task<byte[]> Download(string path) => Authorized(path, null);
 
@@ -482,10 +507,13 @@ internal sealed class MailApi : IDisposable
         Inbox.RestrictTo(allowed);
     }
 
-    public void Cache(Account box, JsonNode list)
+    public void Cache(Account box, JsonNode list, string mailbox = "INBOX")
     {
         vault.Remove("inbox"); // Retire legacy plaintext-keyed cache cleanly.
-        if (remember) Inbox.Save(box, list);
+        if (remember) {
+            Inbox.Save(box, list, mailbox);
+            Inbox.MergeCorrespondents(box, list);
+        }
     }
 
     public void SelectCachedAccount(Account box)
@@ -493,10 +521,16 @@ internal sealed class MailApi : IDisposable
         if (remember) Inbox.Select(box);
     }
 
-    public JsonNode? Cached(Account? preferred = null)
+    public JsonNode? Cached(Account? preferred = null, string mailbox = "INBOX")
     {
         if (!remember) return null;
-        if (preferred != null) return Inbox.Snapshot(preferred);
+        if (preferred != null) {
+            if (!mailbox.Equals("INBOX", StringComparison.OrdinalIgnoreCase)) {
+                var fs = Inbox.FolderSnapshot(preferred, mailbox);
+                return fs == null ? null : new JsonObject { ["email"] = preferred.Email, ["list"] = fs.DeepClone() };
+            }
+            return Inbox.Snapshot(preferred);
+        }
         return Inbox.Current;
     }
 

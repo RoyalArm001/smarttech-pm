@@ -36,7 +36,7 @@ internal sealed class Composer : Window
         public override string ToString() => Label;
     }
 
-    public Composer(MailApi api, Account sender, JsonNode? original, ComposeMode mode, JsonNode? signature = null, bool darkTheme = false)
+    public Composer(MailApi api, Account sender, JsonNode? original, ComposeMode mode, JsonNode? signature = null, bool darkTheme = false, string? initialTo = null, string? initialSubject = null, string? initialBody = null)
     {
         this.api = api;
         this.sender = sender;
@@ -47,6 +47,10 @@ internal sealed class Composer : Window
         referencesHeader = isReply && replyId != ""
             ? (origRefs != "" ? origRefs + " " + replyId : replyId)
             : "";
+
+        if (!string.IsNullOrWhiteSpace(initialTo)) to.Text = initialTo.Trim();
+        if (!string.IsNullOrWhiteSpace(initialSubject)) subject.Text = initialSubject.Trim();
+        if (!string.IsNullOrWhiteSpace(initialBody)) body.Text = initialBody;
 
         Title = (mode switch {
             ComposeMode.Reply => "Պատասխան",
@@ -98,7 +102,13 @@ internal sealed class Composer : Window
 
         var top = new StackPanel();
         DockPanel.SetDock(top, Dock.Top); panel.Children.Add(top);
-        top.Children.Add(new TextBlock { Text = "Ուղարկող՝ " + sender.Email, Margin = new Thickness(0, 0, 0, 12), FontWeight = FontWeights.Bold });
+        var senderBar = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var contactsPickBtn = new Button { Content = "📇 Կոնտակտներ", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        DockPanel.SetDock(contactsPickBtn, Dock.Right);
+        contactsPickBtn.Click += (_, _) => OpenContactsPicker(contactsPickBtn);
+        senderBar.Children.Add(contactsPickBtn);
+        senderBar.Children.Add(new TextBlock { Text = "Ուղարկող՝ " + sender.Email, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+        top.Children.Add(senderBar);
         void Row(string label, TextBox field)
         {
             var row = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
@@ -150,6 +160,28 @@ internal sealed class Composer : Window
 
     public Composer(MailApi api, Account sender, JsonNode? original, bool reply)
         : this(api, sender, original, original == null ? ComposeMode.New : (reply ? ComposeMode.Reply : ComposeMode.Forward)) { }
+
+    void OpenContactsPicker(Button anchor)
+    {
+        var contacts = BlueMailData.BuildContactList(api.Inbox.ReadContacts());
+        var menu = new ContextMenu();
+        foreach (var c in contacts.Take(30)) {
+            var target = c.Email;
+            var item = new MenuItem { Header = $"{c.DisplayName}  <{c.Email}>" };
+            item.Click += (_, _) => {
+                string cur = to.Text.Trim();
+                if (cur.Contains(target, StringComparison.OrdinalIgnoreCase)) return;
+                to.Text = cur.Length == 0 ? target : cur.TrimEnd(',', ' ') + ", " + target;
+                to.Focus();
+            };
+            menu.Items.Add(item);
+        }
+        if (menu.Items.Count == 0) {
+            menu.Items.Add(new MenuItem { Header = "Կոնտակտներ դեռ բեռնված չեն", IsEnabled = false });
+        }
+        menu.PlacementTarget = anchor;
+        menu.IsOpen = true;
+    }
 
     void UpdateSigPreview()
     {

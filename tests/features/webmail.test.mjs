@@ -1144,6 +1144,14 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
   assert.equal((await apiReq(bobBox + extraQuery, 'DELETE', undefined, adminSess)).status, 200);
   assert.equal((await apiReq('/api/v1/state', 'GET', undefined, bobSess)).json.me.webmail.configured, false);
 
+  // 13b. Corporate DB Contacts Directory returns all active employee & mailbox emails without secrets
+  const contactsDirRes = await apiReq('/api/v1/webmail/contacts', 'GET', undefined, aliceSess);
+  assert.equal(contactsDirRes.status, 200, contactsDirRes.text);
+  const emailsInDir = contactsDirRes.json.contacts.map(c => c.email);
+  assert.ok(emailsInDir.includes('alice@mail.smarttechllc.am'), 'Must include primary corporate mailbox');
+  assert.ok(emailsInDir.includes('bob@mail.smarttechllc.am'), 'Must include active colleagues');
+  assert.ok(!contactsDirRes.text.includes('AliceMail#2026!') && !contactsDirRes.text.includes('password_enc'), 'Never leak credentials');
+
   // 14. Soft-deleting employee revokes & wipes corporate mail credentials
   db.run('CREATE TABLE IF NOT EXISTS push_subscriptions (user_id INTEGER)');
   const delAlice = await apiReq('/api/v1/users/2', 'DELETE', { confirm: true }, adminSess);
@@ -1153,6 +1161,9 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
   assert.equal(aliceAfter.status, 'revoked');
   assert.equal(aliceAfter.password_enc, null);
   assert.equal(aliceAfter.last_error, 'user_deleted');
+  const dirAfterDel = await apiReq('/api/v1/webmail/contacts', 'GET', undefined, bobSess);
+  assert.equal(dirAfterDel.status, 200);
+  assert.equal(dirAfterDel.json.contacts.some(c => c.email === 'alice@mail.smarttechllc.am'), false, 'Deleted employee removed from DB contacts');
 
   // 15. verifySmtpConnection & sendMailWithSmtp preserve non-enumerable cfg.smtp.password from loadConfig()
   const smtpCfg = loadConfig({

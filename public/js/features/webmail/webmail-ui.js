@@ -1165,12 +1165,15 @@
       const action = (id, label, title, path, primary = false) => `<button type="button" class="btn sm${primary ? ' primary' : ''}" id="${id}" title="${esc(tr(title))}" aria-label="${esc(tr(title))}">${glyph(path)}<span>${esc(tr(label))}</span></button>`;
       const install = !offerWindows && baseCtx.isMailPwa && baseCtx.canInstallPwa?.()
         ? action('wmBtnInstallPwa', 'Установить Mail Bebest', 'Установить Mail Bebest', 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4') : '';
+      const isWinBrowser = /^Win/i.test(navigator.userAgentData?.platform || navigator.platform || '');
+      const desktopJump = isWinBrowser && !baseCtx.isMailPwa
+        ? `<a class="btn sm" id="wmBtnOpenDesktopApp" href="mailbebest://open" title="${esc(tr('Открыть в программе Mail Bebest (Windows)'))}" aria-label="${esc(tr('Открыть в программе Mail Bebest (Windows)'))}">${glyph('M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm5 14h6m-3-3v3')}<span>${esc(tr('Открыть в программе'))}</span></a>` : '';
       const pwaAction = baseCtx.isMailPwa
         ? `<a class="btn sm wm-pm-jump" href="/" target="_blank" rel="noopener" title="${esc(tr('Открыть Smart Tech PM'))}" aria-label="${esc(tr('Открыть Smart Tech PM'))}">${glyph('M14 4h6v6m0-6L10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5')}<span>Smart Tech PM</span></a>`
         : `<a class="btn sm" id="wmBtnOpenMailApp" href="/mail" target="_blank" rel="noopener" title="${esc(tr('Открыть отдельное приложение Mail Bebest (PWA)'))}"><img src="/mail-logo.svg" alt="" class="wm-pwa-ico" aria-hidden="true"><span>Mail Bebest</span></a>`;
       setHeader(baseCtx.isMailPwa ? 'Mail Bebest' : tr('Корпоративная почта'), `
         <div class="hdr-actions wm-actions">
-          ${install}${pwaAction}
+          ${install}${desktopJump}${pwaAction}
           ${action('wmBtnRefresh', 'Обновить', 'Обновить письма', 'M20 10a8 8 0 1 0-1 7M20 4v6h-6')}
           ${action('wmBtnSettings', 'Настройки', 'Настройки почты', 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0m6 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0')}
           ${action('wmBtnCompose', 'Написать письмо', 'Написать письмо', 'm16 4 4 4M4 20l4-1L21 6l-4-4L4 15z', true)}

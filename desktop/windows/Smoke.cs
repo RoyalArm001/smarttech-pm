@@ -78,8 +78,8 @@ internal sealed class Smoke : HttpMessageHandler
                         new { path="Junk", role="junk", unseen=0 }, new { path="Trash", role="trash", unseen=0 },
                     } }; break;
                 case "webmail/messages":
-                    object Row(int uid, string name, string subject, bool read, bool att = false) => new {
-                        uid, subject, seen = read, hasAttachments = att, from = new[] {new { name, address = "demo@example.org" }},
+                    object Row(int uid, string name, string subject, bool read, bool att = false, string addr = "demo@example.org") => new {
+                        uid, subject, seen = read, hasAttachments = att, from = new[] {new { name, address = addr }},
                         dateIso=DateTimeOffset.Now.AddMinutes(-uid*3).ToString("O")
                     };
                     response = new { total=6, messages = new[] {
@@ -88,7 +88,7 @@ internal sealed class Smoke : HttpMessageHandler
                         Row(3, "Մարիամ Գրիգորյան", "Նոր նախագծի նախնական պլանը", false),
                         Row(4, "Smart Tech", "Շաբաթվա ամփոփում", true),
                         Row(5, "Դավիթ Սիմոնյան", "Պայմանագրի վերջնական տարբերակը", true),
-                        Row(6, "Մարքեթինգի բաժին", "Ապրանքների կատալոգ", true),
+                        Row(6, "Համակարգային ծանուցում", "Ապրանքների կատալոգ", true, false, "noreply@smarttechllc.am"),
                     } }; break;
                 case "webmail/messages/1":
                     response = new { uid=1, seen=true, flagged=false, subject = "Հինգշաբթի օրվա հանդիպումը",
@@ -109,6 +109,29 @@ internal sealed class Smoke : HttpMessageHandler
                     if (!request.RequestUri.Query.Contains("accountId=" + Extra) || !payload.Contains("demo@example.org") || !payload.Contains("dataBase64") || !payload.Contains("signatureLang"))
                         throw new InvalidOperationException("Unexpected sender, signature or recipient");
                     Sends++; break;
+                case "webmail/contacts":
+                    response = new {
+                        contacts = new[] {
+                            new { userId = 10, name = "Հովհաննես Սարգսյան", email = "hovo@smarttechllc.am", roleTitle = "Lead", department = "IT", source = "mailbox", isSelf = false },
+                            new { userId = 11, name = "Անի Մելիքյան", email = "ani@example.org", roleTitle = "PM", department = "Sales", source = "corporate", isSelf = false },
+                        },
+                        total = 2,
+                    }; break;
+                case "webmail/signature":
+                    response = new { enabled = true, effectiveLang = "am", accountLang = "am", phone = "+37499000000" }; break;
+                case "state":
+                    response = new {
+                        me = new { id = 1, name = "Boss", email = "team@example.org" },
+                        users = new[] { new { id = 10, name = "Հովհաննես Սարգսյան", email = "hovo@smarttechllc.am" } },
+                        projects = new[] { new { id = 1, name = "Smart Tech ERP", client = "Smart Tech LLC", status = "active" } },
+                        tasks = new[] {
+                            new { id = 5, projectId = 1, title = "Ստուգել սերվերի արձագանքը", description = "Test task", status = "progress", priority = "high", assigneeId = 10, due = DateTime.Today.AddDays(1).ToString("yyyy-MM-dd") + " 18:00" },
+                        },
+                    }; break;
+                case "tasks":
+                    response = new { id = 88, ok = true }; break;
+                case "tasks/5/complete":
+                    response = new { ok = true }; break;
                 case "logout": break;
                 default: throw new InvalidOperationException("Unexpected path " + path);
             }
@@ -210,6 +233,40 @@ internal sealed class Smoke : HttpMessageHandler
                 if (!window.Body.Text.Contains("11։00") || window.Files.Children.Count != 1 || window.Links.Children.Count != 1) throw new Exception("Reader");
                 if (!api.HasCachedBody((Account)window.Accounts.SelectedItem, ((Letter)window.Letters.SelectedItem).Row))
                     throw new Exception("Encrypted body vault did not store email");
+                byte[] rawMsgBytes = Directory.GetFiles(Path.Combine(tmp, "Work"), "*.msgbin")
+                    .Select(File.ReadAllBytes)
+                    .First();
+                if (!rawMsgBytes.AsSpan(0, 4).SequenceEqual("AESG"u8) || Encoding.UTF8.GetString(rawMsgBytes).Contains("11։00"))
+                    throw new Exception("Vault file must be AES-256-GCM encrypted and free of plaintext");
+
+                // Exercise BlueMail filters, DB contacts auto-sync, Calendar/Tasks/PM modules, and encrypted attachment vault
+                window.FilterServicesBtnClickProxy();
+                if (window.Letters.Items.Count != 1) throw new Exception("Services filter failed: " + window.Letters.Items.Count);
+                window.FilterAll.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                if (window.Letters.Items.Count != 6) throw new Exception("All filter restore failed");
+                await window.SyncDirectoryContactsAsync(false);
+                await window.SyncPmStateAsync();
+                window.SwitchModule("contacts");
+                if (window.ContactsList.Items.Count < 2) throw new Exception("Contacts auto-sync from DB failed");
+                window.ContactSearchBox.Text = "Հովհաննես";
+                if (window.ContactsList.Items.Count != 1) throw new Exception("Contact search filter failed");
+                window.ContactSearchBox.Text = "";
+                window.SwitchModule("calendar");
+                if (window.CalendarList.Items.Count != 1) throw new Exception("Calendar deadlines failed");
+                window.SwitchModule("tasks");
+                if (window.TasksList.Items.Count != 1) throw new Exception("Tasks view failed");
+                window.SwitchModule("pm");
+                if (window.PmProjectsList.Items.Count != 1) throw new Exception("Bebest PM projects failed");
+                window.HandleLaunchArgument("mailbebest://open");
+                if (window.MailModuleGrid.Visibility != Visibility.Visible) throw new Exception("Protocol handoff to Mail failed");
+
+                var opts = new DesktopOptions();
+                opts.SetPasscode("2468");
+                if (!opts.HasPasscode || !opts.VerifyPasscode("2468") || opts.VerifyPasscode("0000"))
+                    throw new Exception("Passcode hashing failed");
+                opts.ClearPasscode();
+                if (opts.HasPasscode) throw new Exception("Passcode clear failed");
+
                 await window.Sync(true);
                 if (window.Reader.Visibility != Visibility.Visible) throw new Exception("Reader was reset");
                 window.FlagClick(window, new RoutedEventArgs());
@@ -220,6 +277,11 @@ internal sealed class Smoke : HttpMessageHandler
                 await window.MoveCurrentToRole("archive");
                 if (handler.Moves != 1) throw new Exception("Archive move");
                 window.ApplyTheme(true);
+                window.SwitchModule("contacts");
+                Capture(window, Path.Combine(output, "contacts.png"));
+                window.SwitchModule("pm");
+                Capture(window, Path.Combine(output, "pm.png"));
+                window.SwitchModule("mail");
                 window.ApplyTheme(false);
                 Capture(window, Path.Combine(output, "mail.png"));
 
@@ -260,7 +322,7 @@ internal sealed class Smoke : HttpMessageHandler
                 await api.Logout(true);
                 if (vault.Read("session") != "" || vault.Read("binding") != "" || vault.Read("direct_accounts") != "" || Directory.GetFiles(Path.Combine(tmp, "Work")).Length > 0)
                     throw new Exception("Logout");
-                File.WriteAllText(Path.Combine(output, "result.txt"), "PASS tray, version, theme, remember, browser PKCE SSO, direct TLS IMAP/SMTP + attachment, notifications wizard, MFA, mixed 3 accounts, reader, flags, archive, safe links, encrypted Work/direct vaults, mock send, revocation, logout");
+                File.WriteAllText(Path.Combine(output, "result.txt"), "PASS tray, version, theme, remember, browser PKCE SSO, direct TLS IMAP/SMTP + attachment, notifications wizard, MFA, mixed 3 accounts, reader, flags, archive, safe links, encrypted AES-GCM Work/direct/contacts/PM vaults, mock send, revocation, logout");
                 Directory.Delete(tmp, true);
                 app.Shutdown(0);
             } catch (Exception ex) {

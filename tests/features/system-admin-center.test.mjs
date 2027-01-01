@@ -1077,6 +1077,7 @@ test('Remote update check runs inline without deploymentRoot, expires stale queu
     const { result: catalog } = await callRoute(routes, 'GET', '/api/apps/downloads', { user: users.emp });
     assert.equal(catalog.windows.available, true);
     assert.equal(catalog.windows.downloadUrl, '/api/apps/windows/download');
+    assert.equal(catalog.windows.installLocation, 'Program Files');
     assert.equal(catalog.android.available, true);
     assert.equal(catalog.android.downloadUrl, '/api/apps/android/download');
     assert.equal(catalog.pwa.mailUrl, '/mail');
