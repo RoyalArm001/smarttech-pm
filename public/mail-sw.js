@@ -47,6 +47,16 @@ function isMailAppCacheName(name) {
   return String(name || '').startsWith(CACHE_PREFIX);
 }
 
+// The two installed apps share an origin. Never wake, focus or update the other app.
+async function appWindows() {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  return windows.filter(client => {
+    const url = new URL(client.url);
+    const mail = url.pathname === '/mail' || url.pathname === '/mail/';
+    return url.origin === self.location.origin && mail;
+  });
+}
+
 function buildVersionedUrl(pathname) {
   return IS_STAMPED ? `${pathname}?v=${encodeURIComponent(APP_BUILD)}` : pathname;
 }
@@ -124,7 +134,7 @@ self.addEventListener('install', event => {
       await self.skipWaiting();
       return;
     }
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const clients = await appWindows();
     const hasVisibleClient = clients.some(c => c.visibilityState === 'visible');
     if (!hasVisibleClient) {
       await self.skipWaiting();
@@ -140,7 +150,7 @@ self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     await purgeObsoleteCaches();
     await self.clients.claim();
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const clients = await appWindows();
     for (const client of clients) {
       client.postMessage({ type: 'smarttech:sw-activated', version: APP_VERSION, build: APP_BUILD });
     }
@@ -287,7 +297,7 @@ self.addEventListener('push', event => {
       data: notifData,
     });
 
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const clients = await appWindows();
     for (const client of clients) {
       client.postMessage({ type: 'smarttech:push-received', ...notifData, title, body, tag });
     }
@@ -304,7 +314,7 @@ self.addEventListener('pushsubscriptionchange', event => {
         applicationServerKey: appKey,
       });
       const json = newSub.toJSON();
-      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const clients = await appWindows();
       for (const client of clients) {
         client.postMessage({ type: 'smarttech:push-resubscribed', subscription: json });
       }
@@ -317,7 +327,7 @@ self.addEventListener('notificationclick', event => {
   const data = event.notification?.data || {};
   const targetUrl = resolveMailNotificationUrl(data);
   event.waitUntil((async () => {
-    const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const clientList = await appWindows();
     for (const client of clientList) {
       if (new URL(client.url).origin !== self.location.origin) continue;
       if ('focus' in client) await client.focus();
@@ -334,7 +344,7 @@ self.addEventListener('sync', event => {
   if (event.tag !== 'smarttech-reconnect-sync') return;
   event.waitUntil((async () => {
     try { await self.registration.update(); } catch { /* ignore offline */ }
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const clients = await appWindows();
     for (const client of clients) {
       client.postMessage({ type: 'smarttech:bg-sync', version: APP_VERSION, build: APP_BUILD });
     }
@@ -345,7 +355,7 @@ self.addEventListener('periodicsync', event => {
   if (event.tag !== 'smarttech-version-sync') return;
   event.waitUntil((async () => {
     try { await self.registration.update(); } catch { /* ignore transient offline */ }
-    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const clients = await appWindows();
     for (const client of clients) {
       client.postMessage({ type: 'smarttech:periodic-sync', version: APP_VERSION, build: APP_BUILD });
     }

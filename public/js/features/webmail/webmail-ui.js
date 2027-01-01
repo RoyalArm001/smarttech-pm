@@ -931,7 +931,7 @@
   let renderVersion = 0;
   let activeRefreshInboxFn = null;
 
-  async function render(arg, baseCtx, selectedId) {
+  async function render(arg, baseCtx, selectedId, attempted = new Set()) {
     let routeAccountId;
     if (arg) {
       try { routeAccountId = decodeURIComponent(String(arg)); } catch { routeAccountId = String(arg); }
@@ -939,6 +939,8 @@
     // A background refresh must not switch the reader or sender back to the primary mailbox.
     const accountId = selectedId ?? routeAccountId ?? state.status?.account?.accountId ?? '';
     const version = ++renderVersion;
+    activeRefreshInboxFn = null;
+    attempted.add(accountId);
     if ((state.status?.account?.accountId || '') !== accountId) clearState();
     const ctx = {
       ...baseCtx,
@@ -957,15 +959,24 @@
       statusResp = await api('GET', '/api/webmail/status');
     } catch (err) {
       if (!isCurrent()) return;
-      if (accountId && err.status === 404) {
+      if (accountId && err.status === 404 && !attempted.has('')) {
         clearState();
-        return render(arg, baseCtx);
+        if (routeAccountId && baseCtx.go) {
+          // Drop a deleted bookmarked account instead of decoding the same hash forever.
+          history.replaceState(null, '', location.pathname + location.search + '#mail');
+          return baseCtx.go('mail');
+        }
+        return render(undefined, baseCtx, '', attempted);
       }
-      viewEl.innerHTML = `<div class="panel empty">${esc(err.message)}</div>`;
+      const reason = err.name === 'TimeoutError' ? tr('Не удалось загрузить почтовый ящик') : err.message;
+      viewEl.innerHTML = `<div class="panel empty">${esc(reason)}
+        <button type="button" class="btn sm" id="wmStatusRetry">${esc(tr('Повторить'))}</button></div>`;
+      viewEl.querySelector('#wmStatusRetry').onclick = () => render(arg, baseCtx, accountId);
       return;
     }
     if (!isCurrent()) return;
-    if (state.status?.account?.email && state.status.account.email !== statusResp.account?.email) clearState();
+    if (state.status?.account?.email && (state.status.account.email !== statusResp.account?.email ||
+        state.status.account.imapHost !== statusResp.account?.imapHost)) clearState();
     const acct = statusResp.account || {};
     const currentUserId = Number(baseCtx?.getMe?.()?.id || acct.userId || 0) || 0;
     if (state._prefLoadedForUser !== currentUserId) {
@@ -977,8 +988,9 @@
     const accounts = (statusResp.accounts || []).filter(a => a.configured);
     const ready = a => ['connected', 'admin_preconfigured'].includes(a.status);
     if (statusResp.enabled && (!acct.configured || (selectedId == null && !ready(acct)))) {
-      const fallback = accounts.find(ready) || accounts[0];
-      if (fallback && fallback.accountId !== accountId) return render(arg, baseCtx, fallback.accountId);
+      const remaining = accounts.filter(a => !attempted.has(a.accountId || ''));
+      const fallback = remaining.find(ready) || (!acct.configured && remaining[0]);
+      if (fallback) return render(arg, baseCtx, fallback.accountId, attempted);
     }
     notifyMailStatusChange(ctx, statusResp);
 
@@ -1012,6 +1024,25 @@
       render(arg, baseCtx, event.target.value);
     });
     if (!ready(acct) || state.lastAuthError) {
+      // An admin can repair or remove a mailbox while this panel is open. Check
+      // the stored status only; never retry an unchanged failing login in a loop.
+      activeRefreshInboxFn = async () => {
+        if (!isCurrent()) return;
+        try {
+          const next = await api('GET', '/api/webmail/status');
+          if (!isCurrent()) return;
+          if (!next.enabled || !next.account?.configured || next.account.email !== acct.email ||
+              (ready(next.account) && (!ready(acct) || next.account.connectedAt !== acct.connectedAt))) {
+            clearState();
+            return render(arg, baseCtx, accountId);
+          }
+        } catch (err) {
+          if (isCurrent() && (err.status === 404 || err.status === 403)) {
+            clearState();
+            return render(arg, baseCtx, accountId);
+          }
+        }
+      };
       viewEl.innerHTML = `
         <section class="panel wm-connect-card">
           ${picker}
@@ -1076,8 +1107,8 @@
       const install = baseCtx.isMailPwa && baseCtx.canInstallPwa?.()
         ? action('wmBtnInstallPwa', 'Установить Mail Bebest', 'Установить Mail Bebest', 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4') : '';
       const pwaAction = baseCtx.isMailPwa
-        ? `<a class="btn sm wm-pm-jump" href="/" title="${esc(tr('Открыть Smart Tech PM'))}" aria-label="${esc(tr('Открыть Smart Tech PM'))}">${glyph('M14 4h6v6m0-6L10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5')}<span>Smart Tech PM</span></a>`
-        : `<a class="btn sm" id="wmBtnOpenMailApp" href="/mail" title="${esc(tr('Открыть отдельное приложение Mail Bebest (PWA)'))}"><img src="/mail-logo.svg" alt="" class="wm-pwa-ico" aria-hidden="true"><span>Mail Bebest</span></a>`;
+        ? `<a class="btn sm wm-pm-jump" href="/" target="_blank" rel="noopener" title="${esc(tr('Открыть Smart Tech PM'))}" aria-label="${esc(tr('Открыть Smart Tech PM'))}">${glyph('M14 4h6v6m0-6L10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5')}<span>Smart Tech PM</span></a>`
+        : `<a class="btn sm" id="wmBtnOpenMailApp" href="/mail" target="_blank" rel="noopener" title="${esc(tr('Открыть отдельное приложение Mail Bebest (PWA)'))}"><img src="/mail-logo.svg" alt="" class="wm-pwa-ico" aria-hidden="true"><span>Mail Bebest</span></a>`;
       setHeader(baseCtx.isMailPwa ? 'Mail Bebest' : tr('Корпоративная почта'), `
         <div class="hdr-actions wm-actions">
           ${install}${pwaAction}
@@ -1092,9 +1123,10 @@
       document.getElementById('wmBtnCompose')?.addEventListener('click', () => openCompose({ mode: 'new' }));
     };
 
-    const drawWorkspace = () => {
+    const drawWorkspace = (background = false) => {
       if (!isCurrent()) return;
-      renderShellHeader();
+      const patch = background && viewEl.querySelector('.wm-workspace');
+      if (!patch) renderShellHeader();
       const totalPages = Math.max(1, Math.ceil((state.total || 0) / state.pageSize));
       const startNum = state.total ? ((state.page - 1) * state.pageSize + 1) : 0;
       const endNum = Math.min(state.total, state.page * state.pageSize);
@@ -1114,7 +1146,7 @@
       const unreadLoaded = rawMsgs.filter(m => !m.seen).length;
       const starredLoaded = rawMsgs.filter(m => m.flagged).length;
 
-      viewEl.innerHTML = `
+      const markup = `
         <div class="wm-workspace ${state.mobilePane === 'view' && state.selectedUid ? 'is-mobile-view' : ''} ${state.foldersCollapsed ? 'is-folders-collapsed' : ''}">
           <div class="wm-sidebar" role="region" aria-label="${esc(tr('Папки почты'))}">
             <div class="wm-acct-pill">
@@ -1219,6 +1251,18 @@
         </div>
       `;
 
+      if (patch) {
+        // Keep the document, reader iframe and its scroll position alive as new mail arrives.
+        const tpl = document.createElement('template');
+        tpl.innerHTML = markup;
+        const listTop = patch.querySelector('#wmMsgList').scrollTop;
+        const search = patch.querySelector('#wmSearchInput').value;
+        for (const selector of ['.wm-sidebar', '.wm-list-pane']) {
+          patch.querySelector(selector).replaceWith(tpl.content.querySelector(selector));
+        }
+        patch.querySelector('#wmMsgList').scrollTop = listTop;
+        patch.querySelector('#wmSearchInput').value = search;
+      } else viewEl.innerHTML = markup;
       wirePicker();
       viewEl.querySelector('#wmRailCompose')?.addEventListener('click', () => openCompose({ mode: 'new' }));
       viewEl.querySelector('#wmBtnCloseFolders')?.addEventListener('click', () => {
@@ -1305,7 +1349,7 @@
         }
       });
 
-      renderViewerPane();
+      if (!patch) renderViewerPane();
     };
 
     const renderViewerPane = () => {
@@ -1428,8 +1472,26 @@
       }
     };
 
-    const loadMailboxData = async (refreshFlag = false) => {
+    let pending = false, sequence = 0;
+    const loadMailboxData = async (refreshFlag = false, background = false) => {
+      if (background && (pending || state.loadingMsg)) return;
+      const request = ++sequence;
+      pending = true;
+      const current = () => isCurrent() && request === sequence;
+      let checkingStatus = background;
       try {
+        if (background) {
+          const latest = await api('GET', '/api/webmail/status');
+          if (!current()) return;
+          checkingStatus = false;
+          const identities = rows => JSON.stringify(rows.filter(a => a.configured).map(a => [a.accountId, a.email]));
+          if (!latest.enabled || !latest.account?.configured || !ready(latest.account)
+              || latest.account.email !== acct.email || latest.account.imapHost !== acct.imapHost
+              || identities(latest.accounts || []) !== identities(accounts)) {
+            return render(arg, baseCtx, accountId);
+          }
+          state.status = latest;
+        }
         const qs = new URLSearchParams({
           mailbox: state.mailbox,
           page: String(state.page),
@@ -1442,19 +1504,38 @@
           api('GET', `/api/webmail/folders${fQs}`),
           api('GET', `/api/webmail/messages?${qs}`),
         ]);
-        if (!isCurrent()) return;
+        if (!current()) return;
+        const folders = Array.isArray(fResp?.folders) ? fResp.folders : [];
+        const rawList = Array.isArray(mResp?.messages) ? mResp.messages : (Array.isArray(mResp?.items) ? mResp.items : []);
+        const total = Number(mResp?.total || 0);
+        if (background && (state.loadingMsg || viewEl.contains(document.activeElement) &&
+            document.activeElement.matches('input,select,textarea'))) return;
+        if (background && viewEl.querySelector('.wm-workspace') && state.total === total
+            && JSON.stringify(state.folders) === JSON.stringify(folders)
+            && JSON.stringify(state.messages) === JSON.stringify(rawList)) return;
         state.lastAuthError = '';
-        notifyMailStatusChange(ctx, state.status, { status: 'connected', active: true, connected: true, lastError: '' });
-        state.folders = Array.isArray(fResp?.folders) ? fResp.folders : [];
+        state.folders = folders;
         const inbox = state.folders.find(f => String(f.path || f.name || '').toLowerCase() === 'inbox');
         state.unreadInboxCount = Number(inbox?.unseen || 0);
-        const rawList = Array.isArray(mResp?.messages) ? mResp.messages : (Array.isArray(mResp?.items) ? mResp.items : []);
         state.messages = rawList;
-        state.total = Number(mResp?.total || 0);
+        state.total = total;
         notifyMailStatusChange(ctx, state.status, { status: 'connected', active: true, connected: true, lastError: '' });
-        drawWorkspace();
+        drawWorkspace(background);
       } catch (err) {
-        if (!isCurrent()) return;
+        if (!current()) return;
+        if (background) {
+          if (checkingStatus && err.status === 404 && accountId) {
+            clearState();
+            if (routeAccountId) return baseCtx.go('mail');
+            return render(undefined, baseCtx, '', new Set([accountId]));
+          }
+          if (err.status === 403) {
+            clearState();
+            return render(arg, baseCtx, accountId);
+          }
+          // A transient sync failure must not replace an open message with an error panel.
+          if (err.status !== 401) return;
+        }
         const stCode = err.status === 401 ? 'needs_reauth' : 'error';
         notifyMailStatusChange(ctx, state.status, { status: stCode, active: false, connected: false, lastError: err.message });
         if (err.status === 401) {
@@ -1476,11 +1557,13 @@
         `;
         wirePicker();
         viewEl.querySelector('#wmErrRetry')?.addEventListener('click', () => loadMailboxData(true));
+      } finally {
+        if (request === sequence) pending = false;
       }
     };
 
     activeRefreshInboxFn = () => {
-      if (typeof isCurrent === 'function' && isCurrent()) loadMailboxData(false);
+      if (isCurrent()) return loadMailboxData(false, true);
     };
     await loadMailboxData(false);
     if (isCurrent() && baseCtx.consumeAutoCompose?.()) {
@@ -2390,7 +2473,7 @@
 
   window.SmartTechWebmail = Object.freeze({
     render,
-    clearState: () => { activeRefreshInboxFn = null; clearState(); },
+    clearState: () => { renderVersion++; activeRefreshInboxFn = null; clearState(); },
     refreshActiveMailbox: () => activeRefreshInboxFn?.(),
     getUnreadCount,
     mountPersonalSettingsCard,

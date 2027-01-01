@@ -332,6 +332,20 @@ try {
   assert.equal(authedDesk.hasOpenPmJump, true);
   assert.match(authedDesk.msgText, /Mail Bebest Standalone Check/);
 
+  // Real periodic refresh path, with the same mailbox selected and an email open.
+  await deskPage.locator('.wm-msg-item').first().click();
+  await deskPage.locator('#wmViewPane').getByText('Mail Bebest Standalone Check', { exact: true }).first().waitFor({ timeout: 6000 });
+  const steady = await deskPage.evaluate(async () => {
+    const shell = document.querySelector('.wm-workspace');
+    const reader = document.querySelector('#wmViewPane');
+    const first = reader.firstElementChild;
+    const sync = () => refresh({ background: true });
+    await sync();
+    await Promise.all([sync(), sync()]);
+    return [shell.isConnected, reader.isConnected, first?.isConnected];
+  });
+  assert.deepEqual(steady, [true, true, true]);
+
   // Language toggle keeps Mail Bebest branding in title
   await deskPage.evaluate(() => window.AppI18n?.setLanguage('en'));
   assert.match(await deskPage.evaluate(() => document.title), /Mail Bebest/);
@@ -366,7 +380,28 @@ try {
   // 2. Main Smart Tech PM /#mail shows quick-launch Mail Bebest link button
   await deskPage.goto(`${origin}/#mail`, { waitUntil: 'networkidle' });
   await deskPage.locator('#wmBtnOpenMailApp').waitFor({ state: 'visible', timeout: 8000 });
-  assert.equal(await deskPage.locator('#wmBtnOpenMailApp').getAttribute('href'), '/mail');
+  const openMail = deskPage.locator('#wmBtnOpenMailApp');
+  assert.equal(await openMail.getAttribute('href'), '/mail');
+  await deskPage.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  const [mailWindow] = await Promise.all([deskCtx.waitForEvent('page'), openMail.click()]);
+  await mailWindow.locator('.wm-workspace').waitFor({ state: 'visible', timeout: 8000 });
+  const inspectApp = page => page.evaluate(async () => {
+    const manifest = await (await fetch(document.querySelector('link[rel=manifest]').href)).json();
+    const ready = await navigator.serviceWorker.ready;
+    return [manifest.id, manifest.start_url, new URL(ready.scope).pathname, new URL(ready.active.scriptURL).pathname];
+  });
+  assert.deepEqual(await inspectApp(deskPage), ['/', '/', '/', '/sw.js']);
+  assert.deepEqual(await inspectApp(mailWindow), ['/mail', '/mail', '/mail', '/mail-sw.js']);
+  assert.equal(await deskPage.evaluate(() => location.pathname), '/');
+  const check = await deskCtx.newCDPSession(mailWindow);
+  assert.deepEqual((await check.send('Page.getInstallabilityErrors')).installabilityErrors, []);
+  await check.detach();
+  if (process.env.MAIL_IDLE_CHECK) {
+    const reader = await mailWindow.locator('#wmViewPane').elementHandle();
+    await mailWindow.waitForTimeout(33000);
+    assert.ok(await reader.evaluate(el => el.isConnected), 'Scheduled refresh removed the reader');
+  }
+  await mailWindow.close();
   await deskCtx.close();
   deskCtx = null;
   browser = await chromium.launch(launchOptions);

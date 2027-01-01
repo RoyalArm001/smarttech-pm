@@ -108,6 +108,11 @@ async function api(method, url, body) {
     headers['Content-Type'] = 'application/json';
     opt.body = JSON.stringify(body);
   }
+  // A stalled gateway must not leave the inbox loading forever. Never time out or retry a send here.
+  if (method === 'GET' && /^\/api\/webmail\/(?:status|folders|messages)(?:\?|$)/.test(url)
+      && typeof window.AbortSignal?.timeout === 'function') {
+    opt.signal = AbortSignal.timeout(45000);
+  }
   const res = await fetch(url.replace(/^\/api\//, '/api/v1/'), opt);
   let data = null;
   try { data = await res.json(); } catch { /* пустой ответ */ }
@@ -668,7 +673,7 @@ const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < toda
 
 const INITIAL_APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || '';
 const INITIAL_APP_BUILD = document.querySelector('meta[name="app-build"]')?.content || '';
-const PWA_DRAFTS_KEY = 'smarttech-pwa-drafts';
+const PWA_DRAFTS_KEY = IS_MAIL_PWA ? 'smarttech-mail-pwa-drafts' : 'smarttech-pwa-drafts';
 const PWA_DRAFTS_TTL_MS = 120_000;
 const PWA_SENSITIVE_FIELD_RE = /pass|secret|token|mfa|totp|code|key|recovery/i;
 let appVersionLabel = INITIAL_APP_VERSION;
@@ -1016,6 +1021,8 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   navigator.serviceWorker.addEventListener('message', event => {
     const msg = event.data;
     if (!msg || typeof msg !== 'object') return;
+    // Older service workers may still broadcast to every same-origin tab during an update.
+    if (event.source?.scriptURL && new URL(event.source.scriptURL).pathname !== (IS_MAIL_PWA ? '/mail-sw.js' : '/sw.js')) return;
     if (msg.type === 'smarttech:sw-waiting' || msg.type === 'smarttech:sw-activated' || msg.type === 'smarttech:sw-version') {
       if (!INITIAL_APP_VERSION && msg.version && msg.version !== '__APP_VERSION__') {
         appVersionLabel = String(msg.version);
@@ -1796,7 +1803,7 @@ $('#activateAccountForm')?.addEventListener('submit', async e => {
 });
 
 const BACKGROUND_PRESERVE_DOM_VIEWS = new Set([
-  'chat', 'users', 'worktime', 'team', 'system', 'setup', 'problems', 'support', 'security', 'mcp', 'storage', 'settings',
+  'chat', 'mail', 'users', 'worktime', 'team', 'system', 'setup', 'problems', 'support', 'security', 'mcp', 'storage', 'settings',
 ]);
 function hasBlockingUiInteraction() {
   if (document.querySelector('dialog[open]')) return true;
@@ -1810,6 +1817,8 @@ function hasBlockingUiInteraction() {
 
 async function refresh({ background = false } = {}) {
   const hadMail = canOpenView('mail');
+  const previousOwner = S.me?.id;
+  const assignedBefore = Boolean(S.me?.webmail?.enabled && S.me.webmail.configured);
   const prevPrefs = S.me?.preferences, seqAtStart = prefsWriteSeq;
   const nextState = await api('GET', '/api/state');
   for (const key of Object.keys(S)) delete S[key];
@@ -1843,8 +1852,14 @@ async function refresh({ background = false } = {}) {
   const curBase = String(view || '').split('/')[0];
   const skipBackgroundRender = background && (hasBlockingUiInteraction() || BACKGROUND_PRESERVE_DOM_VIEWS.has(curBase));
   const hasMail = canOpenView('mail');
-  if (hadMail && !hasMail) window.SmartTechWebmail?.clearState?.();
-  if (!skipBackgroundRender || (curBase === 'mail' && !hasMail)) render();
+  // /mail itself stays accessible when the last assignment is removed.
+  const assignedNow = Boolean(S.me?.webmail?.enabled && S.me.webmail.configured);
+  const mailboxChanged = assignedBefore !== assignedNow || previousOwner !== S.me?.id;
+  if (mailboxChanged || (hadMail && !hasMail)) window.SmartTechWebmail?.clearState?.();
+  if (!skipBackgroundRender || (curBase === 'mail' && (!hasMail || mailboxChanged))) render();
+  else if (curBase === 'mail' && assignedNow && !hasBlockingUiInteraction()) {
+    await window.SmartTechWebmail?.refreshActiveMailbox?.();
+  }
   else if (hadMail !== hasMail) {
     const mailCard = $('#webmailPersonalSettingsMount');
     if (mailCard) window.SmartTechWebmail?.mountPersonalSettingsCard?.(mailCard, { S, esc, tr: s => AppI18n.translate(s), go });

@@ -31,6 +31,8 @@ try {
   let accounts = [];
   let enabled = true;
   let authFailure = false;
+  let incoming = [];
+  let mailOffline = false;
   const employee = { id: 2, name: 'Example', email: primary.email, access: 'employee', permissions: { dashboard: true } };
   await page.route('**/*', async route => {
     const req = route.request();
@@ -64,7 +66,8 @@ try {
     });
     if (path === '/webmail/messages') {
       if (authFailure) return route.fulfill({ status: 401, json: { code: 'MAIL_AUTH_FAILED', error: 'Mail authentication failed' } });
-      return ok({ messages: [] });
+      if (mailOffline) return route.fulfill({ status: 503, json: { error: 'Temporary failure' } });
+      return ok({ messages: incoming, total: incoming.length });
     }
     if (path === '/admin/webmail/users/2') return ok({ user: employee, defaults, accounts: [primary], account: primary });
     if (path.endsWith('/discover')) {
@@ -103,9 +106,23 @@ try {
   await page.locator('.wm-mail-picker').selectOption('second');
   await page.locator('.wm-workspace').waitFor();
   assert.ok(requests.some(r => r.path === '/webmail/messages' && r.id === 'second'));
+  // The 30-second state sync must never unmount a live reader or replace an unchanged list.
+  const shell = await page.locator('.wm-workspace').elementHandle();
+  const viewer = await page.locator('#wmViewPane').elementHandle();
+  const list = await page.locator('#wmMsgList').elementHandle();
   await refreshState();
-  await page.locator('.wm-workspace').waitFor();
+  assert.ok(await shell.evaluate(el => el.isConnected), 'Background sync removed the mailbox');
+  assert.ok(await list.evaluate(el => el.isConnected), 'Unchanged list was replaced');
   assert.equal(await page.locator('.wm-mail-picker').inputValue(), 'second');
+  incoming = [{ uid: 17, subject: 'Fresh mail', from: 'new@example.org', seen: false }];
+  await refreshState();
+  await page.locator('[data-wm-uid="17"]').waitFor();
+  assert.ok(await viewer.evaluate(el => el.isConnected), 'New mail removed the open reader');
+  mailOffline = true;
+  await refreshState();
+  assert.equal(await page.locator('[data-wm-uid="17"]').count(), 1);
+  assert.ok(await viewer.evaluate(el => el.isConnected));
+  mailOffline = false;
   await page.locator('#wmBtnSettings').click();
   await page.locator('[data-wm-stab="connection"]').click();
   assert.equal(await forbidden.count(), 0);
@@ -142,6 +159,49 @@ try {
   await refreshState();
   assert.equal(await nav.isVisible(), false);
   assert.ok(!requests.some(r => /\/webmail\/(connect|disconnect|discover)$/.test(r.path)));
+
+  // A bookmarked mailbox can disappear while the employee is signed out.
+  enabled = true;
+  await refreshState();
+  await page.evaluate(() => {
+    const timeout = AbortSignal.timeout;
+    AbortSignal.timeout = ms => {
+      if (ms !== 45000) return timeout.call(AbortSignal, ms);
+      AbortSignal.timeout = timeout;
+      return AbortSignal.abort(new DOMException('Mocked network timeout', 'TimeoutError'));
+    };
+    go('mail');
+  });
+  await page.locator('#wmStatusRetry').click();
+  await page.locator('.wm-workspace').waitFor();
+  await page.evaluate(() => go('mail/missing'));
+  await page.locator('.wm-workspace').waitFor();
+  assert.equal(requests.filter(r => r.path === '/webmail/status' && r.id === 'missing').length, 1);
+  assert.equal(new URL(page.url()).hash, '#mail');
+  // The dedicated app stays at /mail on revocation, without displaying old content or asking for credentials.
+  await page.goto(origin + '/mail');
+  await page.locator('.wm-workspace').waitFor();
+  accounts = [];
+  await refreshState();
+  await page.locator('.wm-connect-card').waitFor();
+  assert.equal(await forbidden.count(), 0);
+  assert.equal(await page.locator('#wmViewPane, [data-wm-uid]').count(), 0);
+  const unassigned = await page.locator('.wm-connect-card').elementHandle();
+  await refreshState();
+  assert.ok(await unassigned.evaluate(el => el.isConnected));
+  accounts = [{ ...primary, status: 'needs_reauth' }];
+  await refreshState();
+  await page.locator('#wmStripTestBtn').waitFor();
+  const blocked = await page.locator('#wmStripTestBtn').elementHandle();
+  await refreshState();
+  assert.ok(await blocked.evaluate(el => el.isConnected));
+  accounts = [primary];
+  await refreshState();
+  await page.locator('.wm-workspace').waitFor();
+  assert.equal(new URL(page.url()).pathname, '/mail');
+  assert.equal(await forbidden.count(), 0);
+  await page.goto(origin + '/#dashboard');
+  await page.locator('#app:not([hidden])').waitFor();
 
   // Only the super admin editor may show credentials or discover a server.
   const editor = role => page.evaluate(async access => {
