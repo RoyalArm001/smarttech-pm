@@ -139,6 +139,8 @@ try {
       assert.equal(await page.locator('.sys-stage-item').count(), 8, 'system must show 8 stage steps');
       const bodyText = await page.locator('#view').textContent();
       assert.doesNotMatch(bodyText, /HiddenPass999/);
+      assert.ok(bodyText.includes('v2.6') && !bodyText.includes('v2.6.0'), 'System updates view must display two-part v2.6');
+      assert.ok(bodyText.includes('v1.8') && !bodyText.includes('v1.8.6'), 'Failure diagnostic must display two-part v1.8');
     }
     if (hash === 'system/backups') {
       assert.equal(await page.locator('[data-restore-bk]').count(), 0, 'backups tab must not render destructive DB restore buttons');
@@ -340,6 +342,55 @@ try {
   await page.locator('#btnUpdCancel').click();
   await page.locator('#globalUpdateNotice').waitFor({ state: 'hidden' });
   await page.evaluate(() => window.scrollTo(0, 0));
+
+  // Verify inline remote check button works cleanly without deploymentRoot and topbar SVG download popover works across desktop/mobile & RU/EN/AM
+  const chkResp = page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/api/v1/system/check') && r.request().method() === 'POST');
+  await page.locator('[data-act="system-action"][data-action="check"]').click();
+  const checked = await chkResp;
+  assert.equal(checked.status(), 200);
+  await page.waitForTimeout(200);
+
+  const shotDir = process.env.SCREENSHOT_DIR ? path.resolve(process.env.SCREENSHOT_DIR) : '';
+  if (shotDir) fs.mkdirSync(shotDir, { recursive: true });
+  for (const vp of [{ width: 1366, height: 800, tag: 'desktop' }, { width: 390, height: 844, tag: 'mobile' }]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.evaluate(() => { window.scrollTo(0, 0); window.dispatchEvent(new Event('scroll')); });
+    await page.waitForFunction(() => !document.querySelector('#preferences')?.classList.contains('is-scroll-collapsed'));
+    await page.waitForTimeout(260);
+    await setUiLang(page, 'am');
+    await page.locator('#quickInstallPwaBtn').waitFor({ state: 'visible' });
+    await page.locator('#quickInstallPwaBtn').click();
+    await page.locator('#quickAppsPopover').waitFor({ state: 'visible' });
+    await page.waitForTimeout(260);
+    const appItems = await page.evaluate(() => {
+      const pop = document.querySelector('#quickAppsPopover');
+      const r = pop.getBoundingClientRect();
+      return {
+        winSvg: Boolean(pop.querySelector('[data-app-dl="windows"] svg.top-apps-svg')),
+        phoneSvg: Boolean(pop.querySelector('[data-app-dl="android"] svg.top-apps-svg')),
+        pwaSvg: Boolean(pop.querySelector('[data-app-dl="pwa"] svg.top-apps-svg')),
+        mailPwaSvg: Boolean(pop.querySelector('[data-app-dl="mail-pwa"] svg.top-apps-svg')),
+        leftOk: r.left >= 0,
+        rightOk: r.right <= window.innerWidth + 1,
+        widthOk: r.width > 180,
+      };
+    });
+    assert.deepEqual(appItems, {
+      winSvg: true,
+      phoneSvg: true,
+      pwaSvg: true,
+      mailPwaSvg: true,
+      leftOk: true,
+      rightOk: true,
+      widthOk: true,
+    }, `Topbar download popover must render Windows/Phone/PWA SVGs cleanly (${vp.tag})`);
+    if (shotDir) {
+      await page.screenshot({ path: path.join(shotDir, `topbar-apps-${vp.tag}.png`) });
+    }
+    await page.keyboard.press('Escape');
+    await page.locator('#quickAppsPopover').waitFor({ state: 'hidden' });
+  }
+  await setUiLang(page, 'ru');
 
   // Employee Management filter bar layout verification across HY / RU / EN and Desktop / Tablet / Mobile
   for (const lang of ['ru', 'en', 'am']) {

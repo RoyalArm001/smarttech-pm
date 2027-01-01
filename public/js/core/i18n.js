@@ -2,7 +2,28 @@
 
 (() => {
   const entries = [
+    ['Скачать приложение', 'Download application', 'Ներբեռնել հավելվածը'],
+    ['Выберите платформу для установки', 'Choose a platform to install', 'Ընտրեք տեղադրման հարթակը'],
+    ['Mail Bebest — Windows', 'Mail Bebest — Windows', 'Mail Bebest — Windows'],
+    ['Установщик для Windows x64 (.exe)', 'Windows x64 installer (.exe)', 'Windows x64 տեղադրիչ (.exe)'],
+    ['Mail Bebest — Телефон', 'Mail Bebest — Phone', 'Mail Bebest — Հեռախոս'],
+    ['Android APK · Установить на телефон', 'Android APK · Install on phone', 'Android APK · Տեղադրել հեռախոսում'],
+    ['Веб-приложение (PWA)', 'Web app (PWA)', 'Վեբ հավելված (PWA)'],
+    ['Установить в браузер / на экран', 'Install in browser / home screen', 'Տեղադրել դիտարկիչում / էկրանին'],
+    ['Установить Mail Bebest (PWA)', 'Install Mail Bebest (PWA)', 'Տեղադրել Mail Bebest (PWA)'],
+    ['Скачивание Mail Bebest для Windows…', 'Downloading Mail Bebest for Windows…', 'Mail Bebest-ը Windows-ի համար ներբեռնվում է…'],
+    ['Скачивание Mail Bebest для Android…', 'Downloading Mail Bebest for Android…', 'Mail Bebest-ը Android-ի համար ներբեռնվում է…'],
+    ['Установщик Windows пока не загружен', 'Windows installer is not uploaded yet', 'Windows տեղադրիչը դեռ վերբեռնված չէ'],
+    ['APK-файл пока не загружен', 'APK file is not uploaded yet', 'APK ֆայլը դեռ վերբեռնված չէ'],
+    ['Обновлений не найдено: установлена актуальная версия', 'No updates found: you are on the latest version', 'Թարմացումներ չեն գտնվել․ արդի տարբերակն արդեն տեղադրված է'],
+    ['Ошибка проверки', 'Check error', 'Ստուգման սխալ'],
+    ['Ошибка Git fetch', 'Git fetch error', 'Git fetch սխալ'],
+    ['Ошибка fetch', 'Fetch error', 'Fetch սխալ'],
+    ['Модуль проверки релизов недоступен', 'Release check module is unavailable', 'Թողարկումների ստուգման մոդուլը հասանելի չէ'],
+    ['Стабильный релиз Smart Tech PM на GitHub пока не опубликован (HTTP 404)', 'No stable Smart Tech PM release is published on GitHub yet (HTTP 404)', 'GitHub-ում Smart Tech PM-ի կայուն թողարկումը դեռ հրապարակված չէ (HTTP 404)'],
+    ['Обновлений не найдено', 'No updates found', 'Թարմացումներ չեն գտնվել'],
     ['Mail Bebest — Корпоративная почта', 'Mail Bebest — Corporate Mail', 'Mail Bebest — Կորպորատիվ փոստ'],
+    ['Скачать для Windows', 'Download for Windows', 'Ներբեռնել Windows-ի համար'],
     ['Установить Mail Bebest', 'Install Mail Bebest', 'Տեղադրել Mail Bebest-ը'],
     ['Установить приложение Mail Bebest', 'Install Mail Bebest app', 'Տեղադրել Mail Bebest հավելվածը'],
     ['Приложение Mail Bebest установлено', 'Mail Bebest app installed', 'Mail Bebest հավելվածը տեղադրված է'],
@@ -3312,6 +3333,12 @@
     ['Определять серверы по адресу почты', 'Detect servers from the email address', 'Ավտոմատ գտնել սերվերներն ըստ էլ․ հասցեի'],
     ['Неверный логин или пароль почтового ящика. Обновите данные подключения.', 'Check your mailbox address and password.', 'Ստուգեք փոստարկղի հասցեն և գաղտնաբառը։'],
     ['Неверный логин или пароль почтового ящика', 'Incorrect mailbox address or password', 'Փոստարկղի հասցեն կամ գաղտնաբառը սխալ է'],
+    ['Повторить поиск', 'Search again', 'Կրկնել որոնումը'],
+    ['Использовать серверы организации', 'Use company servers', 'Օգտագործել կազմակերպության սերվերները'],
+    ['Разрешить для организации', 'Allow for the organization', 'Թույլատրել կազմակերպության համար'],
+    ['Укажите полный адрес почты', 'Enter the full email address', 'Մուտքագրեք ամբողջական էլ․ հասցեն'],
+    ['Серверы найдены. Для подключения добавьте их в список разрешённых серверов организации.', 'Servers found. Add them to the organization’s allowed servers to connect.', 'Սերվերները գտնվել են։ Միանալու համար դրանք ավելացրեք կազմակերպության թույլատրված սերվերների ցանկին։'],
+    ['Не удалось определить серверы. Проверьте адрес или повторите поиск.', 'Could not detect mail servers. Check the address or search again.', 'Չհաջողվեց գտնել սերվերները։ Ստուգեք հասցեն կամ կրկնեք որոնումը։'],
     ['Поиск серверов…', 'Looking for servers…', 'Սերվերների որոնում…'],
     ['Серверы не найдены или не разрешены. Укажите их вручную.', 'No permitted servers found. Enter them manually.', 'Թույլատրված սերվերներ չգտնվեցին։ Մուտքագրեք դրանք ձեռքով։'],
     ['Проверка не пройдена. Проверьте пароль и серверы. Изменения не сохранены.', 'Connection failed. Check the password and servers. Changes were not saved.', 'Չհաջողվեց միանալ։ Ստուգեք գաղտնաբառն ու սերվերները։ Փոփոխությունները չեն պահպանվել։'],
@@ -3399,6 +3426,16 @@
     ['Обратиться в поддержку', 'Contact Support', 'Դիմել աջակցման բաժին'],
     ['Удалённое добавление логинов, паролей и ремонт подключений', 'Remote credential setup and connection repair for employees', 'Աշխատակիցների մուտքանունների, գաղտնաբառերի հեռակա ավելացում և միացման ուղղում'],
     ['Управление почтовым ящиком выполняется только администратором', 'Mailbox management is restricted to administrators', 'Փոստարկղի կառավարումը կատարվում է միայն ադմինիստրատորի կողմից'],
+    ['Подключение Mail Bebest', 'Mail Bebest Sign-In', 'Mail Bebest-ի միացում'],
+    ['Вход в Mail Bebest через bebest.am', 'Sign in to Mail Bebest via bebest.am', 'Մուտք Mail Bebest՝ bebest.am-ով'],
+    ['Приложение', 'Application', 'Հավելված'],
+    ['После подтверждения приложение автоматически получит вашу корпоративную почту с bebest.am', 'After confirmation the app will automatically receive your corporate mailbox from bebest.am', 'Հաստատումից հետո հավելվածը ավտոմատ կստանա ձեր կորպորատիվ փոստը bebest.am-ից'],
+    ['Нажмите кнопку ниже, чтобы подтвердить безопасный одноразовый вход в приложение Mail Bebest и автоматически загрузить вашу почту.', 'Click the button below to confirm secure one-time sign-in to the Mail Bebest app and automatically load your mail.', 'Սեղմեք ստորևի կոճակը՝ Mail Bebest հավելվածում անվտանգ միանգամյա մուտքը հաստատելու և ձեր փոստը ավտոմատ ստանալու համար։'],
+    ['Подключить и вернуться в приложение', 'Connect & Return to App', 'Միացնել և վերադառնալ հավելված'],
+    ['Открыть Mail Bebest', 'Open Mail Bebest', 'Բացել Mail Bebest-ը'],
+    ['Некорректный или устаревший запрос авторизации приложения Mail Bebest. Откройте вход в приложении и повторите попытку.', 'Invalid or expired Mail Bebest authorization request. Restart sign-in from the app and try again.', 'Mail Bebest հավելվածի մուտքագրման հարցումը սխալ է կամ հնացած։ Սկսեք մուտքը հավելվածից և փորձեք կրկին։'],
+    ['Подтверждено! Возвращаемся в приложение Mail Bebest…', 'Confirmed! Returning to the Mail Bebest app…', 'Հաստատված է։ Վերադառնում ենք Mail Bebest հավելված…'],
+    ['Не удалось подтвердить вход', 'Failed to confirm sign-in', 'Չհաջողվեց հաստատել մուտքը'],
     ['Архив писем', 'Archive', 'Արխիվ'],
     ['Авто', 'Auto', 'Ավտո'],
     ['Подпись', 'Signature', 'Ստորագրություն'],
@@ -3768,6 +3805,22 @@
       }
     }
   }).observe(document.documentElement, { childList: true, subtree: true });
+
+  const VERSION_RE = /^v?(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})(?:\.(0|[1-9]\d{0,7}))?(?:-[0-9A-Za-z.-]+)?$/;
+  function formatDisplayVersion(raw) {
+    const s = String(raw ?? '').trim();
+    if (!s || s === '__APP_VERSION__') return '';
+    const m = VERSION_RE.exec(s);
+    return m ? `${m[1]}.${m[2]}` : s.replace(/^v/i, '');
+  }
+
+  window.SmartTechVersion = Object.freeze({
+    format: formatDisplayVersion,
+    tag: raw => {
+      const v = formatDisplayVersion(raw);
+      return v ? `v${v}` : '';
+    },
+  });
 
   window.AppI18n = {
     get language() { return language; },

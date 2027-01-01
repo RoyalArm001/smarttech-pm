@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.6 — 2027-01-01
+
+**Two-Part Release Versioning & Automatic Mail Server Discovery Improvements (Schema `036`)**
+
+- **Unified Two-Part Versioning (`lib/versioning.mjs`, `lib/operations.mjs`, `lib/release.mjs`, `scripts/build.mjs`, `version.json`, `package.json`, `package-lock.json`, `public/manifest.webmanifest`, `public/mail-manifest.webmanifest`, `.github/workflows/ci.yml`):**
+  - Transitioned public Smart Tech PM & Mail Bebest release numbering from 3-part to two-part `MAJOR.MINOR` (`2.6 → 2.7 → 2.8 → 2.9 → 3.0`, keeping `minor` in `0..9`) while retaining `technicalVersion` (`2.6.0`) strictly for npm SemVer metadata (`package.json`, `package-lock.json`).
+  - Added single-source `formatDisplayVersion` / `formatDisplayTag` (`2.5.2 → 2.5`, `2.6.0 → 2.6`, `3.0.0 → 3.0`) across `Smart Tech PM` and `Mail Bebest` footers, Settings, Admin Update Center, update notifications, diagnostics, and both PWA manifests/service workers while preserving full numeric comparison (`2.5.1 < 2.5.2 < 2.6`), rollback/backup compatibility, and existing DB schema (`36`), API (`1`), and frozen `v2.5.2` release artifacts.
+- **Automatic Mail Server Discovery Hardening & Dual Client Sign-In (`src/webmail/webmail-discovery.mjs`, `src/webmail/webmail-routes.mjs`, `src/auth/auth.mjs`, `src/routes/routes.mjs`, `desktop/windows/` V2.2, `mobile/mail-android/` V2.2):**
+  - Kept automatic server discovery enabled by default (`autoServer`), expanded provider/MX recognition (`yandex`, `mail.ru`, `zoho`, `live/msn`, plus Google Workspace / Microsoft 365 / Yandex 360 cloud MX aliases without trusting arbitrary MX hosts), increased DNS retry tolerance, and surfaced explicit toast/focus guidance when administrator server approval or address verification is required before saving.
+  - Added `POST /api/auth/mail-app/{authorize,exchange}` PKCE `S256` handoff (`#mail-app-auth`) and direct TLS IMAP/SMTP + BlueMail notifications setup wizard (`Direct Push`, `Frequent Fetch`, `Manual`) in Mail Bebest Windows V2.2 and Android V2.2.
+- **Remote Update Checking Reliability & Top-Bar Platform Download Popover (`lib/release.mjs`, `src/routes/routes.mjs`, `src/routes/system-admin-routes.mjs`, `public/index.html`, `public/js/admin/system-admin.js`, `public/js/core/app.js`, `public/js/core/i18n.js`, `public/styles/app.css`):**
+  - Fixed `POST /api/system/check` failing with HTTP 503 on standalone/cPanel checkouts without `deploymentRoot`, prevented orphaned `queued`/`running` jobs (>15 min) from locking Update Center in permanent `409 BUSY`, parallelized Git fetch + GitHub Releases lookup with sanitized `remoteCheckError` & `git.fetchError` reporting, and updated `githubSource.latest()` to ignore non-PM companion release tags while keeping `v*` validation fail-closed.
+  - Added authenticated `GET /api/apps/downloads`, `/api/apps/windows/download`, and `/api/apps/android/download` endpoints (streaming local installers or redirecting securely to verified GitHub Release assets) and replaced the single PWA button in `#topBarCollapsibles` with the `#quickAppsPopover` menu featuring custom Windows, Phone (Android APK), and PWA SVG download options across RU/EN/AM, light/dark themes, and mobile/desktop viewports.
+
 ## 2.5.2 — 2027-01-01
 
 **Stable inbox refresh and independent Mail Bebest windows (Schema `036`)**

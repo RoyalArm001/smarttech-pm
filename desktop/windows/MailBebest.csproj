@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <Product>Mail Bebest</Product>
+    <Version>2.2.0</Version>
+    <Company>Smart Tech LLC</Company>
+    <ApplicationIcon>MailBebest.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Velopack" Version="1.2.161" />
+    <Resource Include="../../public/assets/icons/mail-icon-192.png" Link="Mail.png" />
+  </ItemGroup>
+</Project>

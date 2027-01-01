@@ -18,7 +18,7 @@ import { registerSystemAdminRoutes } from '../../src/routes/system-admin-routes.
 import { HttpError } from '../../src/core/validation.mjs';
 import { openOperations, enqueue, save as saveSetting } from '../../lib/operations.mjs';
 import { verifyInstalled } from '../../lib/recovery.mjs';
-import { inspect, pack } from '../../lib/release.mjs';
+import { githubSource, inspect, pack } from '../../lib/release.mjs';
 import { connectMysqlWire, MAX_WIRE_RESPONSE_BYTES } from '../../src/db/mysql-wire.mjs';
 import { upsertIntegration } from '../../src/integrations/integrations-store.mjs';
 import { runCpanelGitSync } from '../../lib/autoupdate.mjs';
@@ -964,6 +964,122 @@ test('SQLite backup exports historical warning/error/info audit_logs with valid 
     assert.equal(ov.updates.failureDiagnostics.affectedStage, 'backup');
     assert.equal(ov.updates.failureDiagnostics.failingTable, 'audit_logs');
     assert.match(ov.updates.failureDiagnostics.failingConstraint, /CHECK constraint failed/i);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('Remote update check runs inline without deploymentRoot, expires stale queued jobs, ignores companion-app latest release, and serves platform installers', async () => {
+  // 1. githubSource().latest() ignores companion-app releases when /releases/latest is non-PM tag
+  const validPacked = pack(process.cwd());
+  const validDigest = 'sha256:' + crypto.createHash('sha256').update(validPacked).digest('hex');
+  const companionFallback = githubSource('RoyalArm001/smarttech-pm', '', {
+    fetchImpl: async url => {
+      if (url.endsWith('/releases/latest')) {
+        return new Response(JSON.stringify({ tag_name: 'mail-windows', assets: [] }), { status: 200 });
+      }
+      if (url.includes('/releases?per_page=15')) {
+        return new Response(JSON.stringify([
+          { tag_name: 'mail-windows', prerelease: true, draft: false, assets: [] },
+          {
+            tag_name: 'v2.6',
+            prerelease: false,
+            draft: false,
+            published_at: '2027-01-01T00:00:00Z',
+            assets: [{ id: 10, state: 'uploaded', name: 'smarttech-pm.json', size: validPacked.length, digest: validDigest }],
+          },
+          {
+            tag_name: 'v2.7',
+            prerelease: false,
+            draft: false,
+            published_at: '2027-01-02T00:00:00Z',
+            assets: [{ id: 11, state: 'uploaded', name: 'smarttech-pm.json', size: validPacked.length, digest: validDigest }],
+          },
+        ]), { status: 200 });
+      }
+      return new Response('', { status: 404 });
+    },
+  });
+  const scanned = await companionFallback.latest();
+  assert.equal(scanned.version, '2.7');
+  assert.equal(scanned.asset, 11);
+
+  // 2. Inline remote update check & stale queued job recovery + app download routes
+  const fx = mkFixture();
+  try {
+    const users = seedUsers(fx.db);
+    assert.equal(Boolean(fx.cfg.deploymentRoot), false, 'Standalone fixture has no deploymentRoot');
+
+    let nextVer = '9.9';
+    let shouldFailRemote = false;
+    const routes = createRoutes(fx.db, fx.cfg, {
+      githubSourceFactory: () => ({
+        async latest() {
+          if (shouldFailRemote) {
+            throw Object.assign(new Error('GitHub returned HTTP 404'), { code: 'GITHUB_HTTP_404' });
+          }
+          return {
+            version: nextVer,
+            published: '2027-01-02T00:00:00Z',
+            notes: 'Inline check release',
+            asset: 99,
+            digest: validDigest,
+          };
+        },
+      }),
+      appReleaseResolver: async kind => (kind === 'windows'
+        ? { kind, redirectUrl: 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/MailBebest-win-Setup.exe', filename: 'MailBebest-win-Setup.exe', version: '2.2', sizeBytes: 123456, source: 'github' }
+        : { kind, redirectUrl: 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-android/MailBebest-V2.2.apk', filename: 'MailBebest-V2.2.apk', version: '2.2', sizeBytes: 65432, source: 'github' }),
+    });
+
+    // Inline check succeeds without 503 even when deploymentRoot is unset
+    const { result: chk1 } = await callRoute(routes, 'POST', '/api/system/check', { user: users.sa, body: {} });
+    assert.equal(chk1.ok, true);
+    assert.equal(chk1.checkedInline, true);
+    assert.equal(chk1.available, true);
+    assert.equal(chk1.latest.version, '9.9');
+    assert.equal(chk1.remoteCheckError, null);
+
+    // Offline / 404 records sanitized remoteCheckError without losing cached offer or throwing 503
+    shouldFailRemote = true;
+    const { result: chkErr } = await callRoute(routes, 'POST', '/api/system/check', { user: users.sa, body: {} });
+    assert.equal(chkErr.ok, false);
+    assert.equal(chkErr.checkedInline, true);
+    assert.match(chkErr.error, /HTTP 404/);
+    const { result: sysErr } = await callRoute(routes, 'GET', '/api/system', { user: users.sa });
+    assert.match(sysErr.remoteCheckError?.message || '', /HTTP 404/);
+
+    // Fresh queued job enforces 409 BUSY, whereas stale >15m queued job expires cleanly and lets check run
+    const opsDb = openOperations(fx.cfg.sharedDir);
+    let freshId;
+    try {
+      freshId = enqueue(opsDb, 'backup', String(users.sa.id));
+    } finally {
+      opsDb.close();
+    }
+    await assert.rejects(
+      () => callRoute(routes, 'POST', '/api/system/check', { user: users.sa, body: {} }),
+      err => err.status === 409
+    );
+    const opsDb2 = openOperations(fx.cfg.sharedDir);
+    try {
+      opsDb2.prepare("UPDATE jobs SET created = datetime('now', '-25 minutes') WHERE id = ?").run(freshId);
+    } finally {
+      opsDb2.close();
+    }
+    shouldFailRemote = false;
+    const { result: chkRecovered } = await callRoute(routes, 'POST', '/api/system/check', { user: users.sa, body: {} });
+    assert.equal(chkRecovered.ok, true);
+    assert.equal(chkRecovered.remoteCheckError, null);
+
+    // Platform app downloads enforce auth and return catalog + download stream / redirect
+    await assert.rejects(() => callRoute(routes, 'GET', '/api/apps/downloads', {}), err => err.status === 401);
+    const { result: catalog } = await callRoute(routes, 'GET', '/api/apps/downloads', { user: users.emp });
+    assert.equal(catalog.windows.available, true);
+    assert.equal(catalog.windows.downloadUrl, '/api/apps/windows/download');
+    assert.equal(catalog.android.available, true);
+    assert.equal(catalog.android.downloadUrl, '/api/apps/android/download');
+    assert.equal(catalog.pwa.mailUrl, '/mail');
   } finally {
     fx.cleanup();
   }

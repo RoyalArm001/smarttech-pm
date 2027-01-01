@@ -1,10 +1,12 @@
 {
-  "version": "2.5.2",
-  "releaseTitle": "v2.5.2 — Stable inbox refresh and independent Mail Bebest windows (Schema 036)",
+  "version": "2.6",
+  "releaseTitle": "v2.6 — Two-part release versioning and reliable mail server discovery (Schema 036)",
   "versionPolicy": {
-    "scheme": "three-digit-0-9",
+    "scheme": "two-part-0-9",
+    "effectiveFrom": "2.6",
     "minorMax": 9,
-    "patchMax": 9
+    "displayParts": 2,
+    "technicalScheme": "three-part-npm"
   },
   "api": 1,
   "schema": {

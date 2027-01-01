@@ -33,6 +33,7 @@ try {
   let authFailure = false;
   let incoming = [];
   let mailOffline = false;
+  let discoveryFails = false, approved = false, firstMailbox = false;
   const employee = { id: 2, name: 'Example', email: primary.email, access: 'employee', permissions: { dashboard: true } };
   await page.route('**/*', async route => {
     const req = route.request();
@@ -69,9 +70,22 @@ try {
       if (mailOffline) return route.fulfill({ status: 503, json: { error: 'Temporary failure' } });
       return ok({ messages: incoming, total: incoming.length });
     }
-    if (path === '/admin/webmail/users/2') return ok({ user: employee, defaults, accounts: [primary], account: primary });
-    if (path.endsWith('/discover')) {
+    if (path === '/admin/webmail/users/2') return ok({
+      user: employee, defaults, accounts: firstMailbox ? [] : [primary], account: firstMailbox ? {} : primary,
+    });
+    if (path.endsWith('/allow-servers')) {
       requests.at(-1).body = req.postDataJSON();
+      approved = true;
+      return ok({ ok: true });
+    }
+    if (path.endsWith('/discover')) {
+      const body = req.postDataJSON();
+      requests.at(-1).body = body;
+      if (discoveryFails) return route.fulfill({ status: 422, json: { code: 'MAIL_DISCOVERY_FAILED' } });
+      if (body.email.endsWith('@external.test')) {
+        return ok({ ...defaults, imapHost: 'mail.external.test', smtpHost: 'mail.external.test',
+          ...(!approved ? { needsApproval: ['mail.external.test'] } : {}) });
+      }
       return ok(defaults);
     }
     return ok({});
@@ -213,12 +227,66 @@ try {
   assert.equal(await editor('admin'), false);
   assert.equal(await forbidden.count(), 0);
   assert.equal(await editor('super_admin'), true);
+  assert.ok(await page.locator('[name=autoServer]').isChecked());
+  assert.equal(await page.locator('[name=imapHost]').inputValue(), defaults.imapHost);
+  assert.equal(requests.filter(r => r.path.endsWith('/discover')).length, 0);
   await page.locator('[data-add-mail]').click();
   const form = page.locator('#wmAdmEmpForm');
   assert.equal(await form.locator('[name=password]').inputValue(), '');
   await form.locator('[name=email]').fill(extra.email);
   await form.getByText(/imap.example.org/).waitFor();
   assert.deepEqual(requests.find(r => r.path.endsWith('/discover')).body, { email: extra.email });
+  const auto = form.locator('[name=autoServer]');
+  const manual = form.locator('[data-mail-servers]');
+  const retry = form.locator('[data-mail-retry]');
+  const approval = form.locator('[data-mail-approve]');
+  discoveryFails = true;
+  await form.locator('[name=email]').fill('absent@other.test');
+  await retry.waitFor();
+  assert.ok(await auto.isChecked());
+  assert.equal(await manual.isVisible(), false);
+  discoveryFails = false;
+  await retry.click();
+  await form.getByText(/imap.example.org/).waitFor();
+  await form.locator('[name=email]').fill('user@external.test');
+  await approval.waitFor();
+  assert.equal(approved, false);
+  await form.locator('[name=password]').fill('browser-fixture-only');
+  await form.locator('#wmAdmEmpSave').click();
+  await page.locator('#toast.show').waitFor({ state: 'visible' });
+  assert.match(await page.locator('#toast').innerText(), /разреш|allow|թույլատր/i);
+  assert.equal(approved, false);
+  assert.ok(await approval.isVisible());
+  await approval.click();
+  await approval.waitFor({ state: 'hidden' });
+  await form.locator('[data-mail-hint]').getByText(/IMAP.*mail.external.test/).waitFor();
+  assert.equal(await form.locator('[name=smtpHost]').inputValue(), 'mail.external.test');
+  assert.deepEqual(requests.find(r => r.path.endsWith('/allow-servers')).body, { hosts: ['mail.external.test'] });
+  assert.ok(requests.filter(r => r.path.endsWith('/discover')).every(r => Object.keys(r.body).join() === 'email'));
+  assert.ok(await auto.isChecked());
+  await auto.uncheck();
+  assert.ok(await manual.isVisible());
+  await form.locator('[name=imapHost]').fill('custom.example.org');
+  await form.locator('[name=email]').fill(extra.email);
+  assert.equal(await form.locator('[name=imapHost]').inputValue(), 'custom.example.org');
+  discoveryFails = true;
+  await auto.check();
+  await form.locator('[data-mail-company]').click();
+  assert.ok(await manual.isVisible());
+  assert.equal(await form.locator('[name=imapHost]').inputValue(), defaults.imapHost);
+  assert.equal(await form.locator('[name=smtpHost]').inputValue(), defaults.smtpHost);
+  // First assignment: opening an employee with a pre-filled PM email should be enough.
+  firstMailbox = true;
+  discoveryFails = false;
+  await page.evaluate(() => AppI18n.setLanguage('am'));
+  await editor('super_admin');
+  await form.locator('[data-mail-hint]').getByText(/IMAP.*imap.example.org/).waitFor();
+  assert.equal(await form.locator('[name=email]').inputValue(), primary.email);
+  assert.ok(await auto.isChecked());
+  assert.equal(await manual.isVisible(), false);
+  assert.equal(await form.locator('[name=imapPort]').inputValue(), '993');
+  assert.equal(await form.locator('[name=smtpPort]').inputValue(), '465');
+  if (process.env.WEBMAIL_DISCOVERY_SHOT) await form.screenshot({ path: process.env.WEBMAIL_DISCOVERY_SHOT });
   assert.deepEqual(errors, []);
   console.log('Managed Mail navigation, inboxes, recovery and super admin editor passed.');
 } finally {

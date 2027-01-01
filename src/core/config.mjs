@@ -665,6 +665,7 @@ export function loadConfig(env = process.env, { allowSetupMode = false, lenientS
     host,
     port,
     appRoot: APP_ROOT,
+    mailWindowsReleased: env.MAIL_WINDOWS_RELEASED === '1',
     deploymentRoot: env.APP_ROOT ? path.resolve(env.APP_ROOT) : null,
     repoRoot: (() => {
       const explicitRepo = env.SMARTTECH_REPO || env.GIT_REPO_DIR;

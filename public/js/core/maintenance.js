@@ -1,8 +1,10 @@
 'use strict';
 
 (() => {
+  const fmtVer = raw => (window.SmartTechVersion?.format ? window.SmartTechVersion.format(raw) : String(raw ?? '').replace(/^v/i, ''));
+  const fmtTag = raw => { const d = fmtVer(raw); return d ? `v${d}` : ''; };
   const initialBuild = document.querySelector('meta[name="app-build"]')?.content || '';
-  const initialVersion = document.querySelector('meta[name="app-version"]')?.content || '';
+  const initialVersion = fmtVer(document.querySelector('meta[name="app-version"]')?.content || '');
   const GUARD_KEY = 'smarttech-pwa-reload-guard';
   const GUARD_TTL_MS = 120_000;
   const POLL_TS_KEY = 'smarttech-maint-poll-ts';
@@ -275,7 +277,7 @@
     box.dataset.state = ls;
     box.className = `global-upd-notice is-${ls.replace(/_/g, '-')}`;
 
-    const verBadge = targetVer ? `<span class="global-upd-ver">${esc(tr('Версия'))}: <b>v${esc(targetVer)}</b></span>` : '';
+    const verBadge = targetVer ? `<span class="global-upd-ver">${esc(tr('Версия'))}: <b>${esc(fmtTag(targetVer))}</b></span>` : '';
     let headline = tr('SmartTech PM — Обновление системы');
     let bodyHtml = '';
     let extraHtml = '';
@@ -341,13 +343,13 @@
       } else if (ls === 'update_completed') {
         headline = tr('Обновление завершено');
         const newVer = status.completedVersion || status.version || targetVer;
-        bodyHtml = `<div class="global-upd-line">${esc(tr('Установлена новая версия'))}: <b>v${esc(newVer)}</b></div>
+        bodyHtml = `<div class="global-upd-line">${esc(tr('Установлена новая версия'))}: <b>${esc(fmtTag(newVer))}</b></div>
           <div class="global-upd-sub">${esc(tr('Активы приложения будут безопасно обновлены без потери сессии.'))}</div>`;
         extraHtml = `<button type="button" class="btn sm primary" id="globalUpdRefreshNow">${esc(tr('Обновить сейчас'))}</button>`;
       } else if (ls === 'previous_version_restored') {
         headline = tr('Предыдущая рабочая версия восстановлена');
         const restVer = status.restoredVersion || status.currentVersion || initialVersion;
-        bodyHtml = `<div class="global-upd-line">${esc(tr('Обновление не выполнено.'))} ${restVer ? `${esc(tr('Активная версия'))}: <b>v${esc(restVer)}</b>` : ''}</div>
+        bodyHtml = `<div class="global-upd-line">${esc(tr('Обновление не выполнено.'))} ${restVer ? `${esc(tr('Активная версия'))}: <b>${esc(fmtTag(restVer))}</b>` : ''}</div>
           <div class="global-upd-sub">${esc(tr('Учётные записи и данные сотрудников сохранены.'))}</div>`;
       } else if (ls === 'update_failed') {
         headline = tr('Обновление не выполнено');
@@ -426,8 +428,8 @@
             : 'Обновляем систему'
     );
     if (versionLine) {
-      const targetV = status.targetVersion ? `v${status.targetVersion}` : '';
-      const curV = status.currentVersion || status.version ? `v${status.currentVersion || status.version}` : '';
+      const targetV = fmtTag(status.targetVersion);
+      const curV = fmtTag(status.currentVersion || status.version);
       const parts = [];
       if (curV && targetV && curV !== targetV) parts.push(`${curV} → ${targetV}`);
       else if (targetV || curV) parts.push(targetV || curV);
@@ -530,7 +532,7 @@
       if (Number.isFinite(srvMs)) serverTimeOffsetMs = srvMs - Date.now();
     }
     const targetBuild = String(status.build || '');
-    const targetVersion = String(status.version || '');
+    const targetVersion = fmtVer(status.version || '');
     const targetKey = targetBuild || targetVersion;
     const buildChanged = Boolean(targetBuild && initialBuild && targetBuild !== initialBuild);
     const versionChanged = Boolean(targetVersion && initialVersion && targetVersion !== initialVersion);

@@ -1,0 +1,83 @@
+name: Mail Bebest for Windows
+on:
+  push:
+    tags: ['mail-win-v*']
+
+permissions:
+  contents: read
+concurrency:
+  group: mail-windows-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Validate tag and test offline
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content -Raw desktop/windows/MailBebest.csproj)).Project.PropertyGroup.Version
+          if ($env:GITHUB_REF_NAME -cnotmatch '^mail-win-v[0-9]+[.][0-9]+$' -or "mail-win-v$version" -cne "$($env:GITHUB_REF_NAME).0") {
+            throw 'Expected mail-win-vMAJOR.MINOR matching the Windows version'
+          }
+          dotnet build desktop/windows -c Debug
+          if ($LASTEXITCODE) { throw 'Debug build failed' }
+          $exe = Resolve-Path desktop/windows/bin/Debug/net10.0-windows/win-x64/MailBebest.exe
+          $p = Start-Process -FilePath $exe -ArgumentList @('--test','tmp/win-test') -WindowStyle Hidden -PassThru
+          if (!$p.WaitForExit(60000)) { throw 'Offline mail test timed out' }
+          Get-Content tmp/win-test/result.txt
+          if ($p.ExitCode -ne 0) { throw 'Offline mail test failed' }
+      - name: Package Windows x64
+        shell: pwsh
+        run: ./desktop/windows/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/windows/
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows
+          path: windows
+      - name: Publish installer and package before the update index
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $asset = (Get-Content -Raw windows/releases.win.json | ConvertFrom-Json).Assets[0]
+          $file = "windows/MailBebest-$($asset.Version)-full.nupkg"
+          if ((Get-FileHash $file).Hash -ne $asset.SHA256) { throw 'Update hash mismatch' }
+          gh release view mail-windows --json tagName
+          if ($LASTEXITCODE) {
+            gh release create mail-windows --target $env:GITHUB_SHA --prerelease --latest=false --title 'Mail Bebest for Windows' --notes 'Mail Bebest for Windows x64. Download MailBebest-win-Setup.exe.'
+            if ($LASTEXITCODE) { throw 'Release creation failed' }
+          } else {
+            $meta = gh release view mail-windows --json assets | ConvertFrom-Json
+            if ($LASTEXITCODE) { throw 'Release lookup failed' }
+            if ($meta.assets.name -contains 'releases.win.json') {
+              gh release download mail-windows -p releases.win.json -D previous
+              if ($LASTEXITCODE) { throw 'Could not check the current release' }
+              $old = (Get-Content -Raw previous/releases.win.json | ConvertFrom-Json).Assets[0]
+              if ([version]$asset.Version -le [version]$old.Version) { throw 'Expected a newer version' }
+            }
+          }
+          gh release upload mail-windows $file windows/MailBebest-win-Setup.exe windows/MailBebest-win.msi --clobber
+          if ($LASTEXITCODE) { throw 'Binary upload failed' }
+          gh release upload mail-windows windows/releases.win.json --clobber
+          if ($LASTEXITCODE) { throw 'Update index upload failed' }

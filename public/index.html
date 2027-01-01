@@ -25,9 +25,10 @@
     <span>Smart Tech</span>
   </button>
   <div class="top-bar-controls">
+    <div id="quickAppsPopover" class="top-profile-popover top-apps-popover" role="dialog" aria-label="Скачать приложение" hidden></div>
     <div class="top-bar-collapsibles" id="topBarCollapsibles">
       <div class="top-bar-collapsibles-inner">
-        <button type="button" class="btn sm icon-btn icon-accent" id="quickInstallPwaBtn" title="Установить приложение (PWA)" aria-label="Установить приложение (PWA)" hidden>
+        <button type="button" class="btn sm icon-btn icon-accent" id="quickInstallPwaBtn" aria-controls="quickAppsPopover" aria-expanded="false" aria-haspopup="dialog" title="Скачать / установить приложение" aria-label="Скачать / установить приложение" hidden>
           <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
           </svg>

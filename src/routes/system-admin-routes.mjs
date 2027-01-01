@@ -616,6 +616,13 @@ export function registerSystemAdminRoutes(route, deps) {
         latest: opsStatus?.latest || null,
         available: Boolean(opsStatus?.available),
         checkedAt: opsStatus?.checkedAt || null,
+        remoteCheckError: (() => {
+          try {
+            const opsDb = opsMod?.openOperations?.(cfg.sharedDir || cfg.dataRoot);
+            if (!opsDb) return null;
+            try { return opsMod.setting(opsDb, 'remoteCheckError') || null; } finally { opsDb.close(); }
+          } catch { return null; }
+        })(),
         git: opsStatus?.git ? {
           ...opsStatus.git,
           remoteUrl: opsStatus.git.remoteUrl ? sanitizeErrorMessage(opsStatus.git.remoteUrl, 260) : '',

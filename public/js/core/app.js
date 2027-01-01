@@ -112,6 +112,9 @@ async function api(method, url, body) {
   if (method === 'GET' && /^\/api\/webmail\/(?:status|folders|messages)(?:\?|$)/.test(url)
       && typeof window.AbortSignal?.timeout === 'function') {
     opt.signal = AbortSignal.timeout(45000);
+  } else if (method === 'POST' && /^\/api\/admin\/webmail\/users\/\d+\/discover$/.test(url)
+      && typeof window.AbortSignal?.timeout === 'function') {
+    opt.signal = AbortSignal.timeout(15000);
   }
   const res = await fetch(url.replace(/^\/api\//, '/api/v1/'), opt);
   let data = null;
@@ -291,6 +294,20 @@ function renderTopProfilePopover() {
       <button type="button" class="top-pop-theme" data-act="toggle-theme" title="${esc(themeLbl)}" aria-label="${esc(themeLbl)}">
         ${themeIconSvgMarkup(dark)}
       </button>
+    </div>
+    <div class="top-pop-apps-row" aria-label="${esc(AppI18n.translate('Скачать приложение'))}">
+      <button type="button" class="top-pop-app-btn" data-app-dl="windows" title="Mail Bebest — Windows (.exe)" aria-label="Mail Bebest — Windows (.exe)">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 4.6 11 3.5v7.8H3V4.6zm9-1.2L21 2v9.3h-9V3.4zM3 12.7h8v7.8l-8-1.1v-6.7zm9 0h9V22l-9-1.3v-8z"/></svg>
+        <span>Windows</span>
+      </button>
+      <button type="button" class="top-pop-app-btn" data-app-dl="android" title="Mail Bebest — Android (.apk)" aria-label="Mail Bebest — Android (.apk)">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 5.5h3"/><circle cx="12" cy="18" r="1" fill="currentColor" stroke="none"/></svg>
+        <span>Android</span>
+      </button>
+      <button type="button" class="top-pop-app-btn" data-app-dl="pwa" title="PWA" aria-label="PWA">
+        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2.4"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="M12 8v5"/><path d="m9.5 11.5 2.5 2.5 2.5-2.5"/></svg>
+        <span>PWA</span>
+      </button>
     </div>`;
 }
 
@@ -305,6 +322,7 @@ function toggleTopProfilePopover(force) {
     closeTopProfilePopover();
     return;
   }
+  closeQuickAppsPopover();
   renderTopProfilePopover();
   pop.hidden = false;
   topProfilePopoverOpen = true;
@@ -314,6 +332,7 @@ function toggleTopProfilePopover(force) {
 function setTopBarScrollCollapsed(collapsed) {
   const next = Boolean(collapsed && canCollapseTopBarOnScroll());
   if (!next && topProfilePopoverOpen) closeTopProfilePopover();
+  if (next) closeQuickAppsPopover();
   if (topBarScrollCollapsed === next) return;
   topBarScrollCollapsed = next;
   $('#preferences')?.classList.toggle('is-scroll-collapsed', next);
@@ -427,6 +446,10 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && topProfilePopoverOpen) {
     e.stopPropagation();
     closeTopProfilePopover({ restoreFocus: true });
+  }
+  if (e.key === 'Escape' && quickAppsPopoverOpen) {
+    e.stopPropagation();
+    closeQuickAppsPopover({ restoreFocus: true });
   }
 });
 
@@ -671,7 +694,9 @@ const dueCell = t => {
 };
 const deadlineCell = p => p.deadline && p.status !== 'done' && p.deadline < today() ? badge('⚠ ' + fmtDate(p.deadline), 'b-bad') : esc(fmtDate(p.deadline));
 
-const INITIAL_APP_VERSION = document.querySelector('meta[name="app-version"]')?.content || '';
+const fmtVer = raw => (window.SmartTechVersion?.format ? window.SmartTechVersion.format(raw) : String(raw ?? '').replace(/^v/i, ''));
+const fmtVerTag = raw => { const d = fmtVer(raw); return d ? `v${d}` : ''; };
+const INITIAL_APP_VERSION = fmtVer(document.querySelector('meta[name="app-version"]')?.content || '');
 const INITIAL_APP_BUILD = document.querySelector('meta[name="app-build"]')?.content || '';
 const PWA_DRAFTS_KEY = IS_MAIL_PWA ? 'smarttech-mail-pwa-drafts' : 'smarttech-pwa-drafts';
 const PWA_DRAFTS_TTL_MS = 120_000;
@@ -860,7 +885,7 @@ async function performPwaReload(nextBuild, { force = false } = {}) {
 
 function isReleaseNewer(nextBuild, nextVersion) {
   const cleanBuild = nextBuild && nextBuild !== '__APP_BUILD__' ? String(nextBuild) : '';
-  const cleanVer = nextVersion && nextVersion !== '__APP_VERSION__' ? String(nextVersion) : '';
+  const cleanVer = nextVersion && nextVersion !== '__APP_VERSION__' ? fmtVer(nextVersion) : '';
   const buildChanged = Boolean(cleanBuild && INITIAL_APP_BUILD && cleanBuild !== INITIAL_APP_BUILD);
   const versionChanged = Boolean(cleanVer && INITIAL_APP_VERSION && cleanVer !== INITIAL_APP_VERSION);
   const legacyUpgrade = Boolean(!INITIAL_APP_BUILD && !INITIAL_APP_VERSION && (cleanBuild || cleanVer));
@@ -875,8 +900,8 @@ function renderPwaClientUpdateBanner() {
     banner.innerHTML = '';
     return;
   }
-  const nextVer = availablePwaRelease.version ? `v${availablePwaRelease.version}` : '';
-  const curVer = appVersionLabel ? `v${appVersionLabel}` : '';
+  const nextVer = fmtVerTag(availablePwaRelease.version);
+  const curVer = fmtVerTag(appVersionLabel);
   const verHint = nextVer && nextVer !== curVer ? ` (${curVer ? `${curVer} → ` : ''}${nextVer})` : (nextVer ? ` (${nextVer})` : '');
   banner.innerHTML = `
     <div>
@@ -1025,7 +1050,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     if (event.source?.scriptURL && new URL(event.source.scriptURL).pathname !== (IS_MAIL_PWA ? '/mail-sw.js' : '/sw.js')) return;
     if (msg.type === 'smarttech:sw-waiting' || msg.type === 'smarttech:sw-activated' || msg.type === 'smarttech:sw-version') {
       if (!INITIAL_APP_VERSION && msg.version && msg.version !== '__APP_VERSION__') {
-        appVersionLabel = String(msg.version);
+        appVersionLabel = fmtVer(msg.version);
         renderFooters();
       }
       if (msg.type === 'smarttech:sw-waiting' || msg.type === 'smarttech:sw-activated' || isReleaseNewer(msg.build, msg.version).changed) {
@@ -1175,11 +1200,183 @@ async function triggerPwaInstallFlow() {
   }
   toast('Можно установить через меню браузера «Установить приложение»');
 }
+let quickAppsPopoverOpen = false;
+let quickAppsCatalog = null;
+let quickAppsCatalogLoadedAt = 0;
+
+function closeQuickAppsPopover({ restoreFocus = false } = {}) {
+  const pop = $('#quickAppsPopover');
+  const btn = $('#quickInstallPwaBtn');
+  if (!quickAppsPopoverOpen && (!pop || pop.hidden)) return;
+  quickAppsPopoverOpen = false;
+  if (pop) pop.hidden = true;
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) btn?.focus();
+}
+
+function formatAppBytesMb(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const mb = n / (1024 * 1024);
+  return `${mb >= 10 ? mb.toFixed(1) : Math.max(0.1, mb).toFixed(1)} ${AppI18n.translate('МБ')}`;
+}
+
+function appPlatformSvg(kind) {
+  if (kind === 'windows') {
+    return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 4.6 11 3.5v7.8H3V4.6zm9-1.2L21 2v9.3h-9V3.4zM3 12.7h8v7.8l-8-1.1v-6.7zm9 0h9V22l-9-1.3v-8z"/></svg>';
+  }
+  if (kind === 'android') {
+    return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 5.5h3"/><circle cx="12" cy="18" r="1" fill="currentColor" stroke="none"/></svg>';
+  }
+  return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2.4"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="M12 8v5"/><path d="m9.5 11.5 2.5 2.5 2.5-2.5"/></svg>';
+}
+
+function renderQuickAppsPopover() {
+  const pop = $('#quickAppsPopover');
+  if (!pop || !S.me) return;
+  const cat = quickAppsCatalog || {};
+  const win = cat.windows || { version: '2.2', available: true };
+  const andr = cat.android || { version: '2.2', available: true };
+  const pwaVer = cat.pwa?.version || (window.SmartTechVersion?.format?.(S.serverVersion) || '');
+  const winSub = [
+    AppI18n.translate('Установщик для Windows x64 (.exe)'),
+    win.version ? `v${esc(win.version)}` : '',
+    formatAppBytesMb(win.sizeBytes),
+  ].filter(Boolean).join(' · ');
+  const andrSub = [
+    AppI18n.translate('Android APK · Установить на телефон'),
+    andr.version ? `v${esc(andr.version)}` : '',
+    formatAppBytesMb(andr.sizeBytes),
+  ].filter(Boolean).join(' · ');
+  const pwaSub = [
+    AppI18n.translate('Установить в браузер / на экран'),
+    pwaVer ? `v${esc(pwaVer)}` : '',
+  ].filter(Boolean).join(' · ');
+
+  pop.setAttribute('aria-label', AppI18n.translate('Скачать приложение'));
+  pop.innerHTML = `
+    <div class="top-apps-head">
+      <div class="top-apps-title">${esc(AppI18n.translate('Скачать приложение'))}</div>
+      <div class="top-apps-sub">${esc(AppI18n.translate('Выберите платформу для установки'))}</div>
+    </div>
+    <div class="top-apps-list">
+      <button type="button" class="top-apps-item" data-app-dl="windows">
+        <span class="top-apps-ico is-win">${appPlatformSvg('windows')}</span>
+        <span class="top-apps-meta">
+          <span class="top-apps-name">${esc(AppI18n.translate('Mail Bebest — Windows'))}</span>
+          <span class="top-apps-desc">${esc(winSub)}</span>
+        </span>
+        <span class="top-apps-dl-arrow" aria-hidden="true">↓</span>
+      </button>
+      <button type="button" class="top-apps-item" data-app-dl="android">
+        <span class="top-apps-ico is-phone">${appPlatformSvg('android')}</span>
+        <span class="top-apps-meta">
+          <span class="top-apps-name">${esc(AppI18n.translate('Mail Bebest — Телефон'))}</span>
+          <span class="top-apps-desc">${esc(andrSub)}</span>
+        </span>
+        <span class="top-apps-dl-arrow" aria-hidden="true">↓</span>
+      </button>
+      <button type="button" class="top-apps-item" data-app-dl="pwa">
+        <span class="top-apps-ico is-pwa">${appPlatformSvg('pwa')}</span>
+        <span class="top-apps-meta">
+          <span class="top-apps-name">${esc(AppI18n.translate('Веб-приложение (PWA)'))}</span>
+          <span class="top-apps-desc">${esc(pwaSub)}</span>
+        </span>
+        <span class="top-apps-dl-arrow" aria-hidden="true">+</span>
+      </button>
+    </div>
+    <button type="button" class="top-apps-mail-pwa-link" data-app-dl="mail-pwa">
+      ${appPlatformSvg('pwa')}
+      <span>${esc(AppI18n.translate('Установить Mail Bebest (PWA)'))}</span>
+    </button>`;
+}
+
+async function ensureQuickAppsCatalog() {
+  if (quickAppsCatalog && (Date.now() - quickAppsCatalogLoadedAt) < 5 * 60_000) return quickAppsCatalog;
+  try {
+    quickAppsCatalog = await api('GET', '/api/apps/downloads');
+    quickAppsCatalogLoadedAt = Date.now();
+    if (quickAppsPopoverOpen) renderQuickAppsPopover();
+  } catch { /* keep defaults */ }
+  return quickAppsCatalog;
+}
+
+function triggerFileBrowserDownload(url, filename) {
+  const a = document.createElement('a');
+  a.href = url;
+  if (filename) a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+async function handleQuickAppDownloadAction(kind) {
+  closeQuickAppsPopover();
+  closeTopProfilePopover();
+  if (kind === 'pwa') {
+    await triggerPwaInstallFlow();
+    return;
+  }
+  if (kind === 'mail-pwa') {
+    window.location.href = '/mail';
+    return;
+  }
+  const cat = await ensureQuickAppsCatalog();
+  if (kind === 'windows') {
+    const win = cat?.windows;
+    if (win && win.available === false) {
+      toast(AppI18n.translate('Установщик Windows пока не загружен'), true);
+      return;
+    }
+    toast(AppI18n.translate('Скачивание Mail Bebest для Windows…'));
+    triggerFileBrowserDownload(win?.downloadUrl || '/api/apps/windows/download', win?.filename || 'MailBebest-win-Setup.exe');
+    return;
+  }
+  if (kind === 'android') {
+    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    if (isIos) {
+      await triggerPwaInstallFlow();
+      return;
+    }
+    const andr = cat?.android;
+    if (andr && andr.available === false) {
+      toast(AppI18n.translate('APK-файл пока не загружен'), true);
+      return;
+    }
+    toast(AppI18n.translate('Скачивание Mail Bebest для Android…'));
+    triggerFileBrowserDownload(andr?.downloadUrl || '/api/apps/android/download', andr?.filename || 'MailBebest.apk');
+  }
+}
+
+function toggleQuickAppsPopover(force) {
+  const pop = $('#quickAppsPopover');
+  const btn = $('#quickInstallPwaBtn');
+  if (!pop || !S.me) {
+    closeQuickAppsPopover();
+    return;
+  }
+  const next = typeof force === 'boolean' ? force : !quickAppsPopoverOpen;
+  if (!next) {
+    closeQuickAppsPopover();
+    return;
+  }
+  closeTopProfilePopover();
+  renderQuickAppsPopover();
+  pop.hidden = false;
+  quickAppsPopoverOpen = true;
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  ensureQuickAppsCatalog();
+}
+
 function renderPwaInstallUi() {
   const standalone = isStandalonePwa();
+  const isMailPwaMode = document.documentElement.dataset.appMode === 'mail-pwa';
+  const signedIn = Boolean(S.me && !S.setupMode);
   const canPrompt = Boolean(!standalone && (deferredPwaInstallPrompt || isIosSafariPwaCandidate()));
   const topBtn = $('#quickInstallPwaBtn');
-  if (topBtn) topBtn.hidden = !canPrompt;
+  if (topBtn) topBtn.hidden = isMailPwaMode ? !canPrompt : !signedIn;
+  if (topBtn?.hidden) closeQuickAppsPopover();
   const banner = $('#pwaInstallBanner');
   if (!banner) return;
   let dismissed = false;
@@ -1210,7 +1407,22 @@ function renderPwaInstallUi() {
     };
   }
 }
-$('#quickInstallPwaBtn')?.addEventListener('click', () => { triggerPwaInstallFlow(); });
+$('#quickInstallPwaBtn')?.addEventListener('click', e => {
+  e.stopPropagation();
+  toggleQuickAppsPopover();
+});
+document.addEventListener('pointerdown', e => {
+  if (!quickAppsPopoverOpen) return;
+  const pop = $('#quickAppsPopover');
+  const btn = $('#quickInstallPwaBtn');
+  if (!pop?.contains(e.target) && !btn?.contains(e.target)) closeQuickAppsPopover();
+});
+document.addEventListener('click', e => {
+  const appBtn = e.target.closest('[data-app-dl]');
+  if (!appBtn) return;
+  e.preventDefault();
+  handleQuickAppDownloadAction(appBtn.dataset.appDl);
+});
 window.addEventListener('beforeinstallprompt', event => {
   event.preventDefault();
   deferredPwaInstallPrompt = event;
@@ -1341,7 +1553,7 @@ function updateQuickActionIcons() {
   if ($('#topProfileBtn')) $('#topProfileBtn').hidden = !activeSession;
   if ($('#mobileDock')) $('#mobileDock').hidden = !S.me;
   if (!S.me) closeMobileSheet();
-  if (!activeSession) closeTopProfilePopover();
+  if (!activeSession) { closeTopProfilePopover(); closeQuickAppsPopover(); }
   syncTopBarScrollState();
   renderPwaInstallUi();
   renderPwaClientUpdateBanner();
@@ -2137,11 +2349,11 @@ async function checkUpdateOffer({ force = false } = {}) {
       banner.hidden = true;
       return;
     }
-    const label = offer.available ? `v${offer.latest.version}` : `+${offer.git.commitsAhead}`;
+    const label = offer.available ? fmtVerTag(offer.latest.version) : `+${offer.git.commitsAhead}`;
     banner.innerHTML = `
       <div>
         <b>${esc(AppI18n.translate('Доступно новое обновление'))}: ${esc(label)}</b>
-        <span class="sub">(${esc(AppI18n.translate('Текущая'))}: v${esc(offer.current)}) · ${esc(AppI18n.translate('Перед установкой создаётся зашифрованный backup.'))}</span>
+        <span class="sub">(${esc(AppI18n.translate('Текущая'))}: ${esc(fmtVerTag(offer.current))}) · ${esc(AppI18n.translate('Перед установкой создаётся зашифрованный backup.'))}</span>
       </div>
       <div class="hdr-actions">
         <button type="button" class="btn sm primary" id="btnOfferUpdateNow">Обновить сейчас</button>
@@ -2686,7 +2898,7 @@ function openMobileSheet({ preserveScroll = false } = {}) {
     <div class="mnav-footer">
       <div class="mnav-footer-head">
         ${canOpenView('settings') ? `<div class="mnav-section-title">${esc(AppI18n.translate('Настройки'))}</div>` : '<span></span>'}
-        ${appVersionLabel ? `<span class="mnav-version">v${esc(appVersionLabel)}</span>` : ''}
+        ${appVersionLabel ? `<span class="mnav-version">${esc(fmtVerTag(appVersionLabel))}</span>` : ''}
       </div>
       <div class="mnav-footer-stack">
         ${canOpenView('settings') ? `${navRow({ key: 'settings', label: 'Настройки', icon: 'settings', active: curBase === 'settings' })}<div class="mnav-footer-divider" aria-hidden="true"></div>` : ''}
@@ -2719,10 +2931,11 @@ function openMobileSheet({ preserveScroll = false } = {}) {
 
 /* ---------- Навигация ---------- */
 function canOpenView(name) {
-  const base = name.split('/')[0];
+  const base = String(name || '').split('?')[0].split('/')[0];
   if (base === 'unavailable') return true;
   if (base === 'help' || base === 'legal' || base === 'security-info') return true; // help & legal: every signed-in user
   if (S.setupMode) return base === 'setup' && isSuperAdmin();
+  if (base === 'mail-app-auth') return true;
   if (base === 'settings') return true; // personal settings: every signed-in user
   if (base === 'support') return isAdmin() || ['dashboard', 'projects', 'board', 'mine', 'worklogs', 'files', 'team'].some(hasPerm); // internal support & suggestions when workspace access is enabled
   if (base === 'task') return hasPerm('board') || hasPerm('projects');
@@ -2802,7 +3015,7 @@ try { applySidebarState(localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'); } ca
 
 function syncNavigation() {
   if (!canOpenView(view)) view = navigationFallback();
-  const base = view.split('/')[0], admin = adminViews.has(base);
+  const base = String(view || '').split('?')[0].split('/')[0], admin = adminViews.has(base);
   if (admin) lastAdminView = view; else if (base !== 'unavailable') lastWorkspaceView = view;
   if (location.hash.slice(1) !== view) history.replaceState(null, '', location.pathname + location.search + '#' + view);
   $('#app').dataset.area = admin ? 'admin' : 'workspace';
@@ -2852,7 +3065,7 @@ function syncNavigation() {
   syncSidebarTooltips();
   updateMailStatusIndicators();
 }
-function go(v) { closeMobileSheet(); closeTopProfilePopover(); closeEmpActionMenu(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); if (window.scrollY > 0) window.scrollTo(0, 0); syncTopBarScrollState(); }
+function go(v) { closeMobileSheet(); closeTopProfilePopover(); closeQuickAppsPopover(); closeEmpActionMenu(); view = canOpenView(v) ? v : navigationFallback(); if (location.hash.slice(1) !== view) location.hash = view; render(); if (window.scrollY > 0) window.scrollTo(0, 0); syncTopBarScrollState(); }
 function onLocationRouteChange() {
   const next = location.hash.slice(1) || navigationFallback();
   if (next !== view) {
@@ -2916,7 +3129,8 @@ function render() {
   if (!S.me) return;
   renderRevision++;
   syncNavigation();
-  const [base, arg] = view.split('/');
+  const [basePart, arg] = view.split('/');
+  const [base, queryPart] = basePart.split('?');
   if (base !== 'chat' && view !== 'settings/integrations') window.SmartTechIntegrations?.stopAllTimers();
   else if (base !== 'chat') window.SmartTechIntegrations?.stopChatSync();
   if (base !== 'system') window.SmartTechSystemAdmin?.stopPolling?.();
@@ -2926,6 +3140,7 @@ function render() {
     renderedBase = base;
     $('#view').innerHTML = `<div class="panel empty" aria-busy="true">${esc(AppI18n.translate('Загрузка…'))}</div>`;
   }
+  if (base === 'mail-app-auth') return renderMailAppAuth(queryPart || '');
   if (base === 'admin') return renderAdmin();
   if (base === 'unavailable') {
     setHeader('Рабочее пространство');
@@ -3024,6 +3239,96 @@ function render() {
     }
   }
 }
+
+function renderMailAppAuth(rawQuery = '') {
+  const t = s => AppI18n.translate(s);
+  setHeader(t('Подключение Mail Bebest'));
+  const params = new URLSearchParams(rawQuery || (String(view || '').split('?')[1] || ''));
+  const platform = String(params.get('platform') || '').trim().toLowerCase();
+  const redirectUri = String(params.get('redirect_uri') || '').trim();
+  const codeChallenge = String(params.get('code_challenge') || '').trim();
+  const state = String(params.get('state') || '').trim();
+  const method = String(params.get('code_challenge_method') || 'S256').trim().toUpperCase();
+
+  const validPlatform = platform === 'windows' || platform === 'android';
+  const validRedirect = platform === 'windows'
+    ? /^http:\/\/(?:127\.0\.0\.1|\[::1\]):(\d{4,5})\/callback$/.test(redirectUri)
+    : (platform === 'android' && redirectUri === 'mailbebest://callback');
+  const validPkce = method === 'S256' && /^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge) && /^[A-Za-z0-9_-]{16,128}$/.test(state);
+  const validRequest = validPlatform && validRedirect && validPkce;
+  const platformLabel = platform === 'windows'
+    ? 'Mail Bebest Desktop (Windows)'
+    : (platform === 'android' ? 'Mail Bebest (Android APK)' : 'Mail Bebest');
+  const mailboxHint = S.me?.webmail?.email
+    ? `${t('Корпоративная почта')}: ${S.me.webmail.email}`
+    : t('После подтверждения приложение автоматически получит вашу корпоративную почту с bebest.am');
+
+  $('#view').innerHTML = `
+    <section class="panel mail-app-auth-panel">
+      <div class="mail-app-auth-hdr">
+        ${avatarHtml(S.me)}
+        <div>
+          <h2 class="mail-app-auth-title">${esc(t('Вход в Mail Bebest через bebest.am'))}</h2>
+          <div class="muted mail-app-auth-sub">${esc(S.me?.name || '')}${S.me?.email ? ` · ${esc(S.me.email)}` : ''}</div>
+        </div>
+      </div>
+      <div class="card mail-app-auth-card">
+        <div class="muted mail-app-auth-meta-label">${esc(t('Приложение'))}</div>
+        <div class="mail-app-auth-app">${esc(platformLabel)}</div>
+        <div class="muted mail-app-auth-hint">${esc(mailboxHint)}</div>
+      </div>
+      ${validRequest ? `
+        <p class="muted mail-app-auth-desc">${esc(t('Нажмите кнопку ниже, чтобы подтвердить безопасный одноразовый вход в приложение Mail Bebest и автоматически загрузить вашу почту.'))}</p>
+        <div id="mailAppAuthResult" class="alert-banner alert-ok mail-app-auth-alert" hidden></div>
+        <div id="mailAppAuthErr" class="alert-banner alert-bad mail-app-auth-alert" hidden></div>
+        <div class="mail-app-auth-actions">
+          <button type="button" class="btn primary" id="mailAppAuthApproveBtn">${esc(t('Подключить и вернуться в приложение'))}</button>
+          <a class="btn primary" id="mailAppAuthOpenLink" hidden href="#">${esc(t('Открыть Mail Bebest'))}</a>
+          <button type="button" class="btn" id="mailAppAuthCancelBtn">${esc(t('Открыть Smart Tech PM'))}</button>
+        </div>
+      ` : `
+        <div class="alert-banner alert-bad">${esc(t('Некорректный или устаревший запрос авторизации приложения Mail Bebest. Откройте вход в приложении и повторите попытку.'))}</div>
+        <div class="mail-app-auth-actions mail-app-auth-actions-top"><button type="button" class="btn" id="mailAppAuthCancelBtn">${esc(t('Открыть Smart Tech PM'))}</button></div>
+      `}
+    </section>
+  `;
+
+  $('#mailAppAuthCancelBtn')?.addEventListener('click', () => go(navigationFallback()));
+  const approveBtn = $('#mailAppAuthApproveBtn');
+  if (approveBtn && validRequest) {
+    approveBtn.addEventListener('click', async () => {
+      const errBox = $('#mailAppAuthErr');
+      const okBox = $('#mailAppAuthResult');
+      const openLink = $('#mailAppAuthOpenLink');
+      approveBtn.disabled = true;
+      if (errBox) { errBox.hidden = true; errBox.textContent = ''; }
+      try {
+        const res = await api('POST', '/api/auth/mail-app/authorize', {
+          platform,
+          redirectUri,
+          codeChallenge,
+          state,
+        });
+        if (okBox) {
+          okBox.hidden = false;
+          okBox.textContent = t('Подтверждено! Возвращаемся в приложение Mail Bebest…');
+        }
+        if (openLink && res?.redirectUrl) {
+          openLink.href = res.redirectUrl;
+          openLink.hidden = false;
+        }
+        if (res?.redirectUrl) window.location.assign(res.redirectUrl);
+      } catch (err) {
+        if (errBox) {
+          errBox.hidden = false;
+          errBox.textContent = err?.message || t('Не удалось подтвердить вход');
+        }
+        approveBtn.disabled = false;
+      }
+    });
+  }
+}
+
 function renderAdmin() {
   setHeader('Управление системой');
   const cards = [
@@ -3053,8 +3358,8 @@ function renderAdmin() {
 function setHeader(title, actions = '') { $('#title').textContent = title; $('#topActions').innerHTML = actions + helpButtonHtml(); }
 function renderReleaseVersions(info) {
   const versions = new Map();
-  const versionPattern = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-  for (const match of String(info.latest?.notes || '').matchAll(/^##\s+\[?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?=[\s\]]|$)[^\r\n]*?(\d{4}-\d{2}-\d{2})?\s*$/gm)) {
+  const versionPattern = /^\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?$/;
+  for (const match of String(info.latest?.notes || '').matchAll(/^##\s+\[?v?(\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?)(?=[\s\]]|$)[^\r\n]*?(\d{4}-\d{2}-\d{2})?\s*$/gm)) {
     versions.set(match[1], match[2] || '');
   }
   for (const value of [info.latest?.version, info.current, info.previous]) {
@@ -3065,7 +3370,7 @@ function renderReleaseVersions(info) {
   const tr = text => esc(AppI18n.translate(text));
   const releasesUrl = 'https://github.com/RoyalArm001/smarttech-pm/releases';
   return `<div class="release-versions mt-8"><h3>${tr('История версий')}</h3>
-    <ul>${[...versions].map(([version, date]) => `<li><a href="${releasesUrl}/tag/v${encodeURIComponent(version)}" target="_blank" rel="noopener noreferrer"><strong>v${esc(version)}</strong>${date ? `<time datetime="${esc(date)}">${esc(date)}</time>` : ''}<span>${tr('Подробнее на GitHub')} ↗</span></a></li>`).join('')}</ul>
+    <ul>${[...versions].map(([version, date]) => `<li><a href="${releasesUrl}/tag/v${encodeURIComponent(version)}" target="_blank" rel="noopener noreferrer"><strong>${esc(fmtVerTag(version) || `v${version}`)}</strong>${date ? `<time datetime="${esc(date)}">${esc(date)}</time>` : ''}<span>${tr('Подробнее на GitHub')} ↗</span></a></li>`).join('')}</ul>
     <a class="sub" href="${releasesUrl}" target="_blank" rel="noopener noreferrer">${tr('Все версии на GitHub')} ↗</a></div>`;
 }
 async function renderSystem(sub = 'updates') {
@@ -3084,7 +3389,7 @@ async function renderSystem(sub = 'updates') {
   try {
     const info = await api('GET', '/api/system');
     if (!isCurrent()) return;
-    $('#view').innerHTML = `<section class="panel"><h2>v${esc(info.current || '')}</h2></section>`;
+    $('#view').innerHTML = `<section class="panel"><h2>${esc(fmtVerTag(info.current))}</h2></section>`;
   } catch (error) { if (isCurrent()) $('#view').innerHTML = `<div class="panel empty">${esc(error.message)}</div>`; }
 }
 
@@ -3788,7 +4093,7 @@ async function loadAppVersion(force = false, { forceReload = false } = {}) {
       const h = await r.json();
       if (!h?.revision || !h.version) return null;
       h.build = h.revision;
-      if (!INITIAL_APP_VERSION && h.version) appVersionLabel = String(h.version);
+      if (!INITIAL_APP_VERSION && h.version) appVersionLabel = fmtVer(h.version);
       if (isReleaseNewer(h.build, h.version).changed) {
         schedulePwaReload(String(h.build || ''), String(h.version || ''), { force: forceReload });
       } else {
@@ -9035,7 +9340,10 @@ async function syncPreferencesOnLoad(prevPrefs, seqAtStart) {
     const w = S.me.preferences.workspace;
     boardFilter.assignee = w.boardAssignee === 'me' ? String(S.me.id) : '';
     projFilter.status = w.projectsStatus || '';
-    if (startViewPending) {
+    if (location.hash.startsWith('#mail-app-auth')) {
+      view = location.hash.slice(1);
+      startViewPending = false;
+    } else if (startViewPending) {
       if (IS_MAIL_PWA && canOpenView('mail')) view = 'mail';
       else if (canOpenView(S.me.preferences.startView)) view = S.me.preferences.startView;
     }
@@ -9542,7 +9850,7 @@ async function renderSettings(section) {
         ${setRow('Режим PWA (Standalone)', pwaModeHint, pwaControl)}
         ${setRow('Service Worker', swStatusLabel, '')}
         ${setRow('Мобильный Expo Push (Android / iOS)', mobilePushHint, mobilePushControl)}
-        ${setRow('Версия приложения (PWA)', appVersionLabel ? (availablePwaRelease?.version && availablePwaRelease.version !== appVersionLabel ? `v${appVersionLabel} → v${availablePwaRelease.version}` : `v${appVersionLabel}`) : '—', `<button type="button" class="btn sm" id="btnCheckPwaUpdate">${tr(availablePwaRelease ? 'Обновить сейчас' : 'Проверить обновления')}</button>`)}
+        ${setRow('Версия приложения (PWA)', appVersionLabel ? (availablePwaRelease?.version && fmtVer(availablePwaRelease.version) !== fmtVer(appVersionLabel) ? `${fmtVerTag(appVersionLabel)} → ${fmtVerTag(availablePwaRelease.version)}` : fmtVerTag(appVersionLabel)) : '—', `<button type="button" class="btn sm" id="btnCheckPwaUpdate">${tr(availablePwaRelease ? 'Обновить сейчас' : 'Проверить обновления')}</button>`)}
         <div class="actions"><button type="button" class="btn sm" data-act="notifications">${tr('Центр уведомлений')}</button></div>
         </section>
         ${isAdmin() ? `<section class="panel" id="reminderAdminPanel">
@@ -10052,8 +10360,19 @@ document.addEventListener('click', async e => {
       if (action === 'logs') { go('system/logs'); break; }
       if (['install', 'rollback', 'sync', 'recover'].includes(action) && !confirm(AppI18n.translate(el.textContent + '?'))) break;
       el.disabled = true;
-      try { await api('POST', '/api/system/' + action, {}); await renderSystem(view.split('/')[1] || 'updates'); }
-      catch (err) { toast(err.message, true); el.disabled = false; }
+      try {
+        const res = await api('POST', '/api/system/' + action, {});
+        if (action === 'check' && res?.checkedInline) {
+          if (res.error) toast(AppI18n.translate(res.error), true);
+          else if (res.available && res.latest?.version) {
+            const verLbl = window.SmartTechVersion?.tag?.(res.latest.version) || ('v' + res.latest.version);
+            toast(`${AppI18n.translate('Доступно обновление')}: ${verLbl}`);
+          } else {
+            toast(AppI18n.translate('Обновлений не найдено: установлена актуальная версия'));
+          }
+        }
+        await renderSystem(view.split('/')[1] || 'updates');
+      } catch (err) { toast(err.message, true); el.disabled = false; }
       break;
     }
     case 'toggle-topbar':

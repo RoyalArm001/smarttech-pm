@@ -74,11 +74,16 @@ try {
     }
 
     const pkg = JSON.parse(fs.readFileSync(path.join(cfg.appRoot, 'package.json'), 'utf8'));
+    let fromVer = pkg.version || '1.0.0';
+    const verFile = path.join(cfg.appRoot, 'version.json');
+    if (fs.existsSync(verFile)) {
+      try { fromVer = JSON.parse(fs.readFileSync(verFile, 'utf8')).version || fromVer; } catch { /* fallback */ }
+    }
     db.run(
       `INSERT INTO system_updates (update_id, from_version, to_version, git_commit, release_sha256, backup_id, status, initiated_by, notes)
        VALUES (?, ?, ?, ?, ?, ?, 'started', ?, ?)`,
       updateId,
-      pkg.version || '1.0.0',
+      fromVer,
       toVersion,
       gitCommit,
       expectedSha || null,

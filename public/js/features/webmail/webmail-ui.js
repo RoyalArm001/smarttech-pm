@@ -649,7 +649,7 @@
     ctx?.onMailStatusChange?.(toLightSummary(statusResp, override));
   }
 
-  function wireServerDiscovery(form, { api, tr }, discoveryUrl) {
+  function wireServerDiscovery(form, { api, tr }, discoveryUrl, { account, defaults }) {
     if (!form.imapHost) return { ready: () => true, values: () => ({}) };
     const auto = form.autoServer;
     const servers = form.querySelector('[data-mail-servers]');
@@ -659,34 +659,62 @@
     let timer;
     let revision = 0;
     let pending;
+    const saved = account?.configured && account.imapHost && account.smtpHost;
+    const retry = form.querySelector('[data-mail-retry]');
+    const company = form.querySelector('[data-mail-company]');
+    const approve = form.querySelector('[data-mail-approve]');
+    let approval = [];
     let detectedEmail = '';
+    const valid = address => form.email.checkValidity() && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address);
+    const fill = result => {
+      for (const field of fields) form[field].value = result[field];
+    };
+    const preview = result => {
+      hint.replaceChildren(...['imap', 'smtp'].map(kind => {
+        const item = document.createElement('span');
+        item.setAttribute('data-no-translate', '');
+        item.textContent = `${kind.toUpperCase()} · ${result[kind + 'Host']}:${result[kind + 'Port']} · ${result[kind + 'Security'].toUpperCase()}`;
+        return item;
+      }));
+    };
+    const showFailure = err => {
+      hint.textContent = tr(err.code === 'MAIL_DISCOVERY_FAILED' || err.name === 'TimeoutError'
+        ? 'Не удалось определить серверы. Проверьте адрес или повторите поиск.' : err.message);
+      retry.hidden = false;
+      company.hidden = !(defaults?.imapHost && defaults?.smtpHost);
+    };
     const discover = async () => {
       const address = email();
-      if (!auto?.checked || (address && detectedEmail === address)) return true;
+      if (!auto.checked || (address && detectedEmail === address)) return true;
+      if (approval.length) return false;
       if (pending) return pending;
       clearTimeout(timer);
-      if (!address || !form.email.checkValidity()) return false;
+      if (!valid(address)) {
+        hint.textContent = tr('Укажите полный адрес почты');
+        return false;
+      }
       const current = revision;
+      retry.hidden = company.hidden = approve.hidden = true;
       hint.textContent = tr('Поиск серверов…');
       pending = (async () => {
         try {
           const result = await api('POST', discoveryUrl, { email: address });
           if (!form.isConnected || current !== revision || address !== email()) return false;
-          for (const field of fields) form[field].value = result[field];
+          fill(result);
+          preview(result);
+          if (result.needsApproval?.length) {
+            approval = result.needsApproval;
+            approve.hidden = false;
+            const note = document.createElement('div');
+            note.textContent = tr('Серверы найдены. Для подключения добавьте их в список разрешённых серверов организации.');
+            hint.append(note);
+            approve.textContent = tr('Разрешить для организации') + ' · ' + approval.join(', ');
+            return false;
+          }
           detectedEmail = address;
-          hint.replaceChildren(...['imap', 'smtp'].map(kind => {
-            const item = document.createElement('span');
-            item.setAttribute('data-no-translate', '');
-            item.textContent = `${kind.toUpperCase()} · ${result[kind + 'Host']}:${result[kind + 'Port']} · ${result[kind + 'Security'].toUpperCase()}`;
-            return item;
-          }));
           return true;
         } catch (err) {
-          if (current === revision && address === email() && form.isConnected) {
-            hint.textContent = tr(err.message || 'Серверы не найдены или не разрешены. Укажите их вручную.');
-            auto.checked = false;
-            servers.hidden = false;
-          }
+          if (current === revision && address === email() && form.isConnected) showFailure(err);
           return false;
         } finally {
           if (current === revision) pending = null;
@@ -694,27 +722,53 @@
       })();
       return pending;
     };
-    const refreshDetection = () => {
+    const refreshDetection = (force = false) => {
       revision++;
       pending = null;
+      approval = [];
       detectedEmail = '';
       clearTimeout(timer);
       servers.hidden = auto.checked;
       hint.textContent = '';
+      retry.hidden = company.hidden = approve.hidden = true;
       if (!auto.checked) return;
-      form.imapHost.value = form.smtpHost.value = '';
-      form.imapSecurity.value = form.smtpSecurity.value = 'tls';
-      form.imapPort.value = 993;
-      form.smtpPort.value = 465;
-      if (email() && form.email.checkValidity() && email().split('@')[1]?.includes('.')) {
-        timer = setTimeout(() => { if (form.isConnected) discover(); }, 400);
+      // Do not replace a working custom server when editing the signature or password.
+      if (!force && saved && email() === account.email.toLowerCase() &&
+          ['connected', 'admin_preconfigured'].includes(account.status)) {
+        fill(account);
+        preview(account);
+        detectedEmail = email();
+        retry.hidden = false;
+        return;
+      }
+      if (valid(email())) {
+        timer = setTimeout(() => { if (form.isConnected) discover(); }, force ? 0 : 400);
       }
     };
-    if (auto) {
-      auto.onchange = refreshDetection;
-      form.email.oninput = refreshDetection;
+    auto.onchange = () => refreshDetection(true);
+    form.email.oninput = () => {
+      // Never inherit detected hosts from another email address.
+      if (auto.checked) form.imapHost.value = form.smtpHost.value = '';
       refreshDetection();
-    }
+    };
+    retry.onclick = () => refreshDetection(true);
+    company.onclick = () => {
+      fill(defaults);
+      auto.checked = false;
+      refreshDetection();
+    };
+    approve.onclick = async () => {
+      if (!approval.length || approve.disabled) return;
+      const current = revision;
+      approve.disabled = true;
+      try {
+        await api('POST', '/api/admin/webmail/settings/allow-servers', { hosts: approval });
+        if (current === revision && form.isConnected) refreshDetection(true);
+      } catch (err) {
+        if (current === revision && form.isConnected) hint.textContent = tr(err.message);
+      } finally { approve.disabled = false; }
+    };
+    refreshDetection();
 
     for (const port of [form.imapPort, form.smtpPort]) {
       port.min = '1';
@@ -899,11 +953,15 @@
       }
     };
 
+    const appVerTag = window.SmartTechVersion?.tag(document.querySelector('meta[name="app-version"]')?.content || '') || '';
     dlg.innerHTML = `
       <div class="wm-modal-form">
         <div class="wm-settings-head">
           <h2>⚙ ${esc(tr('Настройки почты'))}</h2>
-          ${acct.email ? `<span class="wm-sender-badge sub"><span class="wm-inline-dot ${acct.configured ? 'is-active' : ''}"></span><span data-no-translate>${esc(acct.email)}</span></span>` : ''}
+          <div class="wm-settings-head-badges">
+            ${appVerTag ? `<span class="badge b-mute wm-settings-ver">${esc(appVerTag)}</span>` : ''}
+            ${acct.email ? `<span class="wm-sender-badge sub"><span class="wm-inline-dot ${acct.configured ? 'is-active' : ''}"></span><span data-no-translate>${esc(acct.email)}</span></span>` : ''}
+          </div>
         </div>
         <div class="wm-settings-tabs mt-8" role="tablist">
           ${tabs.map(t => `<button type="button" class="wm-settings-tab ${activeTab === t.id ? 'is-active' : ''}" data-wm-stab="${t.id}">${esc(t.label)}</button>`).join('')}
@@ -977,6 +1035,7 @@
     if (!isCurrent()) return;
     if (state.status?.account?.email && (state.status.account.email !== statusResp.account?.email ||
         state.status.account.imapHost !== statusResp.account?.imapHost)) clearState();
+    const offerWindows = statusResp.windowsDownload && /^Win/i.test(navigator.userAgentData?.platform || navigator.platform);
     const acct = statusResp.account || {};
     const currentUserId = Number(baseCtx?.getMe?.()?.id || acct.userId || 0) || 0;
     if (state._prefLoadedForUser !== currentUserId) {
@@ -1104,7 +1163,7 @@
     const renderShellHeader = () => {
       const glyph = path => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${path}"/></svg>`;
       const action = (id, label, title, path, primary = false) => `<button type="button" class="btn sm${primary ? ' primary' : ''}" id="${id}" title="${esc(tr(title))}" aria-label="${esc(tr(title))}">${glyph(path)}<span>${esc(tr(label))}</span></button>`;
-      const install = baseCtx.isMailPwa && baseCtx.canInstallPwa?.()
+      const install = !offerWindows && baseCtx.isMailPwa && baseCtx.canInstallPwa?.()
         ? action('wmBtnInstallPwa', 'Установить Mail Bebest', 'Установить Mail Bebest', 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4') : '';
       const pwaAction = baseCtx.isMailPwa
         ? `<a class="btn sm wm-pm-jump" href="/" target="_blank" rel="noopener" title="${esc(tr('Открыть Smart Tech PM'))}" aria-label="${esc(tr('Открыть Smart Tech PM'))}">${glyph('M14 4h6v6m0-6L10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5')}<span>Smart Tech PM</span></a>`
@@ -1183,6 +1242,14 @@
                 `).join('') : ''}
               ` : ''}
             </nav>
+            ${offerWindows ? `
+              <div class="wm-sidebar-foot wm-windows">
+                <a href="/api/v1/webmail/windows/download" download="MailBebest-win-Setup.exe" referrerpolicy="no-referrer">
+                  <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M1 1h8.25v8.25H1zM10.75 1H19v8.25h-8.25zM1 10.75h8.25V19H1zM10.75 10.75H19V19h-8.25z"/></svg>
+                  <span><strong data-no-translate>Mail Bebest</strong>${esc(tr('Скачать для Windows'))}</span>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+                </a>
+              </div>` : ''}
           </div>
 
           <section class="wm-list-pane" aria-label="${esc(tr('Список писем'))}">
@@ -1666,10 +1733,15 @@
           </label>
           <div class="full wm-discovery">
             <label class="wm-check-row">
-              <input type="checkbox" name="autoServer" ${!row.configured && canManage ? 'checked' : ''} ${canManage ? '' : 'disabled'}>
+              <input type="checkbox" name="autoServer" ${canManage ? 'checked' : ''} ${canManage ? '' : 'disabled'}>
               <span>${esc(tr('Определять серверы по адресу почты'))}</span>
             </label>
             <div class="sub" role="status" aria-live="polite" data-mail-hint></div>
+            <div class="wm-detect-actions">
+              <button type="button" class="btn sm" data-mail-retry hidden>${esc(tr('Повторить поиск'))}</button>
+              <button type="button" class="btn sm" data-mail-company hidden>${esc(tr('Использовать серверы организации'))}</button>
+              <button type="button" class="btn sm" data-mail-approve hidden></button>
+            </div>
           </div>
         </div>
         <div class="fgrid mt-8" data-mail-servers>
@@ -1761,7 +1833,7 @@
 
     const accountId = detailData.adding ? 'new' : detailData.account?.accountId || '';
     const endpoint = (suffix = '') => withAccount(`/api/admin/webmail/users/${uid}${suffix}`, accountId);
-    const discovery = wireServerDiscovery(form, ctx, `/api/admin/webmail/users/${uid}/discover`);
+    const discovery = wireServerDiscovery(form, ctx, `/api/admin/webmail/users/${uid}/discover`, detailData);
     form.password.required = !detailData.account?.configured;
     form.verifyNow.onchange = () => {
       form.querySelector('#wmAdmEmpSave').textContent = tr(form.verifyNow.checked ? 'Сохранить и подключить' : 'Сохранить');
@@ -1788,12 +1860,27 @@
       form.querySelectorAll('button, .wm-mail-picker, [name=autoServer], [name=email]').forEach(b => { b.disabled = busy; });
     };
 
+    const notifyDiscoveryBlock = () => {
+      const approveBtn = form.querySelector('[data-mail-approve]');
+      if (approveBtn && !approveBtn.hidden) {
+        toast(tr('Серверы найдены. Для подключения добавьте их в список разрешённых серверов организации.'), true);
+        approveBtn.focus?.();
+        return;
+      }
+      const hintText = form.querySelector('[data-mail-hint]')?.textContent?.trim();
+      toast(hintText || tr('Не удалось определить серверы. Проверьте адрес или повторите поиск.'), true);
+    };
+
     form.onsubmit = async ev => {
       ev.preventDefault();
       if (!form.reportValidity()) return;
       setBusy(true);
       try {
-        if (!await discovery.ready() || !form.isConnected) return;
+        if (!await discovery.ready()) {
+          if (form.isConnected) notifyDiscoveryBlock();
+          return;
+        }
+        if (!form.isConnected) return;
         if (!form.imapHost.value.trim() || !form.smtpHost.value.trim()) {
           toast(tr('Укажите серверы IMAP и SMTP'), true);
           return;
@@ -1817,7 +1904,10 @@
     const runRepair = async mode => {
       setBusy(true);
       try {
-        if (mode === 'auto' && !await discovery.ready()) return;
+        if (mode === 'auto' && !await discovery.ready()) {
+          if (form.isConnected) notifyDiscoveryBlock();
+          return;
+        }
         const res = await api('POST', endpoint('/repair'), { mode, ...collectFields() });
         if (res.repaired) {
           toast(tr('Подключение сотрудника удалённо восстановлено'));

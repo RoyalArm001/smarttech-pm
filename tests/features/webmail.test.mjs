@@ -614,6 +614,19 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
     imapHost: '127.0.0.1', imapPort: imaps.port, imapSecurity: 'tls',
     smtpHost: '127.0.0.1', smtpPort: smtps.port, smtpSecurity: 'tls',
   });
+  // Another address on the same domain reuses only the verified connection fields.
+  const reused = await apiReq(discoverForAlice, 'POST', { email: 'another@mail.smarttechllc.am' }, adminSess);
+  assert.equal(reused.status, 200);
+  assert.deepEqual(reused.json, discovery.json);
+  const allowUrl = '/api/v1/admin/webmail/settings/allow-servers';
+  assert.equal((await apiReq(allowUrl, 'POST', { hosts: ['localhost'] }, aliceSess)).status, 403);
+  assert.equal((await apiReq(allowUrl, 'POST', { hosts: ['*'] }, adminSess)).status, 400);
+  assert.equal((await apiReq(allowUrl, 'POST', { hosts: ['localhost'], password: 'blocked' }, adminSess)).status, 400);
+  db.run("UPDATE mail_system_settings SET allowed_hosts = '127.0.0.1,mail.smarttechllc.am' WHERE id = 1");
+  assert.equal((await apiReq(allowUrl, 'POST', { hosts: ['localhost'] }, adminSess)).status, 200);
+  const policy = db.get('SELECT allowed_hosts, allow_custom_host FROM mail_system_settings WHERE id = 1');
+  assert.deepEqual(policy.allowed_hosts.split(',').map(s => s.trim()).sort(), ['127.0.0.1', 'localhost', 'mail.smarttechllc.am']);
+  assert.equal(Number(policy.allow_custom_host), 0);
   // Legacy settings must never re-enable self-service.
   assert.equal(sysSave.json.settings.autoMode, 'auto_only');
   db.run("UPDATE mail_system_settings SET auto_mode = 'auto_and_manual', allow_custom_email = 1 WHERE id = 1");

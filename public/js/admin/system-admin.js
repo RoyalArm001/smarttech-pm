@@ -17,6 +17,8 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[m])));
   const badge = (label, cls = '') => (deps?.badge ? deps.badge(label, cls) : `<span class="badge ${cls}">${esc(label)}</span>`);
+  const fmtVer = raw => (window.SmartTechVersion?.format ? window.SmartTechVersion.format(raw) : String(raw ?? '').replace(/^v/i, ''));
+  const fmtVerTag = raw => { const d = fmtVer(raw); return d ? `v${d}` : '—'; };
 
   const TABS = [
     { key: 'overview', icon: '📊', label: 'Обзор системы', roles: ['super_admin'] },
@@ -182,8 +184,8 @@
 
   function renderUpdateBannerHtml(info) {
     return info?.available
-      ? `<div class="alert-banner alert-warn">${esc(tr('Доступно обновление'))}: <b>v${esc(info.latest?.version)}</b> · ${esc(tr('Рекомендуется установить после проверки совместимости и целостности.'))}</div>`
-      : `<div class="alert-banner alert-ok">${esc(tr('Установлена актуальная версия системы'))}: <b>v${esc(info?.current || '—')}</b></div>`;
+      ? `<div class="alert-banner alert-warn">${esc(tr('Доступно обновление'))}: <b>${esc(fmtVerTag(info.latest?.version))}</b> · ${esc(tr('Рекомендуется установить после проверки совместимости и целостности.'))}</div>`
+      : `<div class="alert-banner alert-ok">${esc(tr('Установлена актуальная версия системы'))}: <b>${esc(fmtVerTag(info?.current))}</b></div>`;
   }
 
   function renderUpdateProgressHtml(pending, stages) {
@@ -340,9 +342,9 @@
             <section class="panel sys-status-card">
               <div class="sys-card-head">
                 <h3>${esc(tr('Текущая версия приложения'))}</h3>
-                ${badge(`v${app.version || '—'}`, 'b-ok')}
+                ${badge(fmtVerTag(app.version), 'b-ok')}
               </div>
-              <div class="sys-card-val">Smart Tech PM v${esc(app.version || '—')}</div>
+              <div class="sys-card-val">Smart Tech PM ${esc(fmtVerTag(app.version))}</div>
               <div class="sub">${esc(tr('Сборка'))}: <code>${esc(app.webBuildId || '—')}</code></div>
             </section>
 
@@ -350,10 +352,10 @@
               <div class="sys-card-head">
                 <h3>${esc(tr('Последний доступный релиз'))}</h3>
                 ${upd.available
-                  ? badge(`v${esc(upd.latest?.version)}`, 'b-warn')
+                  ? badge(fmtVerTag(upd.latest?.version), 'b-warn')
                   : (upd.latest ? badge(tr('Релиз актуален'), 'b-ok') : badge(tr('Не проверен'), 'b-mute'))}
               </div>
-              <div class="sys-card-val">${upd.latest?.version ? `v${esc(upd.latest.version)}` : esc(tr('Не проверен'))}</div>
+              <div class="sys-card-val">${upd.latest?.version ? esc(fmtVerTag(upd.latest.version)) : esc(tr('Не проверен'))}</div>
               <div class="sub">${esc(tr('Проверка'))}: ${esc(formatStamp(upd.checkedAt))}</div>
             </section>
 
@@ -543,7 +545,7 @@
               <div class="sys-grid mt-12">
                 <section class="panel sys-status-card">
                   <div class="sys-card-head"><h4>${esc(tr('Приложение и версия'))}</h4>${badge(app.status === 'operational' ? tr('Работает') : tr('Деградация'), app.status === 'operational' ? 'b-ok' : 'b-bad')}</div>
-                  <div class="sys-card-val">v${esc(app.version || '—')}</div>
+                  <div class="sys-card-val">${esc(fmtVerTag(app.version))}</div>
                   <div class="sub">Node.js ${esc(app.nodeVersion || '')} · PID ${Number(app.pid || 0)} · ${esc(formatDuration(app.uptimeSeconds))}</div>
                 </section>
                 <section class="panel sys-status-card">
@@ -929,7 +931,7 @@
                   ${latest ? diagBadge(latest.status === 'passed' ? 'healthy' : (latest.status === 'failed' || latest.status === 'rolled_back' ? 'critical' : 'warning')) : badge(tr('Нет записей'), 'b-mute')}
                 </div>
                 ${latest ? `<div class="diag-diff-grid mt-12">
-                  <div class="panel"><strong>${esc(tr('Версии и схема'))}</strong><div class="sub mt-4">v${esc(latest.fromVersion || '—')} → v${esc(latest.toVersion || '—')} (schema ${esc(latest.schemaBefore || '—')} → ${esc(latest.schemaAfter || '—')})</div><div class="sub">${esc(tr('Начало'))}: ${esc(formatStamp(latest.startedAt))} · ${esc(tr('Конец'))}: ${esc(formatStamp(latest.finishedAt))}</div></div>
+                  <div class="panel"><strong>${esc(tr('Версии и схема'))}</strong><div class="sub mt-4">${esc(fmtVerTag(latest.fromVersion))} → ${esc(fmtVerTag(latest.toVersion))} (schema ${esc(latest.schemaBefore || '—')} → ${esc(latest.schemaAfter || '—')})</div><div class="sub">${esc(tr('Начало'))}: ${esc(formatStamp(latest.startedAt))} · ${esc(tr('Конец'))}: ${esc(formatStamp(latest.finishedAt))}</div></div>
                   <div class="panel"><strong>${esc(tr('Целостность ключей и копии'))}</strong><div class="sub mt-4">${esc(tr('Ключи шифрования'))}: ${latest.comparison?.keyContinuityOk !== false ? badge(tr('Сохранены'), 'b-ok') : badge(tr('Изменены!'), 'b-bad')}</div><div class="sub mt-4">${esc(tr('Резервная копия'))}: ${latest.backupVerified ? badge(tr('Проверена'), 'b-ok') : badge(latest.backupId || '—', 'b-mute')} · ${esc(tr('Откат доступен'))}: ${latest.rollbackAvailable ? tr('Да') : tr('Нет')}</div></div>
                   <div class="panel"><strong>${esc(tr('Сравнение сотрудников и интеграций'))}</strong><div class="sub mt-4">${esc(tr('Сотрудники'))}: ${Number(latest.comparison?.employeeComparison?.before?.total ?? latest.preSnapshot?.employeeCounts?.total ?? 0)} → ${Number(latest.comparison?.employeeComparison?.after?.total ?? latest.postSnapshot?.employeeCounts?.total ?? 0)}</div><div class="sub">Nextcloud: ${Number(latest.comparison?.credentialComparison?.before?.nextcloudDecryptable ?? 0)} → ${Number(latest.comparison?.credentialComparison?.after?.nextcloudDecryptable ?? 0)} · ${esc(tr('Регрессий'))}: ${Number(latest.comparison?.criticalRegressions?.length || 0)}</div></div>
                 </div>` : `<div class="empty mt-12">${esc(tr('Записи пред- и пост-обновительной диагностики появятся после следующего обновления'))}</div>`}
@@ -937,7 +939,7 @@
                   <tr><th>${esc(tr('Дата'))}</th><th>${esc(tr('Переход'))}</th><th>${esc(tr('Статус'))}</th><th>${esc(tr('Регрессий'))}</th><th>${esc(tr('Отчёт'))}</th></tr>
                   ${items.map(u => `<tr>
                     <td class="sub">${esc(formatStamp(u.startedAt))}</td>
-                    <td>v${esc(u.fromVersion || '—')} → v${esc(u.toVersion || '—')}</td>
+                    <td>${esc(fmtVerTag(u.fromVersion))} → ${esc(fmtVerTag(u.toVersion))}</td>
                     <td>${badge(u.status, u.status === 'passed' ? 'b-ok' : (u.status === 'failed' || u.status === 'rolled_back' ? 'b-bad' : 'b-warn'))}</td>
                     <td>${Number(u.comparison?.criticalRegressions?.length || 0)}</td>
                     <td>${u.postRunUuid ? `<a class="btn sm" href="/api/v1/admin/diagnostics/runs/${encodeURIComponent(u.postRunUuid)}/export" target="_blank" rel="noopener">${esc(tr('Скачать JSON'))}</a>` : '—'}</td>
@@ -978,7 +980,7 @@
                   ${items.length ? items.map(r => `<tr>
                     <td class="sub">${esc(formatStamp(r.startedAt))}</td>
                     <td>${esc(r.triggerSource)} (${esc(r.runKind)})</td>
-                    <td>v${esc(r.appVersion || '—')}</td>
+                    <td>${esc(fmtVerTag(r.appVersion))}</td>
                     <td>${diagBadge(r.overallStatus)}</td>
                     <td>${Number(r.passedCount || 0)} / ${Number(r.warningCount || 0)} / ${Number(r.failedCount || 0)}</td>
                     <td class="sub">${Number(r.durationMs || 0)} ms</td>
@@ -1348,7 +1350,7 @@
             <div class="sec-panel-head">
               <div>
                 <h2>${esc(tr('Предыдущая попытка обновления завершилась сбоем'))}</h2>
-                <p class="sub">${esc(formatStamp(failureDiag.at))}${failureDiag.version ? ` · v${esc(failureDiag.version)}` : ''}</p>
+                <p class="sub">${esc(formatStamp(failureDiag.at))}${failureDiag.version ? ` · ${esc(fmtVerTag(failureDiag.version))}` : ''}</p>
               </div>
               ${badge(tr(STAGE_LABEL_KEYS[failureDiag.affectedStage] || 'Сбой установки'), 'b-bad')}
             </div>
@@ -1371,8 +1373,9 @@
                   ? badge(tr('Доступно обновление'), 'b-warn')
                   : (info.latest ? badge(tr('Релиз актуален'), 'b-ok') : badge(tr('Нажмите «Проверить»'), 'b-mute'))}
               </div>
-              <div class="sys-card-val">v${esc(info.current || '—')} → ${info.latest?.version ? `v${esc(info.latest.version)}` : esc(tr('не проверен'))}</div>
+              <div class="sys-card-val">${esc(fmtVerTag(info.current))} → ${info.latest?.version ? esc(fmtVerTag(info.latest.version)) : esc(tr('не проверен'))}</div>
               <div class="sub">${esc(tr('Дата выпуска'))}: ${esc(formatStamp(info.latest?.published))} · ${esc(tr('Проверка'))}: ${esc(formatStamp(info.checkedAt))}</div>
+              ${(info.remoteCheckError?.message || upd.remoteCheckError?.message) ? `<div class="sub sys-inline-warn mt-4">${esc(tr('Ошибка проверки'))}: ${esc(info.remoteCheckError?.message || upd.remoteCheckError?.message)}</div>` : ''}
             </section>
 
             <section class="panel sys-status-card">
@@ -1397,12 +1400,15 @@
               <div class="sys-card-head">
                 <h3>${esc(tr('Репозиторий cPanel Git'))}</h3>
                 ${git?.available
-                  ? (git.updateAvailable ? badge(tr('Есть изменения в Git'), 'b-warn') : badge(tr('Git синхронизирован'), 'b-ok'))
+                  ? (git.fetchError
+                    ? badge(tr('Ошибка Git fetch'), 'b-warn')
+                    : (git.updateAvailable ? badge(tr('Есть изменения в Git'), 'b-warn') : badge(tr('Git синхронизирован'), 'b-ok')))
                   : badge(tr('Не подключён'), 'b-mute')}
               </div>
               ${git?.available
                 ? `<div class="sub">${esc(tr('Ветка'))}: <b>${esc(git.branch || 'main')}</b> · <code>${esc(git.headSha || '—')}</code> → <code>${esc(git.remoteSha || '—')}</code></div>
-                   <div class="sub mt-4">${esc(tr('Тег'))}: <b>${esc(git.latestTag || '—')}</b> · ${esc(tr('Коммитов впереди'))}: ${Number(git.commitsAhead || 0)}</div>`
+                   <div class="sub mt-4">${esc(tr('Тег'))}: <b>${esc(git.latestTag || '—')}</b> · ${esc(tr('Коммитов впереди'))}: ${Number(git.commitsAhead || 0)}</div>
+                   ${git.fetchError ? `<div class="sub sys-inline-warn mt-4">${esc(tr('Ошибка fetch'))}: ${esc(git.fetchError)}</div>` : ''}`
                 : `<div class="sub">${esc(git?.reason || tr('Репозиторий cPanel Git не настроен'))}</div>`}
             </section>
           </div>
@@ -1471,7 +1477,7 @@
               <div class="ro-grid mt-8">
                 <div><span>${esc(tr('Подключённые сотрудники'))}</span><b>${Number(conn.totalConnected || 0)}</b> (${esc(tr('В сети'))}: ${Number(conn.online || 0)}, ${esc(tr('Отошёл'))}: ${Number(conn.away || 0)} · ${esc(tr('Сессий'))}: ${Number(conn.activeSessions || 0)})</div>
                 <div><span>${esc(tr('Текущая фаза обновления'))}</span><b>${esc(tr(phaseLabels[curPhase] || curPhase))}</b>${liveSt.remainingSeconds != null ? ` · ${Number(liveSt.remainingSeconds)} ${esc(tr('сек.'))}` : ''}</div>
-                <div><span>${esc(tr('Результаты диагностики'))}</span>${lDiag ? `${badge(tr(lDiag.status === 'passed' ? 'Успешно' : (lDiag.status === 'failed' ? 'Ошибка' : lDiag.status)), lDiag.status === 'passed' ? 'b-ok' : (lDiag.status === 'failed' ? 'b-bad' : 'b-warn'))} <span class="sub">v${esc(lDiag.fromVersion || '—')} → v${esc(lDiag.toVersion || '—')}</span>` : `<span class="sub">${esc(tr('Нет записей'))}</span>`}</div>
+                <div><span>${esc(tr('Результаты диагностики'))}</span>${lDiag ? `${badge(tr(lDiag.status === 'passed' ? 'Успешно' : (lDiag.status === 'failed' ? 'Ошибка' : lDiag.status)), lDiag.status === 'passed' ? 'b-ok' : (lDiag.status === 'failed' ? 'b-bad' : 'b-warn'))} <span class="sub">${esc(fmtVerTag(lDiag.fromVersion))} → ${esc(fmtVerTag(lDiag.toVersion))}</span>` : `<span class="sub">${esc(tr('Нет записей'))}</span>`}</div>
                 <div><span>${esc(tr('Статус восстановления'))}</span><b>${esc(tr(recSt === 'restored' ? 'Предыдущая рабочая версия восстановлена' : recSt === 'in_progress' ? 'Выполняется откат к предыдущей версии' : recSt === 'preserved' ? 'Рабочая версия сохранена' : 'Штатный режим'))}</b></div>
               </div>
               ${annInfo?.lastFailureReason ? `<div class="sub mt-8"><b>${esc(tr('Последняя причина сбоя'))}:</b> ${esc(annInfo.lastFailureReason)}</div>` : ''}
@@ -1857,7 +1863,7 @@
             <section class="panel sys-status-card">
               <div class="sys-card-head">
                 <h3>${esc(tr('Активный релиз'))}</h3>
-                ${badge(`v${rec.activeRelease?.version || '—'}`, 'b-ok')}
+                ${badge(fmtVerTag(rec.activeRelease?.version), 'b-ok')}
               </div>
               <div class="sys-card-val">${rec.activeRelease?.id ? `<code>${esc(String(rec.activeRelease.id).slice(0, 13))}…</code>` : esc(tr('Стандартный каталог'))}</div>
               <div class="sub">${rec.activeRelease?.verified ? esc(tr('Подпись SHA-256 подтверждена')) : esc(tr('Работает из корня приложения'))}</div>
@@ -1866,7 +1872,7 @@
             <section class="panel sys-status-card">
               <div class="sys-card-head">
                 <h3>${esc(tr('Последний рабочий релиз'))}</h3>
-                ${rec.lastHealthyRelease ? badge(`v${rec.lastHealthyRelease.version || '?'}`, 'b-ok') : badge(tr('Нет метки'), 'b-mute')}
+                ${rec.lastHealthyRelease ? badge(rec.lastHealthyRelease.version ? fmtVerTag(rec.lastHealthyRelease.version) : '?', 'b-ok') : badge(tr('Нет метки'), 'b-mute')}
               </div>
               <div class="sys-card-val">${rec.lastHealthyRelease?.id ? `<code>${esc(String(rec.lastHealthyRelease.id).slice(0, 13))}…</code>` : '—'}</div>
               <div class="sub">${esc(formatStamp(rec.lastHealthyRelease?.healthyAt))}</div>
@@ -1875,9 +1881,9 @@
             <section class="panel sys-status-card">
               <div class="sys-card-head">
                 <h3>${esc(tr('Доступный откат'))}</h3>
-                ${rec.canRollback ? badge(`v${rec.previousVersion || '?'}`, 'b-warn') : badge(tr('Недоступно'), 'b-mute')}
+                ${rec.canRollback ? badge(rec.previousVersion ? fmtVerTag(rec.previousVersion) : '?', 'b-warn') : badge(tr('Недоступно'), 'b-mute')}
               </div>
-              <div class="sys-card-val">${rec.previousVersion ? `v${esc(rec.previousVersion)}` : esc(tr('Нет предыдущей версии'))}</div>
+              <div class="sys-card-val">${rec.previousVersion ? esc(fmtVerTag(rec.previousVersion)) : esc(tr('Нет предыдущей версии'))}</div>
               <div class="sub">${rec.previousReleaseId ? `<code>${esc(String(rec.previousReleaseId).slice(0, 13))}…</code>` : ''}</div>
             </section>
 
@@ -1910,7 +1916,7 @@
             ${releases.length ? `<table>
               <tr><th>${esc(tr('Версия'))}</th><th>UUID</th><th>${esc(tr('Схема'))}</th><th>${esc(tr('Целостность'))}</th><th>${esc(tr('Статус'))}</th></tr>
               ${releases.map(r => `<tr>
-                <td><b>v${esc(r.version)}</b><div class="sub">${esc(formatStamp(r.installedAt))}</div></td>
+                <td><b>${esc(fmtVerTag(r.version))}</b><div class="sub">${esc(formatStamp(r.installedAt))}</div></td>
                 <td><code>${esc(r.id)}</code></td>
                 <td>v${Number(r.schemaMin || 0)}–v${Number(r.schemaMax || 0)} ${r.compatibleWithCurrentDb ? badge(tr('Совместимо'), 'b-ok') : badge(tr('Несовместимо'), 'b-bad')}</td>
                 <td>${r.verifiedReceipt ? badge('SHA-256 OK', 'b-ok') : badge(tr('Не проверено'), 'b-warn')}</td>

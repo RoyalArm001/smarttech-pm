@@ -759,16 +759,20 @@
     </div>`;
   }
 
+  const fmtVer = raw => (window.SmartTechVersion?.format ? window.SmartTechVersion.format(raw) : String(raw ?? '').replace(/^v/i, ''));
+
   function securityHtml({ version = '' } = {}) {
+    const v = fmtVer(version);
     return `<article class="panel help-article" data-no-translate>${blocksHtml(SECURITY[lang()] || SECURITY.ru)}
-      <p class="sub">${esc(pick(UI.updated))}: ${esc(version || '—')}</p></article>`;
+      <p class="sub">${esc(pick(UI.updated))}: ${esc(v || '—')}</p></article>`;
   }
 
   function legalHtml(kind, { version = '', year = new Date().getFullYear() } = {}) {
     const doc = LEGAL[kind];
     if (!doc) return '';
-    return `<article class="panel help-article" data-no-translate>${blocksHtml(doc[lang()] || doc.ru, { year, version: version || '—' })}
-      ${kind !== 'copyright' ? `<p class="sub">${esc(pick(UI.updated))}: ${esc(version || '—')}</p>` : ''}</article>`;
+    const v = fmtVer(version);
+    return `<article class="panel help-article" data-no-translate>${blocksHtml(doc[lang()] || doc.ru, { year, version: v || '—' })}
+      ${kind !== 'copyright' ? `<p class="sub">${esc(pick(UI.updated))}: ${esc(v || '—')}</p>` : ''}</article>`;
   }
 
   function title(kind) {
@@ -777,9 +781,10 @@
 
   function footerHtml({ version = '' } = {}) {
     const year = new Date().getFullYear();
+    const v = fmtVer(version);
     return `<div class="app-footer-inner" data-no-translate>
       <span>© ${year} ${esc(pick(UI.company))}. ${esc(pick(UI.rights))}</span>
-      ${version ? `<span class="app-footer-ver">${esc(pick(UI.version))} ${esc(version)}</span>` : ''}
+      ${v ? `<span class="app-footer-ver">${esc(pick(UI.version))} ${esc(v)}</span>` : ''}
       <nav class="app-footer-links" aria-label="${esc(pick(UI.help))}">
         <button type="button" class="link" data-info-link="help">${esc(pick(UI.help))}</button>
         <button type="button" class="link" data-info-link="security-info">${esc(pick(UI.security))}</button>

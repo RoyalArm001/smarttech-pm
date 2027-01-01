@@ -2,12 +2,17 @@ import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { manifest } from '../lib/operations.mjs';
+import { assertValidReleaseVersion, manifest, toTechnicalVersion } from '../lib/operations.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const json = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
-if ([json('package.json').version, json('package-lock.json').packages[''].version].some(v => v !== manifest.version)) {
-  throw new Error('Version mismatch between package.json, package-lock.json and version.json');
+assertValidReleaseVersion(manifest.version, { requireV2Policy: true });
+const expectedPkgVersion = toTechnicalVersion(manifest.version);
+const pkgVer = json('package.json').version;
+const lockVer = json('package-lock.json').version;
+const lockRootVer = json('package-lock.json').packages[''].version;
+if ((pkgVer !== expectedPkgVersion && pkgVer !== manifest.version) || lockVer !== pkgVer || lockRootVer !== pkgVer) {
+  throw new Error(`Version mismatch between package.json/package-lock.json (expected ${expectedPkgVersion}) and version.json (${manifest.version})`);
 }
 
 function walkFiles(baseDir, relPrefix, extFilter = null) {

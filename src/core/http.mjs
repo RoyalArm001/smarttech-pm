@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { createHash, createHmac } from 'node:crypto';
 import { admitRequest, checkMaintenanceBlocking, readMaintenance } from '../../lib/maintenance.mjs';
-import { version } from '../../lib/operations.mjs';
+import { formatDisplayVersion, version } from '../../lib/operations.mjs';
 import { authenticateRequest, verifyCookieCsrf } from '../auth/auth.mjs';
 import { isLoopbackHost, normalizeIp } from './config.mjs';
 import { handleMcpProtocolHttp } from '../mcp/mcp-server.mjs';
@@ -491,7 +491,8 @@ function readStaticFileCached(resolvedReal, st) {
   let buf = readStaticFileCached(resolvedReal, st);
   const ext = path.extname(resolvedReal).toLowerCase();
   const baseName = path.basename(resolvedReal).toLowerCase();
-  const appVer = cfg.appVersion || version;
+  const rawAppVer = cfg.appVersion || version;
+  const appVer = formatDisplayVersion(rawAppVer) || rawAppVer;
   const extraHeaders = {};
 
   if (ext === '.html' && (!cfg.setupMode || cfg.setupLocked)) {

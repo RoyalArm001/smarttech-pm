@@ -4,20 +4,28 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { createApp } from '../../src/core/app.mjs';
+import { serveStaticFile } from '../../src/core/http.mjs';
 import { createTestMysqlDb, setTestUserPassword } from '../helpers/helpers.mjs';
 import {
   VERSIONING_POLICY,
   assertValidReleaseVersion,
   compareVersions,
+  formatDisplayTag,
+  formatDisplayVersion,
   isHistoricalVersion,
   isPolicyCompliantVersion,
   isSupportedReleaseVersion,
+  isTwoPartPolicyVersion,
   nextMajorVersion,
   nextMinorVersion,
   nextPatchVersion,
+  nextReleaseVersion,
   parseVersion,
+  toTechnicalVersion,
 } from '../../lib/versioning.mjs';
 import {
   UPDATE_LIFECYCLE_STATES,
@@ -68,72 +76,113 @@ async function login(base, email, password) {
   return { cookie, csrf: data.csrfToken || data.user?.csrfToken || '', user: data.user || data };
 }
 
-test('1. Three-digit release versioning policy (0-9 minor/patch) and historical v1.x compatibility', async () => {
-  assert.equal(VERSIONING_POLICY.scheme, 'three-digit-0-9');
+test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, numerical compatibility & v2.5.2 transition', async () => {
+  assert.equal(VERSIONING_POLICY.scheme, 'two-part-0-9');
+  assert.equal(VERSIONING_POLICY.effectiveFrom, '2.6');
   assert.equal(VERSIONING_POLICY.minorMax, 9);
-  assert.equal(VERSIONING_POLICY.patchMax, 9);
+  assert.equal(VERSIONING_POLICY.displayParts, 2);
 
-  // Required progression examples
-  assert.equal(nextPatchVersion('2.0.0'), '2.0.1');
-  assert.equal(nextPatchVersion('2.0.8'), '2.0.9');
-  assert.equal(nextPatchVersion('2.0.9'), '2.1.0');
-  assert.equal(nextPatchVersion('2.1.9'), '2.2.0');
-  assert.equal(nextPatchVersion('2.9.8'), '2.9.9');
-  assert.equal(nextPatchVersion('2.9.9'), '3.0.0');
-  assert.equal(nextPatchVersion('1.10.9'), '2.0.0');
+  // Two-part display formatting never adds a third segment (even .0)
+  assert.equal(formatDisplayVersion('2.5.2'), '2.5');
+  assert.equal(formatDisplayVersion('v2.5.2'), '2.5');
+  assert.equal(formatDisplayVersion('2.5.1'), '2.5');
+  assert.equal(formatDisplayVersion('2.6'), '2.6');
+  assert.equal(formatDisplayVersion('2.6.0'), '2.6');
+  assert.equal(formatDisplayVersion('3.0'), '3.0');
+  assert.equal(formatDisplayVersion('3.0.0'), '3.0');
+  assert.equal(formatDisplayTag('2.5.2'), 'v2.5');
+  assert.equal(formatDisplayTag('2.6'), 'v2.6');
 
-  assert.equal(nextMinorVersion('2.0.3'), '2.1.0');
-  assert.equal(nextMinorVersion('2.8.9'), '2.9.0');
-  assert.equal(nextMinorVersion('2.9.4'), '3.0.0');
-  assert.equal(nextMajorVersion('2.3.4'), '3.0.0');
+  // Technical SemVer derivation for npm / legacy tooling
+  assert.equal(toTechnicalVersion('2.6'), '2.6.0');
+  assert.equal(toTechnicalVersion('3.0'), '3.0.0');
+  assert.equal(toTechnicalVersion('2.5.2'), '2.5.2');
 
-  // Historical v1.10.x compatibility
+  // Required transition and sequence progression: 2.5.2 -> 2.6 -> 2.7 -> 2.8 -> 2.9 -> 3.0
+  assert.equal(nextReleaseVersion('2.5.2'), '2.6');
+  assert.equal(nextReleaseVersion('2.6'), '2.7');
+  assert.equal(nextReleaseVersion('2.7'), '2.8');
+  assert.equal(nextReleaseVersion('2.8'), '2.9');
+  assert.equal(nextReleaseVersion('2.9'), '3.0');
+  assert.equal(nextReleaseVersion('2.9.9'), '3.0');
+  assert.equal(nextReleaseVersion('3.9'), '4.0');
+  assert.equal(nextReleaseVersion('1.10.9'), '2.0');
+  assert.equal(nextPatchVersion('2.5.2'), '2.6');
+  assert.equal(nextPatchVersion('2.9'), '3.0');
+  assert.equal(nextMinorVersion('2.6'), '2.7');
+  assert.equal(nextMajorVersion('2.6'), '3.0');
+
+  // Historical v1.x and v2 3-part versions remain recognized & comparable in full precision
   assert.equal(isHistoricalVersion('1.10.9'), true);
   assert.equal(isHistoricalVersion('v1.8.5'), true);
   assert.equal(isSupportedReleaseVersion('1.10.9'), true);
-  assert.equal(isSupportedReleaseVersion('2.0.0'), true);
-  assert.equal(isPolicyCompliantVersion('2.0.0'), true);
-  assert.equal(isPolicyCompliantVersion('2.9.9'), true);
+  assert.equal(isSupportedReleaseVersion('2.5.2'), true);
+  assert.equal(isSupportedReleaseVersion('2.6'), true);
+  assert.equal(isSupportedReleaseVersion('3.0'), true);
+  assert.equal(isPolicyCompliantVersion('2.5.2'), true);
+  assert.equal(isPolicyCompliantVersion('2.6'), true);
   assert.equal(isPolicyCompliantVersion('1.10.9'), false);
+  assert.equal(isTwoPartPolicyVersion('2.6'), true);
+  assert.equal(isTwoPartPolicyVersion('3.0'), true);
+  assert.equal(isTwoPartPolicyVersion('2.5.2'), false);
+  assert.equal(isTwoPartPolicyVersion('2.6.0'), false);
 
-  // Comparisons across legacy and v2+ versions
+  // Full numeric comparison never relies on truncated display string
   assert.equal(compareVersions('1.8.5', '1.10.9'), -1);
-  assert.equal(compareVersions('1.10.9', '2.0.0'), -1);
-  assert.equal(compareVersions('2.0.9', '2.1.0'), -1);
-  assert.equal(compareVersions('2.9.9', '3.0.0'), -1);
-  assert.equal(compare('1.10.9', '2.0.0'), -1);
-  assert.equal(parseVersion('v2.0.0').normalized, '2.0.0');
+  assert.equal(compareVersions('1.10.9', '2.0'), -1);
+  assert.equal(compareVersions('2.5.1', '2.5.2'), -1);
+  assert.equal(compareVersions('2.5', '2.5.2'), -1);
+  assert.equal(compareVersions('2.5.2', '2.5.3'), -1);
+  assert.equal(compareVersions('2.5.2', '2.6'), -1);
+  assert.equal(compareVersions('2.5.3', '2.6'), -1);
+  assert.equal(compareVersions('2.6', '2.7'), -1);
+  assert.equal(compareVersions('2.9', '3.0'), -1);
+  assert.equal(compareVersions('2.9.9', '3.0'), -1);
+  assert.equal(compare('2.5.1', '2.5.2'), -1);
+  assert.equal(compare('2.5.2', '2.6'), -1);
+  assert.equal(compare('2.9', '3.0'), -1);
+  assert.equal(parseVersion('v2.6').normalized, '2.6');
 
-  // Non-compliant v2+ versions (minor or patch > 9) are rejected
+  // Non-compliant versions (minor > 9 or legacy patch > 9) are rejected
+  assert.equal(isSupportedReleaseVersion('2.10'), false);
   assert.equal(isSupportedReleaseVersion('2.0.10'), false);
   assert.equal(isSupportedReleaseVersion('2.10.0'), false);
+  assert.equal(isSupportedReleaseVersion('3.12'), false);
   assert.equal(isSupportedReleaseVersion('3.12.1'), false);
-  assert.throws(() => assertValidReleaseVersion('2.0.10'), /three-digit policy/i);
-  assert.throws(() => assertValidReleaseVersion('2.10.0'), /three-digit policy/i);
+  assert.throws(() => assertValidReleaseVersion('2.10'), /versioning policy/i);
+  assert.throws(() => assertValidReleaseVersion('2.0.10'), /versioning policy/i);
+  assert.throws(() => assertValidReleaseVersion('2.5.2', { requireTwoPart: true }), /two-part/i);
 
-  // Release bundle metadata consistency across project files
+  // Release bundle metadata consistency across project files & both PWA manifests
   const verJson = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8'));
   const pkgJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const lockJson = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'public/manifest.webmanifest'), 'utf8'));
+  const mailManifest = JSON.parse(fs.readFileSync(path.join(root, 'public/mail-manifest.webmanifest'), 'utf8'));
   const currentVer = verJson.version;
-  assert.equal(pkgJson.version, currentVer);
-  assert.equal(lockJson.version, currentVer);
-  assert.equal(lockJson.packages[''].version, currentVer);
+  const expectedPkgVer = toTechnicalVersion(currentVer);
+  assert.equal(verJson.api, 1);
+  assert.equal(verJson.schema.target, 36);
+  assert.equal(pkgJson.version, expectedPkgVer);
+  assert.equal(lockJson.version, expectedPkgVer);
+  assert.equal(lockJson.packages[''].version, expectedPkgVer);
   assert.equal(manifest.version, currentVer);
   assert.equal(manifest.version_name, `v${currentVer}`);
-  assertValidReleaseVersion(verJson.version, { requireV2Policy: true });
+  assert.equal(mailManifest.version, currentVer);
+  assert.equal(mailManifest.version_name, `v${currentVer}`);
+  assertValidReleaseVersion(verJson.version, { requireV2Policy: true, requireTwoPart: true });
 
-  // Release inspector rejects non-compliant 2.0.10 bundle while accepting valid current bundle
+  // Current two-part release bundle packs & inspects cleanly while mismatched npm/invalid bundles fail
   const packed = pack(root);
   const digest = 'sha256:' + createHash('sha256').update(packed).digest('hex');
   assert.ok(packed.length <= maxAssetBytes, `Release asset ${packed.length} exceeds maxAssetBytes ${maxAssetBytes}`);
   const okRes = inspect(packed, { version: currentVer, digest });
   assert.equal(okRes.meta.version, currentVer);
+  assert.equal(JSON.parse(okRes.files.get('package.json')).version, expectedPkgVer);
 
-  const mockSource = (sizeOverride = packed.length) => githubSource('RoyalArm001/smarttech-pm', '', {
+  const mockSource = (ver = currentVer, sizeOverride = packed.length) => githubSource('RoyalArm001/smarttech-pm', '', {
     fetchImpl: async () => new Response(JSON.stringify({
-      tag_name: `v${currentVer}`,
+      tag_name: `v${ver}`,
       published_at: '2027-01-01T00:00:00Z',
       assets: [{ id: 1, state: 'uploaded', name: 'smarttech-pm.json', size: sizeOverride, digest }],
     }), { status: 200, headers: { 'content-type': 'application/json' } }),
@@ -142,18 +191,101 @@ test('1. Three-digit release versioning policy (0-9 minor/patch) and historical 
   assert.equal(latestRel.version, currentVer);
   const byVerRel = await mockSource().byVersion(currentVer);
   assert.equal(byVerRel.version, currentVer);
-  await assert.rejects(() => mockSource(maxAssetBytes + 1).latest(), /verified deployment asset/);
+  await assert.rejects(() => mockSource(currentVer, maxAssetBytes + 1).latest(), /verified deployment asset/);
 
-  const badBundle = JSON.parse(packed);
-  for (const name of ['version.json', 'package.json', 'package-lock.json']) {
-    const obj = JSON.parse(Buffer.from(badBundle.files[name], 'base64'));
-    obj.version = '2.0.10';
-    if (obj.packages?.['']) obj.packages[''].version = '2.0.10';
-    badBundle.files[name] = Buffer.from(JSON.stringify(obj)).toString('base64');
+  // New updater still inspects legacy 3-part packages (2.5.2 and 1.10.2) cleanly
+  const cloneWithVersions = (metaVer, pkgVer = metaVer) => {
+    const b = JSON.parse(packed);
+    for (const [name, val] of [['version.json', metaVer], ['package.json', pkgVer], ['package-lock.json', pkgVer]]) {
+      const obj = JSON.parse(Buffer.from(b.files[name], 'base64'));
+      obj.version = val;
+      if (obj.packages?.['']) obj.packages[''].version = val;
+      b.files[name] = Buffer.from(JSON.stringify(obj)).toString('base64');
+    }
+    const bytes = Buffer.from(JSON.stringify(b));
+    return { bytes, digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex') };
+  };
+  const legacy252 = cloneWithVersions('2.5.2', '2.5.2');
+  assert.equal(inspect(legacy252.bytes, { version: '2.5.2', digest: legacy252.digest }).meta.version, '2.5.2');
+
+  const badPkgMismatch = cloneWithVersions('2.6', '2.7.0');
+  assert.throws(() => inspect(badPkgMismatch.bytes, { version: '2.6', digest: badPkgMismatch.digest }), /Release version mismatch/);
+
+  const badPolicyBundle = cloneWithVersions('2.10', '2.10.0');
+  assert.throws(() => inspect(badPolicyBundle.bytes, { version: '2.10', digest: badPolicyBundle.digest }), /Release version mismatch/);
+
+  // Test fixture compatibility: three-part/two-part uniform fixtures (`2.7` + `2.7`) and mismatched technical (`2.6` + `2.7.0`)
+  const synth27 = cloneWithVersions('2.7', '2.7');
+  assert.equal(inspect(synth27.bytes, { version: '2.7', digest: synth27.digest }).meta.version, '2.7');
+
+  // Verify CI publish CHANGELOG extraction regex finds the two-part ## 2.6 section cleanly
+  const changelog = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
+  const ciRe = new RegExp('(?:^|\\n)## v?' + currentVer.replace(/\./g, '\\.') + '(?=$|[\\s—-])([\\s\\S]*?)(?=\\n## |$)');
+  const ciMatch = changelog.match(ciRe);
+  assert.ok(ciMatch && ciMatch[0].includes('Two-Part Release Versioning'), 'CI CHANGELOG extractor must match ## ' + currentVer);
+
+  // Verify immutable v2.5.2 updater behavior and working bridge transition (v2.5.2 -> v2.5.3 [display 2.5] -> v2.6)
+  let hasV252Tag = false;
+  try {
+    execFileSync('git', ['rev-parse', '--verify', 'refs/tags/v2.5.2'], { cwd: root, stdio: 'ignore' });
+    hasV252Tag = true;
+  } catch { /* shallow checkouts without v2.5.2 skip git archive check cleanly */ }
+  if (hasV252Tag) {
+    const v252Dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-v252-bridge-'));
+    try {
+      const tar = execFileSync('git', ['archive', '--format=tar', 'v2.5.2'], { cwd: root, maxBuffer: 32 * 1024 * 1024 });
+      execFileSync('tar', ['-xf', '-', '-C', v252Dir], { input: tar });
+      const { githubSource: oldGithubSource, inspect: oldInspect } = await import(pathToFileURL(path.join(v252Dir, 'lib/release.mjs')));
+      const { compare: oldCompare } = await import(pathToFileURL(path.join(v252Dir, 'lib/operations.mjs')));
+      const mkMock = (tagVer, assetBytes, assetDigest) => oldGithubSource('RoyalArm001/smarttech-pm', '', {
+        fetchImpl: async () => new Response(JSON.stringify({
+          tag_name: `v${tagVer}`,
+          published_at: '2027-01-01T00:00:00Z',
+          assets: [{ id: 2, state: 'uploaded', name: 'smarttech-pm.json', size: assetBytes.length, digest: assetDigest }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      });
+      // Untouched v2.5.2 rejects direct 2-part tag v2.6 because old stable regex requires 3 parts
+      await assert.rejects(() => mkMock('2.6', packed, digest).latest(), /No approved stable release with a verified deployment asset/);
+      // Working bridge release 2.5.3 (containing the new two-part-capable codebase, still shown as 2.5) passes old v2.5.2 updater cleanly
+      const bridge253 = cloneWithVersions('2.5.3', '2.5.3');
+      const bridgeRel = await mkMock('2.5.3', bridge253.bytes, bridge253.digest).latest();
+      assert.equal(bridgeRel.version, '2.5.3');
+      assert.equal(formatDisplayVersion(bridgeRel.version), '2.5');
+      assert.ok(oldCompare(bridgeRel.version, '2.5.2') > 0);
+      assert.equal(oldInspect(bridge253.bytes, bridgeRel).meta.version, '2.5.3');
+      // Upgraded bridge then accepts 2-part v2.6 + technical 2.6.0
+      assert.equal(compareVersions('2.5.3', '2.6'), -1);
+      assert.equal(inspect(packed, await mockSource('2.6', packed.length).latest()).meta.version, '2.6');
+    } finally {
+      fs.rmSync(v252Dir, { recursive: true, force: true });
+    }
   }
-  const badBytes = Buffer.from(JSON.stringify(badBundle));
-  const badDigest = 'sha256:' + createHash('sha256').update(badBytes).digest('hex');
-  assert.throws(() => inspect(badBytes, { version: '2.0.10', digest: badDigest }), /Release version mismatch/);
+});
+
+test('1b. Static HTML, Service Workers and both PWA manifests display 2.5 for 2.5.2 and 2.6 for 2.6', () => {
+  const publicDir = path.join(root, 'public');
+  const getText = (urlPath, appVersion) => {
+    let body = '';
+    serveStaticFile(
+      { publicDir, setupMode: false, setupLocked: true, appVersion, webBuildId: 'testbuild123' },
+      { method: 'GET' },
+      { writeHead() {}, end(b) { body = b ? b.toString('utf8') : ''; } },
+      new URL(`https://bebest.am${urlPath}`)
+    );
+    return body;
+  };
+  for (const [raw, disp] of [['2.5.2', '2.5'], ['2.6', '2.6'], ['3.0.0', '3.0']]) {
+    assert.ok(getText('/', raw).includes(`<meta name="app-version" content="${disp}">`));
+    assert.ok(getText('/mail', raw).includes(`<meta name="app-version" content="${disp}">`));
+    assert.ok(getText('/sw.js', raw).includes(`const APP_VERSION = '${disp}';`));
+    assert.ok(getText('/mail-sw.js', raw).includes(`const APP_VERSION = '${disp}';`));
+    const pmMan = JSON.parse(getText('/manifest.webmanifest', raw));
+    const mailMan = JSON.parse(getText('/mail-manifest.webmanifest', raw));
+    assert.equal(pmMan.version, disp);
+    assert.equal(pmMan.version_name, `v${disp}`);
+    assert.equal(mailMan.version, disp);
+    assert.equal(mailMan.version_name, `v${disp}`);
+  }
 });
 
 test('2. All 15 synchronized update lifecycle states and strict public sanitization', () => {
@@ -324,7 +456,7 @@ test('3. Global update controls, RBAC, presence piggyback, pause guards, 0 Nextc
   assert.equal(ann0.status, 200);
   const expectedVer = JSON.parse(fs.readFileSync(path.join(root, 'version.json'), 'utf8')).version;
   assert.equal(ann0.data.currentVersion, expectedVer);
-  assert.equal(ann0.data.versionPolicy.scheme, 'three-digit-0-9');
+  assert.equal(ann0.data.versionPolicy.scheme, 'two-part-0-9');
   assert.ok(ann0.data.connectedEmployees.totalConnected >= 2, 'Connected employees must reflect live presence sessions');
 
   // Notify all connected employees -> visible globally on /api/v1/maintenance & piggybacked on heartbeat

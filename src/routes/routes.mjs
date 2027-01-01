@@ -1,4 +1,5 @@
 import { healthDiagnostics } from '../core/health.mjs';
+import { formatDisplayVersion } from '../../lib/versioning.mjs';
 import { verifyHealthProbe } from '../../lib/health-protocol.mjs';
 import { isReleaseQuarantined } from '../../lib/update-errors.mjs';
 import { spawn } from 'node:child_process';
@@ -69,9 +70,11 @@ import {
   consumePasswordResetToken,
   createActivationToken,
   disableMfa,
+  exchangeMailAppAuthCode,
   inspectActivationToken,
   issueDirectWebSession,
   issueFullSessionAfterEnrollment,
+  issueMailAppAuthCode,
   loginWithPassword,
   needsMfaEnrollment,
   piiSubkey,
@@ -498,7 +501,9 @@ export function createRoutes(db, cfg, opts = {}) {
     writeHealth(res, healthDiagnostics(db, cfg), true));
   // Only public UI version and an opaque asset revision, never infrastructure diagnostics.
   route('GET', '/api/client-version', { public: true, skipAuth: true, allowDuringSetup: true }, () => ({
-    version: cfg.appVersion, revision: cfg.webBuildId,
+    version: formatDisplayVersion(cfg.appVersion),
+    displayVersion: formatDisplayVersion(cfg.appVersion),
+    revision: cfg.webBuildId,
   }));
 
   function setupStatusPayload({ includeDefaults = true } = {}) {
@@ -1127,13 +1132,366 @@ export function createRoutes(db, cfg, opts = {}) {
     return { triggered, reason: triggerReason };
   }
 
+  function resolveWorkerRepoAndToken(sharedDir) {
+    const wPath = path.join(sharedDir, 'worker.env');
+    const wEnv = fs.existsSync(wPath) ? parseEnv(fs.readFileSync(wPath, 'utf8')) : {};
+    return {
+      repo: wEnv.GITHUB_REPOSITORY || process.env.GITHUB_REPOSITORY || 'RoyalArm001/smarttech-pm',
+      token: wEnv.GITHUB_TOKEN || '',
+    };
+  }
+
+  function expireStaleDeploymentJobs(opsDb, opsMod, staleMs = 15 * 60_000) {
+    try {
+      const pending = opsDb.prepare("SELECT id, created FROM jobs WHERE state IN ('queued','running')").all();
+      const now = Date.now();
+      for (const job of pending) {
+        const createdIso = opsMod.isoUtc(job.created);
+        const ageMs = createdIso ? (now - Date.parse(createdIso)) : 0;
+        if (ageMs >= staleMs) {
+          opsDb.prepare(
+            "UPDATE jobs SET state = 'failed', progress = 0, step = ?, finished = CURRENT_TIMESTAMP WHERE id = ? AND state IN ('queued','running')"
+          ).run('Операция превысила время ожидания (воркер не ответил)', job.id);
+        }
+      }
+    } catch { /* ignore stale job cleanup errors */ }
+  }
+
+  async function runInlineRemoteUpdateCheck(opsDb, opsMod) {
+    const sharedDir = cfg.sharedDir || cfg.dataRoot;
+    const { repo, token } = resolveWorkerRepoAndToken(sharedDir);
+    const nowIso = new Date().toISOString();
+    let gitInfo = null;
+    let errorInfo = null;
+    const relMod = typeof opts.githubSourceFactory === 'function'
+      ? { githubSource: opts.githubSourceFactory }
+      : (cfg.isTest ? null : await loadReleaseModule().catch(() => null));
+
+    const gitPromise = (async () => {
+      if (!cfg.repoRoot) return null;
+      const gitMod = await loadGitModule().catch(() => null);
+      if (!gitMod?.inspectGitRepository) return null;
+      return gitMod.inspectGitRepository(cfg.repoRoot, { fetch: !cfg.isTest }).catch(() => null);
+    })();
+
+    const ghPromise = (async () => {
+      if (cfg.isTest && typeof opts.githubSourceFactory !== 'function') {
+        return { error: null, latest: opsMod.setting(opsDb, 'latest') || null, skippedInTest: true };
+      }
+      if (!relMod?.githubSource) {
+        return { error: { message: 'Модуль проверки релизов недоступен', code: 'NO_RELEASE_MODULE', at: nowIso }, latest: null };
+      }
+      try {
+        const latest = await relMod.githubSource(repo, token).latest();
+        return { error: null, latest };
+      } catch (err) {
+        const rawMsg = String(err?.message || 'Remote update check failed');
+        const friendlyMsg = err?.code === 'GITHUB_HTTP_404'
+          ? 'Стабильный релиз Smart Tech PM на GitHub пока не опубликован (HTTP 404)'
+          : sanitizeErrorMessage(rawMsg, 260);
+        return { error: { message: friendlyMsg, code: String(err?.code || 'REMOTE_CHECK_FAILED'), at: nowIso }, latest: null };
+      }
+    })();
+
+    const [gitRes, ghRes] = await Promise.all([gitPromise, ghPromise]);
+    gitInfo = gitRes;
+    if (gitInfo) opsMod.save(opsDb, 'git', gitInfo);
+    if (ghRes.latest) {
+      opsMod.save(opsDb, 'latest', { ...ghRes.latest, checkedAt: nowIso });
+      opsMod.save(opsDb, 'checkedAt', nowIso);
+      opsMod.saveAutoUpdateSettings(opsDb, { lastCheckAt: nowIso });
+      opsMod.save(opsDb, 'remoteCheckError', null);
+    } else {
+      errorInfo = ghRes.error;
+      opsMod.save(opsDb, 'checkedAt', nowIso);
+      opsMod.saveAutoUpdateSettings(opsDb, { lastCheckAt: nowIso });
+      opsMod.save(opsDb, 'remoteCheckError', errorInfo);
+    }
+    return { status: opsMod.statusOf(opsDb), git: gitInfo, error: errorInfo };
+  }
+
+  /* ---------- Cross-Platform App Downloads (Windows / Android / PWA) ---------- */
+  const appReleaseCache = new Map();
+  const appRootDir = cfg.appRoot || path.resolve(PUBLIC_DIR, '..');
+
+  function readAppPackageVersions() {
+    let winVer = '2.2';
+    try {
+      const csproj = path.join(appRootDir, 'desktop/windows/MailBebest.csproj');
+      if (fs.existsSync(csproj)) {
+        const m = fs.readFileSync(csproj, 'utf8').match(/<Version>([^<]+)<\/Version>/i);
+        if (m) winVer = formatDisplayVersion(m[1]) || winVer;
+      }
+    } catch { /* ignore */ }
+    let androidVer = '2.2';
+    try {
+      const am = path.join(appRootDir, 'mobile/mail-android/AndroidManifest.xml');
+      if (fs.existsSync(am)) {
+        const m = fs.readFileSync(am, 'utf8').match(/android:versionName="([^"]+)"/i);
+        if (m) androidVer = formatDisplayVersion(m[1]) || androidVer;
+      }
+    } catch { /* ignore */ }
+    return { winVer, androidVer };
+  }
+
+  function findLocalPlatformInstaller(kind) {
+    const sharedDl = cfg.sharedDir ? path.join(cfg.sharedDir, 'downloads') : '';
+    const pubDl = path.join(PUBLIC_DIR, 'downloads');
+    const distPubDl = path.join(DIST_PUBLIC_DIR, 'downloads');
+    if (kind === 'windows') {
+      const candidates = [
+        sharedDl ? path.join(sharedDl, 'MailBebest-win-Setup.exe') : '',
+        path.join(appRootDir, 'dist/windows/MailBebest-win-Setup.exe'),
+        path.join(pubDl, 'MailBebest-win-Setup.exe'),
+        path.join(distPubDl, 'MailBebest-win-Setup.exe'),
+      ].filter(Boolean);
+      for (const filePath of candidates) {
+        try {
+          const st = fs.statSync(filePath);
+          if (st.isFile() && st.size > 0) {
+            let version = readAppPackageVersions().winVer;
+            try {
+              const idxPath = path.join(path.dirname(filePath), 'releases.win.json');
+              if (fs.existsSync(idxPath)) {
+                const j = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+                if (j?.Assets?.[0]?.Version) version = formatDisplayVersion(j.Assets[0].Version) || version;
+              }
+            } catch { /* ignore */ }
+            return {
+              kind: 'windows',
+              localPath: filePath,
+              filename: path.basename(filePath),
+              sizeBytes: st.size,
+              version,
+              contentType: 'application/vnd.microsoft.portable-executable',
+              source: 'local',
+            };
+          }
+        } catch { /* continue */ }
+      }
+      return null;
+    }
+
+    if (kind === 'android') {
+      const releaseDir = path.join(appRootDir, 'dist/android/release');
+      let versionedApk = '';
+      let releaseMeta = null;
+      try {
+        if (fs.existsSync(releaseDir)) {
+          const idxPath = path.join(releaseDir, 'mail-android.json');
+          if (fs.existsSync(idxPath)) releaseMeta = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+          const apks = fs.readdirSync(releaseDir).filter(f => /^MailBebest-V.*\.apk$/i.test(f)).sort().reverse();
+          if (apks.length) versionedApk = path.join(releaseDir, apks[0]);
+        }
+      } catch { /* ignore */ }
+      const candidates = [
+        sharedDl ? path.join(sharedDl, 'MailBebest.apk') : '',
+        versionedApk,
+        path.join(appRootDir, 'dist/android/MailBebest.apk'),
+        path.join(pubDl, 'MailBebest.apk'),
+        path.join(pubDl, 'smarttech-pm.apk'),
+        path.join(distPubDl, 'MailBebest.apk'),
+        path.join(distPubDl, 'smarttech-pm.apk'),
+      ].filter(Boolean);
+      for (const filePath of candidates) {
+        try {
+          const st = fs.statSync(filePath);
+          if (st.isFile() && st.size > 0) {
+            const version = formatDisplayVersion(releaseMeta?.versionName) || readAppPackageVersions().androidVer;
+            return {
+              kind: 'android',
+              localPath: filePath,
+              filename: path.basename(filePath),
+              sizeBytes: st.size,
+              version,
+              contentType: 'application/vnd.android.package-archive',
+              source: 'local',
+            };
+          }
+        } catch { /* continue */ }
+      }
+      return null;
+    }
+    return null;
+  }
+
+  async function resolveRemotePlatformInstaller(kind) {
+    const tag = kind === 'windows' ? 'mail-windows' : 'mail-android';
+    const fallbackVer = kind === 'windows' ? readAppPackageVersions().winVer : readAppPackageVersions().androidVer;
+    const envUrl = kind === 'windows' ? process.env.MAIL_WINDOWS_DOWNLOAD_URL : process.env.ANDROID_DOWNLOAD_URL;
+    if (envUrl) {
+      try {
+        const cleanUrl = validateHttpsUrl(envUrl);
+        if (cleanUrl) {
+          return {
+            kind,
+            redirectUrl: cleanUrl,
+            filename: kind === 'windows' ? 'MailBebest-win-Setup.exe' : 'MailBebest.apk',
+            sizeBytes: null,
+            version: fallbackVer,
+            source: 'configured',
+          };
+        }
+      } catch { /* ignore invalid override */ }
+    }
+
+    if (typeof opts.appReleaseResolver === 'function') {
+      return opts.appReleaseResolver(kind, tag);
+    }
+    if (cfg.isTest) return null;
+
+    const cached = appReleaseCache.get(kind);
+    if (cached && (Date.now() - cached.ts) < 10 * 60_000) return cached.value;
+
+    const { repo, token } = resolveWorkerRepoAndToken(cfg.sharedDir || cfg.dataRoot);
+    let resolved = null;
+    try {
+      const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'SmartTechPM-Apps' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const r = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${tag}`, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+      if (r.ok) {
+        const rel = await r.json();
+        const assets = Array.isArray(rel?.assets) ? rel.assets.filter(a => a?.state === 'uploaded' && a?.browser_download_url) : [];
+        let picked = null;
+        let version = fallbackVer;
+        if (kind === 'windows') {
+          picked = assets.find(a => a.name === 'MailBebest-win-Setup.exe')
+            || assets.find(a => /\.exe$/i.test(a.name || ''))
+            || assets.find(a => /\.msi$/i.test(a.name || ''));
+        } else {
+          picked = assets
+            .filter(a => /\.apk$/i.test(a.name || ''))
+            .sort((a, b) => String(b.name).localeCompare(String(a.name)))[0] || null;
+        }
+        if (picked) {
+          const vm = String(picked.name || '').match(/V([0-9]+\.[0-9])/i);
+          if (vm) version = vm[1];
+          resolved = {
+            kind,
+            redirectUrl: picked.browser_download_url,
+            filename: picked.name,
+            sizeBytes: Number(picked.size || 0) || null,
+            version,
+            source: 'github',
+          };
+        }
+      } else {
+        await r.body?.cancel();
+      }
+    } catch { /* offline or timeout */ }
+    appReleaseCache.set(kind, { ts: Date.now(), value: resolved });
+    return resolved;
+  }
+
+  async function resolvePlatformInstaller(kind) {
+    return findLocalPlatformInstaller(kind) || await resolveRemotePlatformInstaller(kind);
+  }
+
+  function sendPlatformInstaller(res, info) {
+    if (!info) throw new HttpError(404, 'Установщик приложения пока не опубликован');
+    if (info.localPath) {
+      res.writeHead(200, {
+        'Content-Type': info.contentType,
+        'Content-Length': String(info.sizeBytes),
+        'Content-Disposition': `attachment; filename="${info.filename}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+      });
+      const stream = fs.createReadStream(info.localPath);
+      stream.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      stream.pipe(res);
+      return RAW_RESPONSE;
+    }
+    res.writeHead(302, {
+      Location: info.redirectUrl,
+      'Referrer-Policy': 'no-referrer',
+      'Cache-Control': 'no-store',
+    });
+    res.end();
+    return RAW_RESPONSE;
+  }
+
+  route('GET', '/api/apps/downloads', {}, async () => {
+    const [win, android] = await Promise.all([
+      resolvePlatformInstaller('windows').catch(() => null),
+      resolvePlatformInstaller('android').catch(() => null),
+    ]);
+    const vers = readAppPackageVersions();
+    const { repo } = resolveWorkerRepoAndToken(cfg.sharedDir || cfg.dataRoot);
+    return {
+      windows: {
+        available: Boolean(win),
+        version: win?.version || vers.winVer,
+        filename: win?.filename || 'MailBebest-win-Setup.exe',
+        sizeBytes: win?.sizeBytes || null,
+        source: win?.source || null,
+        downloadUrl: win ? '/api/apps/windows/download' : `https://github.com/${repo}/releases`,
+      },
+      android: {
+        available: Boolean(android),
+        version: android?.version || vers.androidVer,
+        filename: android?.filename || `MailBebest-V${vers.androidVer}.apk`,
+        sizeBytes: android?.sizeBytes || null,
+        source: android?.source || null,
+        downloadUrl: android ? '/api/apps/android/download' : `https://github.com/${repo}/releases`,
+      },
+      pwa: {
+        version: formatDisplayVersion(cfg.appVersion),
+        smartTechUrl: '/',
+        mailUrl: '/mail',
+      },
+    };
+  });
+
+  route('GET', '/api/apps/windows/download', {}, async ({ user, res, ip, userAgent }) => {
+    const info = await resolvePlatformInstaller('windows');
+    if (info) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'app.download_windows',
+        targetType: 'app_package',
+        targetId: info.filename,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+      });
+    }
+    return sendPlatformInstaller(res, info);
+  });
+
+  route('GET', '/api/apps/android/download', {}, async ({ user, res, ip, userAgent }) => {
+    const info = await resolvePlatformInstaller('android');
+    if (info) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'app.download_android',
+        targetType: 'app_package',
+        targetId: info.filename,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+      });
+    }
+    return sendPlatformInstaller(res, info);
+  });
+
   route('GET', '/api/system', { roles: ['super_admin'] }, async () => {
     const opsMod = await loadOpsModule();
     if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
     const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
     let status;
+    let remoteCheckError = null;
     try {
+      expireStaleDeploymentJobs(opsDb, opsMod);
       status = opsMod.statusOf(opsDb);
+      remoteCheckError = opsMod.setting(opsDb, 'remoteCheckError');
     } finally { opsDb.close(); }
     // Inspecting the checkout spawns git and may take seconds: do it after the operations DB is closed,
     // so a page poll never keeps operations.db open while the worker or shutdown needs it.
@@ -1143,7 +1501,7 @@ export function createRoutes(db, cfg, opts = {}) {
         status.git = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: false, cacheMs: 15000 }).catch(() => null);
       }
     }
-    return status;
+    return { ...status, remoteCheckError };
   });
 
   route('GET', '/api/system/offer', { roles: ['super_admin'] }, async ({ url }) => {
@@ -1154,6 +1512,7 @@ export function createRoutes(db, cfg, opts = {}) {
     let shouldTriggerAuto = false;
     const opsDb = opsMod.openOperations(sharedDir);
     try {
+      expireStaleDeploymentJobs(opsDb, opsMod);
       let status = opsMod.statusOf(opsDb);
       const force = url.searchParams.get('force') === '1';
       const intervalMs = (status.autoUpdate?.intervalMinutes || 60) * 60_000;
@@ -1162,28 +1521,8 @@ export function createRoutes(db, cfg, opts = {}) {
       const busy = status.history.some(j => ['queued', 'running'].includes(j.state));
 
       if (!busy && !cfg.isTest && process.env.SMARTTECH_DISABLE_AUTO_WORKER !== '1' && (force || (status.autoUpdate?.enabled && checkDue))) {
-        if (cfg.repoRoot) {
-          const gitMod = await loadGitModule().catch(() => null);
-          if (gitMod?.inspectGitRepository) {
-            const gitInfo = await gitMod.inspectGitRepository(cfg.repoRoot, { fetch: true }).catch(() => null);
-            if (gitInfo) opsMod.save(opsDb, 'git', gitInfo);
-          }
-        }
-        const relMod = await loadReleaseModule().catch(() => null);
-        if (relMod?.githubSource) {
-          const wPath = path.join(sharedDir, 'worker.env');
-          const wEnv = fs.existsSync(wPath) ? parseEnv(fs.readFileSync(wPath, 'utf8')) : {};
-          const repo = wEnv.GITHUB_REPOSITORY || process.env.GITHUB_REPOSITORY || 'RoyalArm001/smarttech-pm';
-          const token = wEnv.GITHUB_TOKEN || '';
-          try {
-            const latest = await relMod.githubSource(repo, token).latest();
-            const nowIso = new Date().toISOString();
-            opsMod.save(opsDb, 'latest', { ...latest, checkedAt: nowIso });
-            opsMod.save(opsDb, 'checkedAt', nowIso);
-            opsMod.saveAutoUpdateSettings(opsDb, { lastCheckAt: nowIso });
-          } catch { /* preserve existing cached offer cleanly when offline */ }
-        }
-        status = opsMod.statusOf(opsDb);
+        const inlineRes = await runInlineRemoteUpdateCheck(opsDb, opsMod);
+        status = inlineRes.status;
       } else if (!status.git && cfg.repoRoot) {
         const gitMod = await loadGitModule().catch(() => null);
         if (gitMod?.inspectGitRepository) {
@@ -1208,6 +1547,7 @@ export function createRoutes(db, cfg, opts = {}) {
         autoUpdate: status.autoUpdate,
         previous: status.previous,
         canWorkerUpdate: Boolean(cfg.deploymentRoot),
+        remoteCheckError: opsMod.setting(opsDb, 'remoteCheckError'),
       };
     } finally { opsDb.close(); }
     if (shouldTriggerAuto) {
@@ -1266,12 +1606,13 @@ export function createRoutes(db, cfg, opts = {}) {
   for (const action of ['check', 'install', 'backup', 'rollback', 'sync', 'recover']) {
     route('POST', `/api/system/${action}`, { roles: ['super_admin'] }, async ({ user, body, ip, userAgent }) => {
       if (Object.keys(body).length) throw new HttpError(400, 'This action takes no arguments');
-      if (!cfg.deploymentRoot) throw new HttpError(503, 'Deployment worker is not configured');
+      if (action !== 'check' && !cfg.deploymentRoot) throw new HttpError(503, 'Deployment worker is not configured');
       const opsMod = await loadOpsModule();
       if (!opsMod) throw new HttpError(503, 'Deployment operations module is not installed in this branch');
       const opsDb = opsMod.openOperations(cfg.sharedDir || cfg.dataRoot);
       let jobId = 0;
       try {
+        expireStaleDeploymentJobs(opsDb, opsMod);
         if (action === 'recover') {
           const busy = opsDb.prepare("SELECT id FROM jobs WHERE state IN ('queued','running')").get();
           if (busy) throw Object.assign(new Error('Another deployment action is pending'), { code: 'BUSY' });
@@ -1303,15 +1644,85 @@ export function createRoutes(db, cfg, opts = {}) {
             };
           }
         }
+        if (action === 'check') {
+          const busy = opsDb.prepare("SELECT id FROM jobs WHERE state IN ('queued','running')").get();
+          if (busy) throw Object.assign(new Error('Another deployment action is pending'), { code: 'BUSY' });
+          const hasManagedWorker = Boolean(
+            cfg.deploymentRoot
+            && !cfg.isTest
+            && process.env.SMARTTECH_DISABLE_AUTO_WORKER !== '1'
+            && fs.existsSync(path.join(cfg.deploymentRoot, 'shared'))
+            && fs.existsSync(path.join(cfg.deploymentRoot, 'releases'))
+          );
+          if (hasManagedWorker) {
+            jobId = opsMod.enqueue(opsDb, 'check', String(user.id));
+            const workerTriggered = triggerDeploymentWorker('cron');
+            if (workerTriggered) {
+              db.appendAuditLog({
+                actorUserId: user.id,
+                actorRole: user.access,
+                action: 'system.enqueue_check',
+                targetType: 'deployment_job',
+                targetId: jobId,
+                status: 'success',
+                ipAddress: ip,
+                userAgent,
+                details: { workerTriggered: true },
+              });
+              return { id: jobId, triggered: true };
+            }
+          }
+          if (!jobId) jobId = opsMod.enqueue(opsDb, 'check', String(user.id));
+          const inlineRes = await runInlineRemoteUpdateCheck(opsDb, opsMod);
+          const stepMsg = inlineRes.error
+            ? inlineRes.error.message
+            : (inlineRes.status.available && inlineRes.status.latest?.version
+              ? `Доступно обновление v${inlineRes.status.latest.version}`
+              : 'Обновлений не найдено');
+          opsDb.prepare(
+            "UPDATE jobs SET state = ?, progress = 100, step = ?, finished = CURRENT_TIMESTAMP WHERE id = ?"
+          ).run(inlineRes.error ? 'failed' : 'done', stepMsg.slice(0, 260), jobId);
+          const updatedStatus = opsMod.statusOf(opsDb);
+          db.appendAuditLog({
+            actorUserId: user.id,
+            actorRole: user.access,
+            action: 'system.check_inline',
+            targetType: 'deployment_job',
+            targetId: jobId,
+            status: inlineRes.error ? 'failure' : 'success',
+            ipAddress: ip,
+            userAgent,
+            details: { checkedInline: true, available: updatedStatus.available, error: inlineRes.error?.message || null },
+          });
+          return {
+            id: jobId,
+            ok: !inlineRes.error,
+            triggered: false,
+            checkedInline: true,
+            available: updatedStatus.available,
+            current: updatedStatus.current,
+            latest: updatedStatus.latest,
+            checkedAt: updatedStatus.checkedAt,
+            git: updatedStatus.git,
+            error: inlineRes.error?.message || null,
+            remoteCheckError: inlineRes.error,
+            status: updatedStatus,
+          };
+        }
         jobId = opsMod.enqueue(opsDb, action, String(user.id));
         const workerTriggered = triggerDeploymentWorker(action === 'sync' ? 'sync' : 'cron');
+        if (!workerTriggered && !cfg.isTest) {
+          opsDb.prepare(
+            "UPDATE jobs SET state = 'failed', progress = 0, step = ?, finished = CURRENT_TIMESTAMP WHERE id = ?"
+          ).run('Воркер развёртывания недоступен (каталоги shared/releases не найдены)', jobId);
+        }
         db.appendAuditLog({
           actorUserId: user.id,
           actorRole: user.access,
           action: `system.enqueue_${action}`,
           targetType: 'deployment_job',
           targetId: jobId,
-          status: 'success',
+          status: (!workerTriggered && !cfg.isTest) ? 'failure' : 'success',
           ipAddress: ip,
           userAgent,
           details: { workerTriggered },
@@ -1734,6 +2145,21 @@ export function createRoutes(db, cfg, opts = {}) {
   route('POST', '/api/auth/refresh', { public: true }, ({ body, ip, userAgent }) => {
     const clean = pickAllowed(body, ['refreshToken']);
     return rotateRefreshToken(db, cfg, clean.refreshToken, ip, userAgent);
+  });
+
+  route('POST', '/api/auth/mail-app/authorize', {}, ({ user, body, ip, userAgent }) => {
+    const fields = ['platform', 'redirectUri', 'codeChallenge', 'state'];
+    rejectUnknownFields(body || {}, fields);
+    const clean = pickAllowed(body || {}, fields);
+    return issueMailAppAuthCode(db, { user, ...clean, ip, userAgent });
+  });
+
+  route('POST', '/api/auth/mail-app/exchange', { public: true }, ({ res, body, ip, userAgent }) => {
+    const fields = ['platform', 'code', 'redirectUri', 'codeVerifier'];
+    rejectUnknownFields(body || {}, fields);
+    const clean = pickAllowed(body || {}, fields);
+    const result = exchangeMailAppAuthCode(db, cfg, { ...clean, ip, userAgent });
+    return loginResponse(res, 'mobile', result.user, result.issued, null, { mobileAlias: true });
   });
 
   route('POST', '/api/logout', { public: true, allowWhenMustChangePassword: true, allowDuringSetup: true }, ({ res, auth, ip, userAgent }) => {

@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import fs from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { RAW_RESPONSE } from '../core/http.mjs';
 import { canActorManageSecurity, hasPermission, isAdminOrAbove, isMissingSchemaError, isSuperAdmin } from '../auth/rbac.mjs';
@@ -236,12 +238,57 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     };
   }
 
+  const setupName = 'MailBebest-win-Setup.exe';
+  const msiName = 'MailBebest-win.msi';
+  const localWinFile = name => (!cfg.isProduction && cfg.appRoot ? path.join(cfg.appRoot, 'dist', 'windows', name) : '');
+  const hasLocalSetup = () => {
+    const p = localWinFile(setupName);
+    if (!p || cfg.mailWindowsReleased) return false;
+    try { return fs.statSync(p).isFile(); } catch { return false; }
+  };
+
+  route('GET', '/api/webmail/windows/download', {}, async ({ user, url, res }) => {
+    if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    const settings = getMailSystemSettings(db, cfg);
+    const primary = getPublicMailAccount(db, user.id, settings);
+    if (!settings.enabled || !listMailAccounts(db, user.id, settings, primary).some(a => a.configured)) {
+      throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    }
+    const wantMsi = url?.searchParams?.get('format') === 'msi';
+    const targetName = wantMsi ? msiName : setupName;
+    const localTarget = localWinFile(targetName);
+    const hasLocalTarget = Boolean(localTarget && !cfg.mailWindowsReleased && (() => {
+      try { return fs.statSync(localTarget).isFile(); } catch { return false; }
+    })());
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (hasLocalTarget) {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${targetName}"`,
+        'Content-Length': fs.statSync(localTarget).size,
+        'X-Content-Type-Options': 'nosniff',
+      });
+      await pipeline(fs.createReadStream(localTarget), res);
+    } else if (cfg.mailWindowsReleased) {
+      res.writeHead(302, {
+        Location: `https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/${targetName}`,
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.end();
+    } else {
+      throw new HttpError(404, 'Установщик пока недоступен');
+    }
+    return RAW_RESPONSE;
+  });
+
   route('GET', '/api/webmail/status', {}, ({ accountId, user }) => {
     if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
     const settings = getMailSystemSettings(db, cfg);
     const account = getPublicMailAccount(db, user.id, settings, accountId);
+    const accounts = listMailAccounts(db, user.id, settings, account).filter(a => a.configured);
     return {
       enabled: settings.enabled,
+      windowsDownload: Boolean(settings.enabled && accounts.length && (cfg.mailWindowsReleased || hasLocalSetup())),
       autoMode: 'auto_only',
       allowCustomHost: false,
       allowCustomEmail: false,
@@ -258,7 +305,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
         allowedHosts: settings.allowedHosts,
       },
       account,
-      accounts: listMailAccounts(db, user.id, settings, account).filter(a => a.configured),
+      accounts,
       signature: buildSignaturePayloadForUser(user.id, settings, accountId),
     };
   });
@@ -837,6 +884,29 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     };
   });
 
+  // Separate explicit approval. Discovery itself never edits the organization's host list.
+  route('POST', '/api/admin/webmail/settings/allow-servers', { roles: ['super_admin'], maxBodyBytes: 1024 }, async ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, ['hosts']);
+    const hosts = body?.hosts;
+    if (!Array.isArray(hosts) || hosts.length < 1 || hosts.length > 2 ||
+        hosts.some(h => typeof h !== 'string' || !h || normalizeMailHostname(h) !== h)) {
+      throw new HttpError(400, 'Укажите серверы IMAP и SMTP');
+    }
+    const settings = getMailSystemSettings(db, cfg);
+    for (const host of hosts) await assertAllowedMailHost(host, settings, cfg, { enforceAllowList: false });
+    const current = getMailSystemSettings(db, cfg);
+    const additions = [...new Set(hosts)].filter(h => !current.allowedHosts.includes(h));
+    if (additions.length) {
+      saveMailSystemSettings(db, cfg, user, { allowedHosts: [...current.allowedHosts, ...additions] });
+      db.appendAuditLog({
+        actorUserId: user.id, actorRole: user.access, action: 'webmail.servers_approved',
+        targetType: 'system', targetId: 'webmail', status: 'success', ipAddress: ip, userAgent,
+        details: { hosts: additions },
+      });
+    }
+    return { ok: true };
+  });
+
   route('PUT', '/api/admin/webmail/settings', { roles: ['super_admin'], maxBodyBytes: 1024 * 1024 }, async ({ user, body, ip, userAgent }) => {
     rejectUnknownFields(body || {}, [
       'enabled', 'imapHost', 'imapPort', 'imapSecurity',
@@ -875,7 +945,24 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     if (!target || target.deleted_at) throw new HttpError(404, 'Сотрудник не найден');
     if (uid !== user.id && !canActorManageSecurity(user, target)) throw new HttpError(403, 'Недостаточно прав для настройки почты этого сотрудника');
     rejectUnknownFields(body || {}, ['email']);
-    return discoverMailServers(body?.email, getMailSystemSettings(db, cfg), cfg);
+    const email = emailStr(body?.email);
+    const domain = email.split('@')[1];
+    // Reuse a verified setup only when all connected mailboxes for this exact
+    // domain agree. Select server fields only, never user names or secrets.
+    const suffix = '%@' + domain;
+    const profiles = db.all(`
+      SELECT imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security
+      FROM user_mail_accounts WHERE status = 'connected' AND LOWER(email) LIKE ?
+      UNION
+      SELECT imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security
+      FROM user_mail_extras WHERE status = 'connected' AND LOWER(email) LIKE ?
+      LIMIT 2`, suffix, suffix);
+    const profile = profiles.length === 1 ? profiles[0] : null;
+    const savedProfile = profile && {
+      imapHost: profile.imap_host, imapPort: Number(profile.imap_port), imapSecurity: profile.imap_security,
+      smtpHost: profile.smtp_host, smtpPort: Number(profile.smtp_port), smtpSecurity: profile.smtp_security,
+    };
+    return discoverMailServers(email, getMailSystemSettings(db, cfg), cfg, { suggestApproval: true, savedProfile });
   });
 
   route('PUT', '/api/admin/webmail/users/:id', { roles: ['super_admin'], maxBodyBytes: 16 * 1024 }, async ({ accountId, createExtra, user, params, body, ip, userAgent }) => {

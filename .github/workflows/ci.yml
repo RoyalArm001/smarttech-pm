@@ -272,7 +272,7 @@ jobs:
           npm ci --ignore-scripts
           npm run build
           npm run release
-          node -e "const fs=require('fs'),ver=require('./version.json').version,md=fs.readFileSync('CHANGELOG.md','utf8'),re=new RegExp('(^|\\n)## '+ver.replace(/\\./g,'\\\\.')+'\\b[\\s\\S]*?(?=\\n## |$)'),m=md.match(re);const out=(m?m[0].trim():md.slice(0,60000)).slice(0,115000);fs.writeFileSync('dist/RELEASE_NOTES.md',out+'\n');"
+          node -e "const fs=require('fs'),ver=require('./version.json').version,md=fs.readFileSync('CHANGELOG.md','utf8'),re=new RegExp('(?:^|\\n)## v?'+ver.replace(/\\./g,'\\\\.')+'(?=$|[\\s—-])([\\s\\S]*?)(?=\\n## |$)'),m=md.match(re);const out=(m?m[0].trim():md.slice(0,60000)).slice(0,115000);fs.writeFileSync('dist/RELEASE_NOTES.md',out+'\n');"
           (cd dist && sha256sum smarttech-pm.json > SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
             mkdir -p verified-release

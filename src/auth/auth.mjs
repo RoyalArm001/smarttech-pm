@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { utcNowSql, utcShiftSql } from '../db/db.mjs';
 import {
   buildOtpAuthUri,
   createCsrfToken,
@@ -259,6 +260,189 @@ export function attachWebAuthCookies(res, cfg, issued) {
 
 export function clearWebAuthCookies(res, cfg) {
   appendSetCookie(res, buildCookieHeaders(cfg, '', '', 0));
+}
+
+const MAIL_APP_CLIENTS = {
+  windows: 'mail-bebest-windows',
+  android: 'mail-bebest-android',
+};
+const MAIL_APP_SCOPE = 'mail.app';
+const MAIL_APP_CODE_TTL_MS = 180_000;
+
+function parseSqlUtcMsSafe(sqlStr) {
+  if (!sqlStr) return 0;
+  const s = String(sqlStr).trim();
+  const iso = s.includes('T') ? s : `${s.replace(' ', 'T')}${s.endsWith('Z') ? '' : 'Z'}`;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function validateMailAppRedirectUri(platform, rawUri) {
+  const uri = String(rawUri || '').trim();
+  if (platform === 'android') {
+    if (uri !== 'mailbebest://callback') {
+      throw new HttpError(400, 'Недопустимый redirectUri для Android', 'INVALID_REDIRECT_URI');
+    }
+    return uri;
+  }
+  if (platform === 'windows') {
+    const m = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):(\d{4,5})\/callback$/.exec(uri);
+    const port = m ? Number(m[1]) : 0;
+    if (!m || !Number.isInteger(port) || port < 1024 || port > 65535) {
+      throw new HttpError(400, 'Недопустимый loopback redirectUri для Windows', 'INVALID_REDIRECT_URI');
+    }
+    return uri;
+  }
+  throw new HttpError(400, 'Недопустимая платформа Mail Bebest', 'INVALID_PLATFORM');
+}
+
+export function issueMailAppAuthCode(db, { user, platform, redirectUri, codeChallenge, state, ip = '', userAgent = '' }) {
+  const normPlatform = String(platform || '').trim().toLowerCase();
+  const clientId = MAIL_APP_CLIENTS[normPlatform];
+  if (!clientId) throw new HttpError(400, 'Недопустимая платформа Mail Bebest', 'INVALID_PLATFORM');
+  const validRedirect = validateMailAppRedirectUri(normPlatform, redirectUri);
+  const challenge = String(codeChallenge || '').trim();
+  if (!/^[A-Za-z0-9_-]{43,128}$/.test(challenge)) {
+    throw new HttpError(400, 'Некорректный PKCE codeChallenge (S256)', 'INVALID_PKCE');
+  }
+  const cleanState = String(state || '').trim();
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(cleanState)) {
+    throw new HttpError(400, 'Некорректный параметр state', 'INVALID_STATE');
+  }
+
+  const rawCode = randomToken(32);
+  const codeHash = sha256Hex(rawCode);
+  const nowSql = utcNowSql();
+  const expiresSql = utcShiftSql(MAIL_APP_CODE_TTL_MS);
+
+  db.run(
+    `INSERT INTO mcp_oauth_codes (
+       code_hash, client_id, user_id, redirect_uri, scope, resource,
+       code_challenge, code_challenge_method, mfa_verified, expires_at, created_at
+     ) VALUES (?, ?, ?, ?, ?, '', ?, 'S256', 1, ?, ?)`,
+    codeHash,
+    clientId,
+    user.id,
+    validRedirect,
+    MAIL_APP_SCOPE,
+    challenge,
+    expiresSql,
+    nowSql
+  );
+
+  db.appendAuditLog({
+    actorUserId: user.id,
+    actorRole: user.access,
+    action: 'auth.mail_app_code_issued',
+    targetType: 'user',
+    targetId: user.id,
+    status: 'success',
+    ipAddress: ip,
+    userAgent,
+    details: { platform: normPlatform, clientId },
+  });
+
+  const redirect = new URL(validRedirect);
+  redirect.searchParams.set('code', rawCode);
+  redirect.searchParams.set('state', cleanState);
+  return {
+    ok: true,
+    code: rawCode,
+    state: cleanState,
+    redirectUrl: redirect.toString(),
+    expiresIn: Math.floor(MAIL_APP_CODE_TTL_MS / 1000),
+  };
+}
+
+export function exchangeMailAppAuthCode(db, cfg, { platform, code, redirectUri, codeVerifier, ip = '', userAgent = '' }) {
+  const normPlatform = String(platform || '').trim().toLowerCase();
+  const expectedClientId = MAIL_APP_CLIENTS[normPlatform];
+  if (!expectedClientId) throw new HttpError(400, 'Недопустимая платформа Mail Bebest', 'INVALID_PLATFORM');
+  const rawCode = String(code || '').trim();
+  const verifier = String(codeVerifier || '').trim();
+  const validRedirect = validateMailAppRedirectUri(normPlatform, redirectUri);
+  if (!rawCode || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) {
+    throw new HttpError(400, 'Отсутствуют обязательные параметры авторизации', 'INVALID_REQUEST');
+  }
+
+  const codeHash = sha256Hex(rawCode);
+  const codeRow = db.get('SELECT * FROM mcp_oauth_codes WHERE code_hash = ?', codeHash);
+  if (!codeRow || codeRow.scope !== MAIL_APP_SCOPE || codeRow.client_id !== expectedClientId) {
+    throw new HttpError(400, 'Недействительный код авторизации', 'INVALID_GRANT');
+  }
+  if (codeRow.consumed_at) {
+    db.appendAuditLog({
+      actorUserId: codeRow.user_id,
+      actorRole: null,
+      action: 'auth.mail_app_replay_detected',
+      targetType: 'user',
+      targetId: codeRow.user_id,
+      status: 'denied',
+      ipAddress: ip,
+      userAgent,
+      details: { platform: normPlatform },
+    });
+    throw new HttpError(400, 'Код авторизации уже использован', 'INVALID_GRANT');
+  }
+  if (parseSqlUtcMsSafe(codeRow.expires_at) < Date.now()) {
+    throw new HttpError(400, 'Срок действия кода авторизации истёк', 'INVALID_GRANT');
+  }
+  if (codeRow.redirect_uri !== validRedirect) {
+    throw new HttpError(400, 'Несовпадение redirect_uri', 'INVALID_GRANT');
+  }
+
+  const expectedChallenge = crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url');
+  const actualBuf = Buffer.from(expectedChallenge, 'utf8');
+  const expectedBuf = Buffer.from(String(codeRow.code_challenge || ''), 'utf8');
+  if (actualBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(actualBuf, expectedBuf)) {
+    throw new HttpError(400, 'Проверка PKCE не пройдена', 'INVALID_GRANT');
+  }
+
+  const userRow = db.get(
+    `SELECT id, name, title, email, access, active, mfa_enabled, must_change_password, permissions_json,
+            COALESCE(account_status, 'active') AS account_status, deleted_at
+     FROM users WHERE id = ?`,
+    codeRow.user_id
+  );
+  if (!userRow || !userRow.active || userRow.deleted_at || userRow.account_status !== 'active' || userRow.must_change_password) {
+    throw new HttpError(403, 'Учётная запись неактивна или требует смены пароля', 'ACCESS_DENIED');
+  }
+  if (needsMfaEnrollment(cfg, userRow)) {
+    throw new HttpError(403, 'Необходимо сначала настроить 2FA в веб-версии bebest.am', 'MFA_SETUP_REQUIRED');
+  }
+
+  const nowSql = utcNowSql();
+  const authUser = toAuthUser({
+    ...userRow,
+    mfaEnabled: Boolean(userRow.mfa_enabled),
+    mustChangePassword: Boolean(userRow.must_change_password),
+    permissionsJson: userRow.permissions_json,
+  });
+
+  db.tx(() => {
+    const upd = db.run(
+      'UPDATE mcp_oauth_codes SET consumed_at = ? WHERE code_hash = ? AND consumed_at IS NULL',
+      nowSql,
+      codeHash
+    );
+    if (!upd?.changes) {
+      throw new HttpError(400, 'Код авторизации уже использован', 'INVALID_GRANT');
+    }
+  });
+
+  const issued = issueSessionTokens(db, cfg, { user: authUser, clientType: 'mobile', ip, userAgent, restricted: false });
+  db.appendAuditLog({
+    actorUserId: authUser.id,
+    actorRole: authUser.access,
+    action: 'auth.mail_app_login',
+    targetType: 'session',
+    targetId: issued.sessionId,
+    status: 'success',
+    ipAddress: ip,
+    userAgent,
+    details: { platform: normPlatform, clientId: expectedClientId },
+  });
+  return { user: authUser, issued };
 }
 
 /* ================= Authenticate Request (Cookie + CSRF or Bearer JWT) ================= */

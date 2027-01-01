@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import http from 'node:http';
 import { makeSelfSignedCert } from '../helpers/tls-fixture.mjs';
@@ -222,6 +222,31 @@ try {
   const installed = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
   const launchOptions = { headless: true, ...(fs.existsSync(installed) ? { executablePath: installed } : {}) };
 
+  // Use the desktop app's real bearer login and token rotation against the isolated server.
+  const installer = origin + '/api/v1/webmail/windows/download';
+  assert.equal((await fetch(installer, { redirect: 'manual' })).status, 401);
+  async function desktopPost(route, data) {
+    const response = await fetch(origin + '/api/v1/' + route, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+      body: JSON.stringify(data),
+    });
+    assert.equal(response.status, 200, route);
+    return response.json();
+  }
+  const desktop = await desktopPost('mobile/login', { email: 'mailpwa-admin@example.invalid', password });
+  const renewed = await desktopPost('auth/refresh', { refreshToken: desktop.refreshToken });
+  const auth = { Authorization: 'Bearer ' + renewed.accessToken, 'X-Requested-With': 'fetch' };
+  const status = await fetch(origin + '/api/v1/webmail/status', { headers: auth });
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).accounts[0].email, 'admin@mail.smarttechllc.am');
+  const releasedBefore = app.cfg.mailWindowsReleased;
+  app.cfg.mailWindowsReleased = true;
+  const released = await fetch(installer, { headers: auth, redirect: 'manual' });
+  assert.equal(released.status, 302);
+  assert.equal(released.headers.get('location'), 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/MailBebest-win-Setup.exe');
+  app.cfg.mailWindowsReleased = releasedBefore;
+  assert.equal((await fetch(origin + '/api/v1/logout', { method: 'POST', headers: auth })).status, 200);
+
   // 1. Desktop verification of /mail HTML, manifest, SW, SVG branding & login/inbox direct launch
   // Chrome disables app installation in incognito. Use a fresh, temporary normal profile.
   deskCtx = await chromium.launchPersistentContext('', { ...launchOptions, viewport: { width: 1280, height: 800 } });
@@ -278,6 +303,9 @@ try {
   assert.equal(metaCheck.manifest.start_url, '/mail');
   assert.equal(metaCheck.manifest.display, 'standalone');
   assert.equal(metaCheck.manifest.version, versionPkg);
+  assert.equal(metaCheck.manifest.version_name, `v${versionPkg}`);
+  const loginFooterText = await deskPage.locator('#loginFooter').innerText();
+  assert.ok(loginFooterText.includes(versionPkg) && !loginFooterText.includes(`${versionPkg}.0`), `Login footer mismatch: ${loginFooterText}`);
   assert.ok(metaCheck.manifest.icons.some(i => i.type === 'image/svg+xml' && i.src.includes('/mail-logo.svg')));
   assert.ok(metaCheck.manifest.icons.some(i => i.sizes === '192x192' && i.src.includes('/mail-icon-192.png')));
   assert.ok(metaCheck.manifest.icons.some(i => i.sizes === '512x512' && i.purpose === 'any' && i.src.includes('/mail-icon-512.png')));
@@ -317,6 +345,23 @@ try {
   await deskPage.locator('.wm-workspace').waitFor({ state: 'visible', timeout: 8000 });
   await deskPage.locator('.wm-msg-item').first().waitFor({ state: 'visible', timeout: 8000 });
 
+  const setup = path.join(app.cfg.appRoot, 'dist', 'windows', 'MailBebest-win-Setup.exe');
+  if (process.env.WINDOWS_INSTALLER_TEST === '1') {
+    assert.equal(await deskPage.locator('#pwaInstallBanner').isVisible(), false);
+    assert.equal(await deskPage.locator('#quickInstallPwaBtn').isVisible(), false);
+    const [download] = await Promise.all([
+      deskPage.waitForEvent('download', { timeout: 12000 }),
+      deskPage.locator('.wm-windows a').click({ timeout: 6000 }),
+    ]);
+    assert.equal(download.suggestedFilename(), path.basename(setup));
+    const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+    assert.equal(digest(await download.path()), digest(setup));
+    await download.delete();
+    console.log('Windows installer download verified (SHA-256)');
+  } else if (!fs.existsSync(setup) && !app.cfg.mailWindowsReleased) {
+    assert.equal(await deskPage.locator('.wm-windows').count(), 0);
+  }
+
   const authedDesk = await deskPage.evaluate(() => ({
     hash: location.hash,
     title: document.title,
@@ -324,6 +369,8 @@ try {
     topText: document.querySelector('#topBarBrand span')?.textContent || '',
     hasOpenPmJump: Boolean(document.querySelector('.wm-pm-jump')),
     msgText: document.querySelector('.wm-msg-subj')?.textContent || '',
+    footerText: document.querySelector('#appFooter')?.innerText || '',
+    footerVisible: Boolean(document.querySelector('#appFooter')?.offsetParent),
   }));
   assert.equal(authedDesk.hash, '#mail');
   assert.match(authedDesk.title, /Mail Bebest/);
@@ -331,6 +378,62 @@ try {
   assert.equal(authedDesk.topText, 'Mail Bebest');
   assert.equal(authedDesk.hasOpenPmJump, true);
   assert.match(authedDesk.msgText, /Mail Bebest Standalone Check/);
+  assert.equal(authedDesk.footerVisible, true, 'Mail Bebest desktop must display footer version');
+  assert.ok(authedDesk.footerText.includes(versionPkg) && !authedDesk.footerText.includes(`${versionPkg}.0`), authedDesk.footerText);
+
+  // Verify Mail Settings modal displays current two-part version badge
+  await deskPage.locator('#wmBtnSettings').click();
+  const mailSetVer = await deskPage.locator('.wm-settings-ver').innerText();
+  assert.equal(mailSetVer.trim(), `v${versionPkg}`);
+  await deskPage.locator('.wm-settings-dlg .dlg-x-close').click();
+
+  // Verify two-part version across Settings PWA row, SmartTechVersion formatter, Update notification & Admin Updates (2.5.2 -> 2.5 display)
+  const uiVerCheck = await deskPage.evaluate(() => ({
+    f252: window.SmartTechVersion.format('2.5.2'),
+    f260: window.SmartTechVersion.format('2.6.0'),
+    f300: window.SmartTechVersion.format('3.0.0'),
+    footer252: window.SmartTechInfo.footerHtml({ version: '2.5.2' }),
+  }));
+  assert.deepEqual(
+    [uiVerCheck.f252, uiVerCheck.f260, uiVerCheck.f300],
+    ['2.5', '2.6', '3.0'],
+  );
+  assert.ok(uiVerCheck.footer252.includes('2.5') && !uiVerCheck.footer252.includes('2.5.2'));
+
+  await deskPage.evaluate(() => {
+    window.SmartTechMaintenance.ingestStatus({
+      active: false,
+      lifecycleState: 'countdown_active',
+      version: '2.6',
+      targetVersion: '2.5.2',
+      countdownSeconds: 30,
+      countdownEndsAt: new Date(Date.now() + 25000).toISOString(),
+    });
+  });
+  const noticeVer = await deskPage.locator('#globalUpdateNotice .global-upd-ver').innerText();
+  assert.ok(noticeVer.includes('v2.5') && !noticeVer.includes('2.5.2'), noticeVer);
+  await deskPage.evaluate(() => window.SmartTechMaintenance.ingestStatus({ active: false, lifecycleState: 'idle', version: '2.6' }));
+
+  await deskPage.evaluate(() => {
+    window.SmartTechMaintenance.observe({
+      active: false,
+      state: 'failed',
+      lifecycleState: 'previous_version_restored',
+      currentVersion: '2.5.2',
+      targetVersion: '2.6',
+      restoredVersion: '2.5.2',
+    });
+  });
+  const modalVer = await deskPage.locator('#maintenanceVersion').innerText();
+  assert.ok(modalVer.includes('v2.5 → v2.6') && !modalVer.includes('2.5.2') && !modalVer.includes('2.6.0'), modalVer);
+  await deskPage.locator('#maintenanceDismiss').click();
+
+  await deskPage.evaluate(() => { location.hash = 'settings/notifications'; });
+  await deskPage.locator('#view').getByText(`v${versionPkg}`, { exact: false }).first().waitFor({ timeout: 5000 });
+  const settingsText = await deskPage.locator('#view').innerText();
+  assert.ok(settingsText.includes(`v${versionPkg}`) && !settingsText.includes(`${versionPkg}.0`), settingsText);
+  await deskPage.evaluate(() => { location.hash = 'mail'; });
+  await deskPage.locator('.wm-workspace').waitFor({ state: 'visible', timeout: 8000 });
 
   // Real periodic refresh path, with the same mailbox selected and an email open.
   await deskPage.locator('.wm-msg-item').first().click();
@@ -436,8 +539,61 @@ try {
   assert.equal(mobCheck.firstMailVisible, true, 'First message should fit above the dock at mobile width');
   await mobCtx.close();
 
+  // 4. Desktop/Android 1-click browser sign-in flow (/#mail-app-auth?...) preserves route across login & returns PKCE code
+  let cbCaptured = null;
+  const cbSrv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (u.pathname === '/callback') {
+      cbCaptured = { code: u.searchParams.get('code') || '', state: u.searchParams.get('state') || '' };
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<html><body><h2>Mail Bebest Connected</h2></body></html>');
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  cbSrv.listen(0, '127.0.0.1');
+  await once(cbSrv, 'listening');
+  const cbRedirect = `http://127.0.0.1:${cbSrv.address().port}/callback`;
+  const appVerifier = randomBytes(48).toString('base64url');
+  const appChallenge = createHash('sha256').update(appVerifier, 'ascii').digest('base64url');
+  const appState = randomBytes(24).toString('base64url');
+
+  const authCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const authPage = await authCtx.newPage();
+  authPage.on('pageerror', e => errors.push(`app-auth: ${e.message}`));
+  await authPage.goto(
+    `${origin}/#mail-app-auth?platform=windows&redirect_uri=${encodeURIComponent(cbRedirect)}&code_challenge=${encodeURIComponent(appChallenge)}&code_challenge_method=S256&state=${encodeURIComponent(appState)}`,
+    { waitUntil: 'networkidle' }
+  );
+  await authPage.locator('#loginForm input[name=email]').fill('mailpwa-admin@example.invalid');
+  await authPage.locator('#loginPassword').fill(password);
+  await authPage.locator('#loginForm button[type=submit]').click();
+  await authPage.locator('#mailAppAuthApproveBtn').waitFor({ state: 'visible', timeout: 8000 });
+  if (shotDir) {
+    await authPage.screenshot({ path: path.join(shotDir, 'wm-35-mail-app-auth.png') });
+  }
+  await Promise.all([
+    authPage.waitForURL(u => u.href.startsWith(cbRedirect), { timeout: 8000 }),
+    authPage.locator('#mailAppAuthApproveBtn').click(),
+  ]);
+  assert.ok(cbCaptured?.code && cbCaptured.state === appState, 'Expected loopback callback with matching state & code');
+  const exchanged = await desktopPost('auth/mail-app/exchange', {
+    platform: 'windows',
+    code: cbCaptured.code,
+    redirectUri: cbRedirect,
+    codeVerifier: appVerifier,
+  });
+  assert.ok(exchanged.accessToken && exchanged.refreshToken);
+  const boxCheck = await fetch(origin + '/api/v1/webmail/status', {
+    headers: { Authorization: 'Bearer ' + exchanged.accessToken, 'X-Requested-With': 'fetch' },
+  });
+  assert.equal((await boxCheck.json()).accounts[0].email, 'admin@mail.smarttechllc.am');
+  await authCtx.close();
+  await new Promise(r => cbSrv.close(r));
+
   assert.deepEqual(errors, []);
-  console.log(`PASS Mail Bebest PWA (/mail): manifest v${versionPkg}, SVG logo + PNG icons, scoped /mail-sw.js, direct inbox launch & desktop/mobile verified.`);
+  console.log(`PASS Mail Bebest PWA (/mail): manifest v${versionPkg}, SVG logo + PNG icons, scoped /mail-sw.js, direct inbox launch, #mail-app-auth PKCE handoff & desktop/mobile verified.`);
 } finally {
   await deskCtx?.close();
   await browser?.close();
