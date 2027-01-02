@@ -38,18 +38,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           name: bebest-pm-mac
           path: dist/mac
       - name: Publish mail-mac GitHub release assets
         run: |
           VER="$(node -p "require('./dist/mac/releases.mac.json').version")"
-          if gh release view mail-mac >/dev/null 2>&1; then
-            gh release upload mail-mac dist/mac/BebestPM-mac.dmg dist/mac/BebestPM-mac.zip dist/mac/releases.mac.json dist/mac/SHA256SUMS.txt --clobber
+          if gh release view mail-mac --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload mail-mac dist/mac/BebestPM-mac.dmg dist/mac/BebestPM-mac.zip dist/mac/releases.mac.json dist/mac/SHA256SUMS.txt --repo "$GH_REPO" --clobber
           else
             gh release create mail-mac dist/mac/BebestPM-mac.dmg dist/mac/BebestPM-mac.zip dist/mac/releases.mac.json dist/mac/SHA256SUMS.txt \
+              --repo "$GH_REPO" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Bebest PM macOS v${VER}" --notes "Bebest PM & Mail Bebest for macOS v${VER}"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
