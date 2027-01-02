@@ -504,5 +504,20 @@
   "installUpdate": {"hy": "Տեղադրել", "ru": "Установить", "en": "Install"},
   "updateInstallError": {"hy": "Թարմացումը չի տեղադրվել։ Կարող եք կրկին փորձել։", "ru": "Обновление не установлено. Повторите попытку.", "en": "Update was not installed. You can try again."},
   "appMenu": {"hy": "Հավելվածի ընտրացանկ", "ru": "Меню приложения", "en": "App menu"},
-  "appUpdates": {"hy": "Հավելվածի թարմացումներ", "ru": "Обновления приложения", "en": "App updates"}
+  "appUpdates": {"hy": "Հավելվածի թարմացումներ", "ru": "Обновления приложения", "en": "App updates"},
+  "calDay": {"hy": "Օր", "ru": "День", "en": "Day"},
+  "calThreeDays": {"hy": "3 օր", "ru": "3 дня", "en": "3 days"},
+  "calWorkWeek": {"hy": "Աշխ. շաբաթ", "ru": "Раб. неделя", "en": "Work week"},
+  "calWeek": {"hy": "Շաբաթ", "ru": "Неделя", "en": "Week"},
+  "calMonth": {"hy": "Ամիս", "ru": "Месяц", "en": "Month"},
+  "calAgenda": {"hy": "Ցանկ", "ru": "Список", "en": "Agenda"},
+  "calCalendarsTitle": {"hy": "ՕՐԱՑՈՒՅՑՆԵՐ", "ru": "КАЛЕНДАРИ", "en": "CALENDARS"},
+  "calToday": {"hy": "Այսօր", "ru": "Сегодня", "en": "Today"},
+  "calAllDeadlines": {"hy": "Bebest PM — Ժամկետներ", "ru": "Bebest PM — Сроки", "en": "Bebest PM — Deadlines"},
+  "calMyDeadlines": {"hy": "Միայն իմ առաջադրանքները", "ru": "Только мои задачи", "en": "My assigned tasks"},
+  "calIncludeDone": {"hy": "Ցույց տալ ավարտվածները", "ru": "Показывать выполненные", "en": "Show completed"},
+  "calNoItems": {"hy": "Նշված օրերին առաջադրանքներ չկան", "ru": "Нет задач в выбранном периоде", "en": "No scheduled tasks in this range"},
+  "calMore": {"hy": "+{0} ավելի", "ru": "+{0} ещё", "en": "+{0} more"},
+  "calAllDay": {"hy": "Ամբողջ օր", "ru": "Весь день", "en": "All day"},
+  "calNewTaskOnDay": {"hy": "+ Առաջադրանք", "ru": "+ Задача", "en": "+ Task"}
 }

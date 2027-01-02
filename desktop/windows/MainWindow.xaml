@@ -749,35 +749,108 @@
     </Grid>
    </Grid>
 
-   <!-- Module C: Calendar (PM Deadlines & Agenda) -->
+   <!-- Module C: BlueMail-Style Monthly/Weekly/Day Calendar Grid -->
    <Grid x:Name="CalendarModuleGrid" Grid.Row="1" Grid.Column="1" Visibility="Collapsed">
-    <DockPanel Margin="26,22">
-     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16">
-      <Button DockPanel.Dock="Right" Content="{DynamicResource ui.refreshIcon}" Background="{DynamicResource CardBg}" Click="RefreshPmModuleClick"/>
-      <StackPanel>
-       <TextBlock Text="{DynamicResource ui.calendarAndDeadlines}" FontSize="22" FontWeight="Bold"/>
-       <TextBlock Text="{DynamicResource ui.taskScheduleSyncedFromBebestPm}" FontSize="12.5" Foreground="{DynamicResource muted}" Margin="0,2,0,0"/>
-      </StackPanel>
-     </DockPanel>
-     <ListBox x:Name="CalendarList" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-      <ListBox.ItemTemplate><DataTemplate>
-       <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="12" Padding="14,12" Margin="0,0,0,8">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="236"/><ColumnDefinition/></Grid.ColumnDefinitions>
+
+    <!-- Left Mini Calendar & Calendar Sources -->
+    <Border Grid.Column="0" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+     <DockPanel Margin="12,14">
+      <StackPanel DockPanel.Dock="Top">
+       <DockPanel Margin="4,0,4,10">
+        <Button DockPanel.Dock="Left" Content="‹" FontSize="15" Padding="6,2" Click="CalMiniPrevClick"/>
+        <Button DockPanel.Dock="Right" Content="›" FontSize="15" Padding="6,2" Click="CalMiniNextClick"/>
+        <TextBlock x:Name="CalendarMiniTitle" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+       </DockPanel>
+       <UniformGrid x:Name="CalendarMiniDows" Columns="7" Margin="0,0,0,2"/>
+       <UniformGrid x:Name="CalendarMiniGrid" Columns="7" Rows="6" Margin="0,0,0,12"/>
+       <Border BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0" Padding="4,12,4,6">
         <DockPanel>
-         <Border DockPanel.Dock="Left" Width="50" Height="50" CornerRadius="11" Background="{DynamicResource AccentSoftBrush}" Margin="0,0,14,0">
-          <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
-           <TextBlock Text="{Binding DueDay}" FontSize="16" FontWeight="Bold" Foreground="{Binding UrgencyColor}" HorizontalAlignment="Center"/>
-           <TextBlock Text="{Binding DueMonth}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource muted}" HorizontalAlignment="Center"/>
-          </StackPanel>
-         </Border>
-         <TextBlock DockPanel.Dock="Right" Text="{Binding DueText}" FontWeight="Bold" Foreground="{Binding UrgencyColor}" VerticalAlignment="Center" Margin="10,0,0,0"/>
-         <StackPanel VerticalAlignment="Center">
-          <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"/>
-          <TextBlock Text="{Binding SummaryLine}" FontSize="12" Foreground="{DynamicResource muted}" Margin="0,3,0,0"/>
-         </StackPanel>
+         <Button DockPanel.Dock="Right" Content="{DynamicResource ui.refreshIcon}" FontSize="11.5" Padding="8,4" Background="{DynamicResource InputBg}" Click="RefreshPmModuleClick"/>
+         <TextBlock Text="{DynamicResource ui.calCalendarsTitle}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource muted}" VerticalAlignment="Center"/>
         </DockPanel>
        </Border>
-      </DataTemplate></ListBox.ItemTemplate>
-     </ListBox>
+       <CheckBox x:Name="CalMyTasksCheck" Content="{DynamicResource ui.calMyDeadlines}" Foreground="{DynamicResource SubTextBrush}" FontSize="12" Margin="4,6,4,4" Checked="CalFilterChanged" Unchecked="CalFilterChanged"/>
+       <CheckBox x:Name="CalShowDoneCheck" Content="{DynamicResource ui.calIncludeDone}" Foreground="{DynamicResource SubTextBrush}" FontSize="12" Margin="4,2,4,8" Checked="CalFilterChanged" Unchecked="CalFilterChanged"/>
+      </StackPanel>
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+       <StackPanel>
+        <StackPanel x:Name="CalendarProjectsList"/>
+        <TextBlock x:Name="CalendarSourcesEmpty" Text="{DynamicResource ui.calNoItems}" FontSize="11.5" Foreground="{DynamicResource muted}" TextWrapping="Wrap" Margin="6,8" Visibility="Collapsed"/>
+       </StackPanel>
+      </ScrollViewer>
+     </DockPanel>
+    </Border>
+
+    <!-- Right Full-Bleed Calendar Surface -->
+    <DockPanel Grid.Column="1" Background="{DynamicResource HeaderBg}">
+     <Border DockPanel.Dock="Top" Background="{DynamicResource HeaderBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="16,10">
+      <DockPanel>
+       <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button Content="‹" FontSize="17" Padding="8,3" Click="CalPrevClick" Margin="0,0,2,0"/>
+        <TextBlock x:Name="CalendarMainTitle" FontSize="19" FontWeight="Bold" VerticalAlignment="Center" Margin="6,0,6,0"/>
+        <Button Content="›" FontSize="17" Padding="8,3" Click="CalNextClick"/>
+       </StackPanel>
+
+       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+        <Border Background="{DynamicResource InputBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="9" Padding="3" Margin="0,0,10,0">
+         <StackPanel Orientation="Horizontal">
+          <Button x:Name="CalModeDayBtn" Content="{DynamicResource ui.calDay}" Padding="10,5" FontSize="12" Click="CalModeDayClick"/>
+          <Button x:Name="CalMode3DaysBtn" Content="{DynamicResource ui.calThreeDays}" Padding="10,5" FontSize="12" Click="CalMode3DaysClick"/>
+          <Button x:Name="CalModeWorkWeekBtn" Content="{DynamicResource ui.calWorkWeek}" Padding="10,5" FontSize="12" Click="CalModeWorkWeekClick"/>
+          <Button x:Name="CalModeWeekBtn" Content="{DynamicResource ui.calWeek}" Padding="10,5" FontSize="12" Click="CalModeWeekClick"/>
+          <Button x:Name="CalModeMonthBtn" Content="{DynamicResource ui.calMonth}" Padding="10,5" FontSize="12" Click="CalModeMonthClick"/>
+          <Button x:Name="CalModeAgendaBtn" Content="{DynamicResource ui.calAgenda}" Padding="10,5" FontSize="12" Click="CalModeAgendaClick"/>
+         </StackPanel>
+        </Border>
+        <Button Content="{DynamicResource ui.calToday}" Padding="10,6" FontSize="12" Background="{DynamicResource InputBg}" Click="CalTodayClick" Margin="0,0,8,0"/>
+        <TextBox x:Name="CalendarSearchBox" Width="155" Height="32" TextChanged="CalendarSearchChanged" ToolTip="{DynamicResource ui.searchMail}" Margin="0,0,8,0"/>
+        <Button Style="{StaticResource PillAction}" Content="{DynamicResource ui.calNewTaskOnDay}" Padding="12,6" Click="NewCalTaskClick"/>
+       </StackPanel>
+       <Grid/>
+      </DockPanel>
+     </Border>
+
+     <Grid>
+      <!-- Month 7x6 Full-Stretch Grid -->
+      <DockPanel x:Name="CalendarMonthViewHost">
+       <UniformGrid x:Name="CalendarMonthDows" DockPanel.Dock="Top" Columns="7" Background="{DynamicResource HeaderBg}"/>
+       <UniformGrid x:Name="CalendarMainGrid" Columns="7" Rows="6"/>
+      </DockPanel>
+
+      <!-- Day / 3 days / Work week / Week Hourly Grid (Sticky Header + Scrollable Hours) -->
+      <DockPanel x:Name="CalendarColumnsHost" Visibility="Collapsed">
+       <Grid x:Name="CalendarColumnsHeader" DockPanel.Dock="Top" Background="{DynamicResource HeaderBg}"/>
+       <Grid x:Name="CalendarColumnsAllDay" DockPanel.Dock="Top" Background="{DynamicResource InputBg}"/>
+       <ScrollViewer x:Name="CalendarColumnsScroll" VerticalScrollBarVisibility="Auto">
+        <Grid x:Name="CalendarColumnsHours"/>
+       </ScrollViewer>
+      </DockPanel>
+
+      <!-- Optional Agenda List (only when Agenda tab selected) -->
+      <DockPanel x:Name="CalendarAgendaPanel" Visibility="Collapsed" Margin="20,16">
+       <TextBlock x:Name="CalendarAgendaEmpty" Text="{DynamicResource ui.calNoItems}" Foreground="{DynamicResource muted}" HorizontalAlignment="Center" Margin="0,24,0,0" Visibility="Collapsed"/>
+       <ListBox x:Name="CalendarAgendaList" BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+        <ListBox.ItemTemplate><DataTemplate>
+         <Border Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="12" Padding="14,12" Margin="0,0,0,8">
+          <DockPanel>
+           <Border DockPanel.Dock="Left" Width="50" Height="50" CornerRadius="11" Background="{DynamicResource AccentSoftBrush}" Margin="0,0,14,0">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+             <TextBlock Text="{Binding DueDay}" FontSize="16" FontWeight="Bold" Foreground="{Binding UrgencyColor}" HorizontalAlignment="Center"/>
+             <TextBlock Text="{Binding DueMonth}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource muted}" HorizontalAlignment="Center"/>
+            </StackPanel>
+           </Border>
+           <TextBlock DockPanel.Dock="Right" Text="{Binding DueText}" FontWeight="Bold" Foreground="{Binding UrgencyColor}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+           <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"/>
+            <TextBlock Text="{Binding SummaryLine}" FontSize="12" Foreground="{DynamicResource muted}" Margin="0,3,0,0"/>
+           </StackPanel>
+          </DockPanel>
+         </Border>
+        </DataTemplate></ListBox.ItemTemplate>
+       </ListBox>
+      </DockPanel>
+     </Grid>
     </DockPanel>
    </Grid>
 

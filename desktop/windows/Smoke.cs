@@ -291,7 +291,12 @@ internal sealed class Smoke : HttpMessageHandler
                 if (window.ContactsList.Items.Count != 1) throw new Exception("Contact search filter failed");
                 window.ContactSearchBox.Text = "";
                 window.SwitchModule("calendar");
-                if (window.CalendarList.Items.Count != 1) throw new Exception("Calendar deadlines failed");
+                if (window.CalendarMonthViewHost.Visibility != Visibility.Visible || window.CalendarDayCellsCount != 42 || window.CalendarRenderedEventsCount != 1)
+                    throw new Exception($"Calendar grid failed: cells={window.CalendarDayCellsCount}, events={window.CalendarRenderedEventsCount}");
+                window.SetCalendarMode(MainWindow.CalendarViewMode.Week);
+                if (window.CalendarColumnsHost.Visibility != Visibility.Visible || window.CalendarDayCellsCount != 7)
+                    throw new Exception("Calendar Week grid failed");
+                window.SetCalendarMode(MainWindow.CalendarViewMode.Month);
                 window.SwitchModule("tasks");
                 if (window.TasksList.Items.Count != 1) throw new Exception("Tasks view failed");
                 window.SwitchModule("pm");
@@ -323,6 +328,14 @@ internal sealed class Smoke : HttpMessageHandler
                 window.SwitchModule("calendar");
                 await Task.Delay(50);
                 Capture(window, Path.Combine(output, "calendar.png"));
+                window.SetCalendarMode(MainWindow.CalendarViewMode.Week);
+                await Task.Delay(50);
+                Capture(window, Path.Combine(output, "calendar-week.png"));
+                window.ApplyTheme(false);
+                window.SetCalendarMode(MainWindow.CalendarViewMode.Month);
+                await Task.Delay(50);
+                Capture(window, Path.Combine(output, "calendar-light.png"));
+                window.ApplyTheme(true);
                 window.SwitchModule("tasks");
                 await Task.Delay(50);
                 Capture(window, Path.Combine(output, "tasks.png"));

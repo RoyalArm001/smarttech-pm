@@ -233,6 +233,7 @@ public partial class MainWindow : Window
         UpdateFilterButtons();
         UpdateRailButtons();
         ApplySignInModeUi();
+        RefreshCalendarUi();
     }
 
     internal void Restore()

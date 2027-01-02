@@ -29,8 +29,10 @@ public partial class MainWindow
     {
         PmPanel.Visibility = PmReload.Visibility = projects ? Visibility.Visible : Visibility.Collapsed;
         MailPanel.Visibility = projects ? Visibility.Collapsed : Visibility.Visible;
-        PmTab.Background = projects ? (Brush)Resources["AccentSoftBrush"] : Brushes.Transparent;
-        MailTab.Background = projects ? Brushes.Transparent : (Brush)Resources["AccentSoftBrush"];
+        if (projects) PmTab.SetResourceReference(BackgroundProperty, "AccentSoftBrush");
+        else PmTab.Background = Brushes.Transparent;
+        if (!projects) MailTab.SetResourceReference(BackgroundProperty, "AccentSoftBrush");
+        else MailTab.Background = Brushes.Transparent;
         if (projects && IsLoaded && !testing && Suite.IsVisible) _ = LoadPm();
     }
 

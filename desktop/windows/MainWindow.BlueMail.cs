@@ -248,12 +248,7 @@ public partial class MainWindow
                 .ToList();
             TasksList.ItemsSource = orderedTasks;
         }
-        if (CalendarList != null) {
-            CalendarList.ItemsSource = tasks
-                .Where(t => t.DueDate.HasValue && t.Status != "done")
-                .OrderBy(t => t.DueDate)
-                .ToList();
-        }
+        RefreshCalendarUi();
     }
 
     async void RefreshPmModuleClick(object sender, RoutedEventArgs e)
@@ -293,7 +288,7 @@ public partial class MainWindow
 
     void NewPmTaskClick(object sender, RoutedEventArgs e) => OpenQuickTaskDialog("", "", pmMeId > 0 ? pmMeId : null);
 
-    void OpenQuickTaskDialog(string initialTitle, string initialDesc, long? assigneeId)
+    void OpenQuickTaskDialog(string initialTitle, string initialDesc, long? assigneeId, DateTime? initialDueDate = null)
     {
         if (!api.HasSession) {
             Feedback(Ui.T("signInWithBebestAmTo"), true);
@@ -323,7 +318,11 @@ public partial class MainWindow
             Text = initialDesc, Height = 100, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 4, 0, 10),
         };
-        var dueBox = new TextBox { Text = DateTime.Today.AddDays(2).ToString("yyyy-MM-dd") + " 18:00", Margin = new Thickness(0, 4, 0, 14) };
+        DateTime dueInit = initialDueDate ?? DateTime.Today.AddDays(2);
+        string dueStr = (dueInit.Hour != 0 || dueInit.Minute != 0)
+            ? dueInit.ToString("yyyy-MM-dd HH:mm")
+            : dueInit.ToString("yyyy-MM-dd") + " 18:00";
+        var dueBox = new TextBox { Text = dueStr, Margin = new Thickness(0, 4, 0, 14) };
 
         root.Children.Add(new TextBlock { Text = Ui.T("project"), FontWeight = FontWeights.SemiBold });
         root.Children.Add(projCombo);
