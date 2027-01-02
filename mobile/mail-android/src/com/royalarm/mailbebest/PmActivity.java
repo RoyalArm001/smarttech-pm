@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 import javax.net.ssl.HttpsURLConnection;
 
 // Single launcher for the PM workspace and the native Mail module.
-public class PmActivity extends Activity {
+public class PmActivity extends SuiteActivity {
     private static final String HOME = "https://bebest.am/";
     private static final int UPLOAD = 81, SAVE = 82;
     private final ExecutorService work = Executors.newSingleThreadExecutor();
@@ -23,7 +23,8 @@ public class PmActivity extends Activity {
     private ValueCallback<Uri[]> upload;
     private TextView error;
     private ProgressBar progress;
-    private Button updates;
+    private ImageButton fallbackMenu;
+    @Override boolean isConsentPage() { return consent; }
     private boolean consent;
 
     static boolean trusted(Uri uri) {
@@ -39,71 +40,81 @@ public class PmActivity extends Activity {
         owner.startActivity(new Intent(owner, PmActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
     }
 
-    static LinearLayout tabs(Activity activity, boolean projects) {
-        LinearLayout bar = new LinearLayout(activity);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(Color.WHITE);
-        int unit = (int)(activity.getResources().getDisplayMetrics().density * 8);
-        bar.setPadding(unit, unit / 2, unit, unit / 2);
-        for (int i = 0; i < 2; i++) {
-            final boolean pm = i == 0;
-            boolean current = projects == pm;
-            Button b = new Button(activity);
-            b.setAllCaps(false); b.setStateListAnimator(null);
-            b.setText(pm ? "Bebest PM" : "Mail Bebest");
-            b.setTypeface(Typeface.DEFAULT_BOLD);
-            b.setTextSize(14); b.setTextColor(current ? 0xff184bcb : 0xff4b5e78);
-            b.setPadding(unit, 0, unit, 0);
-            b.setSelected(current);
-            android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
-            shape.setColor(current ? 0xffe4eeff : Color.TRANSPARENT);
-            shape.setCornerRadius(unit * 1.5f);
-            b.setBackground(shape);
-            if (!current) b.setOnClickListener(v -> { if (pm) showPm(activity); else showMail(activity); });
-            bar.addView(b, new LinearLayout.LayoutParams(0, unit * 6, 1));
-        }
-        return bar;
-    }
-
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        AppLanguage.init(this);
         consent = new ComponentName(this, MailActivity.class).equals(getCallingActivity())
             && getIntent().hasExtra("authorize");
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
         root.setOnApplyWindowInsetsListener((v, i) -> {
-            v.setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(), i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
+            int left, top, right, bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets sys = i.getInsets(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
+                Insets nav = i.getInsets(WindowInsets.Type.navigationBars());
+                Insets ime = i.getInsets(WindowInsets.Type.ime());
+                left = sys.left; top = sys.top; right = sys.right;
+                bottom = ime.bottom > 0 ? ime.bottom : (nav.bottom > dp(28) ? nav.bottom : 0);
+            } else {
+                left = i.getSystemWindowInsetLeft();
+                top = i.getSystemWindowInsetTop();
+                right = i.getSystemWindowInsetRight();
+                int sysBottom = i.getSystemWindowInsetBottom();
+                bottom = sysBottom > dp(34) ? sysBottom : 0;
+            }
+            v.setPadding(left, top, right, bottom);
             return i;
         });
         getWindow().setStatusBarColor(Color.WHITE);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        getWindow().setNavigationBarColor(Color.WHITE);
+        int sysUi = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (Build.VERSION.SDK_INT >= 26) sysUi |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        getWindow().getDecorView().setSystemUiVisibility(sysUi);
         setContentView(root);
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::back);
         if (!consent) {
-            root.addView(tabs(this, true), -1, -2);
-            updates = new Button(this);
-            updates.setAllCaps(false);
-            updates.setVisibility(View.GONE);
-            root.addView(updates, -1, -2);
+            addUpdateBanner(root);
         } else {
             Button cancel = new Button(this);
             cancel.setAllCaps(false);
-            cancel.setText("‹  Վերադառնալ Mail Bebest");
+            cancel.setText(Ui.t("backToMailBebest"));
             cancel.setOnClickListener(v -> finish());
             root.addView(cancel, -1, -2);
         }
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        root.addView(progress, -1, dp(3));
+        root.addView(progress, -1, dp(2));
         error = new TextView(this);
-        error.setText("Չհաջողվեց միանալ bebest.am-ին։ Սեղմեք՝ նորից փորձելու համար։");
         error.setTextColor(0xff1e53c8); error.setGravity(Gravity.CENTER);
         error.setPadding(dp(20),dp(20),dp(20),dp(20));
         error.setVisibility(View.GONE);
         root.addView(error, -1, dp(140));
         web = new WebView(this);
-        root.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout panel = new FrameLayout(this);
+        root.addView(panel, new LinearLayout.LayoutParams(-1, 0, 1));
+        panel.addView(web, -1, -1);
+        if (!consent) {
+            // Older PM servers and offline pages have no integrated app menu yet.
+            fallbackMenu = new ImageButton(this);
+            fallbackMenu.setImageResource(R.drawable.ic_suite);
+            fallbackMenu.setColorFilter(0xff2054c4);
+            fallbackMenu.setBackgroundColor(Color.TRANSPARENT);
+            fallbackMenu.setContentDescription(Ui.t("appMenu"));
+            fallbackMenu.setVisibility(View.GONE);
+            fallbackMenu.setOnClickListener(v -> appMenu());
+            FrameLayout.LayoutParams menuLayout = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.START | Gravity.TOP);
+            menuLayout.setMarginStart(dp(12));
+            menuLayout.topMargin = dp(5);
+            panel.addView(fallbackMenu, menuLayout);
+        }
         WebSettings settings = web.getSettings();
+        String verName = "2.8";
+        try { verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}
+        String baseUa = settings.getUserAgentString();
+        if (baseUa == null || !baseUa.contains("BebestPM-Android")) {
+            settings.setUserAgentString((baseUa == null ? "" : baseUa) + " BebestPM-Android/" + verName + " BebestShell/1");
+        }
+        settings.setSafeBrowsingEnabled(true);
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
@@ -131,8 +142,14 @@ public class PmActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri dest = request.getUrl();
                 if (!request.isForMainFrame()) return !trusted(dest);
+                if (!consent && "bebest-app://menu".equals(dest.toString()) && request.hasGesture() &&
+                    view.getUrl() != null && trusted(Uri.parse(view.getUrl()))) {
+                    appMenu();
+                    return true;
+                }
                 if (trusted(dest)) return false;
-                if (consent && "mailbebest".equals(dest.getScheme()) && "callback".equals(dest.getEncodedAuthority())) {
+                if (consent && view.getUrl() != null && trusted(Uri.parse(view.getUrl())) &&
+                    "mailbebest".equals(dest.getScheme()) && "callback".equals(dest.getEncodedAuthority())) {
                     setResult(RESULT_OK, new Intent().setData(dest));
                     finish();
                 } else if (!consent && request.hasGesture() && "https".equals(dest.getScheme())) {
@@ -141,8 +158,15 @@ public class PmActivity extends Activity {
                 }
                 return true;
             }
+            @Override public void onPageFinished(WebView view, String url) {
+                if (!consent && trusted(Uri.parse(url))) {
+                    view.evaluateJavascript("!!document.getElementById('nativeSuiteMenu')", result -> {
+                        if (!isDestroyed()) fallbackMenu.setVisibility("true".equals(result) ? View.GONE : View.VISIBLE);
+                    });
+                }
+            }
             @Override public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError e) {
-                if (req.isForMainFrame()) { web.setVisibility(View.GONE); error.setVisibility(View.VISIBLE); }
+                if (req.isForMainFrame()) { if (!consent) fallbackMenu.setVisibility(View.VISIBLE); web.setVisibility(View.GONE); error.setVisibility(View.VISIBLE); }
             }
         });
         String first = consent ? getIntent().getStringExtra("authorize") : HOME;
@@ -151,13 +175,13 @@ public class PmActivity extends Activity {
         }
         error.setOnClickListener(v -> { error.setVisibility(View.GONE); web.setVisibility(View.VISIBLE); web.loadUrl(first); });
         web.setDownloadListener((url, ua, disposition, type, length) -> {
-            if (consent || !trusted(Uri.parse(url))) { message("Ֆայլը հասանելի չէ։"); return; }
+            if (consent || !trusted(Uri.parse(url))) { message(Ui.t("fileUnavailable")); return; }
             pendingDownload = url;
             Intent pick = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(type == null ? "application/octet-stream" : type)
                 .putExtra(Intent.EXTRA_TITLE, new File(URLUtil.guessFileName(url, disposition, type)).getName());
             try { startActivityForResult(pick, SAVE); }
-            catch (ActivityNotFoundException ex) { message("Չհաջողվեց բացել ֆայլերի ընտրությունը։"); }
+            catch (ActivityNotFoundException ex) { message(Ui.t("couldNotOpenTheFilePicker")); }
         });
         web.loadUrl(first);
     }
@@ -200,40 +224,31 @@ public class PmActivity extends Activity {
                         while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
                     }
                 } finally { c.disconnect(); }
-                message("Ֆայլը պահպանված է։");
-            } catch (Exception ex) { message("Ֆայլը չհաջողվեց ներբեռնել։"); }
+                message(Ui.t("fileSaved"));
+            } catch (Exception ex) { message(Ui.t("couldNotDownloadFile")); }
         });
     }
 
+    private volatile boolean checkingPm;
+    private final Runnable pmAlerts = new Runnable() {
+        @Override public void run() {
+            if (!checkingPm) return;
+            if (AppAlerts.enabled(PmActivity.this))
+                work.execute(() -> AlertJob.checkPm(getApplicationContext(), false, () -> checkingPm));
+            handler.postDelayed(this, 60000L);
+        }
+    };
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable check = this::checkUpdates;
-    private long nextCheck;
-    private void checkUpdates() {
-        if (consent || isDestroyed()) return;
-        long left = nextCheck - SystemClock.elapsedRealtime();
-        if (left > 0) { handler.postDelayed(check, left); return; }
-        nextCheck = SystemClock.elapsedRealtime() + 6 * 3600000L;
-        handler.postDelayed(check, 6 * 3600000L);
-        work.execute(() -> {
-            try {
-                int code = getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
-                MailUpdate release = MailUpdate.check(getPackageName(),code);
-                runOnUiThread(() -> {
-                    if (isDestroyed()) return;
-                    updates.setVisibility(release == null ? View.GONE : View.VISIBLE);
-                    if (release == null) return;
-                    updates.setText("Bebest PM V" + release.version + "   ·   Թարմացնել");
-                    updates.setOnClickListener(v -> {
-                        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(release.url))); }
-                        catch (ActivityNotFoundException ex) { message("Չհաջողվեց բացել հղումը։"); }
-                    });
-                });
-            } catch (Exception ignored) {}
-        });
+    @Override protected void onResume() {
+        super.onResume();
+        error.setText(Ui.t("connectionRetry"));
+        if (web != null) web.onResume();
+        checkingPm = !consent;
+        if (checkingPm) handler.postDelayed(pmAlerts, 8000L);
     }
-    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); checkUpdates(); }
     @Override protected void onPause() {
-        handler.removeCallbacks(check);
+        checkingPm = false;
+        handler.removeCallbacks(pmAlerts);
         if (web != null) web.onPause();
         CookieManager.getInstance().flush();
         super.onPause();

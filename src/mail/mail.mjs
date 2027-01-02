@@ -196,11 +196,12 @@ export function buildWebmailMessage({
   references = '',
   date = new Date(),
   attachments = [],
+  allowEmptyRecipients = false,
 }) {
   const toList = normalizeRcptList(to);
   const ccList = normalizeRcptList(cc);
   const allRcpts = [...new Set([...toList, ...ccList])];
-  if (!allRcpts.length) throw new Error('At least one valid recipient is required');
+  if (!allRcpts.length && !allowEmptyRecipients) throw new Error('At least one valid recipient is required');
   if (allRcpts.length > 50) throw new Error('Too many recipients');
 
   const senderAddr = extractAddress(from);

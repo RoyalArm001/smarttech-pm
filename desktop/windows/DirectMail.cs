@@ -27,7 +27,8 @@ internal sealed record DirectAccountConfig(
     string ImapSecurity,
     string SmtpHost,
     int SmtpPort,
-    string SmtpSecurity
+    string SmtpSecurity,
+    string Signature = ""
 );
 
 internal sealed record DiscoveredMailSettings(
@@ -458,7 +459,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
     public async Task ConnectAsync(CancellationToken ct = default)
     {
         if (!MimeCodec.IsSafeHost(cfg.ImapHost) || cfg.ImapPort is < 1 or > 65535)
-            throw new MailError("Անվավեր IMAP սերվերի հասցե կամ պորտ։");
+            throw new MailError(Ui.T("invalidImapServerAddressOrPort"));
         tcp = new TcpClient();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(20000);
@@ -470,18 +471,18 @@ internal sealed class DirectImapSession : IAsyncDisposable
         stream = net;
         var greeting = await ReadLineAsync(cts.Token);
         if (!greeting.StartsWith("*", StringComparison.Ordinal))
-            throw new MailError("IMAP սերվերը չի պատասխանել ողջույնով։");
+            throw new MailError(Ui.T("noGreetingFromTheImapServer"));
 
         if (cfg.ImapSecurity.Equals("starttls", StringComparison.OrdinalIgnoreCase)) {
             var st = await CommandAsync("STARTTLS", cts.Token);
-            if (!st.Ok) throw new MailError("STARTTLS չաջակցվեց IMAP սերվերի կողմից։");
+            if (!st.Ok) throw new MailError(Ui.T("theImapServerDoesNotSupport"));
             stream = await WrapTlsAsync(stream, cfg.ImapHost, cts.Token);
         }
 
         string user = QuoteImap(cfg.Username is { Length: > 0 } u ? u : cfg.Email);
         string pass = QuoteImap(cfg.Password);
         var login = await CommandAsync($"LOGIN {user} {pass}", cts.Token);
-        if (!login.Ok) throw new MailError("Սխալ էլ․ փոստի մուտքանուն կամ գաղտնաբառ։");
+        if (!login.Ok) throw new MailError(Ui.T("incorrectEmailLoginOrPassword"));
     }
 
     async Task<SslStream> WrapTlsAsync(Stream inner, string host, CancellationToken ct)
@@ -518,7 +519,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
                 return outBytes;
             }
             int read = await stream!.ReadAsync(buf, ct);
-            if (read == 0) throw new IOException("IMAP կապը ընդհատվեց։");
+            if (read == 0) throw new IOException(Ui.T("imapConnectionInterrupted"));
             for (int i = 0; i < read; i++) readBuf.Add(buf[i]);
         }
     }
@@ -533,7 +534,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
         }
         while (copied < count) {
             int read = await stream!.ReadAsync(outBytes.AsMemory(copied, count - copied), ct);
-            if (read == 0) throw new IOException("IMAP տվյալների ընթերցումն ընդհատվեց։");
+            if (read == 0) throw new IOException(Ui.T("imapReadInterrupted"));
             copied += read;
         }
         return outBytes;
@@ -548,7 +549,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
             await stream.FlushAsync(ct);
             var cont = await ReadLineAsync(ct);
             if (!cont.StartsWith("+", StringComparison.Ordinal))
-                throw new MailError("IMAP սերվերը մերժեց տվյալների պահպանումը։");
+                throw new MailError(Ui.T("theImapServerRefusedToSave"));
             await stream.WriteAsync(rawPayload, ct);
             await stream.WriteAsync(Encoding.ASCII.GetBytes("\r\n"), ct);
         } else {
@@ -579,7 +580,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
     public async Task<JsonObject> ListFoldersAsync(CancellationToken ct = default)
     {
         var list = await CommandAsync("LIST \"\" \"*\"", ct);
-        if (!list.Ok) throw new MailError("Չհաջողվեց ստանալ թղթապանակները։");
+        if (!list.Ok) throw new MailError(Ui.T("couldNotGetFolders"));
         var folders = new JsonArray();
         foreach (var entry in list.Untagged) {
             var m = Regex.Match(entry.Text, @"^\*\s+LIST\s+\(([^)]*)\)\s+(?:""[^""]*""|NIL)\s+(?:""([^""]+)""|(\S+))\s*$", RegexOptions.IgnoreCase);
@@ -629,10 +630,10 @@ internal sealed class DirectImapSession : IAsyncDisposable
     public async Task<JsonObject> ListMessagesAsync(string mailbox, int page, int pageSize, string query, CancellationToken ct = default)
     {
         var sel = await CommandAsync($"SELECT {QuoteImap(mailbox)}", ct);
-        if (!sel.Ok) throw new MailError($"Չհաջողվեց բացել «{mailbox}» թղթապանակը։");
+        if (!sel.Ok) throw new MailError(Ui.T("couldNotOpenFolder0", mailbox));
 
         var search = await CommandAsync("UID SEARCH ALL", ct);
-        if (!search.Ok) throw new MailError("Չհաջողվեց ստանալ նամակների ցուցակը։");
+        if (!search.Ok) throw new MailError(Ui.T("couldNotGetTheMessageList"));
         var uids = new List<long>();
         foreach (var line in search.Untagged) {
             if (!line.Text.StartsWith("* SEARCH", StringComparison.OrdinalIgnoreCase)) continue;
@@ -649,7 +650,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
         if (targetUids.Count > 0) {
             string uidSet = string.Join(",", targetUids);
             var fetch = await CommandAsync($"UID FETCH {uidSet} (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] BODYSTRUCTURE)", ct);
-            if (!fetch.Ok) throw new MailError("Չհաջողվեց բեռնել նամակների վերնագրերը։");
+            if (!fetch.Ok) throw new MailError(Ui.T("couldNotLoadMessageHeaders"));
 
             foreach (var entry in fetch.Untagged) {
                 if (!entry.Text.Contains("FETCH", StringComparison.OrdinalIgnoreCase) || entry.Literals.Count == 0) continue;
@@ -714,11 +715,11 @@ internal sealed class DirectImapSession : IAsyncDisposable
     public async Task<(JsonObject Detail, MimeCodec.ParsedMimeMail Parsed)> FetchMessageAsync(string mailbox, long uid, bool markSeen, CancellationToken ct = default)
     {
         var sel = await CommandAsync($"SELECT {QuoteImap(mailbox)}", ct);
-        if (!sel.Ok) throw new MailError($"Չհաջողվեց բացել «{mailbox}» թղթապանակը։");
+        if (!sel.Ok) throw new MailError(Ui.T("couldNotOpenFolder0", mailbox));
         var fetch = await CommandAsync($"UID FETCH {uid} (UID FLAGS BODY.PEEK[])", ct);
-        if (!fetch.Ok) throw new MailError("Չհաջողվեց կարդալ նամակը։");
+        if (!fetch.Ok) throw new MailError(Ui.T("couldNotReadTheMessage"));
         var line = fetch.Untagged.FirstOrDefault(x => x.Literals.Count > 0);
-        if (line == null) throw new MailError("Նամակը չգտնվեց։");
+        if (line == null) throw new MailError(Ui.T("messageNotFound"));
 
         var flagsM = Regex.Match(line.Text, @"\bFLAGS\s+\(([^)]*)\)", RegexOptions.IgnoreCase);
         string flags = flagsM.Success ? flagsM.Groups[1].Value : "";
@@ -763,14 +764,14 @@ internal sealed class DirectImapSession : IAsyncDisposable
     {
         var (_, parsed) = await FetchMessageAsync(mailbox, uid, markSeen: false, ct);
         var att = parsed.Attachments.FirstOrDefault(a => a.Index == attachmentIndex);
-        if (att == null) throw new MailError("Կցորդը չգտնվեց։");
+        if (att == null) throw new MailError(Ui.T("attachmentNotFound"));
         return att.Data;
     }
 
     public async Task SetFlagsAsync(string mailbox, long uid, bool? seen, bool? flagged, CancellationToken ct = default)
     {
         var sel = await CommandAsync($"SELECT {QuoteImap(mailbox)}", ct);
-        if (!sel.Ok) throw new MailError($"Չհաջողվեց բացել «{mailbox}» թղթապանակը։");
+        if (!sel.Ok) throw new MailError(Ui.T("couldNotOpenFolder0", mailbox));
         if (seen.HasValue)
             await CommandAsync($"UID STORE {uid} {(seen.Value ? "+FLAGS.SILENT" : "-FLAGS.SILENT")} (\\Seen)", ct);
         if (flagged.HasValue)
@@ -780,7 +781,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
     public async Task MoveOrDeleteAsync(string mailbox, long uid, string targetMailbox, bool deletePermanent, CancellationToken ct = default)
     {
         var sel = await CommandAsync($"SELECT {QuoteImap(mailbox)}", ct);
-        if (!sel.Ok) throw new MailError($"Չհաջողվեց բացել «{mailbox}» թղթապանակը։");
+        if (!sel.Ok) throw new MailError(Ui.T("couldNotOpenFolder0", mailbox));
         if (deletePermanent) {
             await CommandAsync($"UID STORE {uid} +FLAGS.SILENT (\\Deleted)", ct);
             await CommandAsync("EXPUNGE", ct);
@@ -789,7 +790,7 @@ internal sealed class DirectImapSession : IAsyncDisposable
         var mv = await CommandAsync($"UID MOVE {uid} {QuoteImap(targetMailbox)}", ct);
         if (mv.Ok) return;
         var cp = await CommandAsync($"UID COPY {uid} {QuoteImap(targetMailbox)}", ct);
-        if (!cp.Ok) throw new MailError("Չհաջողվեց տեղափոխել նամակը։");
+        if (!cp.Ok) throw new MailError(Ui.T("couldNotMoveTheMessage"));
         await CommandAsync($"UID STORE {uid} +FLAGS.SILENT (\\Deleted)", ct);
         await CommandAsync("EXPUNGE", ct);
     }
@@ -854,7 +855,7 @@ internal static class DirectSmtpClient
         CancellationToken ct)
     {
         if (!MimeCodec.IsSafeHost(cfg.SmtpHost) || cfg.SmtpPort is < 1 or > 65535)
-            throw new MailError("Անվավեր SMTP սերվերի հասցե կամ պորտ։");
+            throw new MailError(Ui.T("invalidSmtpServerAddressOrPort"));
 
         using var tcp = new TcpClient();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -888,7 +889,7 @@ internal static class DirectSmtpClient
                 int nl = buf.IndexOf((byte)'\n');
                 while (nl < 0) {
                     int n = await stream.ReadAsync(chunk, cts.Token);
-                    if (n == 0) throw new IOException("SMTP կապը ընդհատվեց։");
+                    if (n == 0) throw new IOException(Ui.T("smtpConnectionInterrupted"));
                     for (int i = 0; i < n; i++) buf.Add(chunk[i]);
                     nl = buf.IndexOf((byte)'\n');
                 }
@@ -913,12 +914,12 @@ internal static class DirectSmtpClient
         }
 
         var (greetCode, greetMsg) = await ReadReply();
-        if (greetCode != 220) throw new MailError("SMTP սերվերը չի պատասխանել (" + greetMsg + ")");
+        if (greetCode != 220) throw new MailError(Ui.T("smtpNoResponseCode") + greetMsg + ")");
 
         var (_, ehloText) = await Cmd("EHLO mail-bebest.local");
         if (cfg.SmtpSecurity.Equals("starttls", StringComparison.OrdinalIgnoreCase)) {
             var (stCode, stMsg) = await Cmd("STARTTLS");
-            if (stCode != 220) throw new MailError("SMTP STARTTLS սխալ՝ " + stMsg);
+            if (stCode != 220) throw new MailError(Ui.T("smtpStarttlsError") + stMsg);
             stream = await WrapTls(stream);
             readerHolder.Update(stream);
             buf.Clear();
@@ -929,14 +930,14 @@ internal static class DirectSmtpClient
         if (ehloText.Contains("PLAIN", StringComparison.OrdinalIgnoreCase)) {
             string plainToken = Convert.ToBase64String(Encoding.UTF8.GetBytes($"\0{user}\0{cfg.Password}"));
             var (ac, am) = await Cmd("AUTH PLAIN " + plainToken);
-            if (ac != 235) throw new MailError("SMTP վավերացման սխալ (" + ac + "): " + am);
+            if (ac != 235) throw new MailError(Ui.T("smtpAuthenticationError") + ac + "): " + am);
         } else {
             var (a1, m1) = await Cmd("AUTH LOGIN");
-            if (a1 != 334) throw new MailError("SMTP AUTH LOGIN սխալ՝ " + m1);
+            if (a1 != 334) throw new MailError(Ui.T("smtpAuthLoginError") + m1);
             var (a2, m2) = await Cmd(Convert.ToBase64String(Encoding.UTF8.GetBytes(user)));
-            if (a2 != 334) throw new MailError("SMTP մուտքանունը մերժվեց՝ " + m2);
+            if (a2 != 334) throw new MailError(Ui.T("smtpLoginRejected") + m2);
             var (a3, m3) = await Cmd(Convert.ToBase64String(Encoding.UTF8.GetBytes(cfg.Password)));
-            if (a3 != 235) throw new MailError("SMTP գաղտնաբառը մերժվեց (" + a3 + ")։");
+            if (a3 != 235) throw new MailError(Ui.T("smtpPasswordRejected") + a3 + ")");
         }
 
         if (verifyOnly) {
@@ -949,17 +950,17 @@ internal static class DirectSmtpClient
             .Where(a => Regex.IsMatch(a, @"^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$"))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (recipients.Count == 0) throw new MailError("Նշեք վավեր ստացողի էլ․ հասցե։");
+        if (recipients.Count == 0) throw new MailError(Ui.T("enterAValidRecipientEmailAddress"));
 
         var (mc, mm) = await Cmd($"MAIL FROM:<{MimeCodec.SanitizeHeaderValue(cfg.Email)}>");
-        if (mc >= 400) throw new MailError("SMTP MAIL FROM սխալ՝ " + mm);
+        if (mc >= 400) throw new MailError(Ui.T("smtpMailFromError") + mm);
         foreach (var rcpt in recipients) {
             var (rc, rm) = await Cmd($"RCPT TO:<{rcpt}>");
-            if (rc >= 400) throw new MailError($"Ստացողը մերժվեց ({rcpt})՝ {rm}");
+            if (rc >= 400) throw new MailError(Ui.T("recipientRejected01", rcpt, rm));
         }
 
         var (dc, dm) = await Cmd("DATA");
-        if (dc != 354) throw new MailError("SMTP DATA սխալ՝ " + dm);
+        if (dc != 354) throw new MailError(Ui.T("smtpDataError") + dm);
 
         byte[] rawMime = BuildMimeMessage(cfg, toCsv ?? "", ccCsv ?? "", subject, textBody, attachments, inReplyTo, references);
         string textStr = Encoding.Latin1.GetString(rawMime);
@@ -967,7 +968,7 @@ internal static class DirectSmtpClient
         await stream.WriteAsync(Encoding.Latin1.GetBytes(stuffed + "\r\n.\r\n"), cts.Token);
         await stream.FlushAsync(cts.Token);
         var (sc, sm) = await ReadReply();
-        if (sc >= 400) throw new MailError("Նամակը չուղարկվեց (" + sc + ")՝ " + sm);
+        if (sc >= 400) throw new MailError(Ui.T("messageNotSent") + sc + Ui.T("errorDetail") + sm);
         try { await Cmd("QUIT"); } catch { /* ignore */ }
         return rawMime;
     }

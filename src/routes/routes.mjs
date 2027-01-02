@@ -167,7 +167,7 @@ const WORKFLOW_TYPES = ['task', 'ticket'];
 const APPROVAL_ACTIONS = ['submit_manager', 'manager_approve', 'director_approve', 'reject', 'reopen'];
 
 const PROJECT_COLS = `id, name, client, description, status, priority, start_date AS start, deadline,
-  owner_id AS ownerId, budget, created_at AS createdAt, updated_at AS updatedAt`;
+  owner_id AS ownerId, budget, COALESCE(cloud_folder, '') AS cloudFolder, created_at AS createdAt, updated_at AS updatedAt`;
 const TASK_COLS = `t.id, t.project_id AS projectId, t.title, t.description, t.status, t.priority, t.assignee_id AS assigneeId,
   t.due_date AS due, t.estimate, t.created_by AS createdBy, t.workflow_type AS workflowType,
   t.approval_stage AS approvalStage, t.manager_id AS managerId, t.director_id AS directorId,
@@ -1210,12 +1210,12 @@ export function createRoutes(db, cfg, opts = {}) {
     return { status: opsMod.statusOf(opsDb), git: gitInfo, error: errorInfo };
   }
 
-  /* ---------- Cross-Platform App Downloads (Windows / Android / PWA) ---------- */
+  /* ---------- Cross-Platform App Downloads (Windows / macOS / Linux / Android / PWA) ---------- */
   const appReleaseCache = new Map();
   const appRootDir = cfg.appRoot || path.resolve(PUBLIC_DIR, '..');
 
   function readAppPackageVersions() {
-    let winVer = '2.7';
+    let winVer = '2.8';
     try {
       const csproj = path.join(appRootDir, 'desktop/windows/MailBebest.csproj');
       if (fs.existsSync(csproj)) {
@@ -1223,7 +1223,22 @@ export function createRoutes(db, cfg, opts = {}) {
         if (m) winVer = formatDisplayVersion(m[1]) || winVer;
       }
     } catch { /* ignore */ }
-    let androidVer = '2.7';
+    let macVer = formatDisplayVersion(cfg.appVersion) || '2.8';
+    try {
+      const plist = path.join(appRootDir, 'desktop/mac/Info.plist');
+      if (fs.existsSync(plist)) {
+        const m = fs.readFileSync(plist, 'utf8').match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i);
+        if (m) macVer = formatDisplayVersion(m[1]) || macVer;
+      }
+    } catch { /* ignore */ }
+    let linuxVer = formatDisplayVersion(cfg.appVersion) || '2.8';
+    try {
+      const verFile = path.join(appRootDir, 'desktop/linux/VERSION');
+      if (fs.existsSync(verFile)) {
+        linuxVer = formatDisplayVersion(fs.readFileSync(verFile, 'utf8').trim()) || linuxVer;
+      }
+    } catch { /* ignore */ }
+    let androidVer = '2.9';
     try {
       const am = path.join(appRootDir, 'mobile/mail-android/AndroidManifest.xml');
       if (fs.existsSync(am)) {
@@ -1231,7 +1246,7 @@ export function createRoutes(db, cfg, opts = {}) {
         if (m) androidVer = formatDisplayVersion(m[1]) || androidVer;
       }
     } catch { /* ignore */ }
-    return { winVer, androidVer };
+    return { winVer, macVer, linuxVer, androidVer };
   }
 
   function findLocalPlatformInstaller(kind, variant = 'default') {
@@ -1265,6 +1280,78 @@ export function createRoutes(db, cfg, opts = {}) {
               sizeBytes: st.size,
               version,
               contentType: 'application/x-msi',
+              source: 'local',
+            };
+          }
+        } catch { /* continue */ }
+      }
+      return null;
+    }
+
+    if (kind === 'mac') {
+      const candidates = [];
+      for (const targetName of ['BebestPM-mac.dmg', 'BebestPM.dmg', 'BebestPM-mac.zip']) {
+        if (sharedDl) candidates.push(path.join(sharedDl, targetName));
+        candidates.push(path.join(appRootDir, 'dist/mac', targetName));
+        candidates.push(path.join(pubDl, targetName));
+        candidates.push(path.join(distPubDl, targetName));
+      }
+      for (const filePath of candidates) {
+        try {
+          const st = fs.statSync(filePath);
+          if (st.isFile() && st.size > 0) {
+            let version = readAppPackageVersions().macVer;
+            try {
+              const idxPath = path.join(path.dirname(filePath), 'releases.mac.json');
+              if (fs.existsSync(idxPath)) {
+                const j = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+                if (j?.version) version = formatDisplayVersion(j.version) || version;
+              }
+            } catch { /* ignore */ }
+            return {
+              kind: 'mac',
+              localPath: filePath,
+              filename: path.basename(filePath),
+              sizeBytes: st.size,
+              version,
+              contentType: filePath.endsWith('.zip') ? 'application/zip' : 'application/x-apple-diskimage',
+              source: 'local',
+            };
+          }
+        } catch { /* continue */ }
+      }
+      return null;
+    }
+
+    if (kind === 'linux') {
+      const candidates = [];
+      for (const targetName of ['BebestPM-linux.deb', 'BebestPM-linux.AppImage', 'BebestPM-linux.tar.gz']) {
+        if (sharedDl) candidates.push(path.join(sharedDl, targetName));
+        candidates.push(path.join(appRootDir, 'dist/linux', targetName));
+        candidates.push(path.join(pubDl, targetName));
+        candidates.push(path.join(distPubDl, targetName));
+      }
+      for (const filePath of candidates) {
+        try {
+          const st = fs.statSync(filePath);
+          if (st.isFile() && st.size > 0) {
+            let version = readAppPackageVersions().linuxVer;
+            try {
+              const idxPath = path.join(path.dirname(filePath), 'releases.linux.json');
+              if (fs.existsSync(idxPath)) {
+                const j = JSON.parse(fs.readFileSync(idxPath, 'utf8'));
+                if (j?.version) version = formatDisplayVersion(j.version) || version;
+              }
+            } catch { /* ignore */ }
+            return {
+              kind: 'linux',
+              localPath: filePath,
+              filename: path.basename(filePath),
+              sizeBytes: st.size,
+              version,
+              contentType: filePath.endsWith('.deb')
+                ? 'application/vnd.debian.binary-package'
+                : 'application/octet-stream',
               source: 'local',
             };
           }
@@ -1308,11 +1395,25 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   async function resolveRemotePlatformInstaller(kind, variant = 'default') {
-    const tag = kind === 'windows' ? 'mail-windows' : 'mail-android';
-    const fallbackVer = kind === 'windows' ? readAppPackageVersions().winVer : readAppPackageVersions().androidVer;
+    const tagByKind = {
+      windows: 'mail-windows',
+      mac: 'mail-mac',
+      linux: 'mail-linux',
+      android: 'mail-android',
+    };
+    const tag = tagByKind[kind] || 'mail-android';
+    const vers = readAppPackageVersions();
+    const fallbackVer = kind === 'windows'
+      ? vers.winVer
+      : (kind === 'mac' ? vers.macVer : (kind === 'linux' ? vers.linuxVer : vers.androidVer));
+    const defaultName = kind === 'windows'
+      ? 'BebestPM-win.msi'
+      : (kind === 'mac' ? 'BebestPM-mac.dmg' : (kind === 'linux' ? 'BebestPM-linux.deb' : 'BebestPM.apk'));
     const envUrl = kind === 'windows'
       ? (variant === 'msi' ? process.env.MAIL_WINDOWS_MSI_URL : process.env.MAIL_WINDOWS_DOWNLOAD_URL)
-      : process.env.ANDROID_DOWNLOAD_URL;
+      : (kind === 'mac'
+        ? process.env.MAC_DOWNLOAD_URL
+        : (kind === 'linux' ? process.env.LINUX_DOWNLOAD_URL : process.env.ANDROID_DOWNLOAD_URL));
     if (envUrl) {
       try {
         const cleanUrl = validateHttpsUrl(envUrl);
@@ -1320,7 +1421,7 @@ export function createRoutes(db, cfg, opts = {}) {
           return {
             kind,
             redirectUrl: cleanUrl,
-            filename: kind === 'windows' ? 'BebestPM-win.msi' : 'BebestPM.apk',
+            filename: defaultName,
             sizeBytes: null,
             version: fallbackVer,
             source: 'configured',
@@ -1359,6 +1460,12 @@ export function createRoutes(db, cfg, opts = {}) {
             const nm = String(nupkg.name).match(/^MailBebest-([0-9]+\.[0-9]+)/i);
             if (nm) version = nm[1];
           }
+        } else if (kind === 'mac') {
+          picked = assets.find(a => a.name === 'BebestPM-mac.dmg')
+            || assets.find(a => /^BebestPM-.*\.(?:dmg|zip)$/i.test(a.name || ''));
+        } else if (kind === 'linux') {
+          picked = assets.find(a => a.name === 'BebestPM-linux.deb')
+            || assets.find(a => /^BebestPM-.*\.(?:deb|AppImage|tar\.gz)$/i.test(a.name || ''));
         } else {
           // Preserve the original Android update URL for devices already on the legacy channel.
           picked = assets.filter(a => /^MailBebest-V[1-9]\d*\.\d\.apk$/.test(a.name || ''))
@@ -1416,8 +1523,10 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   route('GET', '/api/apps/downloads', {}, async () => {
-    const [win, android] = await Promise.all([
+    const [win, mac, linux, android] = await Promise.all([
       resolvePlatformInstaller('windows', 'msi').catch(() => null),
+      resolvePlatformInstaller('mac').catch(() => null),
+      resolvePlatformInstaller('linux').catch(() => null),
       resolvePlatformInstaller('android').catch(() => null),
     ]);
     const vers = readAppPackageVersions();
@@ -1436,6 +1545,22 @@ export function createRoutes(db, cfg, opts = {}) {
         msiSizeBytes: win?.sizeBytes || null,
         msiDownloadUrl: win ? '/api/apps/windows/download?format=msi' : null,
         installLocation: 'Program Files',
+      },
+      mac: {
+        available: Boolean(mac),
+        version: mac?.version || vers.macVer,
+        filename: mac?.filename || 'BebestPM-mac.dmg',
+        sizeBytes: mac?.sizeBytes || null,
+        source: mac?.source || null,
+        downloadUrl: '/api/apps/mac/download',
+      },
+      linux: {
+        available: Boolean(linux),
+        version: linux?.version || vers.linuxVer,
+        filename: linux?.filename || 'BebestPM-linux.deb',
+        sizeBytes: linux?.sizeBytes || null,
+        source: linux?.source || null,
+        downloadUrl: '/api/apps/linux/download',
       },
       android: {
         available: Boolean(android),
@@ -1460,6 +1585,40 @@ export function createRoutes(db, cfg, opts = {}) {
         actorUserId: user.id,
         actorRole: user.access,
         action: 'app.download_windows',
+        targetType: 'app_package',
+        targetId: info.filename,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+      });
+    }
+    return sendPlatformInstaller(res, info);
+  });
+
+  route('GET', '/api/apps/mac/download', {}, async ({ user, res, ip, userAgent }) => {
+    const info = await resolvePlatformInstaller('mac');
+    if (info) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'app.download_mac',
+        targetType: 'app_package',
+        targetId: info.filename,
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+      });
+    }
+    return sendPlatformInstaller(res, info);
+  });
+
+  route('GET', '/api/apps/linux/download', {}, async ({ user, res, ip, userAgent }) => {
+    const info = await resolvePlatformInstaller('linux');
+    if (info) {
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'app.download_linux',
         targetType: 'app_package',
         targetId: info.filename,
         status: 'success',
@@ -2082,11 +2241,12 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   route('POST', '/api/login', { public: true, allowWhenMustChangePassword: true, allowDuringSetup: true }, async ({ req, res, body, ip, userAgent }) => {
-    const clean = pickAllowed(body, ['email', 'password', 'clientType', 'deviceToken']);
+    const clean = pickAllowed(body, ['email', 'password', 'clientType', 'deviceToken', 'staySignedIn']);
     const clientType = clean.clientType || 'web';
     const result = await loginWithPassword(db, cfg, {
       email: clean.email,
       password: clean.password,
+      staySignedIn: clean.staySignedIn === true,
       clientType,
       ip,
       userAgent,
@@ -2120,7 +2280,7 @@ export function createRoutes(db, cfg, opts = {}) {
   });
 
   route('POST', '/api/auth/mfa/verify', { public: true, allowDuringSetup: true }, ({ req, res, body, ip, userAgent }) => {
-    const clean = pickAllowed(body, ['challengeId', 'code', 'recoveryCode', 'deviceToken']);
+    const clean = pickAllowed(body, ['challengeId', 'code', 'recoveryCode', 'deviceToken', 'staySignedIn']);
     const result = verifyMfaChallenge(db, cfg, { ...clean, ip, userAgent, deviceToken: readDeviceToken(req, clean) });
     const user = {
       id: result.user.id,
@@ -2652,6 +2812,22 @@ export function createRoutes(db, cfg, opts = {}) {
   }
 
   /* ==================== Projects ==================== */
+  function normalizeCloudFolderInput(raw) {
+    const rawStr = raw === undefined || raw === null ? '' : String(raw).trim();
+    if (!rawStr) return '';
+    if (/^[a-z]+:\/\//i.test(rawStr) || rawStr.includes('\0') || /[\x00-\x1f\x7f]/.test(rawStr)) {
+      throw new HttpError(400, 'Поле «Папка в облаке»: укажите путь вида /Project/Projects/Bedek', 'INVALID_CLOUD_FOLDER');
+    }
+    let clean = rawStr.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    if (!clean.startsWith('/')) clean = '/' + clean;
+    if (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1);
+    const segs = clean.split('/').filter(Boolean);
+    if (segs.some(s => s === '.' || s === '..') || clean.length > 500) {
+      throw new HttpError(400, 'Поле «Папка в облаке»: недопустимый путь к папке', 'INVALID_CLOUD_FOLDER');
+    }
+    return segs.length ? '/' + segs.join('/') : '/';
+  }
+
   function validateProjectFields(input, allowExistingUsers = new Set()) {
     const p = {
       name: str(input.name, 'Название', { required: true }),
@@ -2663,6 +2839,7 @@ export function createRoutes(db, cfg, opts = {}) {
       deadline: dateStr(input.deadline, 'Дедлайн'),
       ownerId: refId(workDb, input.ownerId, 'users', 'Руководитель'),
       budget: num(input.budget, 'Бюджет'),
+      cloudFolder: normalizeCloudFolderInput(input.cloudFolder),
     };
     if (p.ownerId) assertAssignableUsers([p.ownerId], 'Руководитель', allowExistingUsers);
     if (p.start && p.deadline && p.deadline < p.start) {
@@ -2675,7 +2852,7 @@ export function createRoutes(db, cfg, opts = {}) {
     if (!hasPermission(user, 'projects_manage')) {
       throw new HttpError(403, 'Недостаточно прав для создания проектов');
     }
-    const allowed = ['name', 'client', 'description', 'status', 'priority', 'start', 'deadline', 'ownerId', 'budget', 'memberIds'];
+    const allowed = ['name', 'client', 'description', 'status', 'priority', 'start', 'deadline', 'ownerId', 'budget', 'cloudFolder', 'memberIds'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
     const p = validateProjectFields({
@@ -2693,9 +2870,9 @@ export function createRoutes(db, cfg, opts = {}) {
 
     const newId = workDb.tx(() => {
       const r = workDb.run(
-        `INSERT INTO projects (name, client, description, status, priority, start_date, deadline, owner_id, budget)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget
+        `INSERT INTO projects (name, client, description, status, priority, start_date, deadline, owner_id, budget, cloud_folder)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget, p.cloudFolder
       );
       const pid = Number(r.lastInsertRowid);
       if (p.ownerId) {
@@ -2739,7 +2916,7 @@ export function createRoutes(db, cfg, opts = {}) {
       throw new HttpError(403, 'Редактировать проект может его руководитель или администратор');
     }
 
-    const allowed = ['name', 'client', 'description', 'status', 'priority', 'start', 'deadline', 'ownerId', 'budget'];
+    const allowed = ['name', 'client', 'description', 'status', 'priority', 'start', 'deadline', 'ownerId', 'budget', 'cloudFolder'];
     rejectUnknownFields(body, allowed);
     const clean = pickAllowed(body, allowed);
     if (!isAdminOrAbove(user) && clean.ownerId !== undefined && Number(clean.ownerId) !== cur.ownerId) {
@@ -2756,6 +2933,7 @@ export function createRoutes(db, cfg, opts = {}) {
       deadline: clean.deadline !== undefined ? clean.deadline : cur.deadline,
       ownerId: clean.ownerId !== undefined ? clean.ownerId : cur.ownerId,
       budget: clean.budget !== undefined ? clean.budget : cur.budget,
+      cloudFolder: clean.cloudFolder !== undefined ? clean.cloudFolder : cur.cloudFolder,
     };
     const p = validateProjectFields(merged, new Set(cur.ownerId ? [Number(cur.ownerId)] : []));
 
@@ -2767,8 +2945,8 @@ export function createRoutes(db, cfg, opts = {}) {
 
     workDb.run(
       `UPDATE projects SET name=?, client=?, description=?, status=?, priority=?, start_date=?, deadline=?, owner_id=?, budget=?,
-       updated_at=datetime('now') WHERE id=?`,
-      p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget, params.id
+       cloud_folder=?, updated_at=datetime('now') WHERE id=?`,
+      p.name, p.client, p.description, p.status, p.priority, p.start, p.deadline, p.ownerId, p.budget, p.cloudFolder, params.id
     );
     db.appendAuditLog({
       actorUserId: user.id,

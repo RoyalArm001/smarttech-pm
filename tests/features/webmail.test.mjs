@@ -433,7 +433,7 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
 
   const db = openDatabase(dbPath);
   const migRes = runMigrations(db, cfg, { skipBackup: true });
-  assert.equal(migRes.currentVersion, '036');
+  assert.equal(migRes.currentVersion, '037');
 
   const cyrFolder = encodeModifiedUtf7('Архив-Тест');
   const imaps = await startFakeImaps({
@@ -1003,15 +1003,28 @@ test('Webmail full backend workflow: migration 035, TLS IMAPS/SMTPS, managed mai
   const sender = mailClient(2, 'mail.send');
   const fullMail = mailClient(2, 'mail.read mail.send pm.write');
   const other = mailClient(3, 'mail.read mail.send');
+  // Default security policy excludes personal employee mailboxes & disables send_email
+  assert.ok(!(await reader()).tools.some(t => t.name === 'send_email'));
+  assert.equal((await reader('list_mailboxes')).isError, true);
+  assert.equal((await sender('send_email', {
+    accountId: 'primary', from: 'alice@mail.smarttechllc.am', to: 'bob@mail.smarttechllc.am',
+    subject: 'Blocked default', text: 'Should fail', confirmed: true, idempotencyKey: 'blocked-default-1',
+  })).isError, true);
+
+  // Explicit Super Admin opt-in for legacy personal-mailbox regression suite
+  db.run('UPDATE company_shared_mailbox SET mcp_allow_personal_mailboxes = 1, mcp_send_enabled = 1 WHERE id = 1');
+
   assert.ok(!(await pm()).tools.some(tool => tool.name === 'list_mailboxes'));
   assert.equal((await pm('list_mailboxes')).isError, true);
   assert.deepEqual((await reader()).tools.map(t => t.name), [
-    'list_mailboxes', 'list_mail_folders', 'list_emails', 'get_email', 'read_email_attachment',
+    'list_mailboxes', 'list_mail_folders', 'list_emails', 'list_email_threads',
+    'get_email', 'read_email_attachment', 'create_email_draft',
   ]);
   assert.deepEqual((await sender()).tools.map(t => t.name), [
     'list_mailboxes', 'send_email', 'set_email_flags', 'move_email',
   ]);
   assert.ok((await readerPlusPm()).tools.some(t => t.name === 'import_email_to_task_draft'));
+  assert.ok((await readerPlusPm()).tools.some(t => t.name === 'link_email_to_project'));
   const mine = await reader('list_mailboxes');
   assert.equal(mine.structuredContent.accounts.length, 2);
   assert.ok(!JSON.stringify(mine).includes(second.password));
@@ -1253,7 +1266,7 @@ test('Webmail Mail -> App notifications: silent initial baseline, arriving mail 
 
   const db = openDatabase(dbPath);
   const migRes = runMigrations(db, cfg, { skipBackup: true });
-  assert.equal(migRes.currentVersion, '036');
+  assert.equal(migRes.currentVersion, '037');
 
   const pw = 'TestPass#2026!';
   const pwHash = hashPasswordSync(pw);
@@ -1456,4 +1469,330 @@ test('Webmail Mail -> App notifications: silent initial baseline, arriving mail 
   const syncDisabled = await apiReq('/api/v1/webmail/sync-notifications', 'POST', {}, aliceSess);
   assert.equal(syncDisabled.json.skipped, 'disabled');
   assert.equal(syncDisabled.json.notified, 0);
+});
+
+test('Shared company mailbox for MCP: threads with reply detection, working-day SLA filter, draft creation, XLSX attachment extraction, project linking, send OFF & personal mailboxes excluded by default', async t => {
+  const { createRequire } = await import('node:module');
+  const XLSX = createRequire(import.meta.url)('../../public/js/vendor/sheetjs.js');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'smarttech-shared-mail-'));
+  const tlsDir = path.join(dir, 'tls');
+  fs.mkdirSync(tlsDir, { recursive: true });
+  const { key: keyPath, cert: certPath } = makeSelfSignedCert(tlsDir);
+  const key = fs.readFileSync(keyPath, 'utf8');
+  const cert = fs.readFileSync(certPath, 'utf8');
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+    ['Документ', 'Дата', 'Сумма AMD'],
+    ['Акт сдачи-приёмки №14', '2026-12-28', 1850000],
+  ]), 'Смета');
+  const xlsxB64 = Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })).toString('base64').replace(/.{1,76}/g, '$&\r\n');
+
+  const clientNoReplyDate = new Date(Date.now() - 4 * 24 * 3600_000).toUTCString();
+  const clientRepliedDate = new Date(Date.now() - 4 * 24 * 3600_000).toUTCString();
+  const replySentDate = new Date(Date.now() - 3 * 24 * 3600_000).toUTCString();
+
+  const boundary = '----=_PartSharedAct_1234';
+  const rawUnansweredClient = Buffer.from([
+    'From: "Заказчик Бедек" <client@bedek.am>',
+    'To: info@smarttechllc.am',
+    'Subject: =?UTF-8?B?' + Buffer.from('Бедек Давиташен — Акт №14', 'utf8').toString('base64') + '?=',
+    'Message-ID: <client-unanswered-101@bedek.am>',
+    `Date: ${clientNoReplyDate}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Добрый день! Просим проверить акт выполненных работ во вложении.',
+    `--${boundary}`,
+    'Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; name="act14.xlsx"',
+    'Content-Disposition: attachment; filename="act14.xlsx"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    xlsxB64,
+    `--${boundary}--`,
+  ].join('\r\n'), 'utf8');
+
+  const rawRepliedClient = Buffer.from([
+    'From: "Client Two" <partner@example.org>',
+    'To: info@smarttechllc.am',
+    'Subject: Commercial Proposal Check',
+    'Message-ID: <client-replied-102@example.org>',
+    `Date: ${clientRepliedDate}`,
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Please confirm estimate.',
+  ].join('\r\n'), 'utf8');
+
+  const rawSentReply = Buffer.from([
+    'From: "SmartTech Info" <info@smarttechllc.am>',
+    'To: partner@example.org',
+    'Subject: Re: Commercial Proposal Check',
+    'Message-ID: <company-reply-201@smarttechllc.am>',
+    'In-Reply-To: <client-replied-102@example.org>',
+    'References: <client-replied-102@example.org>',
+    `Date: ${replySentDate}`,
+    'Content-Type: text/plain; charset=utf-8',
+    '',
+    'Confirmed, sent revised schedule.',
+  ].join('\r\n'), 'utf8');
+
+  const imaps = await startFakeImaps({
+    cert,
+    key,
+    validUsers: {
+      'info@smarttechllc.am': 'CompanyAppSecret#2026!',
+      'alice@mail.smarttechllc.am': 'AlicePersonalSecret#2026!',
+    },
+    initialMailboxes: {
+      INBOX: [
+        { uid: 101, flags: [], date: '28-Dec-2026 09:00:00 +0000', raw: rawUnansweredClient },
+        { uid: 102, flags: [], date: '28-Dec-2026 10:00:00 +0000', raw: rawRepliedClient },
+      ],
+      Sent: [
+        { uid: 201, flags: ['\\Seen'], date: '29-Dec-2026 10:00:00 +0000', raw: rawSentReply },
+      ],
+      Drafts: [],
+    },
+  });
+  const smtps = await startFakeSmtp({ implicitTls: { key, cert }, requireAuth: false });
+
+  const dbPath = path.join(dir, 'shared-mail.db');
+  fs.writeFileSync(path.join(dir, '.env'), 'NODE_ENV=test\n', 'utf8');
+  const cfg = loadConfig({
+    NODE_ENV: 'test',
+    DB_PATH: dbPath,
+    DB_TYPE: 'mysql',
+    DB_HOST: '127.0.0.1',
+    DB_PORT: '3306',
+    DB_NAME: 'shared_mail_test',
+    DB_USER: 'root',
+    DB_PASSWORD: 'test-db-password',
+    SETUP_LOCKED: '1',
+    SHARED_DIR: dir,
+    APP_URL: 'https://bebest.am',
+    DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+    BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+    SMARTTECH_TEST_ALLOW_LOCAL_INTEGRATIONS: '1',
+    SMTP_CA_FILE: certPath,
+  });
+
+  const db = openDatabase(dbPath);
+  const migRes = runMigrations(db, cfg, { skipBackup: true });
+  assert.equal(migRes.currentVersion, '037');
+
+  const pw = 'TestPass#2026!';
+  const pwHash = hashPasswordSync(pw);
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, account_status, must_change_password, mfa_enabled) VALUES (1, 'Super Admin', 'CEO', 'admin@smarttechllc.am', ?, 'super_admin', 'active', 0, 0)",
+    pwHash
+  );
+  db.run(
+    "INSERT INTO users (id, name, title, email, password_hash, access, account_status, must_change_password, mfa_enabled) VALUES (2, 'Alice PM', 'PM', 'alice@mail.smarttechllc.am', ?, 'manager', 'active', 0, 0)",
+    pwHash
+  );
+  db.run(
+    "INSERT INTO projects (id, name, client, status, owner_id, cloud_folder) VALUES (1, 'Бедек Давиташен', 'Bedek LLC', 'active', 2, '/Project/Projects/Bedek')"
+  );
+  db.run("INSERT INTO project_members (project_id, user_id, role) VALUES (1, 2, 'lead')");
+  db.run(
+    "INSERT INTO tasks (id, project_id, title, status, priority, assignee_id, created_by) VALUES (1, 1, 'Проверка акта №14', 'progress', 'high', 2, 1)"
+  );
+
+  const routes = createRoutes(db, cfg);
+  const handler = createRequestHandler({ db, cfg, routes });
+  const srv = http.createServer((req, res) => handler(req, res));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  const baseUrl = `http://127.0.0.1:${srv.address().port}`;
+
+  t.after(async () => {
+    srv.closeAllConnections?.();
+    await new Promise(r => srv.close(r));
+    await imaps.close();
+    await smtps.close();
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function apiReq(routePath, method = 'GET', body = undefined, sess = {}) {
+    const headers = { Host: 'bebest.am', 'X-Forwarded-Proto': 'https', 'X-Requested-With': 'fetch' };
+    if (sess.cookie) headers.Cookie = sess.cookie;
+    if (sess.csrf) headers['X-CSRF-Token'] = sess.csrf;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const r = await fetch(`${baseUrl}${routePath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await r.text();
+    const ct = r.headers.get('content-type') || '';
+    return { status: r.status, headers: r.headers, text, json: ct.includes('application/json') ? JSON.parse(text) : null };
+  }
+
+  async function loginAs(email) {
+    const r = await apiReq('/api/v1/login', 'POST', { email, password: pw });
+    assert.equal(r.status, 200, r.text);
+    const cookie = r.headers.getSetCookie().map(s => s.split(';')[0]).join('; ');
+    return { cookie, csrf: r.json.csrfToken };
+  }
+
+  const adminSess = await loginAs('admin@smarttechllc.am');
+  const aliceSess = await loginAs('alice@mail.smarttechllc.am');
+  db.run('UPDATE users SET mfa_enabled = 1 WHERE id IN (1, 2)');
+
+  // Personal mailbox configured for Alice must NOT leak into MCP when shared company policy is active
+  await apiReq('/api/v1/admin/webmail/settings', 'PUT', {
+    enabled: true, imapHost: '127.0.0.1', imapPort: imaps.port, imapSecurity: 'tls',
+    smtpHost: '127.0.0.1', smtpPort: smtps.port, smtpSecurity: 'tls', allowedHosts: '127.0.0.1,mail.smarttechllc.am',
+  }, adminSess);
+  await apiReq('/api/v1/admin/webmail/users/2', 'PUT', {
+    email: 'alice@mail.smarttechllc.am', password: 'AlicePersonalSecret#2026!', verifyNow: true,
+  }, adminSess);
+
+  // Only Super Admin configures Shared Company Mailbox with separate app password; mcpSendEnabled defaults to FALSE
+  assert.equal((await apiReq('/api/v1/admin/webmail/company-mailbox', 'PUT', {
+    enabled: true, email: 'info@smarttechllc.am', password: 'CompanyAppSecret#2026!',
+  }, aliceSess)).status, 403);
+
+  const compSave = await apiReq('/api/v1/admin/webmail/company-mailbox', 'PUT', {
+    enabled: true,
+    email: 'info@smarttechllc.am',
+    displayName: 'SmartTech Info Desk',
+    username: 'info@smarttechllc.am',
+    password: 'CompanyAppSecret#2026!',
+    imapHost: '127.0.0.1',
+    imapPort: imaps.port,
+    imapSecurity: 'tls',
+    smtpHost: '127.0.0.1',
+    smtpPort: smtps.port,
+    smtpSecurity: 'tls',
+    verifyNow: true,
+  }, adminSess);
+  assert.equal(compSave.status, 200, compSave.text);
+  assert.equal(compSave.json.verified, true);
+  assert.equal(compSave.json.companyMailbox.mcpSendEnabled, false, 'MCP sending must be OFF by default');
+  assert.equal(compSave.json.companyMailbox.mcpAllowPersonalMailboxes, false, 'Personal mailboxes must be excluded by default');
+  assert.ok(!compSave.text.includes('CompanyAppSecret#2026!'), 'Password must never appear in HTTP response');
+
+  db.run("UPDATE mcp_settings SET enabled = 1, allowed_roles_json = ?, allowed_scopes_json = ? WHERE id = 1",
+    JSON.stringify(['super_admin', 'manager', 'employee']),
+    JSON.stringify(['pm.read', 'pm.write', 'mail.read', 'mail.send'])
+  );
+
+  const tok = 'stpm_mcpa_' + crypto.randomBytes(36).toString('base64url');
+  db.run("INSERT INTO mcp_connections(user_id, client_id, scopes) VALUES (2, 'claude', 'pm.read pm.write mail.read mail.send')");
+  const cid = db.get('SELECT max(id) AS id FROM mcp_connections').id;
+  db.run("INSERT INTO mcp_tokens(connection_id, user_id, token_type, token_hash, scopes, expires_at) VALUES (?, 2, 'access', ?, 'pm.read pm.write mail.read mail.send', datetime('now','+1 hour'))",
+    cid, crypto.createHash('sha256').update(tok).digest('hex'));
+
+  async function mcpCall(name, args = {}) {
+    const rpc = name ? { method: 'tools/call', params: { name, arguments: args } } : { method: 'tools/list' };
+    const r = await fetch(baseUrl + '/mcp', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json', 'X-Forwarded-Proto': 'https' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, ...rpc }),
+    });
+    const j = await r.json();
+    assert.equal(r.status, 200, JSON.stringify(j));
+    return j.result;
+  }
+
+  // 1. tools/list excludes send_email by default; list_mailboxes returns ONLY shared company mailbox
+  const listedTools = (await mcpCall(null)).tools.map(x => x.name);
+  assert.equal(listedTools.includes('send_email'), false, 'send_email must be hidden when disabled by default');
+  assert.ok(listedTools.includes('list_email_threads'));
+  assert.ok(listedTools.includes('create_email_draft'));
+  assert.ok(listedTools.includes('link_email_to_project'));
+
+  const mboxes = await mcpCall('list_mailboxes');
+  assert.equal(mboxes.isError, false, JSON.stringify(mboxes));
+  assert.equal(mboxes.structuredContent.accounts.length, 1);
+  assert.equal(mboxes.structuredContent.accounts[0].accountId, 'company');
+  assert.equal(mboxes.structuredContent.accounts[0].email, 'info@smarttechllc.am');
+  assert.equal((await mcpCall('list_emails', { accountId: 'primary' })).isError, true, 'Personal mailbox access must be rejected');
+
+  // 2. Thread analysis accurately detects answered vs unanswered > 1 working day
+  const allThreads = await mcpCall('list_email_threads', { accountId: 'company' });
+  assert.equal(allThreads.isError, false, JSON.stringify(allThreads));
+  assert.equal(allThreads.structuredContent.items.length, 2);
+  const answeredThread = allThreads.structuredContent.items.find(x => x.messageId === '<client-replied-102@example.org>');
+  const pendingThread = allThreads.structuredContent.items.find(x => x.messageId === '<client-unanswered-101@bedek.am>');
+  assert.ok(answeredThread && pendingThread);
+  assert.equal(answeredThread.answered, true);
+  assert.equal(answeredThread.awaitingReply, false);
+  assert.equal(pendingThread.answered, false);
+  assert.equal(pendingThread.awaitingReply, true);
+  assert.ok(pendingThread.unansweredWorkingDays >= 1);
+
+  const overdueThreads = await mcpCall('list_email_threads', { accountId: 'company', unansweredOnly: true, minWorkingDays: 1 });
+  assert.equal(overdueThreads.structuredContent.items.length, 1);
+  assert.equal(overdueThreads.structuredContent.items[0].senderEmail, 'client@bedek.am');
+
+  // 3. Extract XLSX attachment from shared company email
+  const attXlsx = await mcpCall('read_email_attachment', { accountId: 'company', uid: 101, attachmentIndex: 0 });
+  assert.equal(attXlsx.isError, false, JSON.stringify(attXlsx));
+  assert.equal(attXlsx.structuredContent.kind, 'spreadsheet');
+  assert.match(attXlsx.structuredContent.text, /1850000/);
+
+  // 4. Create draft in Drafts folder without sending externally via SMTP
+  const beforeSmtpCount = smtps.messages.length;
+  const draftRes = await mcpCall('create_email_draft', {
+    accountId: 'company',
+    to: 'client@bedek.am',
+    subject: 'Re: Бедек Давиташен — Акт №14',
+    text: 'Добрый день! Акт №14 проверен, сумма 1 850 000 AMD подтверждена.',
+    inReplyTo: '<client-unanswered-101@bedek.am>',
+    idempotencyKey: 'draft-bedek-101',
+  });
+  assert.equal(draftRes.isError, false, JSON.stringify(draftRes));
+  assert.equal(draftRes.structuredContent.saved, true);
+  assert.equal(smtps.messages.length, beforeSmtpCount, 'Draft creation must never send SMTP');
+  assert.equal(imaps.mailboxes.get('Drafts').length, 1);
+  assert.equal(imaps.mailboxes.get('Drafts')[0].flags.has('\\Draft'), true);
+
+  // 5. Link email to project and task, verify visible in get_project, get_task, and list_project_emails
+  const linkRes = await mcpCall('link_email_to_project', {
+    accountId: 'company',
+    mailbox: 'INBOX',
+    uid: 101,
+    projectId: 1,
+    taskId: 1,
+    note: 'Акт №14 по объекту Бедек Давиташен',
+  });
+  assert.equal(linkRes.isError, false, JSON.stringify(linkRes));
+  const projGot = await mcpCall('get_project', { projectId: 1 });
+  assert.equal(projGot.structuredContent.cloudFolder, '/Project/Projects/Bedek');
+  assert.equal(projGot.structuredContent.linkedEmails.length, 1);
+  assert.equal(projGot.structuredContent.linkedEmails[0].fromAddress, 'client@bedek.am');
+  const taskGot = await mcpCall('get_task', { taskId: 1 });
+  assert.equal(taskGot.structuredContent.linkedEmails.length, 1);
+
+  // 6. Calling send_email when mcpSendEnabled=false fails cleanly; enabling unlocks company send ONLY
+  const sendBlocked = await mcpCall('send_email', {
+    accountId: 'company', from: 'info@smarttechllc.am', to: 'client@bedek.am',
+    subject: 'Test', text: 'Should be blocked', confirmed: true, idempotencyKey: 'send-blocked-1',
+  });
+  assert.equal(sendBlocked.isError, true);
+  assert.match(sendBlocked.content[0].text, /MAIL_SEND_DISABLED/);
+
+  await apiReq('/api/v1/admin/webmail/company-mailbox', 'PUT', { mcpSendEnabled: true }, adminSess);
+  assert.ok((await mcpCall(null)).tools.some(x => x.name === 'send_email'));
+  const sentCompany = await mcpCall('send_email', {
+    accountId: 'company', from: 'info@smarttechllc.am', to: 'client@bedek.am',
+    subject: 'Re: Акт №14', text: 'Confirmed by company.', confirmed: true, idempotencyKey: 'send-company-ok-1',
+  });
+  assert.equal(sentCompany.isError, false, JSON.stringify(sentCompany));
+  assert.equal(smtps.messages.length, beforeSmtpCount + 1);
+
+  // 7. Audit log records MCP calls cleanly and never leaks app password
+  const audits = db.all("SELECT action, details_json FROM audit_logs WHERE action LIKE 'mcp.tool.%' OR action LIKE 'webmail.company%'");
+  assert.ok(audits.some(a => a.action === 'mcp.tool.list_email_threads'));
+  assert.ok(audits.some(a => a.action === 'mcp.tool.create_email_draft'));
+  assert.ok(audits.some(a => a.action === 'mcp.tool.link_email_to_project'));
+  assert.ok(!JSON.stringify(audits).includes('CompanyAppSecret#2026!'));
 });

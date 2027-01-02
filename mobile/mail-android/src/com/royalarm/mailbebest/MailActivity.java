@@ -20,21 +20,15 @@ import java.util.concurrent.*;
 import org.json.*;
 import static com.royalarm.mailbebest.MailClient.*;
 
-public final class MailActivity extends Activity {
+public final class MailActivity extends SuiteActivity {
     private static final int BLUE = 0xff215be4, INK = 0xff142340, MUTED = 0xff536785,
         BG = 0xfff3f6fc, TINT = 0xffe3edff, WHITE = Color.WHITE;
     private static final int ADD_FILE = 41, SAVE_FILE = 42, PM_CONSENT = 43;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker = AlertJob.MAIL_WORKER;
     private SessionStore sessionStore;
     private MailClient client;
-    private final ExecutorService updateWorker = Executors.newSingleThreadExecutor();
     private String version;
-    private int versionCode;
-    private Button updateBanner;
-    private MailUpdate available;
-    private long nextCheck;
-    private boolean checking, requestedCheck;
     private FrameLayout root;
     private LinearLayout page;
     private ProgressBar progress;
@@ -44,7 +38,7 @@ public final class MailActivity extends Activity {
     private JSONArray boxes = new JSONArray(), folders = new JSONArray(), messages = new JSONArray();
     private int number = 1, total, offset;
     private boolean busy, sending, active, closed, loggedIn;
-    private boolean loginManualTab = false, manualExpanded = false;
+    private boolean loginManualTab = false;
     private final ArrayList<Uri> files = new ArrayList<>();
     private LinearLayout fileList;
     private int downloadIndex;
@@ -67,7 +61,6 @@ public final class MailActivity extends Activity {
     private final Runnable refresh = new Runnable() {
         public void run() {
             if (!active) return;
-            checkUpdate(false);
             if (loggedIn && hasWindowFocus() && screen.equals("list") && !busy && scroll.getScrollY() == 0)
                 load(account, folder, search, number, true);
             long delay = syncDelayMs();
@@ -77,10 +70,10 @@ public final class MailActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        AppLanguage.init(this);
         try {
             android.content.pm.PackageInfo app = getPackageManager().getPackageInfo(getPackageName(), 0);
             version = "V" + app.versionName;
-            versionCode = app.versionCode;
         } catch (android.content.pm.PackageManager.NameNotFoundException impossible) {
             throw new IllegalStateException(impossible);
         }
@@ -89,8 +82,22 @@ public final class MailActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
-                insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            int left, top, right, bottom;
+            float d = getResources().getDisplayMetrics().density;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets sys = insets.getInsets(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
+                Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                left = sys.left; top = sys.top; right = sys.right;
+                bottom = ime.bottom > 0 ? ime.bottom : (nav.bottom > Math.round(28 * d) ? nav.bottom : Math.round(4 * d));
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                int sysBottom = insets.getSystemWindowInsetBottom();
+                bottom = sysBottom > Math.round(34 * d) ? sysBottom : Math.round(4 * d);
+            }
+            view.setPadding(left, top, right, bottom);
             return insets;
         });
         getWindow().setStatusBarColor(BG);
@@ -100,33 +107,19 @@ public final class MailActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0, this::goBack);
         start("startup");
         brand(page);
-        final Uri initialCallback = getIntent() != null ? getIntent().getData() : null;
-        run(false, client::restore, remembered -> {
-            if (initialCallback != null && "mailbebest".equalsIgnoreCase(initialCallback.getScheme())) {
-                handleBrowserCallback(initialCallback);
-            } else if (remembered) {
-                enter();
-            } else {
-                login(false, "", true);
-            }
+        run(false, () -> { AlertJob.attach(client); return client.restore(); }, remembered -> {
+            if (remembered) enter();
+            else login(false, "", true);
         });
     }
 
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        Uri data = intent != null ? intent.getData() : null;
-        if (data != null && "mailbebest".equalsIgnoreCase(data.getScheme())) {
-            handleBrowserCallback(data);
-        }
-    }
-
     private void handleBrowserCallback(Uri uri) {
-        if (!"callback".equalsIgnoreCase(uri.getHost())) return;
+        if (!"callback".equals(uri.getEncodedAuthority()) || !"".equals(uri.getEncodedPath()) ||
+            uri.getFragment() != null || uri.getQueryParameters("code").size() != 1 ||
+            uri.getQueryParameters("state").size() != 1) return;
         String code = uri.getQueryParameter("code");
         String state = uri.getQueryParameter("state");
         if (code == null || code.isEmpty()) return;
-        setIntent(new Intent(this, MailActivity.class));
         run(false, () -> client.completeBrowserAuth(code, state), ok -> {
             if (!sessionStore.isSetupCompleted()) notificationsSetup(false);
             else enter();
@@ -136,15 +129,14 @@ public final class MailActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         active = true;
-        checkUpdate(false);
         scheduleSyncTick();
     }
     @Override protected void onPause() { active = false; main.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onDestroy() {
         closed = true;
+        ApkUpdater.composing = false;
         main.removeCallbacksAndMessages(null);
-        worker.shutdown();
-        updateWorker.shutdownNow();
+        worker.execute(() -> AlertJob.detach(client));
         super.onDestroy();
     }
     @Override public void onBackPressed() { goBack(); }
@@ -153,6 +145,8 @@ public final class MailActivity extends Activity {
         switch (screen) {
             case "compose": discardDraft.run(); break;
             case "read": inbox(); break;
+            case "sender": login(false, "", true); break;
+            case "editSender": inbox(); break;
             case "mfa": login(false, "", true); break;
             case "notifications":
                 if (loggedIn) inbox();
@@ -160,7 +154,7 @@ public final class MailActivity extends Activity {
                 break;
             case "login":
                 if (loggedIn || client.hasAnyAccount()) enter();
-                else finish();
+                else PmActivity.showPm(this);
                 break;
             case "list":
                 if (number > 1 || !search.isEmpty() || !folder.equals("INBOX")) load(account, "INBOX", "", 1, false);
@@ -189,17 +183,20 @@ public final class MailActivity extends Activity {
                 });
             } catch (Exception e) {
                 boolean expired = e instanceof Problem && ((Problem)e).expired;
-                if (expired) client.clear();
+                if (expired) client.clearSessionOnly();
                 main.post(() -> {
                     if (closed) return;
                     busy = false;
                     progress.setVisibility(View.INVISIBLE);
                     String text = e instanceof Problem ? e.getMessage() :
-                        sending ? "Ստուգեք ուղարկված նամակները՝ կրկնակի ուղարկելուց խուսափելու համար։" :
-                        "Կապը չհաջողվեց։ Փորձեք նորից։";
+                        sending ? Ui.t("checkSentBeforeTryingAgainTo") :
+                        Ui.t("connectionFailedTryAgain");
                     if (sending) setEditable(page, true);
                     sending = false;
-                    if (expired) reset();
+                    if (expired) {
+                        reset();
+                        if (client.hasDirectAccounts()) enter();
+                    }
                     error(text);
                 });
             }
@@ -255,7 +252,7 @@ public final class MailActivity extends Activity {
         b.setBackground(new android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x26000000), shape(primary ? BLUE : TINT, 14), null));
         b.setStateListAnimator(null);
-        b.setOnClickListener(v -> { if (!busy) click.run(); });
+        if (click != null) b.setOnClickListener(v -> { if (!busy) click.run(); });
         p.addView(b, p.getOrientation() == LinearLayout.HORIZONTAL ? -2 : -1, -2);
         return b;
     }
@@ -269,9 +266,9 @@ public final class MailActivity extends Activity {
     }
     private Spinner secSpinner(LinearLayout p, String selectedSec) {
         Spinner s = new Spinner(this);
-        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"tls", "starttls", "plain"});
+        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, new String[]{"TLS", "STARTTLS"});
         s.setAdapter(ad);
-        int idx = "starttls".equalsIgnoreCase(selectedSec) ? 1 : ("plain".equalsIgnoreCase(selectedSec) ? 2 : 0);
+        int idx = "starttls".equalsIgnoreCase(selectedSec) ? 1 : 0;
         s.setSelection(idx);
         s.setBackground(shape(WHITE, 12));
         s.setMinimumHeight(d(48));
@@ -280,151 +277,235 @@ public final class MailActivity extends Activity {
     }
     private void start(String name) {
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(), 0);
+        alertStatus = null;
+        loginLabels.clear();
         screen = name;
         root.removeAllViews();
         LinearLayout body = group(null, false);
         root.addView(body, -1, -1);
-        body.addView(PmActivity.tabs(this, false), -1, -2);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true); progress.setVisibility(View.INVISIBLE); body.addView(progress, -1, d(4));
         notice = text(body, "", 14, 0xff9e3026, false);
         notice.setPadding(d(16), d(8), d(16), d(8)); notice.setVisibility(View.GONE);
-        updateBanner = button(body, "", false, this::offerUpdate);
-        showUpdateBanner();
+        ApkUpdater.composing = name.equals("compose");
+        addUpdateBanner(body);
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         body.addView(scroll, -1, -1);
         page = group(null, false);
-        page.setPadding(d(16), d(12), d(16), d(24));
+        page.setPadding(d(16), d(6), d(16), d(8));
         scroll.addView(page, -1, -2);
     }
     private void brand(LinearLayout host) {
         LinearLayout row = group(host, true);
-        ImageView logo = new ImageView(this); logo.setImageResource(R.drawable.mail);
-        row.addView(logo, d(38), d(38));
-        TextView label = title(row, "  Mail Bebest"); stretch(label);
-        if (loggedIn) {
-            Button more = button(row, "•••", false, this::menu);
-            more.setContentDescription("Փոստի ընտրացանկ");
+        Button back = button(row, "‹", false, () -> PmActivity.showPm(this));
+        back.setContentDescription("Bebest PM");
+        back.setTextSize(22);
+        Space flexible = new Space(this);
+        row.addView(flexible, new LinearLayout.LayoutParams(0, 1, 1));
+        if (screen.equals("login") || screen.equals("mfa") || screen.equals("list")) languageButton(row);
+        if (screen.equals("login") || screen.equals("mfa") || screen.equals("list")) {
+            row.addView(new Space(this), d(8), 1);
+            Button more = button(row, "•••", false, screen.equals("list") ? this::menu : this::appMenu);
+            more.setContentDescription(Ui.t("mailMenu"));
         }
         gap(host, 14);
     }
 
+    private void senderPage(DirectMail.AccountConfig cfg, boolean persist, boolean editing) {
+        start(editing ? "editSender" : "sender");
+        if (!editing) text(page, Ui.t("step2Of2"), 13, BLUE, true);
+        gap(page, 10);
+        title(page, Ui.t("senderDetails"));
+        gap(page, 6);
+        text(page, cfg.email, 15, BLUE, true);
+        gap(page, 20);
+        text(page, Ui.t("senderName"), 14, INK, true); gap(page, 6);
+        EditText name = field(page, Ui.t("fullName"), InputType.TYPE_CLASS_TEXT |
+            InputType.TYPE_TEXT_VARIATION_PERSON_NAME | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100)});
+        name.setText(cfg.displayName);
+        gap(page, 6);
+        text(page, Ui.t("recipientsWillSeeThisNameOn"), 13, MUTED, false);
+        gap(page, 18);
+        text(page, Ui.t("signature"), 14, INK, true); gap(page, 6);
+        EditText signature = field(page, Ui.t("canBeLeftBlank"), InputType.TYPE_CLASS_TEXT);
+        signature.setSingleLine(false);
+        signature.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        signature.setMinLines(3); signature.setGravity(Gravity.TOP);
+        signature.setFilters(new InputFilter[]{new InputFilter.LengthFilter(2000)});
+        signature.setText(cfg.signature);
+        final boolean[] automatic = { !editing && cfg.displayName.isEmpty() };
+        signature.setOnFocusChangeListener((v, focused) -> { if (focused) automatic[0] = false; });
+        name.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) {
+                if (automatic[0]) signature.setText(s.toString().trim().isEmpty() ? "" : Ui.t("closing") + s.toString().trim());
+            }
+            public void afterTextChanged(Editable s) {}
+        });
+        gap(page, 6);
+        text(page, Ui.t("youCanEditOrRemoveThe"), 13, MUTED, false);
+        gap(page, 22);
+        button(page, editing ? Ui.t("save") : Ui.t("saveAndContinue"), true, () -> {
+            String display = name.getText().toString().trim(), sign = signature.getText().toString();
+            if (display.isEmpty()) { name.setError(Ui.t("enterYourName")); name.requestFocus(); return; }
+            run(false, () -> client.saveSender(cfg, display, sign, persist), added -> {
+                account = added.id;
+                if (editing) inbox();
+                else if (!sessionStore.isSetupCompleted()) notificationsSetup(false);
+                else enter();
+            });
+        });
+        gap(page, 8);
+        button(page, Ui.t("goBack"), false, this::goBack);
+    }
+
+    // Update labels in place. Never reconstruct password, server or two-factor fields.
+    private final ArrayList<Runnable> loginLabels = new ArrayList<>();
+
+    private <T extends TextView> T bindLogin(T view, String key) {
+        Runnable update = () -> {
+            if (view instanceof EditText) view.setHint(Ui.t(key));
+            else view.setText(Ui.t(key));
+        };
+        update.run();
+        loginLabels.add(update);
+        return view;
+    }
+    private Button loginButton(LinearLayout parent, String key, boolean primary, Runnable action) {
+        return bindLogin(button(parent, "", primary, action), key);
+    }
+    private TextView loginText(LinearLayout parent, String key, int size, int color, boolean bold) {
+        return bindLogin(text(parent, "", size, color, bold), key);
+    }
+    private TextView loginTitle(LinearLayout parent, String key) {
+        return bindLogin(title(parent, ""), key);
+    }
+    private EditText loginField(LinearLayout parent, String key, int type) {
+        return bindLogin(field(parent, "", type), key);
+    }
+
+    private void languageButton(LinearLayout row) {
+        Button lang = button(row, Ui.language().toUpperCase(java.util.Locale.ROOT), false, null);
+        lang.setContentDescription(Ui.t("appLanguage"));
+        lang.setOnClickListener(view -> {
+            if (busy) return;
+            int current = java.util.Arrays.asList(AppLanguage.CODES).indexOf(Ui.language());
+            new AlertDialog.Builder(this).setTitle(Ui.t("appLanguage"))
+                .setSingleChoiceItems(AppLanguage.NAMES, current, (dialog, index) -> {
+                    dialog.dismiss();
+                    if (current == index || busy) return;
+                    AppLanguage.select(this, index);
+                    if (screen.equals("list")) { inbox(); return; }
+                    lang.setText(Ui.language().toUpperCase(java.util.Locale.ROOT));
+                    lang.setContentDescription(Ui.t("appLanguage"));
+                    for (Runnable update : loginLabels) update.run();
+                    notice.setVisibility(View.GONE);
+                }).show();
+        });
+    }
+
     private void login(boolean mfa, String address, boolean save) {
         start(mfa ? "mfa" : "login");
-        if (!client.hasAnyAccount()) page.setGravity(Gravity.CENTER_VERTICAL);
+        page.setGravity(Gravity.TOP);
         if (client.hasAnyAccount() && !mfa) {
-            button(page, "‹  Վերադառնալ փոստարկղ", false, this::enter);
+            loginButton(page, "returnToMailbox", false, this::enter);
             gap(page, 12);
         }
         brand(page);
-        title(page, mfa ? "Երկքայլ հաստատում" : "Մուտք");
+        loginTitle(page, mfa ? "twoStepVerification" : "connectMailbox");
         gap(page, 6);
-        text(page, mfa ? "Մուտքագրեք հաստատման կոդը։" : "Մտեք bebest.am-ով կամ ավելացրեք փոստարկղը ձեռքով։", 14, MUTED, false);
+        loginText(page, mfa ? "enterTheVerificationCode" : "chooseHowToSignIn", 14, MUTED, false);
         gap(page, 16);
 
         if (!mfa) {
             LinearLayout tabs = group(page, true);
             tabs.setBackground(shape(WHITE, 14));
             tabs.setPadding(d(4), d(4), d(4), d(4));
-            Button b1 = button(tabs, "🌐 bebest.am", !loginManualTab, () -> { loginManualTab = false; login(false, address, save); });
+            Button b1 = button(tabs, "Bebest PM", !loginManualTab, () -> { loginManualTab = false; login(false, address, save); });
             stretch(b1);
             tabs.addView(new Space(this), d(6), 1);
-            Button b2 = button(tabs, "✉ Ձեռքով", loginManualTab, () -> { loginManualTab = true; login(false, address, save); });
+            Button b2 = loginButton(tabs, "manual", loginManualTab, () -> { if (!loginManualTab) { loginManualTab = true; login(false, address, save); } });
             stretch(b2);
             gap(page, 16);
         }
 
         if (!mfa && loginManualTab) {
-            EditText mEmail = field(page, "Էլ․ փոստի հասցե", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+            loginText(page, "email", 13, MUTED, true); gap(page, 6);
+            EditText mEmail = loginField(page, "emailAddress", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
             gap(page, 8);
-            EditText mPass = field(page, "Փոստի գաղտնաբառ", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            loginText(page, "password", 13, MUTED, true); gap(page, 6);
+            EditText mPass = loginField(page, "emailPassword", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
             gap(page, 8);
-            EditText mName = field(page, "Ցուցադրվող անուն (ըստ ցանկության)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
-            gap(page, 10);
-
-            CheckBox autoCfg = new CheckBox(this);
-            autoCfg.setText("Ավտոմատ գտնել սերվերները");
-            autoCfg.setTextColor(INK);
-            autoCfg.setChecked(true);
-            page.addView(autoCfg);
-
-            TextView srvSummary = text(page, "IMAP: 993 (TLS) · SMTP: 465 (TLS)", 12, MUTED, false);
-            srvSummary.setPadding(d(4), d(2), d(4), d(8));
-
+            CheckBox custom = new CheckBox(this);
+            bindLogin(custom, "setUpServersManually");
+            custom.setTextColor(MUTED);
+            custom.setMinHeight(d(44));
+            page.addView(custom);
             LinearLayout advPanel = group(page, false);
-            advPanel.setVisibility(manualExpanded ? View.VISIBLE : View.GONE);
-            EditText imapHost = field(advPanel, "IMAP սերվեր", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            advPanel.setVisibility(View.GONE);
+            advPanel.setBackground(outlined(TINT, 0xffd6e2f8, 16));
+            advPanel.setPadding(d(12), d(12), d(12), d(12));
+            loginText(advPanel, "incomingMailImap", 13, INK, true);
+            gap(advPanel, 6);
+            EditText imapHost = loginField(advPanel, "imapServer", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             gap(advPanel, 6);
             LinearLayout imapRow = group(advPanel, true);
-            EditText imapPort = field(imapRow, "Պորտ", InputType.TYPE_CLASS_NUMBER); imapPort.setText("993"); stretch(imapPort);
+            EditText imapPort = loginField(imapRow, "port", InputType.TYPE_CLASS_NUMBER); imapPort.setText("993"); stretch(imapPort);
             imapRow.addView(new Space(this), d(8), 1);
             Spinner imapSec = secSpinner(imapRow, "tls");
             gap(advPanel, 8);
-            EditText smtpHost = field(advPanel, "SMTP սերվեր", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+            loginText(advPanel, "outgoingMailSmtp", 13, INK, true); gap(advPanel, 6);
+            EditText smtpHost = loginField(advPanel, "smtpServer", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
             gap(advPanel, 6);
             LinearLayout smtpRow = group(advPanel, true);
-            EditText smtpPort = field(smtpRow, "Պորտ", InputType.TYPE_CLASS_NUMBER); smtpPort.setText("465"); stretch(smtpPort);
+            EditText smtpPort = loginField(smtpRow, "port", InputType.TYPE_CLASS_NUMBER); smtpPort.setText("465"); stretch(smtpPort);
             smtpRow.addView(new Space(this), d(8), 1);
             Spinner smtpSec = secSpinner(smtpRow, "tls");
             gap(advPanel, 8);
-            EditText customUser = field(advPanel, "Մուտքանուն (եթե տարբեր է)", InputType.TYPE_CLASS_TEXT);
+            EditText customUser = loginField(advPanel, "usernameIfDifferent", InputType.TYPE_CLASS_TEXT);
             gap(advPanel, 6);
 
-            button(page, manualExpanded ? "Թաքցնել սերվերները ▴" : "Սերվերի կարգավորումներ ▾", false, () -> {
-                manualExpanded = !manualExpanded;
-                advPanel.setVisibility(manualExpanded ? View.VISIBLE : View.GONE);
-            });
-
-            Runnable updateGuess = () -> {
-                DirectMail.ServerProfile g = DirectMail.guess(mEmail.getText().toString().trim());
-                if (autoCfg.isChecked() && !g.imapHost.isEmpty()) {
+            custom.setOnCheckedChangeListener((button, checked) -> {
+                if (checked && imapHost.length() == 0 && smtpHost.length() == 0) {
+                    DirectMail.ServerProfile g = DirectMail.guess(mEmail.getText().toString().trim());
                     imapHost.setText(g.imapHost); imapPort.setText(String.valueOf(g.imapPort));
                     smtpHost.setText(g.smtpHost); smtpPort.setText(String.valueOf(g.smtpPort));
                     imapSec.setSelection("starttls".equals(g.imapSecurity) ? 1 : 0);
                     smtpSec.setSelection("starttls".equals(g.smtpSecurity) ? 1 : 0);
                 }
-                srvSummary.setText(g.imapHost.isEmpty()
-                    ? "Մուտքագրեք հասցեն՝ սերվերները հայտնաբերելու համար"
-                    : "IMAP: " + g.imapHost + ":" + g.imapPort + " · SMTP: " + g.smtpHost + ":" + g.smtpPort);
-            };
-            mEmail.addTextChangedListener(new TextWatcher() {
-                public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-                public void onTextChanged(CharSequence s, int a, int b, int c) { updateGuess.run(); }
-                public void afterTextChanged(Editable s) {}
-            });
-            autoCfg.setOnCheckedChangeListener((b, chk) -> {
-                updateGuess.run();
-                if (!chk && !manualExpanded) { manualExpanded = true; advPanel.setVisibility(View.VISIBLE); }
+                advPanel.setVisibility(checked ? View.VISIBLE : View.GONE);
             });
 
             gap(page, 6);
             CheckBox remember = new CheckBox(this);
-            remember.setText("Հիշել այս սարքում"); remember.setTextColor(INK); remember.setChecked(save);
+            bindLogin(remember, "rememberMeOnThisDevice"); remember.setTextColor(INK); remember.setChecked(save);
             page.addView(remember);
             gap(page, 12);
-            button(page, "Ստուգել և միացնել փոստարկղը", true, () -> {
+            loginButton(page, "continue", true, () -> {
                 String em = mEmail.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
                 String pw = mPass.getText().toString();
-                if (!em.contains("@") || pw.isEmpty()) { error("Լրացրեք վավեր էլ․ փոստ և գաղտնաբառ։"); return; }
+                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(em).matches() || pw.isEmpty()) { error(Ui.t("enterAValidEmailAndPassword")); return; }
                 boolean persist = remember.isChecked();
-                boolean useAuto = autoCfg.isChecked();
-                String dn = mName.getText().toString().trim();
-                String cu = customUser.getText().toString().trim();
+                boolean useAuto = !custom.isChecked();
+                String cu = useAuto ? "" : customUser.getText().toString().trim();
                 String ih = imapHost.getText().toString().trim(), sh = smtpHost.getText().toString().trim();
-                int ip = parsePort(imapPort.getText().toString(), 993), sp = parsePort(smtpPort.getText().toString(), 465);
-                String isec = String.valueOf(imapSec.getSelectedItem()), ssec = String.valueOf(smtpSec.getSelectedItem());
+                int ip = parsePort(imapPort.getText().toString(), 0), sp = parsePort(smtpPort.getText().toString(), 0);
+                String isec = imapSec.getSelectedItemPosition() == 1 ? "starttls" : "tls";
+                String ssec = smtpSec.getSelectedItemPosition() == 1 ? "starttls" : "tls";
+                if (!useAuto && (ih.isEmpty() || sh.isEmpty() || ip < 1 || ip > 65535 || sp < 1 || sp > 65535)) {
+                    error(Ui.t("checkTheServerAddressesAndPorts")); return;
+                }
                 run(false, () -> {
                     DirectMail.ServerProfile p = useAuto
                         ? DirectMail.discover(em, true)
                         : new DirectMail.ServerProfile(em, ih, ip, isec, sh, sp, ssec);
-                    return client.addDirectAccount(new DirectMail.AccountConfig(
-                        "", em, dn, cu, pw, p.imapHost, p.imapPort, p.imapSecurity, p.smtpHost, p.smtpPort, p.smtpSecurity), persist);
-                }, added -> {
+                    return client.verifyDirectAccount(new DirectMail.AccountConfig(
+                        "", em, "", cu, pw, p.imapHost, p.imapPort, p.imapSecurity, p.smtpHost, p.smtpPort, p.smtpSecurity));
+                }, verified -> {
                     mPass.setText("");
-                    account = added.id;
-                    if (!sessionStore.isSetupCompleted()) notificationsSetup(false);
-                    else enter();
+                    senderPage(verified, persist, false);
                 });
             });
             gap(page, 20); text(page, "bebest.am    ·    Android " + version, 13, MUTED, false);
@@ -432,32 +513,32 @@ public final class MailActivity extends Activity {
         }
 
         if (!mfa) {
-            button(page, "Մուտք Bebest PM-ի հաշվով", true, () -> {
+            loginButton(page, "signInWithBebestPm", true, () -> {
                 try {
                     String authUrl = client.startBrowserAuth(true);
                     startActivityForResult(new Intent(this, PmActivity.class)
                         .putExtra("authorize", authUrl), PM_CONSENT);
                 } catch (Exception ex) {
-                    error("Չհաջողվեց բացել դիտարկիչը։ Փորձեք գաղտնաբառով։");
+                    error(Ui.t("couldNotOpenTheBrowserTry"));
                 }
             });
             gap(page, 12);
-            TextView orText = text(page, "կամ մուտքագրեք bebest.am տվյալները այստեղ", 12, MUTED, false);
+            TextView orText = loginText(page, "orEnterYourBebestAmCredentials", 12, MUTED, false);
             orText.setGravity(Gravity.CENTER);
             gap(page, 10);
         }
 
-        EditText user = field(page, "Աշխատանքային էլ․ հասցե", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText user = loginField(page, "workEmail", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         user.setText(address); user.setEnabled(!mfa); gap(page, 10);
-        EditText secret = field(page, mfa ? "Հաստատման կոդ" : "Smart Tech PM-ի գաղտնաբառ",
+        EditText secret = loginField(page, mfa ? "verificationCode" : "bebestPmPassword",
             mfa ? InputType.TYPE_CLASS_NUMBER : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         gap(page, 8);
         CheckBox remember = new CheckBox(this);
-        remember.setText("Հիշել այս սարքում"); remember.setTextColor(INK); remember.setChecked(save);
+        bindLogin(remember, "rememberMeOnThisDevice"); remember.setTextColor(INK); remember.setChecked(save);
         page.addView(remember); gap(page, 12);
-        button(page, mfa ? "Հաստատել" : "Մուտք գործել", !mfa ? false : true, () -> {
+        loginButton(page, mfa ? "confirm" : "signIn", !mfa ? false : true, () -> {
             String addr = user.getText().toString().trim(), value = secret.getText().toString();
-            if (addr.isEmpty() || value.trim().isEmpty()) { error("Լրացրեք բոլոր դաշտերը։"); return; }
+            if (addr.isEmpty() || value.trim().isEmpty()) { error(Ui.t("fillInAllFields")); return; }
             boolean persist = remember.isChecked();
             secret.setText("");
             run(false, () -> client.login(addr, mfa ? "" : value, mfa ? value.trim() : "", persist), ok -> {
@@ -467,7 +548,7 @@ public final class MailActivity extends Activity {
                 } else login(true, addr, persist);
             });
         });
-        if (mfa) { gap(page, 10); button(page, "Վերադառնալ", false, this::goBack); }
+        if (mfa) { gap(page, 10); loginButton(page, "goBack", false, this::goBack); }
         gap(page, 20); text(page, "bebest.am    ·    Android " + version, 13, MUTED, false);
     }
 
@@ -476,14 +557,22 @@ public final class MailActivity extends Activity {
         catch (Exception ignored) { return def; }
     }
 
+    private Button alertStatus;
+    @Override void alertStatusChanged(boolean enabled) {
+        if (alertStatus != null) alertStatus.setText(Ui.t(enabled ? "alertsOn" : "alertsOff"));
+    }
+
     private void notificationsSetup(boolean fromSettings) {
         start("notifications");
         LinearLayout backRow = group(page, true);
         button(backRow, "‹", false, () -> { if (fromSettings) enter(); else login(false, "", true); });
         gap(page, 14);
-        text(page, "Ծանուցումներ", 28, INK, true);
+        text(page, Ui.t("notifications"), 28, INK, true);
         gap(page, 6);
-        text(page, "Ընտրեք, թե ինչպես եք ցանկանում ստանալ նոր նամակների ծանուցումները։", 14, MUTED, false);
+        alertStatus = button(page, "", false, this::alertOptions);
+        alertStatusChanged(AppAlerts.enabled(this));
+        gap(page, 12);
+        text(page, Ui.t("alertTiming"), 14, MUTED, false);
         gap(page, 14);
 
         final String[] selected = {sessionStore.readSyncMode()};
@@ -494,9 +583,9 @@ public final class MailActivity extends Activity {
         redraw[0] = () -> {
             cardHolder.removeAllViews();
             String[][] opts = {
-                {"push", "Direct Push", "Ակնթարթային ստուգում (15 վրկ)"},
-                {"fetch", "Frequent Fetch", "Հաճախակի ստուգում (1 րոպե)"},
-                {"manual", "Manual", "Ձեռքով թարմացում"},
+                {"push", Ui.t("quickSync"), Ui.t("every15Seconds")},
+                {"fetch", Ui.t("regularSync"), Ui.t("everyMinute")},
+                {"manual", Ui.t("manual"), Ui.t("manualRefresh")},
             };
             for (String[] opt : opts) {
                 boolean activeOpt = opt[0].equals(selected[0]);
@@ -511,11 +600,11 @@ public final class MailActivity extends Activity {
                 gap(cardHolder, 10);
             }
             if ("manual".equals(selected[0])) {
-                hint.setText("Ձեռքով ռեժիմում փոստարկղը չի համաժամացվի, մինչև ինքներդ չթարմացնեք");
+                hint.setText(Ui.t("mailSyncsOnlyWhenYouRefresh"));
             } else if ("fetch".equals(selected[0])) {
-                hint.setText("Frequent Fetch ռեժիմում նոր նամակները ստուգվում են ամեն 1 րոպեն մեկ։");
+                hint.setText(Ui.t("checksForNewMailEveryMinute"));
             } else {
-                hint.setText("Direct Push ռեժիմում նոր նամակները ստուգվում են ամեն 15 վրկ-ը մեկ։");
+                hint.setText(Ui.t("check15Hint"));
             }
         };
         page.removeView(hint);
@@ -523,13 +612,13 @@ public final class MailActivity extends Activity {
         page.addView(hint);
         gap(page, 22);
 
-        Button another = button(page, "Ավելացնել ևս մեկ հաշիվ", false, () -> {
+        Button another = button(page, Ui.t("addAnotherAccount"), false, () -> {
             sessionStore.saveSyncMode(selected[0]);
             login(false, "", true);
         });
         another.setBackground(outlined(WHITE, BLUE, 14));
         gap(page, 10);
-        button(page, "Ավարտել կարգավորումը", true, () -> {
+        button(page, Ui.t("finishSetup"), true, () -> {
             sessionStore.saveSyncMode(selected[0]);
             sessionStore.setSetupCompleted(true);
             scheduleSyncTick();
@@ -574,6 +663,8 @@ public final class MailActivity extends Activity {
                 x.dirs = array(client.folders(x.id), "folders");
                 JSONObject result = client.messages(x.id, x.path, x.query, x.page, 25);
                 x.rows = array(result, "messages");
+                if ("INBOX".equalsIgnoreCase(x.path) && x.page == 1 && x.query.isEmpty())
+                    AppAlerts.observe(this, false, x.id + ":" + x.address, result.optJSONArray("messages"));
                 x.count = result.optInt("total", x.rows.length());
             } catch (Problem ex) {
                 if (ex.expired) throw ex;
@@ -595,13 +686,13 @@ public final class MailActivity extends Activity {
     }
     private String folderName(JSONObject f) {
         String path = f.optString("path");
-        if ("INBOX".equalsIgnoreCase(path)) return "Մուտքային";
+        if ("INBOX".equalsIgnoreCase(path)) return Ui.t("inbox");
         switch (f.optString("role")) {
-            case "sent": return "Ուղարկված";
-            case "drafts": return "Սևագրեր";
-            case "trash": return "Աղբարկղ";
-            case "archive": return "Արխիվ";
-            case "junk": return "Սպամ";
+            case "sent": return Ui.t("sent");
+            case "drafts": return Ui.t("drafts");
+            case "trash": return Ui.t("trash");
+            case "archive": return Ui.t("archive");
+            case "junk": return Ui.t("spam");
             default: return f.optString("displayName", path);
         }
     }
@@ -609,89 +700,54 @@ public final class MailActivity extends Activity {
         JSONArray shown = boxes;
         String[] names = new String[shown.length()];
         for (int i=0; i<names.length; ++i) names[i] = shown.optJSONObject(i).optString("email");
-        new AlertDialog.Builder(this).setTitle("Փոստարկղեր").setItems(names, (dlg, i) ->
+        new AlertDialog.Builder(this).setTitle(Ui.t("mailboxes")).setItems(names, (dlg, i) ->
             load(shown.optJSONObject(i).optString("accountId"), "INBOX", "", 1, false)).show();
     }
     private void selectFolder() {
         JSONArray shown = folders;
         String[] names = new String[shown.length()];
         for (int i=0; i<names.length; ++i) names[i] = folderName(shown.optJSONObject(i));
-        new AlertDialog.Builder(this).setTitle("Թղթապանակներ").setItems(names, (dlg, i) ->
+        new AlertDialog.Builder(this).setTitle(Ui.t("folders")).setItems(names, (dlg, i) ->
             load(account, shown.optJSONObject(i).optString("path"), "", 1, false)).show();
     }
-    private void checkUpdate(boolean manual) {
-        if (closed || (!manual && SystemClock.elapsedRealtime() < nextCheck)) return;
-        requestedCheck |= manual;
-        if (checking) return;
-        checking = true;
-        updateWorker.execute(() -> {
-            try {
-                MailUpdate found = MailUpdate.check(getPackageName(), versionCode);
-                main.post(() -> finishUpdateCheck(found, true));
-            } catch (Exception unavailable) {
-                main.post(() -> finishUpdateCheck(null, false));
-            }
-        });
-    }
-    private void finishUpdateCheck(MailUpdate found, boolean success) {
-        if (closed) return;
-        checking = false;
-        nextCheck = SystemClock.elapsedRealtime() + (success ? 360 : 30) * 60000L;
-        if (success) available = found;
-        showUpdateBanner();
-        if (requestedCheck && active) {
-            if (found != null) offerUpdate();
-            else Toast.makeText(this, success ? "Տեղադրված է վերջին տարբերակը։" :
-                "Չհաջողվեց ստուգել թարմացումները։", Toast.LENGTH_SHORT).show();
-        }
-        requestedCheck = false;
-    }
-    private void showUpdateBanner() {
-        boolean show = available != null && (screen.equals("list") || screen.equals("login"));
-        updateBanner.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) updateBanner.setText("Հասանելի է V" + available.version + "   ·   Թարմացնել");
-    }
-    private void offerUpdate() {
-        MailUpdate release = available;
-        if (release == null || !active || screen.equals("compose")) return;
-        new AlertDialog.Builder(this).setTitle("Bebest PM V" + release.version)
-            .setMessage("Ներբեռնե՞լ նոր տարբերակը GitHub-ից։ Ներբեռնումից հետո բացեք APK-ն և հաստատեք թարմացումը՝ առանց հին ծրագիրը հեռացնելու։")
-            .setNegativeButton("Ավելի ուշ", null)
-            .setPositiveButton("Ներբեռնել", (dialog, which) -> {
-                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(release.url)).addCategory(Intent.CATEGORY_BROWSABLE)); }
-                catch (ActivityNotFoundException e) { error("Հղումը բացելու համար անհրաժեշտ է դիտարկիչ։"); }
-            }).show();
-    }
     private void menu() {
-        ArrayList<String> items = new ArrayList<>();
-        items.add("Թարմացնել նամակները");
-        items.add("Որոնել");
-        items.add("＋ Ավելացնել փոստարկղ");
-        items.add("Ծանուցումներ և համաժամացում");
-        if (MailClient.isDirectId(account)) items.add("Հեռացնել այս փոստարկղը");
-        items.add("Ստուգել ծրագրի թարմացումները");
-        items.add("Դուրս գալ հաշվից");
-        String[] arr = items.toArray(new String[0]);
+        ArrayList<String> actions = new ArrayList<>();
+        actions.add("refreshMail");
+        actions.add("search");
+        actions.add("addMailboxIcon");
+        actions.add("notificationsAndSync");
+        if (MailClient.isDirectId(account)) {
+            actions.add("nameAndSignature");
+            actions.add("removeThisMailbox");
+        }
+        actions.add("checkForAppUpdates");
+        actions.add("signOutOfAccount");
+        String[] arr = new String[actions.size()];
+        for (int index = 0; index < arr.length; index++) arr[index] = Ui.t(actions.get(index));
         new AlertDialog.Builder(this).setTitle("Mail Bebest " + version).setItems(arr, (dlg, i) -> {
-            String picked = arr[i];
-            if (picked.startsWith("Թարմացնել")) load(account, folder, search, number, false);
-            else if (picked.startsWith("Որոնել")) {
-                EditText term = new EditText(this); term.setText(search); term.setHint("Թեմա կամ ուղարկող");
+            String picked = actions.get(i);
+            if (picked.equals("refreshMail")) load(account, folder, search, number, false);
+            else if (picked.equals("search")) {
+                EditText term = new EditText(this); term.setText(search); term.setHint(Ui.t("subjectOrSender"));
                 term.setSingleLine();
-                new AlertDialog.Builder(this).setTitle("Որոնել նամակներում").setView(term)
-                    .setPositiveButton("Որոնել", (a,b) -> load(account, folder, term.getText().toString().trim(), 1, false))
-                    .setNegativeButton("Չեղարկել", null).show();
-            } else if (picked.startsWith("＋")) login(false, "", true);
-            else if (picked.startsWith("Ծանուցումներ")) notificationsSetup(true);
-            else if (picked.startsWith("Հեռացնել")) {
-                new AlertDialog.Builder(this).setMessage("Հեռացնե՞լ " + email + " փոստարկղը։")
-                    .setNegativeButton("Ոչ", null)
-                    .setPositiveButton("Այո", (a,b) -> run(false, () -> { client.removeDirectAccount(account); return true; }, ok -> {
+                new AlertDialog.Builder(this).setTitle(Ui.t("searchMailTitle")).setView(term)
+                    .setPositiveButton(Ui.t("search"), (a,b) -> load(account, folder, term.getText().toString().trim(), 1, false))
+                    .setNegativeButton(Ui.t("cancel"), null).show();
+            } else if (picked.equals("addMailboxIcon")) login(false, "", true);
+            else if (picked.equals("notificationsAndSync")) notificationsSetup(true);
+            else if (picked.equals("nameAndSignature")) {
+                DirectMail.AccountConfig current = client.sender(account);
+                if (current != null) senderPage(current, client.isSaved(account), true);
+            }
+            else if (picked.equals("removeThisMailbox")) {
+                new AlertDialog.Builder(this).setMessage(Ui.t("removePrefix") + email + Ui.t("removeSuffix"))
+                    .setNegativeButton(Ui.t("no"), null)
+                    .setPositiveButton(Ui.t("yes"), (a,b) -> run(false, () -> { client.removeDirectAccount(account); return true; }, ok -> {
                         account = "";
                         if (!client.hasAnyAccount()) reset(); else enter();
                     })).show();
-            } else if (picked.startsWith("Ստուգել")) checkUpdate(true);
-            else if (picked.startsWith("Դուրս գալ")) run(false, () -> { client.logout(); return true; }, ok -> reset());
+            } else if (picked.equals("checkForAppUpdates")) ApkUpdater.options(this);
+            else if (picked.equals("signOutOfAccount")) run(false, () -> { client.logout(); AppAlerts.clearMail(this); return true; }, ok -> reset());
         }).show();
     }
     private String who(JSONObject msg, String key, boolean address) {
@@ -711,11 +767,11 @@ public final class MailActivity extends Activity {
         discardDraft = null; files.clear(); fileList = null;
         start("list"); brand(page);
         if (email.isEmpty()) {
-            title(page, "Փոստարկղ");
+            title(page, Ui.t("mailbox"));
             gap(page, 12);
-            text(page, "Այստեղ կհայտնվեն ադմինիստրատորի կամ ձեր ավելացրած փոստարկղերը։", 15, MUTED, false);
-            gap(page, 18); button(page, "Թարմացնել", true, () -> load("", "INBOX", "", 1, false));
-            gap(page, 10); button(page, "＋ Ավելացնել փոստարկղ", false, () -> login(false, "", true));
+            text(page, Ui.t("mailboxesAddedByYouOrYour"), 15, MUTED, false);
+            gap(page, 18); button(page, Ui.t("refresh"), true, () -> load("", "INBOX", "", 1, false));
+            gap(page, 10); button(page, Ui.t("addMailboxIcon"), false, () -> login(false, "", true));
             return;
         }
         LinearLayout acctRow = group(page, true);
@@ -724,7 +780,7 @@ public final class MailActivity extends Activity {
         acctRow.addView(new Space(this), d(8), 1);
         button(acctRow, "＋", false, () -> login(false, "", true));
         gap(page, 14);
-        String label = "Մուտքային", key = "from";
+        String label = Ui.t("inbox"), key = "from";
         for (int i=0; i<folders.length(); ++i) {
             JSONObject f = folders.optJSONObject(i);
             if (folder.equals(f.optString("path"))) {
@@ -737,10 +793,10 @@ public final class MailActivity extends Activity {
         name.setMinHeight(d(48)); name.setGravity(Gravity.CENTER_VERTICAL);
         name.setOnClickListener(v -> { if (!busy) selectFolder(); });
         stretch(name);
-        button(heading, "＋ Գրել", true, () -> compose(null, false));
+        button(heading, Ui.t("compose"), true, () -> compose(null, false));
         gap(page, 8);
         if (!search.isEmpty()) button(page, search + "    ×", false, () -> load(account, folder, "", 1, false));
-        if (messages.length() == 0) { gap(page, 24); text(page, "Նամակներ չկան", 16, MUTED, false); }
+        if (messages.length() == 0) { gap(page, 24); text(page, Ui.t("noMessages"), 16, MUTED, false); }
         for (int i=0; i<messages.length(); ++i) {
             JSONObject mail = messages.optJSONObject(i);
             String sender = who(mail, key, false);
@@ -779,7 +835,7 @@ public final class MailActivity extends Activity {
     private void reader(JSONObject m, JSONObject row) {
         start("read");
         LinearLayout bar = group(page, true);
-        button(bar, "‹  Փոստ", false, this::goBack);
+        button(bar, Ui.t("mailBack"), false, this::goBack);
         TextView when = text(bar, date(m,true), 13, MUTED, false); stretch(when); when.setGravity(Gravity.CENTER);
         boolean marked = m.optBoolean("flagged");
         Button star = button(bar, marked ? "★" : "☆", false, () ->
@@ -787,17 +843,17 @@ public final class MailActivity extends Activity {
                 client.setFlags(account, folder, m.getLong("uid"), null, !marked);
                 m.put("flagged", !marked); row.put("flagged", !marked); return true;
             }, ok -> reader(m,row)));
-        star.setContentDescription("Աստղանշել");
+        star.setContentDescription(Ui.t("star"));
         gap(page, 20);
         text(page, m.optString("subject"), 22, INK, true);
         gap(page, 14); text(page, who(m,"from",false), 16, INK, true);
         text(page, who(m,"from",true), 14, MUTED, false).setTextIsSelectable(true);
-        text(page, "Ում՝ " + who(m,"to",true), 14, MUTED, false);
+        text(page, Ui.t("toPrefix") + who(m,"to",true), 14, MUTED, false);
         gap(page, 16);
         LinearLayout actions = group(page,true);
-        stretch(button(actions, "Պատասխանել", true, () -> compose(m, true)));
+        stretch(button(actions, Ui.t("reply"), true, () -> compose(m, true)));
         actions.addView(new Space(this), d(8), 1);
-        stretch(button(actions, "Փոխանցել", false, () -> compose(m, false)));
+        stretch(button(actions, Ui.t("forward"), false, () -> compose(m, false)));
         JSONArray attachments = array(m,"attachments");
         for (int i=0; i<attachments.length(); ++i) {
             JSONObject a = attachments.optJSONObject(i);
@@ -820,44 +876,46 @@ public final class MailActivity extends Activity {
         start("compose"); files.clear();
         LinearLayout bar = group(page,true);
         button(bar, "‹", false, this::goBack);
-        TextView label = title(bar, "  Նոր նամակ"); stretch(label);
+        TextView label = title(bar, Ui.t("composeTitle")); stretch(label);
         gap(page, 12); text(page, email, 14, BLUE, true); gap(page, 12);
-        EditText to = field(page, "Ում", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText to = field(page, Ui.t("to"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         gap(page, 8);
-        EditText cc = field(page, "Պատճեն", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        gap(page, 8); EditText subject = field(page, "Թեմա", InputType.TYPE_CLASS_TEXT);
+        EditText cc = field(page, Ui.t("cc"), InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        gap(page, 8); EditText subject = field(page, Ui.t("subject"), InputType.TYPE_CLASS_TEXT);
         subject.setFilters(new InputFilter[]{new InputFilter.LengthFilter(300)});
-        gap(page, 8); EditText body = field(page, "Նամակի տեքստը", InputType.TYPE_CLASS_TEXT);
+        gap(page, 8); EditText body = field(page, Ui.t("message"), InputType.TYPE_CLASS_TEXT);
         body.setSingleLine(false); body.setMinLines(8); body.setGravity(Gravity.TOP);
         body.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         body.setFilters(new InputFilter[]{new InputFilter.LengthFilter(100000)});
+        String signature = client.signatureFor(account);
+        body.setText(signature); body.setSelection(0);
         if (original != null) {
             if (reply) {
                 String target = who(original, "replyTo", true);
                 to.setText(target.isEmpty() ? who(original,"from", true) : target);
             }
             subject.setText((reply ? "Re: " : "Fwd: ") + original.optString("subject"));
-            body.setText("\n\n—— " + who(original,"from",false) + " ——\n> " + original.optString("text").replace("\n","\n> "));
+            body.setText(signature + "\n\n—— " + who(original,"from",false) + " ——\n> " + original.optString("text").replace("\n","\n> "));
             body.setSelection(0);
         }
         String initialTo = to.getText().toString(), initialSubject = subject.getText().toString(), initialBody = body.getText().toString();
         discardDraft = () -> {
             if (files.isEmpty() && initialTo.contentEquals(to.getText()) && initialSubject.contentEquals(subject.getText())
                 && initialBody.contentEquals(body.getText()) && cc.length() == 0) { inbox(); return; }
-            new AlertDialog.Builder(this).setMessage("Փակե՞լ առանց ուղարկելու։")
-                .setNegativeButton("Շարունակել գրել", null).setPositiveButton("Փակել", (a,b) -> inbox()).show();
+            new AlertDialog.Builder(this).setMessage(Ui.t("closeWithoutSending"))
+                .setNegativeButton(Ui.t("keepWriting"), null).setPositiveButton(Ui.t("close"), (a,b) -> inbox()).show();
         };
         fileList = group(page, false);
         gap(page, 10);
-        button(page, "＋ Կցել ֆայլ", false, () -> {
-            if (files.size() >= 10) { error("Կարելի է կցել մինչև 10 ֆայլ։"); return; }
+        button(page, Ui.t("attachMobile"), false, () -> {
+            if (files.size() >= 10) { error(Ui.t("youCanAttachUpTo10")); return; }
             pick(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), ADD_FILE);
         });
-        button(bar, "Ուղարկել", true, () -> {
+        button(bar, Ui.t("send"), true, () -> {
             String recipient = to.getText().toString().trim(), copy = cc.getText().toString().trim();
             String name = subject.getText().toString().trim(), content = body.getText().toString();
-            if (recipient.isEmpty() || name.isEmpty() || content.trim().isEmpty()) {
-                error("Լրացրեք հասցեն, թեման և նամակի տեքստը։"); return;
+            if (recipient.isEmpty() || name.isEmpty() || content.trim().isEmpty() || content.trim().equals(signature.trim())) {
+                error(Ui.t("enterARecipientSubjectAndMessage")); return;
             }
             sending = true;
             run(false, () -> {
@@ -867,7 +925,7 @@ public final class MailActivity extends Activity {
                 int left = 8 * 1024 * 1024;
                 for (Uri file : files) {
                     byte[] data = readLimited(getContentResolver().openInputStream(file), left);
-                    if (data.length == 0) throw new Problem("Կցորդը դատարկ է։");
+                    if (data.length == 0) throw new Problem(Ui.t("attachmentIsEmpty"));
                     left -= data.length;
                     attached.put(new JSONObject().put("filename", filename(file))
                         .put("dataBase64", android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP)));
@@ -876,7 +934,7 @@ public final class MailActivity extends Activity {
                 return true;
             }, ok -> {
                 sending = false; inbox();
-                Toast.makeText(this,"Նամակն ուղարկված է։", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this,Ui.t("messageSent"), Toast.LENGTH_SHORT).show();
             });
         });
     }
@@ -888,7 +946,7 @@ public final class MailActivity extends Activity {
     }
     private void pick(Intent intent, int code) {
         try { startActivityForResult(intent, code); }
-        catch (ActivityNotFoundException e) { error("Ֆայլերի ընտրությունը հասանելի չէ։"); }
+        catch (ActivityNotFoundException e) { error(Ui.t("fileSelectionIsUnavailable")); }
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
@@ -911,7 +969,7 @@ public final class MailActivity extends Activity {
                     out.write(bytes);
                 }
                 return true;
-            }, ok -> Toast.makeText(this, "Ֆայլը պահպանված է։", Toast.LENGTH_SHORT).show());
+            }, ok -> Toast.makeText(this, Ui.t("fileSaved"), Toast.LENGTH_SHORT).show());
         }
     }
 }

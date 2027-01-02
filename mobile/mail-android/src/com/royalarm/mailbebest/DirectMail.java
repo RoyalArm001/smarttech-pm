@@ -39,13 +39,21 @@ final class DirectMail {
     };
 
     static final class AccountConfig {
-        final String id, email, displayName, username, password;
+        final String id, email, displayName, username, password, signature;
         final String imapHost, imapSecurity, smtpHost, smtpSecurity;
         final int imapPort, smtpPort;
 
         AccountConfig(String id, String email, String displayName, String username, String password,
                 String imapHost, int imapPort, String imapSecurity,
                 String smtpHost, int smtpPort, String smtpSecurity) {
+            this(id, email, displayName, username, password, imapHost, imapPort, imapSecurity,
+                smtpHost, smtpPort, smtpSecurity, "");
+        }
+
+        AccountConfig(String id, String email, String displayName, String username, String password,
+                String imapHost, int imapPort, String imapSecurity,
+                String smtpHost, int smtpPort, String smtpSecurity, String signature) {
+            this.signature = signature;
             this.id = id;
             this.email = email;
             this.displayName = displayName;
@@ -64,6 +72,7 @@ final class DirectMail {
                 .put("id", id)
                 .put("email", email)
                 .put("displayName", displayName)
+                .put("signature", signature)
                 .put("username", username)
                 .put("password", password)
                 .put("imapHost", imapHost)
@@ -86,7 +95,7 @@ final class DirectMail {
                 o.optString("imapSecurity", "tls"),
                 o.optString("smtpHost"),
                 o.optInt("smtpPort", 465),
-                o.optString("smtpSecurity", "tls")
+                o.optString("smtpSecurity", "tls"), o.optString("signature", "")
             );
         }
     }
@@ -481,7 +490,7 @@ final class DirectMail {
 
         void connect() throws Exception {
             if (!isSafeHost(cfg.imapHost) || cfg.imapPort < 1 || cfg.imapPort > 65535)
-                throw new MailClient.Problem("Անվավեր IMAP սերվերի հասցե կամ պորտ։");
+                throw new MailClient.Problem(Ui.t("invalidImapServerAddressOrPort"));
             tcp = new Socket();
             tcp.connect(new InetSocketAddress(cfg.imapHost, cfg.imapPort), 20000);
             tcp.setSoTimeout(30000);
@@ -489,17 +498,17 @@ final class DirectMail {
             in = new BufferedInputStream(tcp.getInputStream());
             out = tcp.getOutputStream();
             String greet = readLineAscii();
-            if (!greet.startsWith("*")) throw new MailClient.Problem("IMAP սերվերը չի պատասխանել ողջույնով։");
+            if (!greet.startsWith("*")) throw new MailClient.Problem(Ui.t("noGreetingFromTheImapServer"));
             if ("starttls".equalsIgnoreCase(cfg.imapSecurity)) {
                 ImapReply st = cmd("STARTTLS", null);
-                if (!st.ok) throw new MailClient.Problem("STARTTLS չաջակցվեց IMAP սերվերի կողմից։");
+                if (!st.ok) throw new MailClient.Problem(Ui.t("theImapServerDoesNotSupport"));
                 tcp = tls.wrap(tcp, cfg.imapHost, cfg.imapPort);
                 in = new BufferedInputStream(tcp.getInputStream());
                 out = tcp.getOutputStream();
             }
             String user = (cfg.username != null && !cfg.username.isEmpty()) ? cfg.username : cfg.email;
             ImapReply login = cmd("LOGIN " + quote(user) + " " + quote(cfg.password), null);
-            if (!login.ok) throw new MailClient.Problem("Սխալ էլ․ փոստի մուտքանուն կամ գաղտնաբառ։");
+            if (!login.ok) throw new MailClient.Problem(Ui.t("incorrectEmailLoginOrPassword"));
         }
 
         private static String quote(String s) {
@@ -547,7 +556,7 @@ final class DirectMail {
                 out.write((tag + " " + command + " {" + payload.length + "}\r\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
                 String cont = readLineAscii();
-                if (!cont.startsWith("+")) throw new MailClient.Problem("IMAP սերվերը մերժեց պահպանումը։");
+                if (!cont.startsWith("+")) throw new MailClient.Problem(Ui.t("imapServerRefusedToSaveChanges"));
                 out.write(payload);
                 out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
             } else {
@@ -562,7 +571,7 @@ final class DirectMail {
                     Matcher m = LIT.matcher(line);
                     if (!m.find()) break;
                     int sz = Integer.parseInt(m.group(1));
-                    if (sz < 0 || sz > 24 * 1024 * 1024) throw new MailClient.Problem("IMAP նամակը չափազանց մեծ է։");
+                    if (sz < 0 || sz > 24 * 1024 * 1024) throw new MailClient.Problem(Ui.t("imapMessageIsTooLarge"));
                     lits.add(readExact(sz));
                     line = line + "\n" + readLineAscii();
                 }
@@ -576,7 +585,7 @@ final class DirectMail {
 
         JSONObject listFolders() throws Exception {
             ImapReply list = cmd("LIST \"\" \"*\"", null);
-            if (!list.ok) throw new MailClient.Problem("Չհաջողվեց ստանալ թղթապանակները։");
+            if (!list.ok) throw new MailClient.Problem(Ui.t("couldNotGetFolders"));
             Pattern p = Pattern.compile("^\\*\\s+LIST\\s+\\(([^)]*)\\)\\s+(?:\"[^\"]*\"|NIL)\\s+(?:\"([^\"]+)\"|(\\S+))\\s*$", Pattern.CASE_INSENSITIVE);
             JSONArray outArr = new JSONArray();
             for (ImapLine l : list.untagged) {
@@ -619,9 +628,9 @@ final class DirectMail {
         }
 
         JSONObject listMessages(String mailbox, int page, int pageSize, String query) throws Exception {
-            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem("Չհաջողվեց բացել թղթապանակը։");
+            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem(Ui.t("couldNotOpenFolder"));
             ImapReply search = cmd("UID SEARCH ALL", null);
-            if (!search.ok) throw new MailClient.Problem("Չհաջողվեց բեռնել նամակները։");
+            if (!search.ok) throw new MailClient.Problem(Ui.t("couldNotLoadMessages"));
             ArrayList<Long> uids = new ArrayList<>();
             for (ImapLine l : search.untagged) {
                 if (!l.text.regionMatches(true, 0, "* SEARCH", 0, 8)) continue;
@@ -640,7 +649,7 @@ final class DirectMail {
                 StringBuilder set = new StringBuilder();
                 for (int i = 0; i < slice.size(); ++i) { if (i > 0) set.append(','); set.append(slice.get(i)); }
                 ImapReply fetch = cmd("UID FETCH " + set + " (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] BODYSTRUCTURE)", null);
-                if (!fetch.ok) throw new MailClient.Problem("Չհաջողվեց բեռնել վերնագրերը։");
+                if (!fetch.ok) throw new MailClient.Problem(Ui.t("couldNotLoadHeaders"));
                 Pattern pUid = Pattern.compile("\\bUID\\s+(\\d+)", Pattern.CASE_INSENSITIVE);
                 Pattern pFlags = Pattern.compile("\\bFLAGS\\s+\\(([^)]*)\\)", Pattern.CASE_INSENSITIVE);
                 for (ImapLine l : fetch.untagged) {
@@ -683,12 +692,12 @@ final class DirectMail {
         }
 
         ParsedMail fetchMessage(String mailbox, long uid, boolean markSeen) throws Exception {
-            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem("Չհաջողվեց բացել թղթապանակը։");
+            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem(Ui.t("couldNotOpenFolder"));
             ImapReply fetch = cmd("UID FETCH " + uid + " (UID FLAGS BODY.PEEK[])", null);
-            if (!fetch.ok) throw new MailClient.Problem("Չհաջողվեց կարդալ նամակը։");
+            if (!fetch.ok) throw new MailClient.Problem(Ui.t("couldNotReadTheMessage"));
             ImapLine hit = null;
             for (ImapLine l : fetch.untagged) if (!l.lits.isEmpty()) { hit = l; break; }
-            if (hit == null) throw new MailClient.Problem("Նամակը չգտնվեց։");
+            if (hit == null) throw new MailClient.Problem(Ui.t("messageNotFound"));
             Matcher mf = Pattern.compile("\\bFLAGS\\s+\\(([^)]*)\\)", Pattern.CASE_INSENSITIVE).matcher(hit.text);
             String flags = mf.find() ? mf.group(1).toLowerCase(Locale.ROOT) : "";
             boolean seen = flags.contains("\\seen"), flagged = flags.contains("\\flagged");
@@ -697,20 +706,20 @@ final class DirectMail {
         }
 
         void setFlags(String mailbox, long uid, Boolean seen, Boolean flagged) throws Exception {
-            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem("Չհաջողվեց բացել թղթապանակը։");
+            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem(Ui.t("couldNotOpenFolder"));
             if (seen != null) cmd("UID STORE " + uid + (seen ? " +FLAGS.SILENT" : " -FLAGS.SILENT") + " (\\Seen)", null);
             if (flagged != null) cmd("UID STORE " + uid + (flagged ? " +FLAGS.SILENT" : " -FLAGS.SILENT") + " (\\Flagged)", null);
         }
 
         void moveOrDelete(String mailbox, long uid, String target, boolean perm) throws Exception {
-            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem("Չհաջողվեց բացել թղթապանակը։");
+            if (!cmd("SELECT " + quote(mailbox), null).ok) throw new MailClient.Problem(Ui.t("couldNotOpenFolder"));
             if (perm) {
                 cmd("UID STORE " + uid + " +FLAGS.SILENT (\\Deleted)", null);
                 cmd("EXPUNGE", null);
                 return;
             }
             if (!cmd("UID MOVE " + uid + " " + quote(target), null).ok) {
-                if (!cmd("UID COPY " + uid + " " + quote(target), null).ok) throw new MailClient.Problem("Տեղափոխումը չհաջողվեց։");
+                if (!cmd("UID COPY " + uid + " " + quote(target), null).ok) throw new MailClient.Problem(Ui.t("moveFailed"));
                 cmd("UID STORE " + uid + " +FLAGS.SILENT (\\Deleted)", null);
                 cmd("EXPUNGE", null);
             }
@@ -738,7 +747,7 @@ final class DirectMail {
 
     static byte[] sendSmtp(AccountConfig cfg, JSONObject message, boolean verifyOnly, TlsHooks tls) throws Exception {
         if (!isSafeHost(cfg.smtpHost) || cfg.smtpPort < 1 || cfg.smtpPort > 65535)
-            throw new MailClient.Problem("Անվավեր SMTP սերվերի հասցե կամ պորտ։");
+            throw new MailClient.Problem(Ui.t("invalidSmtpServerAddressOrPort"));
         TlsHooks hook = tls == null ? DEFAULT_TLS : tls;
         try (Socket raw = new Socket()) {
             raw.connect(new InetSocketAddress(cfg.smtpHost, cfg.smtpPort), 20000);
@@ -748,11 +757,11 @@ final class DirectMail {
                 BufferedReader[] br = {new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))};
                 OutputStream[] os = {sock.getOutputStream()};
                 int greet = smtpCode(br[0]);
-                if (greet != 220) throw new MailClient.Problem("SMTP սերվերը չի պատասխանել։");
+                if (greet != 220) throw new MailClient.Problem(Ui.t("smtpServerDidNotRespond"));
                 String ehlo = smtpCmd(br[0], os[0], "EHLO mail-bebest.local");
                 if ("starttls".equalsIgnoreCase(cfg.smtpSecurity)) {
                     String st = smtpCmd(br[0], os[0], "STARTTLS");
-                    if (!st.startsWith("220")) throw new MailClient.Problem("SMTP STARTTLS սխալ։");
+                    if (!st.startsWith("220")) throw new MailClient.Problem(Ui.t("smtpStarttlsFailed"));
                     sock = hook.wrap(sock, cfg.smtpHost, cfg.smtpPort);
                     br[0] = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
                     os[0] = sock.getOutputStream();
@@ -762,32 +771,32 @@ final class DirectMail {
                 if (ehlo.toUpperCase(Locale.ROOT).contains("PLAIN")) {
                     String tok = Base64.getEncoder().encodeToString(("\0" + user + "\0" + cfg.password).getBytes(StandardCharsets.UTF_8));
                     String auth = smtpCmd(br[0], os[0], "AUTH PLAIN " + tok);
-                    if (!auth.startsWith("235")) throw new MailClient.Problem("SMTP մուտքը մերժվեց։");
+                    if (!auth.startsWith("235")) throw new MailClient.Problem(Ui.t("smtpSignInDenied"));
                 } else {
-                    if (!smtpCmd(br[0], os[0], "AUTH LOGIN").startsWith("334")) throw new MailClient.Problem("SMTP AUTH սխալ։");
+                    if (!smtpCmd(br[0], os[0], "AUTH LOGIN").startsWith("334")) throw new MailClient.Problem(Ui.t("smtpAuthFailed"));
                     if (!smtpCmd(br[0], os[0], Base64.getEncoder().encodeToString(user.getBytes(StandardCharsets.UTF_8))).startsWith("334"))
-                        throw new MailClient.Problem("SMTP մուտքանունը մերժվեց։");
+                        throw new MailClient.Problem(Ui.t("smtpLoginError"));
                     if (!smtpCmd(br[0], os[0], Base64.getEncoder().encodeToString(cfg.password.getBytes(StandardCharsets.UTF_8))).startsWith("235"))
-                        throw new MailClient.Problem("SMTP գաղտնաբառը մերժվեց։");
+                        throw new MailClient.Problem(Ui.t("smtpPasswordError"));
                 }
                 if (verifyOnly) { smtpCmd(br[0], os[0], "QUIT"); return new byte[0]; }
                 String to = message.optString("to"), cc = message.optString("cc");
                 JSONArray rcpts = parseAddressList(to + (cc.isEmpty() ? "" : ", " + cc));
-                if (rcpts.length() == 0) throw new MailClient.Problem("Նշեք վավեր ստացողի էլ․ հասցե։");
+                if (rcpts.length() == 0) throw new MailClient.Problem(Ui.t("enterAValidRecipientEmailAddress"));
                 if (!smtpCmd(br[0], os[0], "MAIL FROM:<" + cleanHeader(cfg.email) + ">").startsWith("250"))
-                    throw new MailClient.Problem("SMTP MAIL FROM սխալ։");
+                    throw new MailClient.Problem(Ui.t("smtpMailFromFailed"));
                 for (int i = 0; i < rcpts.length(); ++i) {
                     String addr = rcpts.getJSONObject(i).optString("address");
                     if (!smtpCmd(br[0], os[0], "RCPT TO:<" + cleanHeader(addr) + ">").startsWith("250"))
-                        throw new MailClient.Problem("Ստացողը մերժվեց՝ " + addr);
+                        throw new MailClient.Problem(Ui.t("recipientRejectedDetail") + addr);
                 }
-                if (!smtpCmd(br[0], os[0], "DATA").startsWith("354")) throw new MailClient.Problem("SMTP DATA սխալ։");
+                if (!smtpCmd(br[0], os[0], "DATA").startsWith("354")) throw new MailClient.Problem(Ui.t("smtpDataFailed"));
                 byte[] mime = buildMime(cfg, message);
                 String stuffed = new String(mime, StandardCharsets.ISO_8859_1).replaceAll("(?m)^\\.", "..");
                 os[0].write((stuffed + "\r\n.\r\n").getBytes(StandardCharsets.ISO_8859_1));
                 os[0].flush();
                 String sent = readSmtpReply(br[0]);
-                if (!sent.startsWith("250")) throw new MailClient.Problem("Նամակը չուղարկվեց։");
+                if (!sent.startsWith("250")) throw new MailClient.Problem(Ui.t("sendError"));
                 try { smtpCmd(br[0], os[0], "QUIT"); } catch (Exception ignored) {}
                 return mime;
             } finally {

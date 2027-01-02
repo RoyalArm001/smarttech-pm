@@ -8,12 +8,13 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Product>Bebest PM</Product>
     <RootNamespace>MailBebest</RootNamespace>
-    <Version>2.7.0</Version>
+    <Version>2.8.0</Version>
     <Company>Smart Tech LLC</Company>
     <ApplicationIcon>BebestPM.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
+    <EmbeddedResource Include="../../resources/native-ui.json" LogicalName="MailBebest.NativeUi.json" />
     <Resource Include="../../public/assets/icons/icon-192.png" Link="PM.png" />
     <PackageReference Include="Velopack" Version="1.2.161" />
     <Resource Include="../../public/assets/icons/mail-icon-192.png" Link="Mail.png" />

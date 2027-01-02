@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Bebest PM
+GenericName=Project & Mail Workspace
+Comment=Bebest PM and Mail Bebest desktop client
+Exec=/usr/bin/bebest-pm %u
+Icon=bebest-pm
+Terminal=false
+Categories=Office;Email;ProjectManagement;
+StartupNotify=true
+StartupWMClass=bebest-pm

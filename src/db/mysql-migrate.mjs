@@ -224,7 +224,8 @@ export function analyzeSqliteToMysqlMigration(source, mysqlDb, { upgradeStubAuth
           || spec.table === 'diagnostic_settings'
           || spec.table === 'presence_settings'
           || spec.table === 'workspace_admin_defaults'
-          || spec.table === 'mail_system_settings';
+          || spec.table === 'mail_system_settings'
+          || spec.table === 'company_shared_mailbox';
         const isSeedSingleton = isSingletonTable
           && Number(row.id) === 1 && tgt.rows.length === 1 && targetUsers.rows.length === 0;
         const compareCols = isSingletonTable

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.8 — 2027-01-02
+
+**Bebest PM with Mail Bebest, Claude MCP Cloud & Shared Mail, Multi-OS Apps & Android V2.9 (Schema `037`)**
+
+- **Claude MCP Nextcloud Resilience, Cloud Document Reader & Shared Company Mailbox (`migrations/037_mcp_cloud_folder_and_shared_mail.sql`, `src/integrations/integrations-nextcloud.mjs`, `src/integrations/nextcloud-control.mjs`, `src/mcp/cloud-document-reader.mjs`, `src/mcp/mcp-server.mjs`, `src/webmail/webmail-store.mjs`, `src/routes/routes.mjs`):**
+  - Hardened Nextcloud connection reliability (`list_chats` / `search_files`): `search_files` with `includeNextcloud=true` returns explicit `UPSTREAM_UNAVAILABLE` / circuit-breaker diagnostics instead of silent empty lists and searches Nextcloud folders alongside files (Armenian/Russian/Latin).
+  - Added read-only object-scoped cloud tools (`list_folder`, `read_file` extracting structured text/tables from `.xlsx`/`.docx`/text-based `.pdf` and returning raw file bytes/base64 for scanned PDFs/images, and `list_recent_files`) plus per-project `nextcloudFolder` linking surfaced in `get_project` and `list_projects`.
+  - Connected shared corporate company mailboxes to MCP (read-only thread tracking with reply/working-day SLA filtering, message & attachment reading, draft creation, project/task linking, send disabled by default, personal mailboxes excluded by default, and full MCP audit logging).
+- **Android APK V2.9 Unified Shell, Notifications, Native Languages & Automatic Background Updates (`mobile/mail-android/`, `resources/native-ui.json`, `public/js/core/app.js`, `public/styles/app.css`, `.github/workflows/mail-android.yml`):**
+  - Removed the separate top switcher pill bar + duplicate bell in `SuiteActivity` / `PmActivity`, replaced it with a compact `#nativeSuiteMenu` top-bar trigger (`bebest-app://menu`), prevented fallback button flash during load, flushed `#preferences.top-bar` cleanly to top and tightened `#mobileDock` flush to the bottom edge.
+  - Added Android system notification alerts (`AppAlerts`, `AlertJob`, `POST_NOTIFICATIONS`), 3-language native HY/RU/EN localization (`resources/native-ui.json`), and upgraded `ApkUpdater` for automatic background updates across Wi-Fi and cellular networks (`NETWORK_TYPE_ANY`, `auto = true` default, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` on Android 12+ with pinned v2/v3 signing certificate and SHA-256 verification).
+- **4-OS App Ecosystem & Pure OS SVG Downloads (`desktop/windows/` V2.8, `desktop/mac/` V2.8, `desktop/linux/` V2.8, `mobile/mail-android/` V2.9, `.github/workflows/{mail-windows,app-mac,app-linux,mail-android}.yml`, `src/routes/routes.mjs`, `public/js/core/app.js`, `public/styles/app.css`):**
+  - Added native macOS (`Cocoa + WKWebView`, `BebestPM-mac.dmg` / `.zip`) and Linux (`GTK3 + WebKit2GTK`, `BebestPM-linux.deb` / `.tar.gz`) client wrappers alongside hardened Windows MSI signing/verification (`desktop/windows/` V2.8) and `/api/apps/{windows,mac,linux,android}/download`.
+  - Redesigned `#quickAppsPopover` and `.top-pop-apps-row` to show clean OS SVG buttons (`Windows`, `macOS`, `Linux`, `Android`) without filenames or MB sizes, and preserved `staySignedIn` 14-day refresh handling in `src/auth/auth.mjs`.
+
 ## 2.7 — 2027-01-02
 
 **Bebest PM with Mail Bebest for Windows and Android (Schema `036`)**

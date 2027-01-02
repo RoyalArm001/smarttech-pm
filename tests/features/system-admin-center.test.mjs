@@ -1,5 +1,6 @@
 import '../helpers/isolated-env.mjs';
 import test from 'node:test';
+import { authenticateRequest, loginWithPassword, rotateRefreshToken, issueDirectWebSession } from '../../src/auth/auth.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -1077,6 +1078,8 @@ test('Remote update check runs inline without deploymentRoot, expires stale queu
     const { result: catalog } = await callRoute(routes, 'GET', '/api/apps/downloads', { user: users.emp });
     assert.deepEqual(catalog.modules, ['Bebest PM', 'Mail Bebest']);
     assert.equal(catalog.windows.filename, 'BebestPM-win.msi');
+    assert.equal(catalog.mac.downloadUrl, '/api/apps/mac/download');
+    assert.equal(catalog.linux.downloadUrl, '/api/apps/linux/download');
     assert.equal(catalog.android.filename, 'BebestPM.apk');
     assert.equal(catalog.windows.available, true);
     assert.equal(catalog.windows.downloadUrl, '/api/apps/windows/download');
@@ -1087,4 +1090,39 @@ test('Remote update check runs inline without deploymentRoot, expires stale queu
   } finally {
     fx.cleanup();
   }
+});
+
+test('remembered device survives four days, other logins and isolated logout without bypassing revocation', async () => {
+  const fx = mkFixture();
+  const { db, cfg } = fx;
+  try {
+    const { emp } = seedUsers(db);
+    const credentials = { email: emp.email, password: emp.password, ip: '127.0.0.1' };
+    const login = async (clientType, staySignedIn) =>
+      (await loginWithPassword(db, cfg, { ...credentials, clientType, staySignedIn })).issued;
+    const auth = sid => authenticateRequest(db, cfg, { headers: { cookie: 'sid=' + sid }, url: '/api/state' });
+    const a = await login('web', true);
+    const b = await login('web', true);
+    const short = await login('web', false);
+    const mobile = await login('mobile', true);
+    assert.notEqual(a.sessionId, b.sessionId);
+    assert.equal(auth('r1.' + short.rawSessionSecret), null);
+    const restricted = issueDirectWebSession(db, cfg, { user: emp, restricted: true }).issued;
+    assert.equal(restricted.refreshToken, null);
+    const elapsed = 4 * 86400000;
+    db.run('UPDATE sessions SET created_at=created_at-?, last_used_at=last_used_at-?, expires_at=expires_at-?, refresh_expires_at=refresh_expires_at-? WHERE user_id=?',
+      elapsed, elapsed, elapsed, elapsed, emp.id);
+    assert.equal(auth(short.rawSessionSecret), null);
+    assert.equal(auth(restricted.rawSessionSecret), null);
+    assert.equal(auth(a.rawSessionSecret)?.sessionId, a.sessionId);
+    assert.equal(auth(b.rawSessionSecret)?.sessionId, b.sessionId);
+    const renewed = rotateRefreshToken(db, cfg, mobile.refreshToken);
+    assert.ok(renewed.refreshToken);
+    db.run("UPDATE sessions SET revoked_at=?, revoked_reason='logout' WHERE id=?", Date.now(), b.sessionId);
+    assert.equal(auth(b.rawSessionSecret), null);
+    assert.equal(auth(a.rawSessionSecret)?.sessionId, a.sessionId);
+    db.run('UPDATE sessions SET refresh_expires_at=? WHERE id=?', Date.now()-1, a.sessionId);
+    assert.equal(auth(a.rawSessionSecret), null);
+    assert.ok(rotateRefreshToken(db, cfg, renewed.refreshToken).accessToken);
+  } finally { fx.cleanup(); }
 });

@@ -1,0 +1,55 @@
+name: Bebest PM macOS App
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/mac/**'
+      - '.github/workflows/app-mac.yml'
+  pull_request:
+    paths:
+      - 'desktop/mac/**'
+      - '.github/workflows/app-mac.yml'
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate build script
+        run: bash -n desktop/mac/build.sh
+      - name: Build universal Bebest PM macOS app and DMG
+        run: bash desktop/mac/build.sh
+      - name: Verify bundle signature and architectures
+        run: |
+          codesign --verify --deep --strict desktop/mac/build/BebestPM.app
+          lipo -info desktop/mac/build/BebestPM.app/Contents/MacOS/BebestPM || file desktop/mac/build/BebestPM.app/Contents/MacOS/BebestPM
+          (cd dist/mac && shasum -a 256 -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bebest-pm-mac
+          path: dist/mac/*
+          retention-days: 14
+  publish:
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/mail-mac'))) || github.event_name == 'workflow_dispatch'
+    needs: [mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bebest-pm-mac
+          path: dist/mac
+      - name: Publish mail-mac GitHub release assets
+        run: |
+          VER="$(node -p "require('./dist/mac/releases.mac.json').version")"
+          if gh release view mail-mac >/dev/null 2>&1; then
+            gh release upload mail-mac dist/mac/BebestPM-mac.dmg dist/mac/BebestPM-mac.zip dist/mac/releases.mac.json dist/mac/SHA256SUMS.txt --clobber
+          else
+            gh release create mail-mac dist/mac/BebestPM-mac.dmg dist/mac/BebestPM-mac.zip dist/mac/releases.mac.json dist/mac/SHA256SUMS.txt \
+              --title "Bebest PM macOS v${VER}" --notes "Bebest PM & Mail Bebest for macOS v${VER}"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}

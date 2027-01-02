@@ -1035,7 +1035,7 @@
     if (!isCurrent()) return;
     if (state.status?.account?.email && (state.status.account.email !== statusResp.account?.email ||
         state.status.account.imapHost !== statusResp.account?.imapHost)) clearState();
-    const offerWindows = statusResp.windowsDownload && /^Win/i.test(navigator.userAgentData?.platform || navigator.platform);
+    const offerWindows = !document.documentElement.dataset.nativeApp && statusResp.windowsDownload && /^Win/i.test(navigator.userAgentData?.platform || navigator.platform);
     const acct = statusResp.account || {};
     const currentUserId = Number(baseCtx?.getMe?.()?.id || acct.userId || 0) || 0;
     if (state._prefLoadedForUser !== currentUserId) {
@@ -1163,12 +1163,12 @@
     const renderShellHeader = () => {
       const glyph = path => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${path}"/></svg>`;
       const action = (id, label, title, path, primary = false) => `<button type="button" class="btn sm${primary ? ' primary' : ''}" id="${id}" title="${esc(tr(title))}" aria-label="${esc(tr(title))}">${glyph(path)}<span>${esc(tr(label))}</span></button>`;
-      const install = !offerWindows && baseCtx.isMailPwa && baseCtx.canInstallPwa?.()
+      const install = !document.documentElement.dataset.nativeApp && !offerWindows && baseCtx.isMailPwa && baseCtx.canInstallPwa?.()
         ? action('wmBtnInstallPwa', 'Установить Mail Bebest', 'Установить Mail Bebest', 'M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4') : '';
       const isWinBrowser = /^Win/i.test(navigator.userAgentData?.platform || navigator.platform || '');
-      const desktopJump = isWinBrowser && !baseCtx.isMailPwa
+      const desktopJump = !document.documentElement.dataset.nativeApp && isWinBrowser && !baseCtx.isMailPwa
         ? `<a class="btn sm" id="wmBtnOpenDesktopApp" href="mailbebest://open" title="${esc(tr('Открыть в программе Mail Bebest (Windows)'))}" aria-label="${esc(tr('Открыть в программе Mail Bebest (Windows)'))}">${glyph('M4 5h16a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm5 14h6m-3-3v3')}<span>${esc(tr('Открыть в программе'))}</span></a>` : '';
-      const pwaAction = baseCtx.isMailPwa
+      const pwaAction = document.documentElement.dataset.nativeApp ? '' : baseCtx.isMailPwa
         ? `<a class="btn sm wm-pm-jump" href="/" target="_blank" rel="noopener" title="${esc(tr('Открыть Smart Tech PM'))}" aria-label="${esc(tr('Открыть Smart Tech PM'))}">${glyph('M14 4h6v6m0-6L10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5')}<span>Smart Tech PM</span></a>`
         : `<a class="btn sm" id="wmBtnOpenMailApp" href="/mail" target="_blank" rel="noopener" title="${esc(tr('Открыть отдельное приложение Mail Bebest (PWA)'))}"><img src="/mail-logo.svg" alt="" class="wm-pwa-ico" aria-hidden="true"><span>Mail Bebest</span></a>`;
       setHeader(baseCtx.isMailPwa ? 'Mail Bebest' : tr('Корпоративная почта'), `
@@ -1247,10 +1247,8 @@
             </nav>
             ${offerWindows ? `
               <div class="wm-sidebar-foot wm-windows">
-                <a href="/api/v1/webmail/windows/download" download="BebestPM-win.msi" referrerpolicy="no-referrer">
+                <a href="/api/v1/webmail/windows/download" download="BebestPM-win.msi" title="Windows" aria-label="Windows" referrerpolicy="no-referrer">
                   <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M1 1h8.25v8.25H1zM10.75 1H19v8.25h-8.25zM1 10.75h8.25V19H1zM10.75 10.75H19V19h-8.25z"/></svg>
-                  <span><strong data-no-translate>Bebest PM + Mail</strong>${esc(tr('Скачать для Windows'))}</span>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
                 </a>
               </div>` : ''}
           </div>
@@ -2368,6 +2366,7 @@
       const data = await api('GET', '/api/admin/webmail/settings');
       if (typeof isCurrent === 'function' && !isCurrent()) return;
       const sys = data.settings || {};
+      const companyMailbox = data.companyMailbox || {};
       const accounts = Array.isArray(data.accounts) ? data.accounts : [];
       const superMode = Boolean(isSuperAdmin?.());
       const studioState = createStudioState(sys);
@@ -2460,6 +2459,72 @@
             </div>
           `}
 
+          <details class="sec-expand mt-12" id="wmAdminCompanyBoxWrap" ${superMode ? '' : 'hidden'}>
+            <summary>🤖 ${esc(tr('Общий почтовый ящик компании для MCP / Claude'))} ${companyMailbox.configured ? `<span class="badge b-ok">${esc(companyMailbox.email)}</span>` : `<span class="badge b-mute">${esc(tr('Не настроен'))}</span>`}</summary>
+            ${superMode ? `
+              <form id="wmAdminCompanyBoxForm" class="wm-admin-form mt-8" novalidate>
+                <div class="fgrid">
+                  <label class="wm-check-row full">
+                    <input type="checkbox" name="enabled" ${companyMailbox.enabled ? 'checked' : ''}>
+                    <span>${esc(tr('Подключить общий почтовый ящик компании к MCP (чтение цепочек, вложений и черновики)'))}</span>
+                  </label>
+                  <label>Email ${esc(tr('общего ящика'))}
+                    <input type="email" name="email" value="${esc(companyMailbox.email || '')}" placeholder="info@smarttechllc.am">
+                  </label>
+                  <label>${esc(tr('Логин IMAP/SMTP (если отличается от Email)'))}
+                    <input type="text" name="username" value="${esc(companyMailbox.username || '')}" placeholder="info@smarttechllc.am">
+                  </label>
+                  <label>${esc(tr('Отображаемое имя'))}
+                    <input type="text" name="displayName" value="${esc(companyMailbox.displayName || 'SmartTech Company Mail')}">
+                  </label>
+                  <label>${esc(tr('Отдельный пароль приложения'))} ${companyMailbox.hasPassword ? `<span class="badge b-ok">${esc(tr('Сохранён (зашифрован)'))}</span>` : ''}
+                    <input type="password" name="password" value="" placeholder="${esc(companyMailbox.hasPassword ? tr('Оставьте пустым, чтобы сохранить текущий пароль') : tr('Введите отдельный пароль приложения'))}" autocomplete="new-password">
+                  </label>
+                  <label>IMAP ${esc(tr('Сервер'))}
+                    <input type="text" name="imapHost" value="${esc(companyMailbox.imapHost || sys.imapHost || 'mail.smarttechllc.am')}">
+                  </label>
+                  <div class="wm-port-pair">
+                    <label>IMAP ${esc(tr('Порт'))}
+                      <input type="number" name="imapPort" value="${Number(companyMailbox.imapPort || sys.imapPort || 993)}">
+                    </label>
+                    <label>${esc(tr('Защита'))}
+                      <select name="imapSecurity">
+                        <option value="tls" ${companyMailbox.imapSecurity === 'tls' ? 'selected' : ''}>TLS (993)</option>
+                        <option value="starttls" ${companyMailbox.imapSecurity === 'starttls' ? 'selected' : ''}>STARTTLS (143)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label>SMTP ${esc(tr('Сервер'))}
+                    <input type="text" name="smtpHost" value="${esc(companyMailbox.smtpHost || sys.smtpHost || 'mail.smarttechllc.am')}">
+                  </label>
+                  <div class="wm-port-pair">
+                    <label>SMTP ${esc(tr('Порт'))}
+                      <input type="number" name="smtpPort" value="${Number(companyMailbox.smtpPort || sys.smtpPort || 465)}">
+                    </label>
+                    <label>${esc(tr('Защита'))}
+                      <select name="smtpSecurity">
+                        <option value="tls" ${companyMailbox.smtpSecurity === 'tls' ? 'selected' : ''}>TLS (465)</option>
+                        <option value="starttls" ${companyMailbox.smtpSecurity === 'starttls' ? 'selected' : ''}>STARTTLS (587)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="wm-check-row full">
+                    <input type="checkbox" name="mcpSendEnabled" ${companyMailbox.mcpSendEnabled ? 'checked' : ''}>
+                    <span>${esc(tr('Разрешить отправку писем через MCP (по умолчанию выключено)'))}</span>
+                  </label>
+                  <label class="wm-check-row full">
+                    <input type="checkbox" name="mcpAllowPersonalMailboxes" ${companyMailbox.mcpAllowPersonalMailboxes ? 'checked' : ''}>
+                    <span>${esc(tr('Разрешить подключение личных ящиков сотрудников в MCP (не рекомендуется; по умолчанию отключено)'))}</span>
+                  </label>
+                </div>
+                <div class="actions mt-8">
+                  <button type="submit" class="btn sm primary" id="wmAdminSaveCompanyBox">${esc(tr('Сохранить общий ящик'))}</button>
+                  <button type="button" class="btn sm" id="wmAdminTestCompanyBox" ${companyMailbox.hasPassword ? '' : 'disabled'}>${esc(tr('Проверить'))}</button>
+                </div>
+              </form>
+            ` : ''}
+          </details>
+
           <details class="sec-expand mt-12" id="wmAdminUsersWrap">
             <summary>${esc(tr('Почтовые ящики сотрудников'))} (${accounts.filter(a => a.configured).length} / ${accounts.length})</summary>
             <div class="table-wrap mt-8">
@@ -2532,6 +2597,53 @@
             btn.disabled = false;
           }
         };
+      }
+
+      const compForm = host.querySelector('#wmAdminCompanyBoxForm');
+      if (compForm) {
+        compForm.onsubmit = async ev => {
+          ev.preventDefault();
+          const btn = host.querySelector('#wmAdminSaveCompanyBox');
+          btn.disabled = true;
+          try {
+            const payload = {
+              enabled: Boolean(compForm.enabled.checked),
+              email: compForm.email.value.trim(),
+              username: compForm.username.value.trim(),
+              displayName: compForm.displayName.value.trim(),
+              imapHost: compForm.imapHost.value.trim(),
+              imapPort: Number(compForm.imapPort.value) || 993,
+              imapSecurity: compForm.imapSecurity.value,
+              smtpHost: compForm.smtpHost.value.trim(),
+              smtpPort: Number(compForm.smtpPort.value) || 465,
+              smtpSecurity: compForm.smtpSecurity.value,
+              mcpSendEnabled: Boolean(compForm.mcpSendEnabled.checked),
+              mcpAllowPersonalMailboxes: Boolean(compForm.mcpAllowPersonalMailboxes.checked),
+              verifyNow: Boolean(compForm.enabled.checked),
+            };
+            if (compForm.password.value) payload.password = compForm.password.value;
+            await api('PUT', '/api/admin/webmail/company-mailbox', payload);
+            toast(tr('Настройки общего почтового ящика компании сохранены'));
+            mountAdminPanel(host, ctx);
+          } catch (err) {
+            toast(err.message, true);
+          } finally {
+            btn.disabled = false;
+          }
+        };
+        host.querySelector('#wmAdminTestCompanyBox')?.addEventListener('click', async ev => {
+          const b = ev.currentTarget;
+          b.disabled = true;
+          try {
+            await api('POST', '/api/admin/webmail/company-mailbox/test', {});
+            toast(tr('Общий почтовый ящик компании проверен: IMAP и SMTP работают'));
+            mountAdminPanel(host, ctx);
+          } catch (err) {
+            toast(err.message, true);
+          } finally {
+            b.disabled = false;
+          }
+        });
       }
 
       host.querySelectorAll('[data-wm-adm-edit]').forEach(btn => {

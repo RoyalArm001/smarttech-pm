@@ -36,17 +36,17 @@ internal sealed record PmTaskRow(
     string AssigneeEmail)
 {
     public string StatusLabel => Status switch {
-        "done" => "Ավարտված",
-        "review" => "Ստուգման մեջ",
-        "progress" => "Ընթացքի մեջ",
-        _ => "Սպասվող",
+        "done" => Ui.T("done"),
+        "review" => Ui.T("inReview"),
+        "progress" => Ui.T("inProgress"),
+        _ => Ui.T("pending"),
     };
 
     public string PriorityLabel => Priority switch {
-        "urgent" => "Հրատապ",
-        "high" => "Բարձր",
-        "low" => "Ցածր",
-        _ => "Միջին",
+        "urgent" => Ui.T("urgent"),
+        "high" => Ui.T("high"),
+        "low" => Ui.T("low"),
+        _ => Ui.T("medium"),
     };
 
     public string PriorityColor => Priority switch {
@@ -81,7 +81,7 @@ internal sealed record PmProjectRow(
 {
     public int DoneTasks => Math.Max(0, TotalTasks - OpenTasks);
     public int ProgressPct => TotalTasks <= 0 ? 0 : (int)Math.Round(DoneTasks * 100.0 / TotalTasks);
-    public string SummaryLine => $"{Client}  ·  Ակտիվ՝ {OpenTasks} / {TotalTasks}  ({ProgressPct}%)";
+    public string SummaryLine => Ui.T("projectSummary", Client, OpenTasks, TotalTasks, ProgressPct);
 }
 
 internal static class BlueMailData
@@ -239,7 +239,7 @@ internal static class BlueMailData
             taskRows.Add(new PmTaskRow(
                 tid,
                 pid,
-                projectsById.GetValueOrDefault(pid, "Նախագիծ"),
+                projectsById.GetValueOrDefault(pid, Ui.T("project")),
                 t.Str("title"),
                 t.Str("description"),
                 t.Str("status"),

@@ -26,6 +26,10 @@ final class SessionStore implements MailClient.Store {
         return k;
     }
 
+    public void clearSession() {
+        prefs.edit().remove("iv").remove("token").remove("pkce_iv").remove("pkce_data").commit();
+    }
+
     public void clear() {
         prefs.edit().remove("iv").remove("token").remove("direct_iv").remove("direct_accounts")
             .remove("pkce_iv").remove("pkce_data").commit();
@@ -61,7 +65,7 @@ final class SessionStore implements MailClient.Store {
             cipher.init(Cipher.DECRYPT_MODE, keys().getKey(ALIAS, null), new GCMParameterSpec(128, iv));
             return new String(cipher.doFinal(Base64.decode(prefs.getString(dataKey, ""), Base64.NO_WRAP)), StandardCharsets.UTF_8);
         } catch (Exception ex) {
-            if (clearOnFail) clear();
+            if (clearOnFail) clearSession();
             return "";
         }
     }

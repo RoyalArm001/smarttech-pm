@@ -258,8 +258,10 @@ main>#view{flex:1 0 auto;min-width:0;width:100%;max-width:100%;margin-bottom:16p
 }
 .top-bar-collapsibles-inner{display:flex;align-items:center;gap:6px;white-space:nowrap;flex-shrink:0}
 .top-profile-popover.top-apps-popover{
-  width:min(340px,calc(100vw - 24px));
-  padding:12px;
+  width:auto;
+  min-width:0;
+  max-width:calc(100vw - 24px);
+  padding:8px;
   z-index:50;
   background:var(--panel);
   backdrop-filter:none;
@@ -272,80 +274,58 @@ main>#view{flex:1 0 auto;min-width:0;width:100%;max-width:100%;margin-bottom:16p
   border-color:color-mix(in srgb,var(--accent) 34%,var(--line));
   box-shadow:0 22px 48px rgba(0,0,0,.58),0 4px 14px rgba(0,0,0,.35);
 }
-.top-apps-head{padding:2px 4px 8px;border-bottom:1px solid var(--line)}
-.top-apps-title{font-size:13px;font-weight:700;color:var(--text)}
-.top-apps-sub{font-size:11.5px;color:var(--muted);margin-top:2px}
-.top-apps-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
-.top-apps-item{
-  width:100%;
+.top-apps-os-row{
   display:flex;
   align-items:center;
-  gap:10px;
-  padding:8px 10px;
+  justify-content:center;
+  gap:8px;
+}
+.top-apps-os-btn{
+  width:42px;
+  height:42px;
+  padding:0;
   border:1px solid var(--line);
   border-radius:12px;
   background:var(--panel-alt);
   color:var(--text);
-  text-align:left;
-  cursor:pointer;
-  transition:background .15s ease,border-color .15s ease,transform .12s ease;
-}
-.top-apps-item:hover{background:color-mix(in srgb,var(--accent) 10%,var(--panel-alt));border-color:color-mix(in srgb,var(--accent) 42%,var(--line));transform:translateY(-1px)}
-.top-apps-ico{
-  width:34px;
-  height:34px;
-  border-radius:10px;
   display:grid;
   place-items:center;
-  flex-shrink:0;
-}
-.top-apps-ico.is-win{background:rgba(37,99,235,.14);color:#2563eb}
-.top-apps-ico.is-phone{background:rgba(16,185,129,.14);color:#059669}
-.top-apps-ico.is-pwa{background:rgba(14,165,233,.14);color:#0284c7}
-:root[data-theme="dark"] .top-apps-ico.is-win{color:#60a5fa}
-:root[data-theme="dark"] .top-apps-ico.is-phone{color:#34d399}
-:root[data-theme="dark"] .top-apps-ico.is-pwa{color:#38bdf8}
-.top-apps-svg{width:18px;height:18px;display:block}
-.top-apps-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
-.top-apps-name{font-size:12.5px;font-weight:700;color:var(--text);line-height:1.25}
-.top-apps-desc{font-size:11px;color:var(--muted);line-height:1.25;white-space:normal}
-.top-apps-dl-arrow{font-size:14px;font-weight:700;color:var(--accent);flex-shrink:0;padding:0 2px}
-.top-apps-mail-pwa-link{
-  width:100%;
-  margin-top:8px;
-  padding:7px 10px;
-  border-radius:10px;
-  border:1px dashed color-mix(in srgb,var(--accent) 36%,var(--line));
-  background:transparent;
-  color:var(--text);
-  font-size:12px;
-  font-weight:600;
-  display:flex;
-  align-items:center;
-  gap:8px;
   cursor:pointer;
-  transition:background .15s ease,border-color .15s ease;
+  transition:transform .14s ease,background .15s ease,border-color .15s ease,color .15s ease,box-shadow .15s ease;
 }
-.top-apps-mail-pwa-link .top-apps-svg{width:15px;height:15px;color:var(--accent);flex-shrink:0}
-.top-apps-mail-pwa-link:hover{background:color-mix(in srgb,var(--accent) 10%,transparent);border-color:var(--accent)}
-.top-pop-apps-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:6px;padding-top:6px;border-top:1px solid var(--line)}
+.top-apps-os-btn:hover,.top-apps-os-btn:focus-visible{
+  transform:translateY(-1px);
+  border-color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 12%,var(--panel-alt));
+  box-shadow:0 4px 12px color-mix(in srgb,var(--accent) 18%,transparent);
+  outline:none;
+}
+.top-apps-os-btn.is-win,.top-pop-app-btn.is-win{color:#2563eb}
+.top-apps-os-btn.is-mac,.top-pop-app-btn.is-mac{color:#18202c}
+.top-apps-os-btn.is-linux,.top-pop-app-btn.is-linux{color:#b45309}
+.top-apps-os-btn.is-phone,.top-pop-app-btn.is-phone{color:#059669}
+.top-apps-os-btn.is-pwa,.top-pop-app-btn.is-pwa{color:#0284c7}
+:root[data-theme="dark"] .top-apps-os-btn.is-win,:root[data-theme="dark"] .top-pop-app-btn.is-win{color:#60a5fa}
+:root[data-theme="dark"] .top-apps-os-btn.is-mac,:root[data-theme="dark"] .top-pop-app-btn.is-mac{color:#e2e8f0}
+:root[data-theme="dark"] .top-apps-os-btn.is-linux,:root[data-theme="dark"] .top-pop-app-btn.is-linux{color:#fbbf24}
+:root[data-theme="dark"] .top-apps-os-btn.is-phone,:root[data-theme="dark"] .top-pop-app-btn.is-phone{color:#34d399}
+:root[data-theme="dark"] .top-apps-os-btn.is-pwa,:root[data-theme="dark"] .top-pop-app-btn.is-pwa{color:#38bdf8}
+.top-apps-svg{width:20px;height:20px;display:block}
+.top-pop-apps-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:6px;padding-top:6px;border-top:1px solid var(--line)}
 .top-pop-app-btn{
   display:flex;
-  flex-direction:column;
   align-items:center;
   justify-content:center;
-  gap:3px;
-  padding:6px 4px;
+  height:34px;
+  padding:0;
   border-radius:10px;
   border:1px solid var(--line);
   background:var(--panel-alt);
   color:var(--text);
-  font-size:10.5px;
-  font-weight:600;
   cursor:pointer;
 }
 .top-pop-app-btn:hover{border-color:var(--accent);color:var(--accent)}
-.top-pop-app-btn .ui-ico{width:15px;height:15px}
+.top-pop-app-btn .top-apps-svg{width:17px;height:17px}
 .sys-inline-warn{color:#b45309;font-weight:600}
 :root[data-theme="dark"] .sys-inline-warn{color:#fbbf24}
 .lang-flags{
@@ -1002,6 +982,8 @@ label.chk input{width:auto;margin:0}
   border-color:rgba(96,165,250,.28);
   box-shadow:0 24px 64px rgba(0,0,0,.55),0 0 36px rgba(37,99,235,.16);
 }
+.login-card .login-remember{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;line-height:1.45;margin:12px 0}
+.login-card .login-remember input{width:17px;height:17px;min-height:0;margin:0;flex:none;accent-color:var(--primary)}
 .brand-login{padding-bottom:20px;margin-bottom:18px;border-bottom:1px solid var(--line)}
 .logo-wrap{position:relative;width:44px;height:44px;flex-shrink:0}
 .logo-wrap::after{
@@ -2113,6 +2095,66 @@ header.top h1{min-width:min(100%,180px);overflow-wrap:break-word;word-break:norm
   #login{padding:calc(60px + env(safe-area-inset-top)) 14px calc(18px + env(safe-area-inset-bottom))}
   .login-card{padding:24px 20px 20px}
   .login-card .link{padding:6px 2px}
+}
+
+/* Native App Shell (Android APK / Desktop WebView): hide PWA/web installers, merge topbar up, dock mobile nav tightly to bottom edge */
+html[data-native-app] :is(#quickInstallPwaBtn,#quickAppsPopover,#pwaInstallBanner,.top-pop-apps-row,.wm-windows){display:none!important}
+html[data-native-app="android"]{
+  --topbar-offset:52px;
+  --dock-height:48px;
+  --main-pb:54px;
+}
+#nativeSuiteMenu{
+  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--accent);width:40px;height:40px;flex:none;border-radius:11px;
+}
+#nativeSuiteMenu:active{background:color-mix(in srgb,var(--accent) 12%,transparent)}
+html[data-native-app="android"] #preferences:has(#nativeSuiteMenu) #topBarBrand,
+html[data-native-app="android"] #preferences:has(#nativeSuiteMenu) #quickNotifBtn,
+html[data-native-app="android"] #preferences.is-scroll-collapsed #nativeSuiteMenu{display:none!important}
+html[data-native-app="android"] #preferences:has(#nativeSuiteMenu):not(.is-scroll-collapsed){
+  justify-content:space-between;gap:2px;padding:2px 8px;
+}
+html[data-native-app="android"] #preferences.top-bar{
+  top:0;
+  left:0;
+  right:0;
+  width:100%;
+  min-width:100%;
+  max-width:100%;
+  border-radius:0;
+  border-top:0;
+  border-left:0;
+  border-right:0;
+  border-bottom:1px solid var(--line);
+  box-shadow:none;
+  padding:4px 10px;
+  background:var(--panel);
+}
+html[data-native-app="android"] #preferences.top-bar.is-scroll-collapsed{
+  left:auto;
+  right:8px;
+  top:4px;
+  width:auto;
+  min-width:0;
+  border-radius:999px;
+  border:1px solid var(--line);
+  padding:2px;
+}
+html[data-native-app="android"] .mobile-dock{
+  padding:1px 6px 2px;
+  gap:2px;
+}
+html[data-native-app="android"] .mobile-dock button{
+  min-height:44px;
+  padding:0 2px;
+  gap:2px;
+}
+html[data-native-app="android"] .mobile-dock .dock-ico{
+  height:24px;
+}
+html[data-native-app="android"] #toast{
+  bottom:calc(var(--dock-height) + 8px);
 }
 @media(prefers-reduced-motion:reduce){
   #preferences.top-bar,.top-bar-reveal,.top-bar-collapsibles,.top-bar-brand,.top-bar-toggle,.top-profile-btn,.top-profile-popover,main,.mobile-dock button,.mobile-dock .dock-ico,.mobile-sheet,.mobile-sheet-backdrop,.mnav-item,.mnav-ico{transition:none;animation:none}
@@ -4612,8 +4654,7 @@ dialog#obWizardDlg.ob-wizard-dlg .dlg-x-close{position:absolute;top:12px;right:1
 .wm-windows a{display:flex;align-items:center;gap:9px;padding:10px;border-radius:9px;background:color-mix(in srgb,var(--accent) 9%,transparent);color:var(--text);font-size:11px;text-decoration:none;line-height:1.4}
 .wm-windows a:is(:hover,:focus-visible){background:color-mix(in srgb,var(--accent) 17%,transparent)}
 .wm-windows svg{flex:none;color:var(--accent)}
-.wm-windows span{flex:1}
-.wm-windows strong{display:block;font-size:13px;margin-bottom:2px}
+.wm-windows a[download]{justify-content:center;width:44px;height:44px;padding:0;margin:auto}
 @media(min-width:861px){
   html[data-app-mode="mail-pwa"]:has(.wm-windows) :is(#pwaInstallBanner,#quickInstallPwaBtn){display:none}
 }

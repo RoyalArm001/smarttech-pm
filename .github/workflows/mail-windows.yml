@@ -12,6 +12,10 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    environment: windows-signing
+    permissions:
+      contents: read
+      id-token: write
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
@@ -34,9 +38,20 @@ jobs:
           if (!$p.WaitForExit(60000)) { throw 'Offline mail test timed out' }
           Get-Content tmp/win-test/result.txt
           if ($p.ExitCode -ne 0) { throw 'Offline mail test failed' }
-      - name: Package Windows x64
+      - name: Authenticate for Microsoft Artifact Signing
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign and verify the Windows x64 installer and update
         shell: pwsh
-        run: ./desktop/windows/build.ps1
+        env:
+          BEBEST_SIGNING_ENDPOINT: ${{ vars.BEBEST_SIGNING_ENDPOINT }}
+          BEBEST_SIGNING_ACCOUNT: ${{ vars.BEBEST_SIGNING_ACCOUNT }}
+          BEBEST_SIGNING_PROFILE: ${{ vars.BEBEST_SIGNING_PROFILE }}
+          BEBEST_SIGNING_PUBLISHER: ${{ vars.BEBEST_SIGNING_PUBLISHER }}
+        run: ./desktop/windows/build.ps1 -AzureSigning
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -50,10 +65,20 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v5
         with:
           name: windows
           path: windows
+      - name: Recheck release signatures after artifact transfer
+        shell: pwsh
+        env:
+          BEBEST_SIGNING_PUBLISHER: ${{ vars.BEBEST_SIGNING_PUBLISHER }}
+        run: |
+          $version = ([xml](Get-Content -Raw desktop/windows/MailBebest.csproj)).Project.PropertyGroup.Version
+          ./desktop/windows/verify-release.ps1 -Directory windows -Version $version -Publisher $env:BEBEST_SIGNING_PUBLISHER
       - name: Publish installer and package before the update index
         shell: pwsh
         env:
@@ -82,5 +107,5 @@ jobs:
           gh release upload mail-windows windows/releases.win.json --clobber
           if ($LASTEXITCODE) { throw 'Update index upload failed' }
           $display = ([version]$asset.Version).ToString(2)
-          gh release edit mail-windows --title "Bebest PM v$display for Windows" --notes "Install BebestPM-win.msi for Windows x64. Includes Mail Bebest. Requires administrator approval and Edge WebView2 Runtime. The MSI is unsigned. Existing installations can check for updates inside the app."
+          gh release edit mail-windows --title "Bebest PM v$display for Windows" --notes "Install BebestPM-win.msi for Windows x64. Includes Mail Bebest. Requires administrator approval and Edge WebView2 Runtime. The MSI is digitally signed and timestamped. Existing installations can check for updates inside the app."
           if ($LASTEXITCODE) { throw 'Release description update failed' }

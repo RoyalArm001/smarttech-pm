@@ -133,6 +133,9 @@
         <button type="button" class="pw-toggle" id="togglePwBtn" aria-label="Показать пароль" title="Показать / скрыть пароль">👁</button>
       </div>
     </label>
+    <label class="login-remember"><input type="checkbox" name="staySignedIn" id="staySignedIn">
+      <span>Оставаться в системе на этом личном устройстве</span>
+    </label>
     <div id="mfaStep" class="mfa-box" hidden>
       <label><span id="mfaStepLabel">Код 2FA (TOTP или резервный код)</span>
         <input type="text" name="mfaCode" autocomplete="one-time-code" inputmode="numeric" autocapitalize="off" placeholder="123456">

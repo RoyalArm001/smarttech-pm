@@ -27,17 +27,17 @@ internal sealed class SettingsWindow : Window
 
     sealed record NavItem(string Key, string Icon, string Label);
 
-    static readonly NavItem[] Items = [
-        new("global", "\uE713", "Գլոբալ կարգավորումներ"),
-        new("accounts", "\uE715", "Հաշիվներ"),
-        new("notifications", "\uEA8F", "Ծանուցումներ"),
-        new("contacts", "\uE77B", "Խմբեր և Կոնտակտներ"),
-        new("calendar", "\uE787", "Օրացույց և PM"),
-        new("signature", "\uE70F", "Ստորագրություն"),
-        new("security", "\uE72E", "Գաղտնիություն և PIN"),
-        new("storage", "\uE8B7", "Անցանց հիշողություն"),
-        new("shortcuts", "\uE765", "Ստեղնաշարի դյուրանցումներ"),
-        new("about", "\uE946", "Ծրագրի մասին"),
+    readonly NavItem[] Items = [
+        new("global", "\uE713", Ui.T("generalSettings")),
+        new("accounts", "\uE715", Ui.T("accounts")),
+        new("notifications", "\uEA8F", Ui.T("notifications")),
+        new("contacts", "\uE77B", Ui.T("groupsAndContacts")),
+        new("calendar", "\uE787", Ui.T("calendarAndPm")),
+        new("signature", "\uE70F", Ui.T("signature")),
+        new("security", "\uE72E", Ui.T("privacyAndPin")),
+        new("storage", "\uE8B7", Ui.T("offlineStorage")),
+        new("shortcuts", "\uE765", Ui.T("keyboardShortcuts")),
+        new("about", "\uE946", Ui.T("about")),
     ];
 
     public SettingsWindow(
@@ -68,7 +68,7 @@ internal sealed class SettingsWindow : Window
         this.onSignatureUpdated = onSignatureUpdated;
 
         Owner = owner;
-        Title = "Mail Bebest — Կարգավորումներ";
+        Title = Ui.T("mailBebestSettings");
         Width = 860;
         Height = 620;
         MinWidth = 720;
@@ -98,7 +98,7 @@ internal sealed class SettingsWindow : Window
         var leftStack = new DockPanel();
         leftDock.Child = leftStack;
 
-        var title = new TextBlock { Text = "Կարգավորումներ", FontSize = 20, FontWeight = FontWeights.Bold, Margin = new Thickness(8, 0, 0, 12) };
+        var title = new TextBlock { Text = Ui.T("settings"), FontSize = 20, FontWeight = FontWeights.Bold, Margin = new Thickness(8, 0, 0, 12) };
         DockPanel.SetDock(title, Dock.Top);
         leftStack.Children.Add(title);
 
@@ -112,9 +112,9 @@ internal sealed class SettingsWindow : Window
         };
         var pStack = new StackPanel();
         int acctCount = (api.HasSession ? 1 : 0) + api.DirectAccounts.Count;
-        pStack.Children.Add(new TextBlock { Text = "Իմ պրոֆիլները", FontWeight = FontWeights.SemiBold, FontSize = 14 });
+        pStack.Children.Add(new TextBlock { Text = Ui.T("myProfiles"), FontWeight = FontWeights.SemiBold, FontSize = 14 });
         pStack.Children.Add(new TextBlock {
-            Text = api.HasSession ? $"Smart Tech PM · {acctCount} հաշիվ" : $"{acctCount} միացված փոստարկղ",
+            Text = api.HasSession ? Ui.T("pmAccountCount", acctCount) : Ui.T("mailboxCount", acctCount),
             FontSize = 12,
             Foreground = (Brush)(Resources["muted"] ?? Brushes.Gray),
             Margin = new Thickness(0, 2, 0, 0),
@@ -209,23 +209,23 @@ internal sealed class SettingsWindow : Window
 
     void RenderGlobal()
     {
-        Header("Գլոբալ կարգավորումներ", "Արտաքին տեսք, գործարկում և աշխատանքային ռեժիմ։");
+        Header(Ui.T("generalSettings"), Ui.T("appearanceStartupAndBehavior"));
         var stack = new StackPanel();
 
-        var dark = new CheckBox { Content = "Մութ թեմա (Dark mode)", IsChecked = prefs.DarkTheme, Margin = new Thickness(0, 0, 0, 10) };
-        var tray = new CheckBox { Content = "Փակելիս թողնել ծանուցումների գոտում (Tray)", IsChecked = prefs.Tray, Margin = new Thickness(0, 0, 0, 10) };
-        var startup = new CheckBox { Content = "Գործարկել Windows-ի հետ", IsChecked = DesktopOptions.IsLaunchWithWindowsEnabled(), Margin = new Thickness(0, 0, 0, 14) };
+        var dark = new CheckBox { Content = Ui.T("darkMode"), IsChecked = prefs.DarkTheme, Margin = new Thickness(0, 0, 0, 10) };
+        var tray = new CheckBox { Content = Ui.T("keepInSystemTrayWhenClosed"), IsChecked = prefs.Tray, Margin = new Thickness(0, 0, 0, 10) };
+        var startup = new CheckBox { Content = Ui.T("startWithWindows"), IsChecked = DesktopOptions.IsLaunchWithWindowsEnabled(), Margin = new Thickness(0, 0, 0, 14) };
 
         stack.Children.Add(dark);
         stack.Children.Add(tray);
         stack.Children.Add(startup);
-        var save = new Button { Content = "Պահպանել փոփոխությունները", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
+        var save = new Button { Content = Ui.T("saveChanges"), Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
         save.Click += (_, _) => {
             prefs.DarkTheme = dark.IsChecked == true;
             prefs.Tray = tray.IsChecked == true;
             try { DesktopOptions.SetLaunchWithWindows(startup.IsChecked == true); } catch { }
             SaveAndNotify();
-            MessageBox.Show(this, "Կարգավորումները պահպանվեցին։", "Mail Bebest");
+            MessageBox.Show(this, Ui.T("settingsSaved"), "Mail Bebest");
         };
         stack.Children.Add(save);
         contentPanel.Children.Add(Card(stack));
@@ -233,17 +233,17 @@ internal sealed class SettingsWindow : Window
 
     void RenderAccounts()
     {
-        Header("Հաշիվներ", "Կառավարեք ձեր կորպորատիվ bebest.am և ուղղակի IMAP/SMTP փոստարկղերը։");
+        Header(Ui.T("accounts"), Ui.T("manageWorkMailboxesOnBebestAm"));
         var listStack = new StackPanel();
         if (api.HasSession) {
-            listStack.Children.Add(new TextBlock { Text = "✓ Smart Tech PM (bebest.am) — միացված է", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
+            listStack.Children.Add(new TextBlock { Text = Ui.T("bebestPmBebestAmConnected"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
         } else {
-            listStack.Children.Add(new TextBlock { Text = "bebest.am հաշիվը միացված չէ։", Foreground = (Brush)(Resources["muted"] ?? Brushes.Gray), Margin = new Thickness(0, 0, 0, 8) });
+            listStack.Children.Add(new TextBlock { Text = Ui.T("noBebestAmAccountConnected"), Foreground = (Brush)(Resources["muted"] ?? Brushes.Gray), Margin = new Thickness(0, 0, 0, 8) });
         }
 
         foreach (var d in api.DirectAccounts) {
             var row = new DockPanel { Margin = new Thickness(0, 6, 0, 6) };
-            var delBtn = new Button { Content = "Հեռացնել", Foreground = Brushes.Firebrick, Padding = new Thickness(10, 4, 10, 4) };
+            var delBtn = new Button { Content = Ui.T("remove"), Foreground = Brushes.Firebrick, Padding = new Thickness(10, 4, 10, 4) };
             DockPanel.SetDock(delBtn, Dock.Right);
             string id = d.Id;
             delBtn.Click += async (_, _) => {
@@ -255,7 +255,7 @@ internal sealed class SettingsWindow : Window
             listStack.Children.Add(row);
         }
 
-        var addBtn = new Button { Content = "＋ Ավելացնել նոր հաշիվ / փոստարկղ", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 0) };
+        var addBtn = new Button { Content = Ui.T("addAccountOrMailbox"), Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 12, 0, 0) };
         addBtn.Click += (_, _) => { Close(); onAddAccount(); };
         listStack.Children.Add(addBtn);
         contentPanel.Children.Add(Card(listStack));
@@ -263,20 +263,20 @@ internal sealed class SettingsWindow : Window
 
     void RenderNotifications()
     {
-        Header("Ծանուցումներ և համաժամացում", "Ընտրեք նոր նամակների ստուգման հաճախականությունը (BlueMail ռեժիմներ)։");
+        Header(Ui.T("notificationsAndSync"), Ui.T("chooseHowOftenToCheckFor"));
         var stack = new StackPanel();
-        var notify = new CheckBox { Content = "Ցուցադրել Windows ծանուցումներ նոր նամակների և թարմացումների համար", IsChecked = prefs.Notify, Margin = new Thickness(0, 0, 0, 12) };
+        var notify = new CheckBox { Content = Ui.T("showWindowsNotificationsForNewMail"), IsChecked = prefs.Notify, Margin = new Thickness(0, 0, 0, 12) };
         var syncCombo = new ComboBox { Width = 320, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 14) };
-        syncCombo.Items.Add(new ComboBoxItem { Tag = "push", Content = "Direct Push (ակնթարթային՝ 15 վրկ)" });
-        syncCombo.Items.Add(new ComboBoxItem { Tag = "fetch", Content = "Frequent Fetch (հաճախակի՝ 1 րոպե)" });
-        syncCombo.Items.Add(new ComboBoxItem { Tag = "manual", Content = "Manual (միայն ձեռքով թարմացնելիս)" });
+        syncCombo.Items.Add(new ComboBoxItem { Tag = "push", Content = Ui.T("checkEvery15Seconds") });
+        syncCombo.Items.Add(new ComboBoxItem { Tag = "fetch", Content = Ui.T("checkEveryMinute") });
+        syncCombo.Items.Add(new ComboBoxItem { Tag = "manual", Content = Ui.T("onlyWhenRefreshedManually") });
         syncCombo.SelectedItem = syncCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == prefs.SyncMode) ?? syncCombo.Items[0];
-        var save = new Button { Content = "Պահպանել", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
+        var save = new Button { Content = Ui.T("save"), Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
         save.Click += (_, _) => {
             prefs.Notify = notify.IsChecked == true;
             prefs.SyncMode = (syncCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "push";
             SaveAndNotify();
-            MessageBox.Show(this, "Ծանուցումների ռեժիմը թարմացվեց։", "Mail Bebest");
+            MessageBox.Show(this, Ui.T("notificationPreferencesUpdated"), "Mail Bebest");
         };
         stack.Children.Add(notify);
         stack.Children.Add(syncCombo);
@@ -286,10 +286,10 @@ internal sealed class SettingsWindow : Window
 
     void RenderContacts()
     {
-        Header("Խմբեր և Կոնտակտներ", "Smart Tech PM բազայի բոլոր աշխատակիցների և փոստարկղերի ավտոմատ ընթերցում։");
+        Header(Ui.T("groupsAndContacts"), Ui.T("syncEmployeesAndMailboxesFromThe"));
         var stack = new StackPanel();
         var autoRead = new CheckBox {
-            Content = "Ավտոմատ կարդալ Smart Tech PM բազայի բոլոր էլ․ հասցեները Կոնտակտներ բաժնում",
+            Content = Ui.T("showEmailAddressesFromBebestPm"),
             IsChecked = prefs.SyncContactsFromDb,
             Margin = new Thickness(0, 0, 0, 12),
         };
@@ -297,8 +297,8 @@ internal sealed class SettingsWindow : Window
         int dbCount = (cached["directory"] as JsonArray)?.Count ?? 0;
         int recentCount = (cached["recent"] as JsonArray)?.Count ?? 0;
         stack.Children.Add(autoRead);
-        stack.Children.Add(new TextBlock { Text = $"Բազայից համաժամացված կոնտակտներ՝ {dbCount} · Վերջին զրուցակիցներ՝ {recentCount}", Margin = new Thickness(0, 0, 0, 12) });
-        var btn = new Button { Content = "Պահպանել և թարմացնել կոնտակտները", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
+        stack.Children.Add(new TextBlock { Text = Ui.T("directoryContacts0RecentContacts1", dbCount, recentCount), Margin = new Thickness(0, 0, 0, 12) });
+        var btn = new Button { Content = Ui.T("saveAndRefreshContacts"), Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
         btn.Click += (_, _) => {
             prefs.SyncContactsFromDb = autoRead.IsChecked == true;
             SaveAndNotify();
@@ -311,11 +311,11 @@ internal sealed class SettingsWindow : Window
 
     void RenderCalendar()
     {
-        Header("Օրացույց և Smart Tech PM", "Կապ Smart Tech PM հաշվի, առաջադրանքների վերջնաժամկետների և հանդիպումների հետ։");
+        Header(Ui.T("calendarAndBebestPm"), Ui.T("linkYourBebestPmAccountDeadlines"));
         var stack = new StackPanel();
-        stack.Children.Add(new TextBlock { Text = $"Սերվեր՝ {api.WebOrigin}", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+        stack.Children.Add(new TextBlock { Text = Ui.T("server0", api.WebOrigin), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
         stack.Children.Add(new TextBlock {
-            Text = "Օրացույցն ու Առաջադրանքները սինխրոնիզացվում են ձեր bebest.am հաշվից և պահպանվում են անցանց դիտման համար՝ ձեր օգտահաշվի գաղտնագրված պահոցում։",
+            Text = Ui.T("calendarHint"),
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)(Resources["SubTextBrush"] ?? Brushes.Gray),
         });
@@ -324,10 +324,10 @@ internal sealed class SettingsWindow : Window
 
     void RenderSignature()
     {
-        Header("Ստորագրություն", "3-լեզու կորպորատիվ ստորագրություն (AM / RU / EN / Ավտո) Smart Tech PM-ից։");
+        Header(Ui.T("signature"), Ui.T("companySignatureFromBebestPmIn"));
         var stack = new StackPanel();
         var langCombo = new ComboBox { Width = 240, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 10) };
-        var choices = new (string K, string L)[] { ("auto", "Ավտո"), ("am", "Հայերեն (AM)"), ("ru", "Русский (RU)"), ("en", "English (EN)"), ("none", "Առանց ստորագրության") };
+        var choices = new (string K, string L)[] { ("auto", Ui.T("auto")), ("am", "Հայերեն (AM)"), ("ru", "Русский (RU)"), ("en", "English (EN)"), ("none", Ui.T("noSignature")) };
         foreach (var (k, l) in choices) langCombo.Items.Add(new ComboBoxItem { Tag = k, Content = l });
         string curLang = signatureInfo?.Str("accountLang") is { Length: > 0 } al ? al : "auto";
         langCombo.SelectedItem = langCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(x => (string)x.Tag == curLang) ?? langCombo.Items[0];
@@ -338,32 +338,32 @@ internal sealed class SettingsWindow : Window
         void RefreshPreview()
         {
             string chosen = (langCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
-            if (chosen == "none") { previewBox.Text = "Ստորագրություն չի ավելացվի։"; return; }
+            if (chosen == "none") { previewBox.Text = Ui.T("noSignatureWillBeAdded"); return; }
             string eff = chosen == "auto" ? (signatureInfo?.Str("effectiveLang") is { Length: > 0 } ef ? ef : "am") : chosen;
             string txt = signatureInfo?["previews"]?[eff]?.Str("text") ?? "";
-            previewBox.Text = txt.Length > 0 ? txt : "Ստորագրությունը կկազմվի սերվերի կորպորատիվ ձևանմուշով։";
+            previewBox.Text = txt.Length > 0 ? txt : Ui.T("yourCompanySignatureWillUseThe");
         }
         langCombo.SelectionChanged += (_, _) => RefreshPreview();
         RefreshPreview();
 
-        var save = new Button { Content = "Պահպանել ստորագրությունը", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = api.HasSession };
+        var save = new Button { Content = Ui.T("saveSignature"), Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left, IsEnabled = api.HasSession };
         save.Click += async (_, _) => {
             save.IsEnabled = false;
             try {
                 string chosen = (langCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
                 var updated = await api.UpdateSignatureAsync(chosen, phoneBox.Text.Trim());
                 onSignatureUpdated(updated);
-                MessageBox.Show(this, "Ստորագրությունը պահպանվեց bebest.am-ում։", "Mail Bebest");
+                MessageBox.Show(this, Ui.T("signatureSavedOnBebestAm"), "Mail Bebest");
             } catch (Exception ex) {
-                MessageBox.Show(this, "Սխալ՝ " + ex.Message, "Mail Bebest");
+                MessageBox.Show(this, Ui.T("error") + ex.Message, "Mail Bebest");
             } finally {
                 save.IsEnabled = api.HasSession;
             }
         };
 
-        stack.Children.Add(new TextBlock { Text = "Լեզու", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+        stack.Children.Add(new TextBlock { Text = Ui.T("signatureLanguage"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         stack.Children.Add(langCombo);
-        stack.Children.Add(new TextBlock { Text = "Հեռախոսահամար (ըստ ցանկության)", FontWeight = FontWeights.SemiBold });
+        stack.Children.Add(new TextBlock { Text = Ui.T("phoneNumberOptional"), FontWeight = FontWeights.SemiBold });
         stack.Children.Add(phoneBox);
         stack.Children.Add(previewBox);
         stack.Children.Add(save);
@@ -372,31 +372,31 @@ internal sealed class SettingsWindow : Window
 
     void RenderSecurity()
     {
-        Header("Գաղտնիություն և անվտանգություն", "Հավելվածի PIN կողպեք, Windows DPAPI + AES-256-GCM գաղտնագրում և տվյալների պաշտպանություն։");
+        Header(Ui.T("privacyAndSecurity"), Ui.T("appPinLockWindowsDpapiAnd"));
 
         var pinStack = new StackPanel();
         pinStack.Children.Add(new TextBlock {
-            Text = prefs.HasPasscode ? "🔒 Կողպման PIN կոդը ՄԻԱՑՎԱԾ է։" : "🔓 Կողպման PIN կոդը միացված չէ։",
+            Text = prefs.HasPasscode ? Ui.T("pinLockIsOn") : Ui.T("pinLockIsOff"),
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 8),
         });
         var pinBox = new PasswordBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 10) };
-        pinStack.Children.Add(new TextBlock { Text = "Նոր PIN կոդ (առնվազն 4 նիշ)", FontSize = 12 });
+        pinStack.Children.Add(new TextBlock { Text = Ui.T("newPinAtLeast4Characters"), FontSize = 12 });
         pinStack.Children.Add(pinBox);
         var pinRow = new StackPanel { Orientation = Orientation.Horizontal };
-        var setPin = new Button { Content = prefs.HasPasscode ? "Թարմացնել PIN-ը" : "Միացնել PIN կողպեք", Style = (Style)Resources["Blue"], Margin = new Thickness(0, 0, 8, 0) };
+        var setPin = new Button { Content = prefs.HasPasscode ? Ui.T("changePin") : Ui.T("enablePinLock"), Style = (Style)Resources["Blue"], Margin = new Thickness(0, 0, 8, 0) };
         setPin.Click += (_, _) => {
             try {
                 prefs.SetPasscode(pinBox.Password);
                 pinBox.Clear();
                 SaveAndNotify();
                 RenderSecurity();
-                MessageBox.Show(this, "PIN կողպեքը միացվեց (PBKDF2-SHA256)։", "Mail Bebest");
+                MessageBox.Show(this, Ui.T("pinLockEnabledPbkdf2Sha256"), "Mail Bebest");
             } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Mail Bebest"); }
         };
         pinRow.Children.Add(setPin);
         if (prefs.HasPasscode) {
-            var remPin = new Button { Content = "Անջատել PIN-ը" };
+            var remPin = new Button { Content = Ui.T("disablePin") };
             remPin.Click += (_, _) => {
                 prefs.ClearPasscode();
                 SaveAndNotify();
@@ -408,17 +408,17 @@ internal sealed class SettingsWindow : Window
         contentPanel.Children.Add(Card(pinStack));
 
         var infoStack = new StackPanel();
-        infoStack.Children.Add(new TextBlock { Text = "Անվտանգության շերտեր", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+        infoStack.Children.Add(new TextBlock { Text = Ui.T("securityLayers"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
         infoStack.Children.Add(new TextBlock {
-            Text = "• Տեղային պահոց՝ AES-256-GCM + Windows DPAPI CurrentUser + խիստ օգտահաշվի NTFS ACL\n"
-                 + "• Ծրագրի ֆայլերը՝ մեկուսացված տվյալների պանակից (" + (Program.IsInstalledInProgramFiles ? "Program Files պաշտպանված պանակ" : Program.InstallFolder.TrimEnd('\\')) + ")\n"
-                 + "• Հղումների ստուգում՝ թույլատրվում են միայն ստուգված HTTPS հղումները",
+            Text = Ui.T("storageProtection")
+                 + Ui.T("appIsolation") + (Program.IsInstalledInProgramFiles ? Ui.T("protectedProgramFilesFolder") : Program.InstallFolder.TrimEnd('\\')) + ")\n"
+                 + Ui.T("linkChecksOnlyVerifiedHttpsLinks"),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 12),
         });
-        var signOut = new Button { Content = "Դուրս գալ բոլոր հաշիվներից և մաքրել պահոցը", Foreground = Brushes.Firebrick, HorizontalAlignment = HorizontalAlignment.Left };
+        var signOut = new Button { Content = Ui.T("signOutOfAllAccountsAnd"), Foreground = Brushes.Firebrick, HorizontalAlignment = HorizontalAlignment.Left };
         signOut.Click += (_, _) => {
-            if (MessageBox.Show(this, "Դուրս գալ և ջնջե՞լ այս սարքում պահպանված գաղտնագրված նամակներն ու մուտքերը։", "Mail Bebest", MessageBoxButton.YesNo) == MessageBoxResult.Yes) {
+            if (MessageBox.Show(this, Ui.T("signOutAndDeleteEncryptedMail"), "Mail Bebest", MessageBoxButton.YesNo) == MessageBoxResult.Yes) {
                 Close();
                 onSignOutAll();
             }
@@ -429,30 +429,30 @@ internal sealed class SettingsWindow : Window
 
     void RenderStorage()
     {
-        Header("Անցանց հիշողություն և աշխատանքային պանակ", "Պաշտպանված ծրագրային պանակ (Program Files) և գաղտնագրված անհատական պահոց։");
+        Header(Ui.T("offlineStorageAndWorkingFolder"), Ui.T("protectedProgramFilesFolderAndEncrypted"));
         var stack = new StackPanel();
         var (files, bytes) = api.Inbox.GetStorageStats();
-        stack.Children.Add(new TextBlock { Text = $"Ծրագրի տեղադրման պանակ (Սահմանափակ / Read-only): {Program.InstallFolder}", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
-        stack.Children.Add(new TextBlock { Text = $"Օգտատիրոջ գաղտնագրված աշխատանքային պանակ: {api.Inbox.VaultFolder}", TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
-        stack.Children.Add(new TextBlock { Text = $"Պահպանված գաղտնագրված ֆայլեր՝ {files} ({bytes / 1024.0:0.0} ԿԲ)", Margin = new Thickness(0, 0, 0, 14) });
+        stack.Children.Add(new TextBlock { Text = Ui.T("installFolder", Program.InstallFolder), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+        stack.Children.Add(new TextBlock { Text = Ui.T("workFolder", api.Inbox.VaultFolder), TextWrapping = TextWrapping.Wrap, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+        stack.Children.Add(new TextBlock { Text = Ui.T("encryptedFiles", files, bytes / 1024.0), Margin = new Thickness(0, 0, 0, 14) });
 
-        stack.Children.Add(new TextBlock { Text = "Նամակների համաժամացման խորություն", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
+        stack.Children.Add(new TextBlock { Text = Ui.T("mailSyncRange"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) });
         var periodCombo = new ComboBox { Width = 260, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 12) };
-        periodCombo.Items.Add(new ComboBoxItem { Tag = "2w", Content = "Վերջին 2 շաբաթը (30 նամակ)" });
-        periodCombo.Items.Add(new ComboBoxItem { Tag = "1m", Content = "Վերջին 1 ամիսը (50 նամակ)" });
-        periodCombo.Items.Add(new ComboBoxItem { Tag = "3m", Content = "Վերջին 3 ամիսը (80 նամակ)" });
-        periodCombo.Items.Add(new ComboBoxItem { Tag = "all", Content = "Առավելագույն պատմություն (100 նամակ)" });
+        periodCombo.Items.Add(new ComboBoxItem { Tag = "2w", Content = Ui.T("last2Weeks30Messages") });
+        periodCombo.Items.Add(new ComboBoxItem { Tag = "1m", Content = Ui.T("lastMonth50Messages") });
+        periodCombo.Items.Add(new ComboBoxItem { Tag = "3m", Content = Ui.T("last3Months80Messages") });
+        periodCombo.Items.Add(new ComboBoxItem { Tag = "all", Content = Ui.T("maximumHistory100Messages") });
         periodCombo.SelectedItem = periodCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == prefs.SyncPeriod) ?? periodCombo.Items[0];
 
         var row = new StackPanel { Orientation = Orientation.Horizontal };
-        var syncBtn = new Button { Content = "Հիշել և համաժամացնել հիմա", Style = (Style)Resources["Blue"], Margin = new Thickness(0, 0, 8, 0) };
+        var syncBtn = new Button { Content = Ui.T("saveAndSyncNow"), Style = (Style)Resources["Blue"], Margin = new Thickness(0, 0, 8, 0) };
         syncBtn.Click += (_, _) => {
             prefs.SyncPeriod = (periodCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "2w";
             SaveAndNotify();
             onSyncNow();
             Close();
         };
-        var clearBtn = new Button { Content = "Մաքրել քեշավորված նամակները" };
+        var clearBtn = new Button { Content = Ui.T("clearCachedMail") };
         clearBtn.Click += (_, _) => {
             api.Inbox.ClearCacheOnly();
             RenderStorage();
@@ -466,17 +466,17 @@ internal sealed class SettingsWindow : Window
 
     void RenderShortcuts()
     {
-        Header("Ստեղնաշարի դյուրանցումներ", "Արագ գործողություններ Mail Bebest-ում։");
+        Header(Ui.T("keyboardShortcuts"), Ui.T("quickActionsInMailBebest"));
         var stack = new StackPanel();
         var items = new[] {
-            "Ctrl + N  —  Նոր նամակ",
-            "Ctrl + R  —  Պատասխանել ուղարկողին",
-            "Ctrl + Shift + R  —  Պատասխանել բոլորին",
-            "Ctrl + U  —  Նշել կարդացված / չկարդացված",
-            "Ctrl + F  —  Որոնում նամակներում / կոնտակտներում",
-            "F5  —  Թարմացնել և համաժամացնել",
-            "Delete  —  Տեղափոխել աղբարկղ",
-            "Ctrl + L  —  Կողպել հավելվածը PIN կոդով",
+            Ui.T("ctrlNNewMessage"),
+            Ui.T("ctrlRReplyToSender"),
+            Ui.T("ctrlShiftRReplyAll"),
+            Ui.T("ctrlUMarkReadUnread"),
+            Ui.T("ctrlFSearchMailContacts"),
+            Ui.T("f5RefreshAndSync"),
+            Ui.T("deleteMoveToTrash"),
+            Ui.T("ctrlLLockAppWithPin"),
         };
         foreach (var line in items)
             stack.Children.Add(new TextBlock { Text = line, Margin = new Thickness(0, 0, 0, 8), FontSize = 13.5 });
@@ -485,16 +485,16 @@ internal sealed class SettingsWindow : Window
 
     void RenderAbout()
     {
-        Header("Mail Bebest", "Smart Tech LLC — Պաշտպանված կորպորատիվ փոստ և Smart Tech PM հաճախորդ։");
+        Header("Mail Bebest", Ui.T("smartTechLlcSecureCompanyEmail"));
         var stack = new StackPanel();
         stack.Children.Add(new TextBlock { Text = appVersionLabel, FontSize = 18, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 0, 6) });
         stack.Children.Add(new TextBlock {
             Text = Program.IsInstalledInProgramFiles
-                ? "✓ Տեղադրված է Program Files պաշտպանված համակարգային պանակում (PerMachine MSI)։"
-                : $"Աշխատում է պանակից՝ {Program.InstallFolder}",
+                ? Ui.T("installedInTheProtectedProgramFiles")
+                : Ui.T("runningFrom", Program.InstallFolder),
             Margin = new Thickness(0, 0, 0, 12),
         });
-        var updBtn = new Button { Content = "↻ Ստուգել հեռակա թարմացումները հիմա", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
+        var updBtn = new Button { Content = Ui.T("checkForAppUpdatesNow"), Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
         updBtn.Click += (_, _) => { Close(); onCheckUpdates(); };
         stack.Children.Add(updBtn);
         contentPanel.Children.Add(Card(stack));

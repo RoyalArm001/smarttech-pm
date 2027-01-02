@@ -24,7 +24,7 @@ internal sealed class Composer : Window
     readonly WrapPanel files = new();
     readonly TextBlock attMeta = new() { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
     readonly TextBlock error = new() { Foreground = Brushes.Firebrick, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6) };
-    readonly Button send = new() { Content = "Ուղարկել", MinWidth = 130 };
+    readonly Button send = new() { Content = Ui.T("send"), MinWidth = 130 };
     readonly MailApi api;
     readonly Account sender;
     readonly JsonNode? signatureInfo;
@@ -40,7 +40,7 @@ internal sealed class Composer : Window
     {
         this.api = api;
         this.sender = sender;
-        this.signatureInfo = signature;
+        this.signatureInfo = sender.IsDirect ? null : signature;
         bool isReply = mode is ComposeMode.Reply or ComposeMode.ReplyAll;
         replyId = isReply ? original.Str("messageId") : "";
         var origRefs = original.Str("references");
@@ -53,10 +53,10 @@ internal sealed class Composer : Window
         if (!string.IsNullOrWhiteSpace(initialBody)) body.Text = initialBody;
 
         Title = (mode switch {
-            ComposeMode.Reply => "Պատասխան",
-            ComposeMode.ReplyAll => "Պատասխան բոլորին",
-            ComposeMode.Forward => "Փոխանցում",
-            _ => "Նոր նամակ",
+            ComposeMode.Reply => Ui.T("replyTitle"),
+            ComposeMode.ReplyAll => Ui.T("replyAll"),
+            ComposeMode.Forward => Ui.T("forwardTitle"),
+            _ => Ui.T("newMessage"),
         }) + "   •   " + sender.Email;
         Width = 760; Height = 670; MinWidth = 560; MinHeight = 520;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -70,7 +70,7 @@ internal sealed class Composer : Window
         DockPanel.SetDock(bar, Dock.Bottom); panel.Children.Add(bar);
         DockPanel.SetDock(send, Dock.Right); bar.Children.Add(send);
         send.Click += async (_, _) => await Send();
-        var attach = new Button { Content = "＋  Կցել ֆայլ" };
+        var attach = new Button { Content = Ui.T("attachDesktop") };
         attach.Click += (_, _) => Attach();
         bar.Children.Add(attach); bar.Children.Add(attMeta); bar.Children.Add(error);
 
@@ -82,15 +82,17 @@ internal sealed class Composer : Window
         };
         var sigStack = new StackPanel();
         var sigTop = new DockPanel();
-        sigTop.Children.Add(new TextBlock { Text = "Ստորագրություն", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 12, 0) });
-        sigLang.ItemsSource = new[] {
-            new SigChoice("auto", "Ավտո"),
+        sigTop.Children.Add(new TextBlock { Text = Ui.T("signature"), VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 12, 0) });
+        sigLang.ItemsSource = sender.IsDirect ? new[] {
+            new SigChoice("auto", Ui.T("mySignature")), new SigChoice("none", Ui.T("noSignature")),
+        } : new[] {
+            new SigChoice("auto", Ui.T("auto")),
             new SigChoice("am", "Հայերեն (AM)"),
             new SigChoice("ru", "Русский (RU)"),
             new SigChoice("en", "English (EN)"),
-            new SigChoice("none", "Առանց ստորագրության"),
+            new SigChoice("none", Ui.T("noSignature")),
         };
-        string defLang = signature?.Str("accountLang") is { Length: > 0 } al ? al : "auto";
+        string defLang = signatureInfo?.Str("accountLang") is { Length: > 0 } al ? al : "auto";
         sigLang.SelectedItem = sigLang.Items.OfType<SigChoice>().FirstOrDefault(s => s.Key == defLang) ?? sigLang.Items[0];
         sigLang.SelectionChanged += (_, _) => UpdateSigPreview();
         sigTop.Children.Add(sigLang);
@@ -103,11 +105,11 @@ internal sealed class Composer : Window
         var top = new StackPanel();
         DockPanel.SetDock(top, Dock.Top); panel.Children.Add(top);
         var senderBar = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
-        var contactsPickBtn = new Button { Content = "📇 Կոնտակտներ", Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
+        var contactsPickBtn = new Button { Content = Ui.T("contactsIcon"), Padding = new Thickness(10, 4, 10, 4), FontSize = 12 };
         DockPanel.SetDock(contactsPickBtn, Dock.Right);
         contactsPickBtn.Click += (_, _) => OpenContactsPicker(contactsPickBtn);
         senderBar.Children.Add(contactsPickBtn);
-        senderBar.Children.Add(new TextBlock { Text = "Ուղարկող՝ " + sender.Email, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+        senderBar.Children.Add(new TextBlock { Text = Ui.T("from") + sender.Email, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
         top.Children.Add(senderBar);
         void Row(string label, TextBox field)
         {
@@ -115,7 +117,7 @@ internal sealed class Composer : Window
             row.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Width = 92 });
             row.Children.Add(field); top.Children.Add(row);
         }
-        Row("Ում", to); Row("Պատճեն (Cc)", cc); Row("Թեմա", subject);
+        Row(Ui.T("to"), to); Row(Ui.T("copyCc"), cc); Row(Ui.T("subject"), subject);
         top.Children.Add(new ScrollViewer { MaxHeight = 86, Content = files, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         panel.Children.Add(body);
 
@@ -158,7 +160,7 @@ internal sealed class Composer : Window
         Closing += (_, e) => {
             if (sending) { e.Cancel = true; return; }
             if (!sent && (paths.Count > 0 || initial != (to.Text, cc.Text, subject.Text, body.Text)))
-                e.Cancel = MessageBox.Show(this, "Փակե՞լ առանց նամակն ուղարկելու։", "Mail Bebest", MessageBoxButton.YesNo) != MessageBoxResult.Yes;
+                e.Cancel = MessageBox.Show(this, Ui.T("closeWithoutSendingTheMessage"), "Mail Bebest", MessageBoxButton.YesNo) != MessageBoxResult.Yes;
         };
     }
 
@@ -181,7 +183,7 @@ internal sealed class Composer : Window
             menu.Items.Add(item);
         }
         if (menu.Items.Count == 0) {
-            menu.Items.Add(new MenuItem { Header = "Կոնտակտներ դեռ բեռնված չեն", IsEnabled = false });
+            menu.Items.Add(new MenuItem { Header = Ui.T("contactsHaveNotLoadedYet"), IsEnabled = false });
         }
         menu.PlacementTarget = anchor;
         menu.IsOpen = true;
@@ -191,12 +193,17 @@ internal sealed class Composer : Window
     {
         var chosen = (sigLang.SelectedItem as SigChoice)?.Key ?? "auto";
         if (chosen == "none" || signatureInfo?.Yes("enabled") == false) {
-            sigPreview.Text = "Ստորագրություն չի ավելացվի։";
+            sigPreview.Text = Ui.T("noSignatureWillBeAdded");
+            return;
+        }
+        if (sender.IsDirect) {
+            var personal = api.DirectSignature(sender);
+            sigPreview.Text = personal.Length > 0 ? personal : Ui.T("noSignatureSet");
             return;
         }
         var key = chosen == "auto" ? (signatureInfo.Str("effectiveLang") is { Length: > 0 } ef ? ef : "am") : chosen;
         var text = signatureInfo?["previews"]?[key]?.Str("text") ?? "";
-        sigPreview.Text = text.Length > 0 ? text : "Կորպորատիվ ստորագրությունը կավելացվի ուղարկման ժամանակ (" + key.ToUpperInvariant() + ")։";
+        sigPreview.Text = text.Length > 0 ? text : Ui.T("theCompanySignatureWillBeAdded") + key.ToUpperInvariant() + ")";
     }
 
     void UpdateAttachmentSummary()
@@ -204,7 +211,7 @@ internal sealed class Composer : Window
         long bytes = 0;
         foreach (var p in paths) { try { bytes += new FileInfo(p).Length; } catch { /* ignore */ } }
         double mb = bytes / 1048576.0;
-        attMeta.Text = paths.Count == 0 ? "0 / 10 ֆայլ" : $"{paths.Count} / 10 ֆայլ · {mb:0.1} / 12 ՄԲ";
+        attMeta.Text = paths.Count == 0 ? Ui.T("noAttachments") : Ui.T("attachmentCount", paths.Count, mb);
     }
 
 #if DEBUG
@@ -227,7 +234,7 @@ internal sealed class Composer : Window
         if (dialog.ShowDialog(this) != true) return;
         foreach (string path in dialog.FileNames) {
             if (paths.Contains(path)) continue;
-            if (paths.Count == 10) { error.Text = "Կարելի է կցել մինչև 10 ֆայլ։"; break; }
+            if (paths.Count == 10) { error.Text = Ui.T("youCanAttachUpTo10"); break; }
             paths.Add(path);
             var chip = new Button {
                 Content = Path.GetFileName(path) + "  ×",
@@ -247,15 +254,15 @@ internal sealed class Composer : Window
     {
         if (sending) return;
         if (new[] { to, subject, body }.Any(t => string.IsNullOrWhiteSpace(t.Text))) {
-            error.Text = "Լրացրեք հասցեն, թեման և նամակի տեքստը։"; return;
+            error.Text = Ui.T("enterARecipientSubjectAndMessage"); return;
         }
-        sending = true; IsEnabled = false; error.Text = "Ուղարկվում է…";
+        sending = true; IsEnabled = false; error.Text = Ui.T("sending");
         try {
             var attachments = new List<(string Filename, byte[] Data)>();
             long size = 0;
             foreach (string path in paths) {
                 size += new FileInfo(path).Length;
-                if (size > 12 * 1024 * 1024) throw new MailError("Կցորդները միասին չպետք է գերազանցեն 12 ՄԲ-ը։");
+                if (size > 12 * 1024 * 1024) throw new MailError(Ui.T("attachmentsCannotExceed12MbIn"));
                 attachments.Add((Path.GetFileName(path), await File.ReadAllBytesAsync(path)));
             }
             var chosenSig = (sigLang.SelectedItem as SigChoice)?.Key ?? "auto";
@@ -273,8 +280,8 @@ internal sealed class Composer : Window
             );
             sent = true;
         } catch (MailError e) { error.Text = e.Message; }
-          catch (Exception e) when (e is IOException or UnauthorizedAccessException) { error.Text = "Չհաջողվեց կարդալ կցորդը։"; }
-          catch (Exception) { error.Text = "Ստուգեք ուղարկված նամակները՝ կրկնակի ուղարկելուց խուսափելու համար։"; }
+          catch (Exception e) when (e is IOException or UnauthorizedAccessException) { error.Text = Ui.T("couldNotReadTheAttachment"); }
+          catch (Exception) { error.Text = Ui.T("checkSentBeforeTryingAgainTo"); }
         finally { sending = false; IsEnabled = true; }
         if (sent) DialogResult = true;
     }

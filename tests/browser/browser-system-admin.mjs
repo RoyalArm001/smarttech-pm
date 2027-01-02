@@ -367,28 +367,28 @@ try {
       const pop = document.querySelector('#quickAppsPopover');
       const r = pop.getBoundingClientRect();
       return {
-        product: pop.querySelector('.top-apps-sub')?.textContent,
-        installers: Array.from(pop.querySelectorAll('[data-app-dl="windows"] .top-apps-name, [data-app-dl="android"] .top-apps-name'), el => el.textContent),
+        text: pop.textContent.replace(/\s+/g, ' ').trim(),
+        legacyLabels: pop.querySelectorAll('.top-apps-sub, .top-apps-name, .top-apps-size').length,
         winSvg: Boolean(pop.querySelector('[data-app-dl="windows"] svg.top-apps-svg')),
+        macSvg: Boolean(pop.querySelector('[data-app-dl="mac"] svg.top-apps-svg')),
+        linuxSvg: Boolean(pop.querySelector('[data-app-dl="linux"] svg.top-apps-svg')),
         phoneSvg: Boolean(pop.querySelector('[data-app-dl="android"] svg.top-apps-svg')),
-        pwaSvg: Boolean(pop.querySelector('[data-app-dl="pwa"] svg.top-apps-svg')),
-        mailPwaSvg: Boolean(pop.querySelector('[data-app-dl="mail-pwa"] svg.top-apps-svg')),
         leftOk: r.left >= 0,
         rightOk: r.right <= window.innerWidth + 1,
-        widthOk: r.width > 180,
+        widthOk: r.width >= 160,
       };
     });
     assert.deepEqual(appItems, {
-      product: 'Bebest PM և Mail Bebest՝ մեկ հավելվածում',
-      installers: ['Bebest PM — Windows', 'Bebest PM — Android'],
+      text: '',
+      legacyLabels: 0,
       winSvg: true,
+      macSvg: true,
+      linuxSvg: true,
       phoneSvg: true,
-      pwaSvg: true,
-      mailPwaSvg: true,
       leftOk: true,
       rightOk: true,
       widthOk: true,
-    }, `Topbar download popover must render Windows/Phone/PWA SVGs cleanly (${vp.tag})`);
+    }, `Topbar download popover must render pure Windows/macOS/Linux/Android SVGs without MB/filename text (${vp.tag})`);
     if (shotDir) {
       await page.screenshot({ path: path.join(shotDir, `topbar-apps-${vp.tag}.png`) });
     }
@@ -440,6 +440,51 @@ try {
   await aPage.evaluate(() => { location.hash = 'setup'; });
   await aPage.waitForFunction(() => location.hash !== '#setup');
   await admCtx.close();
+
+  // Android APK WebView mode: no PWA/download controls, docked topbar flush at top=0, bottom dock flush at bottom
+  const apkCtx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    locale: 'hy-AM',
+    userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 BebestPM-Android/2.9 BebestShell/1',
+  });
+  const apkPage = await apkCtx.newPage();
+  apkPage.setDefaultTimeout(15000);
+  apkPage.on('pageerror', e => errors.push(`apk-pageerror: ${e.message}`));
+  await apkPage.goto(origin);
+  await apkPage.locator('#nativeSuiteMenu').waitFor({state:'visible'});
+  if (shotDir) await apkPage.screenshot({path:path.join(shotDir,'apk-login.png')});
+  await apkPage.locator('#loginForm input[name=email]').fill('employee@example.invalid');
+  await apkPage.locator('#loginPassword').fill(pw);
+  await apkPage.locator('#loginForm button[type=submit]').click();
+  await apkPage.locator('#app').waitFor({ state: 'visible' });
+  await apkPage.locator('#mobileDock').waitFor({ state: 'visible' });
+  await apkPage.waitForTimeout(260);
+  const apkMetrics = await apkPage.evaluate(() => {
+    const topbar = document.querySelector('#preferences.top-bar')?.getBoundingClientRect();
+    const dock = document.querySelector('#mobileDock')?.getBoundingClientRect();
+    const dlBtn = document.querySelector('#quickInstallPwaBtn');
+    const banner = document.querySelector('#pwaInstallBanner');
+    return {
+      nativeAttr: document.documentElement.dataset.nativeApp,
+      dlVisible: Boolean(dlBtn && dlBtn.offsetParent !== null && !dlBtn.hidden),
+      bannerVisible: Boolean(banner && !banner.hidden && banner.offsetParent !== null),
+      topbarTop: topbar ? Math.round(topbar.top) : -1,
+      dockBottomGap: dock ? Math.round(window.innerHeight - dock.bottom) : -1,
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+    };
+  });
+  assert.equal(await apkPage.locator('#nativeSuiteMenu').getAttribute('href'), 'bebest-app://menu');
+  assert.equal(await apkPage.locator('#topBarBrand').isVisible(), false);
+  assert.equal(apkMetrics.nativeAttr, 'android');
+  assert.equal(apkMetrics.dlVisible, false, 'APK WebView must hide web download button');
+  assert.equal(apkMetrics.bannerVisible, false, 'APK WebView must hide PWA install banner');
+  assert.ok(apkMetrics.topbarTop >= 0 && apkMetrics.topbarTop <= 1, `APK topbar should dock at top=0 (got ${apkMetrics.topbarTop})`);
+  assert.ok(Math.abs(apkMetrics.dockBottomGap) <= 2, `APK mobileDock should sit flush at bottom (gap=${apkMetrics.dockBottomGap})`);
+  assert.equal(apkMetrics.overflow, false, 'APK mobile view should have no horizontal overflow');
+  if (shotDir) {
+    await apkPage.screenshot({ path: path.join(shotDir, 'apk-webview-after.png') });
+  }
+  await apkCtx.close();
 
   assert.deepEqual(errors, []);
   console.log('browser-system-admin PASS');

@@ -113,7 +113,7 @@ public partial class MainWindow
             Suite.Visibility = Visibility.Visible;
             if (PmPanel.IsVisible && !testing) _ = LoadPm();
         } else {
-            PasscodeError.Text = "Սխալ PIN կոդ։ Փորձեք նորից։";
+            PasscodeError.Text = Ui.T("incorrectPinTryAgain");
             PasscodeInput.SelectAll();
         }
     }
@@ -149,7 +149,7 @@ public partial class MainWindow
     async void SyncContactsClick(object sender, RoutedEventArgs e)
     {
         await SyncDirectoryContactsAsync(false);
-        Feedback("Կոնտակտները թարմացվել են բազայից։");
+        Feedback(Ui.T("contactsUpdatedFromTheDirectory"));
     }
 
     void ContactSearchChanged(object sender, TextChangedEventArgs e) => RefreshContactsUi();
@@ -170,8 +170,8 @@ public partial class MainWindow
             ContactDetailAvatar.Background = new BrushConverter().ConvertFromString(c.Tint) as Brush
                 ?? (Brush)(Resources["AccentSoftBrush"] ?? Brushes.LightBlue);
         }
-        ContactDetailSub.Text = c.Subtitle.Length > 0 ? c.Subtitle : (c.Source == "corporate" ? "Կորպորատիվ կոնտակտ" : "Վերջին զրուցակից");
-        ContactDetailLastMail.Text = c.LastSubject.Length > 0 ? $"Վերջին նամակ՝ «{c.LastSubject}»" : "";
+        ContactDetailSub.Text = c.Subtitle.Length > 0 ? c.Subtitle : (c.Source == "corporate" ? Ui.T("companyContact") : Ui.T("recentContact"));
+        ContactDetailLastMail.Text = c.LastSubject.Length > 0 ? Ui.T("lastMessage0", c.LastSubject) : "";
     }
 
     void ContactRowQuickEmailClick(object sender, RoutedEventArgs e)
@@ -184,13 +184,13 @@ public partial class MainWindow
     void ContactRowQuickTaskClick(object sender, RoutedEventArgs e)
     {
         if ((sender as Button)?.Tag is not ContactEntry c) return;
-        OpenQuickTaskDialog(initialTitle: "", initialDesc: $"Կոնտակտ՝ {c.DisplayName} <{c.Email}>", assigneeId: c.UserId);
+        OpenQuickTaskDialog(initialTitle: "", initialDesc: Ui.T("contact01", c.DisplayName, c.Email), assigneeId: c.UserId);
     }
 
     void CopyContactEmailClick(object sender, RoutedEventArgs e)
     {
         if (ContactsList.SelectedItem is not ContactEntry c || string.IsNullOrWhiteSpace(c.Email)) return;
-        try { Clipboard.SetText(c.Email); Feedback($"Պատճենված է՝ {c.Email}", toast: true); }
+        try { Clipboard.SetText(c.Email); Feedback(Ui.T("copiedAddress", c.Email), toast: true); }
         catch { Feedback(c.Email, toast: true); }
     }
 
@@ -204,7 +204,7 @@ public partial class MainWindow
     void AssignTaskToContactClick(object sender, RoutedEventArgs e)
     {
         if (ContactsList.SelectedItem is not ContactEntry c) return;
-        OpenQuickTaskDialog(initialTitle: "", initialDesc: $"Կոնտակտ՝ {c.DisplayName} <{c.Email}>", assigneeId: c.UserId);
+        OpenQuickTaskDialog(initialTitle: "", initialDesc: Ui.T("contact01", c.DisplayName, c.Email), assigneeId: c.UserId);
     }
 
     internal async Task SyncPmStateAsync()
@@ -236,8 +236,8 @@ public partial class MainWindow
         if (PmKpiContacts != null) PmKpiContacts.Text = contactsCnt.ToString();
         if (PmUserSummary != null) {
             PmUserSummary.Text = meName.Length > 0
-                ? $"{meName} ({meEmail})  ·  Նախագծեր՝ {projects.Count}  ·  Ակտիվ առաջադրանքներ՝ {openCnt}"
-                : "Աշխատեք ձեր Smart Tech PM հաշվով և անցեք Mail Bebest մեկ սեղմումով։";
+                ? Ui.T("accountSummary", meName, meEmail, projects.Count, openCnt)
+                : Ui.T("useYourBebestPmAccountAnd");
         }
         if (PmProjectsList != null) PmProjectsList.ItemsSource = projects;
         if (TasksList != null) {
@@ -259,7 +259,7 @@ public partial class MainWindow
     async void RefreshPmModuleClick(object sender, RoutedEventArgs e)
     {
         await SyncPmStateAsync();
-        Feedback("Օրացույցն ու առաջադրանքները թարմացվել են։");
+        Feedback(Ui.T("calendarAndTasksUpdated"));
     }
 
     void OpenWebPmClick(object sender, RoutedEventArgs e) => ShowSection(true);
@@ -277,7 +277,7 @@ public partial class MainWindow
         await Run(async () => {
             await api.CompletePmTaskAsync(task.Id);
             await SyncPmStateAsync();
-            Feedback($"Առաջադրանքը «{task.Title}» ավարտված է։");
+            Feedback(Ui.T("task0Completed", task.Title));
         });
     }
 
@@ -288,7 +288,7 @@ public partial class MainWindow
         string from = Letter.Name(current.Items("from").FirstOrDefault());
         string snippet = current.Str("text");
         if (snippet.Length > 600) snippet = snippet[..600] + "…";
-        OpenQuickTaskDialog(subj, $"Նամակից ({from}):\n\n{snippet}", null);
+        OpenQuickTaskDialog(subj, Ui.T("fromEmail01", from, snippet), null);
     }
 
     void NewPmTaskClick(object sender, RoutedEventArgs e) => OpenQuickTaskDialog("", "", pmMeId > 0 ? pmMeId : null);
@@ -296,15 +296,15 @@ public partial class MainWindow
     void OpenQuickTaskDialog(string initialTitle, string initialDesc, long? assigneeId)
     {
         if (!api.HasSession) {
-            Feedback("Առաջադրանք ստեղծելու համար մուտք գործեք bebest.am հաշվով։", true);
+            Feedback(Ui.T("signInWithBebestAmTo"), true);
             return;
         }
         if (pmProjects.Count == 0) {
-            Feedback("Նախ թարմացրեք նախագծերը Smart Tech PM-ից։", true);
+            Feedback(Ui.T("refreshProjectsFromBebestPmFirst"), true);
             return;
         }
         var dlg = new Window {
-            Title = "Նոր առաջադրանք Smart Tech PM-ում",
+            Title = Ui.T("newTaskInBebestPm"),
             Width = 520,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
@@ -325,16 +325,16 @@ public partial class MainWindow
         };
         var dueBox = new TextBox { Text = DateTime.Today.AddDays(2).ToString("yyyy-MM-dd") + " 18:00", Margin = new Thickness(0, 4, 0, 14) };
 
-        root.Children.Add(new TextBlock { Text = "Նախագիծ", FontWeight = FontWeights.SemiBold });
+        root.Children.Add(new TextBlock { Text = Ui.T("project"), FontWeight = FontWeights.SemiBold });
         root.Children.Add(projCombo);
-        root.Children.Add(new TextBlock { Text = "Առաջադրանքի վերնագիր", FontWeight = FontWeights.SemiBold });
+        root.Children.Add(new TextBlock { Text = Ui.T("taskTitle"), FontWeight = FontWeights.SemiBold });
         root.Children.Add(titleBox);
-        root.Children.Add(new TextBlock { Text = "Նկարագրություն", FontWeight = FontWeights.SemiBold });
+        root.Children.Add(new TextBlock { Text = Ui.T("description"), FontWeight = FontWeights.SemiBold });
         root.Children.Add(descBox);
-        root.Children.Add(new TextBlock { Text = "Վերջնաժամկետ (YYYY-MM-DD HH:MM)", FontWeight = FontWeights.SemiBold });
+        root.Children.Add(new TextBlock { Text = Ui.T("dueDateYyyyMmDdHh"), FontWeight = FontWeights.SemiBold });
         root.Children.Add(dueBox);
 
-        var createBtn = new Button { Content = "Ստեղծել առաջադրանք", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Right };
+        var createBtn = new Button { Content = Ui.T("createTask"), Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Right };
         createBtn.Click += async (_, _) => {
             if (string.IsNullOrWhiteSpace(titleBox.Text)) return;
             long pid = (long)(projCombo.SelectedItem as ComboBoxItem)!.Tag;
@@ -343,7 +343,7 @@ public partial class MainWindow
                 await api.CreatePmTaskAsync(pid, titleBox.Text.Trim(), descBox.Text.Trim(), "medium", assigneeId ?? (pmMeId > 0 ? pmMeId : null), dueBox.Text.Trim());
                 dlg.DialogResult = true;
                 await SyncPmStateAsync();
-                Feedback("Առաջադրանքը ստեղծվեց Smart Tech PM-ում։");
+                Feedback(Ui.T("taskCreatedInBebestPm"));
             } catch (Exception ex) {
                 MessageBox.Show(dlg, ex.Message, "Smart Tech PM");
             } finally {

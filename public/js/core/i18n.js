@@ -2,6 +2,7 @@
 
 (() => {
   const entries = [
+    ['Оставаться в системе на этом личном устройстве', 'Stay signed in on this personal device', 'Հիշել մուտքն այս անձնական սարքում'],
     ['Скачать приложение', 'Download application', 'Ներբեռնել հավելվածը'],
     ['Bebest PM и Mail Bebest в одном приложении', 'Bebest PM and Mail Bebest in one app', 'Bebest PM և Mail Bebest՝ մեկ հավելվածում'],
     ['Bebest PM — Windows', 'Bebest PM — Windows', 'Bebest PM — Windows'],
@@ -15,8 +16,12 @@
     ['Установить в браузер / на экран', 'Install in browser / home screen', 'Տեղադրել դիտարկիչում / էկրանին'],
     ['Открыть Mail Bebest в браузере', 'Open Mail Bebest in browser', 'Բացել Mail Bebest-ը դիտարկիչում'],
     ['Скачивание Bebest PM для Windows…', 'Downloading Bebest PM for Windows…', 'Bebest PM-ը Windows-ի համար ներբեռնվում է…'],
+    ['Скачивание Bebest PM для macOS…', 'Downloading Bebest PM for macOS…', 'Bebest PM-ը macOS-ի համար ներբեռնվում է…'],
+    ['Скачивание Bebest PM для Linux…', 'Downloading Bebest PM for Linux…', 'Bebest PM-ը Linux-ի համար ներբեռնվում է…'],
     ['Скачивание Bebest PM для Android…', 'Downloading Bebest PM for Android…', 'Bebest PM-ը Android-ի համար ներբեռնվում է…'],
     ['Установщик Windows пока не загружен', 'Windows installer is not uploaded yet', 'Windows տեղադրիչը դեռ վերբեռնված չէ'],
+    ['Установщик macOS пока не загружен', 'macOS installer is not uploaded yet', 'macOS տեղադրիչը դեռ վերբեռնված չէ'],
+    ['Установщик Linux пока не загружен', 'Linux installer is not uploaded yet', 'Linux տեղադրիչը դեռ վերբեռնված չէ'],
     ['APK-файл пока не загружен', 'APK file is not uploaded yet', 'APK ֆայլը դեռ վերբեռնված չէ'],
     ['Обновлений не найдено: установлена актуальная версия', 'No updates found: you are on the latest version', 'Թարմացումներ չեն գտնվել․ արդի տարբերակն արդեն տեղադրված է'],
     ['Ошибка проверки', 'Check error', 'Ստուգման սխալ'],
@@ -470,6 +475,11 @@
     ['Новый проект', 'New project', 'Նոր նախագիծ'],
     ['Начало', 'Start date', 'Սկիզբ'],
     ['Бюджет, $', 'Budget, $', 'Բյուջե, $'],
+    ['Папка в облаке', 'Cloud folder', 'Ամպային պանակ'],
+    ['Общий почтовый ящик компании для MCP / Claude', 'Shared company mailbox for MCP / Claude', 'Ընկերության ընդհանուր փոստարկղ MCP / Claude-ի համար'],
+    ['Отдельный пароль приложения', 'Separate app password', 'Հավելվածի առանձին գաղտնաբառ'],
+    ['Разрешить отправку писем через MCP (по умолчанию выключено)', 'Allow sending emails via MCP (disabled by default)', 'Թույլատրել նամակների ուղարկում MCP-ով (լռելյայն անջատված է)'],
+    ['Разрешить подключение личных ящиков сотрудников в MCP (не рекомендуется; по умолчанию отключено)', 'Allow connecting employees personal mailboxes to MCP (not recommended; disabled by default)', 'Թույլատրել աշխատակիցների անձնական փոստարկղերի միացումը MCP-ում (խորհուրդ չի տրվում․ լռելյայն անջատված է)'],
     ['Задача', 'Task', 'Առաջադրանք'],
     ['Задача (только просмотр)', 'Task (read only)', 'Առաջադրանք (միայն դիտում)'],
     ['Новая задача', 'New task', 'Նոր առաջադրանք'],

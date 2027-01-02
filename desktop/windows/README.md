@@ -1,4 +1,4 @@
-# Bebest PM V2.7 · Windows x64
+# Bebest PM V2.8 · Windows x64 (նախապատրաստում)
 
 Միակ տեղադրիչը `dist/windows/BebestPM-win.msi` է։ Այն նախատեսված է ամբողջ համակարգչի համար (Program Files, ադմինիստրատորի հաստատմամբ)։ PM-ի համար անհրաժեշտ են Microsoft Edge WebView2 Runtime և ինտերնետ կապ։
 
@@ -19,10 +19,28 @@
 - Անվտանգություն. «Դուրս գալ հաշվից»-ը կամ ադմինի կողմից հասանելիության հանումը մաքրում է տեղային գաղտնագրված ցուցակը, նշանը և պահպանված նամակները։
 - Կարգավորումներում կարելի է փոխել ծանուցումների գոտում պահելը, մուգ/բաց թեման, նոր նամակների ծանուցումը և Windows-ի հետ գործարկումը։
 
-## Հավաքում և ստուգում
+## Հավաքում և ստորագրում
 
-Windows x64 համակարգում անհրաժեշտ են .NET 10 SDK և PowerShell։ Նախագծի արմատից գործարկեք `.\desktop\windows\build.ps1`։ Օգտագործվում է [Velopack](https://docs.velopack.io/getting-started/csharp) 1.2.161։ Հավաքումը տեղադրիչի կողքին պահում է թարմացման `-full.nupkg` փաթեթը և `releases.win.json` ցանկը։ Հրապարակային տարածման համար նախատեսեք թվային ստորագրում։
+Հրապարակված 2.7 տարբերակը ստորագրված չէ։ 2.8-ի տեղադրիչի համար պահանջվում է վստահելի Code Signing վկայական։ Windows x64-ում տեղադրեք .NET 10 SDK և PowerShell։ Առանց ստորագրման բանալու տեղական ստուգման համար գործարկեք `dotnet build desktop/windows -c Debug`։ Այն չի ստեղծում տարածման MSI։
 
-Windows-ի համարակալումն անկախ է PM-ից։ `MailBebest.csproj`-ում `2.7.0`-ը ցուցադրվում է որպես `V2.7`։ Համապատասխան `mail-win-v2.7` թեգի ուղարկումը գործարկում է `.github/workflows/mail-windows.yml`-ը և թարմացնում է `mail-windows` GitHub թողարկումը։
+### Տեղական ստորագրում
 
-Տեղադրված ծրագիրը գործարկվելիս և վեց ժամը մեկ ստուգում է `https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/` հասցեն և հուշում է նոր տարբերակի առկայության մասին։
+Ընտրեք կազմակերպության անունով տրված, գործող վկայականը `Cert:\CurrentUser\My` պահոցից։ Սարքային կրիչի դեպքում նախ տեղադրեք թողարկողի ծրագրակազմը։ Մասնավոր բանալին պետք է հասանելի լինի Windows-ի ստորագրման ծառայությանը։ Հրամանի համար օգտագործեք վկայականի հանրային նույնացուցիչը։ Բանալին ու գաղտնաբառը մի՛ տեղադրեք նախագծում։
+
+```powershell
+Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Select-Object Subject, Thumbprint, NotAfter
+.\desktop\windows\build.ps1 -CertificateThumbprint '<վկայականի 40 նիշանոց նույնացուցիչ>'
+```
+
+`/sha1` պարամետրով SignTool-ն ընտրում է վկայականը։ Ֆայլերն ու ժամանակադրոշմը ստորագրվում են SHA-256-ով։ Հավաքումը կիրառում է [Velopack-ի ստորագրումը](https://docs.velopack.io/packaging/signing) փաթեթավորման ընթացքում։
+
+### GitHub Actions
+
+1. Պատրաստեք [Microsoft Artifact Signing](https://learn.microsoft.com/en-us/azure/trusted-signing/how-to-signing-integrations) հաշիվ և **Public Trust** պրոֆիլ՝ հաստատված հրատարակչի անունով։ Հասանելիությունը կախված է երկրի և կազմակերպության իրավասությունից։
+2. GitHub-ի `windows-signing` միջավայրում սահմանափակեք հասանելիությունը թողարկման հաստատված թագերով։ Azure-ում սահմանեք GitHub OIDC կապը `repo:RoyalArm001/smarttech-pm:environment:windows-signing` նույնացուցիչով։ Ինքնությանը տվեք միայն տվյալ պրոֆիլով ստորագրելու իրավունքը։ Օգտագործեք ստորագրման առանձին ինքնություն։
+3. Միջավայրի փոփոխականներն են `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `BEBEST_SIGNING_ENDPOINT` (Azure-ի տարածաշրջանային HTTPS հասցեն), `BEBEST_SIGNING_ACCOUNT`, `BEBEST_SIGNING_PROFILE`։ **Պահոցի մակարդակում** սահմանեք `BEBEST_SIGNING_PUBLISHER`՝ հանրային վկայականի ամբողջ `Subject` դաշտը ճիշտ հերթականությամբ, ինչպես վերադարձնում է Windows-ը։ Այն պետք է հասանելի լինի հավաքման և հրապարակման երկու աշխատանքներին։
+4. Միայն կարգավորումից և թողարկման հաստատումից հետո ուղարկեք տարբերակին համապատասխան թագը, օրինակ՝ `mail-win-v2.8`։ `.github/workflows/mail-windows.yml`-ը գործարկում է `build.ps1 -AzureSigning` և վերստուգում է ներբեռնված արդյունքները հրապարակումից առաջ։
+
+`verify-release.ps1`-ը ստուգում է MSI-ի անունը, տարբերակն ու տեղադրման տեսակը, թարմացման չափն ու SHA-256-ը, MSI-ի և փաթեթի ներսում գտնվող MailBebest.exe, MailBebest.dll ու Squirrel.exe ֆայլերի Authenticode ստորագրությունները, հրատարակչի անունն ու ժամանակադրոշմները։ Ձախողման դեպքում հրապարակումը կանգ է առնում։ Արդեն հրապարակված փաթեթներին փոփոխություններ չեն կիրառվում։
+
+Տեղադրված ծրագիրը գործարկվելիս և վեց ժամը մեկ ստուգում է `mail-windows` թողարկումը։ [Microsoft SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)-ը կարող է նախազգուշացնել նաև նոր ստորագրված հավաքման դեպքում։

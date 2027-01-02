@@ -341,8 +341,13 @@ try {
   // Sign in and verify it opens directly into #mail despite startView='board'
   await deskPage.locator('#loginForm input[name=email]').fill('mailpwa-admin@example.invalid');
   await deskPage.locator('#loginPassword').fill(password);
+  const rememberLogin = deskPage.locator('#staySignedIn');
+  assert.equal(await rememberLogin.isChecked(), false);
+  await rememberLogin.check();
   await deskPage.locator('#loginForm button[type=submit]').click();
   await deskPage.locator('.wm-workspace').waitFor({ state: 'visible', timeout: 8000 });
+  const rememberedSid = (await deskPage.context().cookies(origin)).find(cookie => cookie.name === 'sid');
+  assert.ok(rememberedSid?.httpOnly && rememberedSid.value.startsWith('r1.') && rememberedSid.expires > Date.now() / 1000 + 4 * 86400);
   await deskPage.locator('.wm-msg-item').first().waitFor({ state: 'visible', timeout: 8000 });
 
   const setup = path.join(app.cfg.appRoot, 'dist', 'windows', 'BebestPM-win.msi');

@@ -13,6 +13,7 @@ internal sealed class DesktopOptions
     static string FilePath => Path.Combine(Program.Data, "settings.json");
     public bool Tray { get; set; } = true;
     public bool Notify { get; set; } = true;
+    public string AppLanguage { get; set; } = "";
     public bool DarkTheme { get; set; } = false;
     public string SyncMode { get; set; } = "push";
     public string SyncPeriod { get; set; } = "2w";
@@ -36,10 +37,10 @@ internal sealed class DesktopOptions
     };
 
     internal string SyncPeriodLabel => SyncPeriod switch {
-        "1m" => "1 ամիս",
-        "3m" => "3 ամիս",
-        "all" => "Ամբողջը",
-        _ => "2 շաբաթ",
+        "1m" => Ui.T("oneMonth"),
+        "3m" => Ui.T("threeMonths"),
+        "all" => Ui.T("fullRange"),
+        _ => Ui.T("twoWeeks"),
     };
 
     internal bool HasPasscode => !string.IsNullOrEmpty(LockPasscodeSalt) && !string.IsNullOrEmpty(LockPasscodeHash);
@@ -47,7 +48,7 @@ internal sealed class DesktopOptions
     internal void SetPasscode(string pin)
     {
         string clean = (pin ?? "").Trim();
-        if (clean.Length < 4) throw new ArgumentException("PIN կոդը պետք է լինի առնվազն 4 նիշ");
+        if (clean.Length < 4) throw new ArgumentException(Ui.T("pinMustBeAtLeast4"));
         byte[] salt = RandomNumberGenerator.GetBytes(16);
         byte[] hash = Rfc2898DeriveBytes.Pbkdf2(clean, salt, 100_000, HashAlgorithmName.SHA256, 32);
         LockPasscodeSalt = Convert.ToBase64String(salt);

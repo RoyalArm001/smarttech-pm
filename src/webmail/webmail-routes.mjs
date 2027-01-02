@@ -6,14 +6,16 @@ import { Readable } from 'node:stream';
 import { RAW_RESPONSE } from '../core/http.mjs';
 import { canActorManageSecurity, hasPermission, isAdminOrAbove, isMissingSchemaError, isSuperAdmin } from '../auth/rbac.mjs';
 import { emailStr, HttpError, oneOf, pickAllowed, rejectUnknownFields, str } from '../core/validation.mjs';
-import { sendMailWithSmtp, verifySmtpConnectionWithConfig } from '../mail/mail.mjs';
+import { buildWebmailMessage, sendMailWithSmtp, verifySmtpConnectionWithConfig } from '../mail/mail.mjs';
 import { TtlLruCache } from '../integrations/integrations-net.mjs';
 import { handleStreamingUpload, streamDecryptedFileDownload } from '../storage/storage.mjs';
 import {
   fetchImapRawMessage,
   listImapMailboxes,
   listImapMessages,
+  listImapThreads,
   moveOrDeleteImapMessage,
+  saveImapDraft,
   saveImapSentCopy,
   setImapMessageFlags,
   testImapConnection,
@@ -32,17 +34,23 @@ import {
 import {
   assertAllowedMailHost,
   assertUniqueMailAddress,
+  createOrUpdateMailEmailLink,
   deleteMailRow,
   listMailAccounts,
+  listMailEmailLinksForProject,
   readMailRow,
+  getCompanySharedMailboxCredentials,
+  getCompanySharedMailboxPolicy,
   getDecryptedMailCredentials,
   getMailSystemSettings,
   getPublicMailAccount,
   normalizeMailHostname,
   provisionMailboxViaCpanel,
+  saveCompanySharedMailbox,
   saveMailSystemSettings,
   saveUserMailAccount,
   syncMailboxPasswordViaCpanel,
+  updateCompanySharedMailboxStatus,
   updateMailAccountStatus,
 } from './webmail-store.mjs';
 
@@ -82,16 +90,21 @@ function wrapSchemaGuard(fn) {
 }
 
 function mapMailError(db, userId, err, accountId) {
+  const isCompany = accountId === 'company';
+  const markStatus = (st, errMsg) => {
+    if (isCompany) updateCompanySharedMailboxStatus(db, { status: st, lastError: errMsg });
+    else updateMailAccountStatus(db, userId, { status: st, lastError: errMsg }, accountId);
+  };
   if (err?.code === 'MAIL_AUTH_FAILED' || /535|authentication failed|invalid credentials/i.test(String(err?.message || ''))) {
-    updateMailAccountStatus(db, userId, { status: 'needs_reauth', lastError: 'Неверный логин или пароль почтового ящика' }, accountId);
+    markStatus('needs_reauth', 'Неверный логин или пароль почтового ящика');
     return new HttpError(401, 'Неверный логин или пароль почтового ящика. Обновите данные подключения.', 'MAIL_AUTH_FAILED');
   }
   if (err instanceof HttpError) {
-    if (err.status >= 500) updateMailAccountStatus(db, userId, { status: 'error', lastError: err.message }, accountId);
+    if (err.status >= 500) markStatus('error', err.message);
     return err;
   }
   const msg = String(err?.message || 'Ошибка соединения с почтовым сервером').slice(0, 220);
-  updateMailAccountStatus(db, userId, { status: 'error', lastError: msg }, accountId);
+  markStatus('error', msg);
   return new HttpError(502, `Ошибка почтового сервера: ${msg}`, 'MAIL_UPSTREAM_ERROR');
 }
 
@@ -144,7 +157,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
       (method === 'PUT' && pattern === '/api/admin/webmail/users/:id') ||
       (method === 'POST' && pattern === '/api/admin/webmail/users/:id/provision')
     );
-    if (requested && !createExtra && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requested)) {
+    if (requested && requested !== 'company' && !createExtra && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requested)) {
       throw new HttpError(400, 'Некорректный ID почтового ящика');
     }
     return handler({ ...ctx, accountId: createExtra ? crypto.randomUUID() : requested, createExtra });
@@ -195,7 +208,12 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
       }
     } catch { preferredLanguage = ''; }
     if (userRow) userRow = { ...userRow, preferredLanguage };
-    const accountRow = readMailRow(db, uid, accountId);
+    const accountRow = accountId === 'company'
+      ? (() => {
+          const p = getCompanySharedMailboxPolicy(db, cfg);
+          return p ? { email: p.email, display_name: p.displayName, signature_lang: 'auto', signature_phone: '', signature_title: '' } : null;
+        })()
+      : readMailRow(db, uid, accountId);
     let sysRow = null;
     try {
       sysRow = db.get('SELECT signature_logo_mime, signature_logo_b64 FROM mail_system_settings WHERE id = 1');
@@ -514,6 +532,12 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
 
   async function requireReadyCredentials(user, settings, accountId) {
     if (!canUseWebmail(user)) throw new HttpError(403, 'Нет доступа к корпоративной почте');
+    if (accountId === 'company') {
+      const creds = getCompanySharedMailboxCredentials(db, cfg);
+      await assertAllowedMailHost(creds.imap.host, settings, cfg, { enforceAllowList: false });
+      await assertAllowedMailHost(creds.smtp.host, settings, cfg, { enforceAllowList: false });
+      return creds;
+    }
     if (!settings.enabled) throw new HttpError(503, 'Корпоративная почта отключена администратором', 'MAIL_DISABLED');
     const creds = getDecryptedMailCredentials(db, cfg, user, settings, accountId);
     await assertAllowedMailHost(creds.imap.host, settings, cfg);
@@ -521,21 +545,25 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     return creds;
   }
 
+  function markConnectedStatus(creds, userId, accountId) {
+    if (creds.row?.status === 'connected') return;
+    if (accountId === 'company') updateCompanySharedMailboxStatus(db, { status: 'connected', lastError: '', touchChecked: true });
+    else updateMailAccountStatus(db, userId, { status: 'connected', lastError: '', touchChecked: true }, accountId);
+  }
+
   route('GET', '/api/webmail/folders', {}, folders);
   async function folders({ accountId, user, url }) {
     const settings = getMailSystemSettings(db, cfg);
     const creds = await requireReadyCredentials(user, settings, accountId);
     const forceRefresh = url.searchParams.get('refresh') === '1';
-    const cacheKey = `${user.id}:${accountId}:folders`;
+    const cacheKey = `${accountId === 'company' ? 'company' : user.id}:${accountId}:folders`;
     if (!forceRefresh) {
       const hit = foldersCache.get(cacheKey);
       if (hit) return { folders: hit, email: creds.email };
     }
     try {
       const folders = await listImapMailboxes(creds.imap);
-      if (creds.row.status !== 'connected') {
-        updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true }, accountId);
-      }
+      markConnectedStatus(creds, user.id, accountId);
       foldersCache.set(cacheKey, folders);
       return { folders, email: creds.email };
     } catch (err) {
@@ -553,11 +581,11 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     const q = String(url.searchParams.get('q') || '').trim().slice(0, 160);
     const refresh = url.searchParams.get('refresh') === '1';
 
-    const cacheKey = `${user.id}:${accountId}:list:${mailbox}:${page}:${pageSize}:${q}`;
+    const cacheKey = `${accountId === 'company' ? 'company' : user.id}:${accountId}:list:${mailbox}:${page}:${pageSize}:${q}`;
     if (!refresh) {
       const hit = msgListCache.get(cacheKey);
       if (hit) {
-        if (interactive && mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
+        if (interactive && accountId !== 'company' && mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
           recordInteractiveInboxBaseline(db, user.id, accountId, hit.messages);
         }
         return hit;
@@ -565,14 +593,32 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     }
     try {
       const data = await listImapMessages(creds.imap, { mailbox, page, pageSize, query: q });
-      if (creds.row.status !== 'connected') {
-        updateMailAccountStatus(db, user.id, { status: 'connected', lastError: '', touchChecked: true }, accountId);
-      }
-      if (interactive && mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
+      markConnectedStatus(creds, user.id, accountId);
+      if (interactive && accountId !== 'company' && mailbox.toUpperCase() === 'INBOX' && !q && page === 1) {
         recordInteractiveInboxBaseline(db, user.id, accountId, data.messages);
       }
       msgListCache.set(cacheKey, data);
       return data;
+    } catch (err) {
+      throw mapMailError(db, user.id, err, accountId);
+    }
+  }
+
+  async function listThreads({ accountId, user, mailbox = 'INBOX', limit = 40, query = '', unansweredOnly = false, minWaitingWorkingDays = 0, timeZone = 'Asia/Yerevan' }) {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings, accountId);
+    try {
+      const data = await listImapThreads(creds.imap, {
+        mailbox: String(mailbox || 'INBOX').replace(/[\r\n\0]/g, '').trim().slice(0, 120) || 'INBOX',
+        ownEmail: creds.email,
+        limit,
+        query,
+        unansweredOnly: Boolean(unansweredOnly),
+        minWaitingWorkingDays: Number(minWaitingWorkingDays || 0),
+        timeZone: timeZone || 'Asia/Yerevan',
+      });
+      markConnectedStatus(creds, user.id, accountId);
+      return { ...data, email: creds.email };
     } catch (err) {
       throw mapMailError(db, user.id, err, accountId);
     }
@@ -968,8 +1014,8 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
       actorUserId: user.id,
       actorRole: user.access,
       action: 'webmail.sent',
-      targetType: 'user',
-      targetId: String(user.id),
+      targetType: accountId === 'company' ? 'company_mailbox' : 'user',
+      targetId: accountId === 'company' ? 'company' : String(user.id),
       status: 'success',
       ipAddress: ip,
       userAgent,
@@ -977,6 +1023,62 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     });
 
     return { ok: true, messageId: sendRes.messageId, recipients: sendRes.recipients, savedSentCopy: sentCopy.saved };
+  }
+
+  async function createDraft({ accountId, user, body, ip, userAgent }) {
+    const settings = getMailSystemSettings(db, cfg);
+    const creds = await requireReadyCredentials(user, settings, accountId);
+    rejectUnknownFields(body || {}, ['to', 'cc', 'subject', 'text', 'inReplyTo', 'references', 'signatureLang', 'mailbox']);
+    const to = body?.to ? str(body.to, 'Кому', { max: 1000 }) : '';
+    const cc = body?.cc ? str(body.cc, 'Копия (Cc)', { max: 1000 }) : '';
+    const subject = str(body?.subject, 'Тема', { required: true, max: 300 });
+    const text = str(body?.text, 'Текст черновика', { required: true, max: 100_000 });
+    const inReplyTo = body?.inReplyTo ? String(body.inReplyTo).replace(/[\r\n]/g, '').trim().slice(0, 300) : '';
+    const references = body?.references ? String(body.references).replace(/[\r\n]/g, '').trim().slice(0, 1000) : '';
+    const signatureLang = body?.signatureLang ? String(body.signatureLang).trim().toLowerCase() : 'none';
+    const mailbox = body?.mailbox ? String(body.mailbox).replace(/[\r\n\0]/g, '').trim().slice(0, 120) : '';
+
+    const sigCtx = loadUserSignatureContext(user.id, accountId);
+    const logoAsset = signatureLang !== 'none' ? getActiveCompanyLogoAsset(sigCtx.sysRow, cfg) : null;
+    const outbound = buildOutboundMailBodies({
+      plainTextBody: text,
+      userRow: sigCtx.userRow || user,
+      accountRow: { ...(sigCtx.accountRow || {}), email: creds.email, display_name: creds.displayName },
+      settings,
+      signatureLang,
+      uiLang: sigCtx.userRow?.preferredLanguage || '',
+      logoBuffer: logoAsset?.buffer,
+      logoMime: logoAsset?.mimeType,
+      hasLogo: Boolean(logoAsset?.buffer?.length),
+    });
+
+    const mime = buildWebmailMessage({
+      from: creds.smtp.from,
+      to,
+      cc,
+      subject,
+      text: outbound.text,
+      html: outbound.html,
+      inlineImages: outbound.inlineImages,
+      inReplyTo,
+      references,
+      allowEmptyRecipients: true,
+    });
+    const draftRes = await saveImapDraft(creds.imap, mime.raw, { mailbox });
+    markConnectedStatus(creds, user.id, accountId);
+    clearUserMailCaches(user.id);
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.draft_created',
+      targetType: accountId === 'company' ? 'company_mailbox' : 'user',
+      targetId: accountId === 'company' ? 'company' : String(user.id),
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: { mailbox: draftRes.mailbox, subject },
+    });
+    return { ok: true, saved: true, mailbox: draftRes.mailbox, messageId: mime.messageId, recipients: mime.recipients };
   }
 
   route('POST', '/api/webmail/messages/:uid/prepare-task', { maxBodyBytes: 8 * 1024 }, prepareTask);
@@ -1088,10 +1190,110 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
       });
     }
     const logoUrl = `/api/v1/webmail/signature/logo?v=${settings.signatureCustomLogo ? 'custom' : 'default'}`;
+    const companyMailbox = getCompanySharedMailboxPolicy(db, cfg);
     return {
       settings: { ...settings, signatureLogoUrl: logoUrl },
+      companyMailbox,
       accounts,
     };
+  });
+
+  route('GET', '/api/admin/webmail/company-mailbox', { roles: ['super_admin'] }, () => {
+    return { companyMailbox: getCompanySharedMailboxPolicy(db, cfg) };
+  });
+
+  route('PUT', '/api/admin/webmail/company-mailbox', { roles: ['super_admin'], maxBodyBytes: 16 * 1024 }, async ({ user, body, ip, userAgent }) => {
+    rejectUnknownFields(body || {}, [
+      'enabled', 'email', 'displayName', 'username', 'password', 'clearPassword',
+      'imapHost', 'imapPort', 'imapSecurity',
+      'smtpHost', 'smtpPort', 'smtpSecurity',
+      'mcpSendEnabled', 'mcpAllowPersonalMailboxes', 'verifyNow',
+    ]);
+    const saved = saveCompanySharedMailbox(db, cfg, user, body || {});
+    const sys = getMailSystemSettings(db, cfg);
+    await assertAllowedMailHost(saved.imapHost, sys, cfg, { enforceAllowList: false });
+    await assertAllowedMailHost(saved.smtpHost, sys, cfg, { enforceAllowList: false });
+
+    let verified = false;
+    let verificationError = '';
+    if (saved.enabled && saved.hasPassword && body?.verifyNow !== false) {
+      const creds = getCompanySharedMailboxCredentials(db, cfg);
+      try {
+        await testImapConnection(creds.imap);
+        await verifySmtpConnectionWithConfig(creds.smtp);
+        updateCompanySharedMailboxStatus(db, { status: 'connected', lastError: '', touchChecked: true });
+        verified = true;
+      } catch (err) {
+        verificationError = String(err?.message || 'Ошибка проверки общего почтового ящика').slice(0, 220);
+        updateCompanySharedMailboxStatus(db, { status: 'error', lastError: verificationError, touchChecked: true });
+        throw new HttpError(422, `Не удалось подключить общий ящик компании: ${verificationError}`, 'COMPANY_MAILBOX_VERIFY_FAILED');
+      }
+    }
+
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.company_mailbox_updated',
+      targetType: 'system',
+      targetId: 'company_shared_mailbox',
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+      details: {
+        enabled: saved.enabled,
+        email: saved.email,
+        mcpSendEnabled: saved.mcpSendEnabled,
+        mcpAllowPersonalMailboxes: saved.mcpAllowPersonalMailboxes,
+        verified,
+      },
+    });
+    return { ok: true, verified, companyMailbox: getCompanySharedMailboxPolicy(db, cfg) };
+  });
+
+  route('POST', '/api/admin/webmail/company-mailbox/test', { roles: ['super_admin'] }, async ({ user, ip, userAgent }) => {
+    const sys = getMailSystemSettings(db, cfg);
+    const creds = getCompanySharedMailboxCredentials(db, cfg);
+    await assertAllowedMailHost(creds.imap.host, sys, cfg, { enforceAllowList: false });
+    await assertAllowedMailHost(creds.smtp.host, sys, cfg, { enforceAllowList: false });
+    try {
+      const imapRes = await testImapConnection(creds.imap);
+      const smtpRes = await verifySmtpConnectionWithConfig(creds.smtp);
+      updateCompanySharedMailboxStatus(db, { status: 'connected', lastError: '', touchChecked: true });
+      db.appendAuditLog({
+        actorUserId: user.id,
+        actorRole: user.access,
+        action: 'webmail.company_mailbox_tested',
+        targetType: 'system',
+        targetId: 'company_shared_mailbox',
+        status: 'success',
+        ipAddress: ip,
+        userAgent,
+      });
+      return { ok: true, imap: imapRes, smtp: smtpRes, companyMailbox: getCompanySharedMailboxPolicy(db, cfg) };
+    } catch (err) {
+      throw mapMailError(db, user.id, err, 'company');
+    }
+  });
+
+  route('DELETE', '/api/admin/webmail/company-mailbox', { roles: ['super_admin'] }, ({ user, ip, userAgent }) => {
+    const updated = saveCompanySharedMailbox(db, cfg, user, {
+      enabled: false,
+      clearPassword: true,
+      mcpSendEnabled: false,
+      status: 'disconnected',
+      lastError: '',
+    });
+    db.appendAuditLog({
+      actorUserId: user.id,
+      actorRole: user.access,
+      action: 'webmail.company_mailbox_deleted',
+      targetType: 'system',
+      targetId: 'company_shared_mailbox',
+      status: 'success',
+      ipAddress: ip,
+      userAgent,
+    });
+    return { ok: true, companyMailbox: updated };
   });
 
   // Separate explicit approval. Discovery itself never edits the organization's host list.
@@ -1614,6 +1816,15 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
           lastCheckedAt: a.lastCheckedAt || null,
         }));
     },
-    folders, messages, readMessage, readAttachment, setFlags, moveMessage, send, prepareTask,
+    folders, messages, listThreads, readMessage, readAttachment, createDraft, setFlags, moveMessage, send, prepareTask,
+    companyPolicy() {
+      return getCompanySharedMailboxPolicy(db, cfg);
+    },
+    linkEmail(params) {
+      return createOrUpdateMailEmailLink(effectiveDb, params);
+    },
+    listProjectEmails(projectId, opts) {
+      return listMailEmailLinksForProject(effectiveDb, projectId, opts);
+    },
   });
 }

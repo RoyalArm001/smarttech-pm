@@ -184,9 +184,20 @@ internal sealed class Smoke : HttpMessageHandler
                 window.ModeManualBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 window.ManualEmail.Text = "user@smarttechllc.am";
                 await Task.Delay(50);
-                if (!window.ManualServerSummary.Text.Contains("mail.smarttechllc.am:993"))
-                    throw new Exception("Auto-discovery preview failed: " + window.ManualServerSummary.Text);
+                if (window.ManualServerFields.IsVisible || window.SenderPanel.IsVisible ||
+                    window.ManualImapHost.Text != "mail.smarttechllc.am") throw new Exception("Discovery must remain hidden");
+                window.CustomServers.IsChecked = true;
+                if (!window.ManualServerFields.IsVisible) throw new Exception("Manual servers not available");
+                window.CustomServers.IsChecked = false;
                 Capture(window, Path.Combine(output, "login-manual.png"));
+                foreach (var (code, expected) in new[] { ("ru", "Вручную"), ("en", "Manual"), ("hy", "Ձեռքով") }) {
+                    window.AppLanguage.SelectedValue = code;
+                    await Task.Delay(60);
+                    if (Ui.Language != code || window.ModeManualBtn.Content?.ToString() != expected ||
+                        window.ManualEmail.Text != "user@smarttechllc.am" || window.ManualServerFields.IsVisible)
+                        throw new Exception("Native language switch failed: " + code);
+                    Capture(window, Path.Combine(output, "manual-" + code + ".png"));
+                }
                 window.ModeBebestBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
 
                 // 1. Test 1-click browser PKCE SSO handoff
@@ -213,9 +224,18 @@ internal sealed class Smoke : HttpMessageHandler
                 var tlsExercise = await ExerciseDirectTlsAsync();
                 if (tlsExercise != 1) throw new Exception("Direct TLS loopback test failed");
                 api.DirectCertValidator = (cert, _) => cert?.Thumbprint == tlsExerciseThumbprint;
-                var directBox = await api.AddDirectAccountAsync(new DirectAccountConfig(
-                    "", "personal@example.am", "Personal", "personal@example.am", "direct-pass",
-                    "127.0.0.1", tlsImapPort, "tls", "127.0.0.1", tlsSmtpPort, "tls"), true);
+                var verified = await api.VerifyDirectAccountAsync(new DirectAccountConfig(
+                    "", "personal@example.am", "", "personal@example.am", "direct-pass",
+                    "127.0.0.1", tlsImapPort, "tls", "127.0.0.1", tlsSmtpPort, "tls"));
+                if (api.HasDirectAccounts) throw new Exception("Saved before sender confirmation");
+                window.OpenSenderStep(verified);
+                window.ManualDisplayName.Text = "Personal";
+                if (!window.ManualSignature.Text.EndsWith("Personal")) throw new Exception("Missing sender signature");
+                window.ManualSignature.Text = "Best regards, Personal";
+                window.ManualDisplayName.Text = "Personal User";
+                if (window.ManualSignature.Text != "Best regards, Personal") throw new Exception("Overwrote edited signature");
+                var directBox = window.SaveSenderStep();
+                if (api.DirectSignature(directBox) != "Best regards, Personal") throw new Exception("Signature not saved");
                 if (!directBox.IsDirect || api.DirectAccounts.Count != 1) throw new Exception("Direct account registration failed");
 
                 // Exercise Notifications setup screen + BlueMail controls
@@ -241,6 +261,15 @@ internal sealed class Smoke : HttpMessageHandler
                 window.Letters.SelectedIndex = 0;
                 await Task.Delay(250);
                 if (!window.Body.Text.Contains("11։00") || window.Files.Children.Count != 1 || window.Links.Children.Count != 1) throw new Exception("Reader");
+                var originalBody = window.Body.Text;
+                foreach (var code in new[] { "en", "ru", "hy" }) {
+                    window.AppLanguage.SelectedValue = code;
+                    await Task.Delay(80);
+                    if (window.Body.Text != originalBody || window.Heading.Text != Ui.T("inbox") ||
+                        window.Letters.SelectedIndex != 0 || window.Files.Children.Count != 1)
+                        throw new Exception("Reader changed while switching language: " + code);
+                    Capture(window, Path.Combine(output, "reader-" + code + ".png"));
+                }
                 if (!api.HasCachedBody((Account)window.Accounts.SelectedItem, ((Letter)window.Letters.SelectedItem).Row))
                     throw new Exception("Encrypted body vault did not store email");
                 byte[] rawMsgBytes = Directory.GetFiles(Path.Combine(tmp, "Work"), "*.msgbin")
@@ -335,6 +364,7 @@ internal sealed class Smoke : HttpMessageHandler
                 using var restored = new MailApi(vault, new Smoke()) { DirectCertValidator = (c, _) => c?.Thumbprint == tlsExerciseThumbprint };
                 if (restored.DirectAccounts.Count != 1) throw new Exception("Encrypted direct_accounts persistence failed");
                 await restored.Mail("status");
+                if (restored.DirectSignature(directBox) != "Best regards, Personal") throw new Exception("Restored signature mismatch");
                 window.Accounts.SelectedIndex = 1;
                 for (int count = 0; count < 100 && !window.Accounts.IsEnabled; count++) await Task.Delay(30);
                 if (api.Cached()?.Str("email") != "design@example.org") throw new Exception("Switch mailbox");
@@ -344,6 +374,9 @@ internal sealed class Smoke : HttpMessageHandler
                 };
                 compose.PrepareTest(Path.Combine(output, "mail.png"), "am");
                 if (compose.ShowDialog() != true || handler.Sends != 1) throw new Exception("Send");
+                await restored.DisconnectBebestSessionAsync(false);
+                if (restored.HasSession || !restored.HasDirectAccounts || vault.Read("direct_accounts") == "")
+                    throw new Exception("PM expiry removed direct account");
                 api.RemoveDirectAccount(directBox.Id);
                 handler.Revoked = true;
                 await window.Sync(true);

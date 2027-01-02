@@ -221,6 +221,10 @@ export function parseDavMultistatus(xmlText, { baseUrl, davRootPath }) {
       : (readXmlTag(okProp, 'getcontenttype').split(';')[0].trim() || 'application/octet-stream');
     const modifiedRaw = readXmlTag(okProp, 'getlastmodified');
     const modifiedTs = modifiedRaw ? Date.parse(modifiedRaw) : NaN;
+    const modifiedBy = readXmlTag(okProp, 'last-modified-by')
+      || readXmlTag(okProp, 'owner-display-name')
+      || readXmlTag(okProp, 'owner-id')
+      || null;
     const etag = readXmlTag(okProp, 'getetag').replace(/^W\//, '').replace(/^"|"$/g, '');
     const fileId = readXmlTag(okProp, 'fileid') || readXmlTag(okProp, 'id');
     const permissions = readXmlTag(okProp, 'permissions');
@@ -231,10 +235,12 @@ export function parseDavMultistatus(xmlText, { baseUrl, davRootPath }) {
       fileId,
       path: relPath,
       name: displayName,
+      type: isDir ? 'folder' : 'file',
       isDir,
       mimeType,
       sizeBytes,
       modifiedAt: Number.isNaN(modifiedTs) ? null : new Date(modifiedTs).toISOString(),
+      modifiedBy,
       etag,
       permissions,
       hasPreview: !isDir && (hasPreview || SAFE_INLINE_PREVIEW_MIMES.has(mimeType)),
@@ -389,6 +395,7 @@ export async function fetchNextcloudProfileAndCapabilities(
         priority: 'interactive',
         component: authComp,
         employeeId,
+        retryable: true,
         dedupeKey: `user:${capabilitiesKey}`,
         db,
       }),
@@ -404,6 +411,7 @@ export async function fetchNextcloudProfileAndCapabilities(
           priority: 'interactive',
           component: capComp,
           employeeId,
+          retryable: true,
           dedupeKey: `caps:${capabilitiesKey}`,
           db,
         })
@@ -568,6 +576,7 @@ export async function listTalkRooms(conn, cfg, { etag = '', priority = 'interact
     priority,
     component,
     employeeId: empId,
+    retryable: true,
     dedupeKey: `talk-rooms:${conn.baseUrl}:${conn.loginName}:${apiVer}:${etag}`,
     db,
   });
@@ -582,6 +591,7 @@ export async function listTalkRooms(conn, cfg, { etag = '', priority = 'interact
       priority,
       component,
       employeeId: empId,
+      retryable: true,
       dedupeKey: `talk-rooms:${conn.baseUrl}:${conn.loginName}:v1:${etag}`,
       db,
     });
@@ -696,6 +706,7 @@ export async function fetchTalkMessages(conn, cfg, {
       priority,
       component,
       employeeId: employeeId || conn.userId || 0,
+      retryable: true,
       dedupeKey: `talk-msg:${conn.baseUrl}:${conn.loginName}:${cleanToken}:${q.toString()}`,
       db,
     }
@@ -808,6 +819,9 @@ const PROPFIND_BODY = `<?xml version="1.0" encoding="UTF-8"?>
     <oc:fileid/>
     <oc:permissions/>
     <oc:size/>
+    <oc:owner-display-name/>
+    <oc:owner-id/>
+    <nc:last-modified-by/>
     <nc:has-preview/>
   </d:prop>
 </d:propfind>`;
@@ -838,6 +852,7 @@ export async function listNextcloudFiles(conn, cfg, rawPath = '/', { priority = 
     priority,
     component,
     employeeId: employeeId || conn.userId || 0,
+    retryable: true,
     dedupeKey: `dav-list:${targetUrl}:${conn.loginName}`,
     db,
   });
@@ -871,6 +886,7 @@ export async function statNextcloudFile(conn, cfg, rawPath, { db, employeeId = 0
     priority: 'interactive',
     component,
     employeeId: employeeId || conn.userId || 0,
+    retryable: true,
     dedupeKey: `dav-stat:${targetUrl}:${conn.loginName}`,
     db,
   });
@@ -882,13 +898,48 @@ export async function statNextcloudFile(conn, cfg, rawPath, { db, employeeId = 0
   return all[0];
 }
 
-export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/', limit = 40, db, employeeId = 0, component = 'files' }) {
+async function walkNextcloudTree(conn, cfg, {
+  folderPath = '/',
+  maxDepth = 5,
+  maxFolders = 60,
+  db,
+  employeeId = 0,
+  component = 'files',
+} = {}) {
+  const startPath = normalizeNextcloudPath(folderPath);
+  const visited = new Set([startPath]);
+  const queue = [{ path: startPath, depth: 0 }];
+  const allItems = [];
+  let visitedFolders = 0;
+  let truncated = false;
+
+  while (queue.length > 0) {
+    if (visitedFolders >= maxFolders) {
+      truncated = true;
+      break;
+    }
+    const current = queue.shift();
+    visitedFolders += 1;
+    const listed = await listNextcloudFiles(conn, cfg, current.path, { db, employeeId, component });
+    for (const item of listed.items) {
+      allItems.push(item);
+      if (item.isDir && current.depth + 1 < maxDepth && !visited.has(item.path)) {
+        visited.add(item.path);
+        queue.push({ path: item.path, depth: current.depth + 1 });
+      }
+    }
+  }
+  return { items: allItems, visitedFolders, truncated };
+}
+
+export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/', limit = 40, recursive = true, db, employeeId = 0, component = 'files' }) {
   const needle = String(query || '').trim();
   const normFolder = normalizeNextcloudPath(folderPath);
   if (!needle) {
     const listed = await listNextcloudFiles(conn, cfg, normFolder, { db, employeeId, component });
     return { ...listed, searchMode: 'browse' };
   }
+  const needleNorm = needle.normalize('NFC').toLocaleLowerCase();
   const davRootPath = buildDavRootPath(conn);
   const scopeHref = `/files/${davUserSegment(conn)}${normFolder === '/' ? '' : encodeDavPath(normFolder)}`;
   const boundedLimit = Math.max(1, Math.min(50, Number(limit) || 40));
@@ -908,6 +959,9 @@ export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/',
         <oc:fileid/>
         <oc:permissions/>
         <oc:size/>
+        <oc:owner-display-name/>
+        <oc:owner-id/>
+        <nc:last-modified-by/>
         <nc:has-preview/>
       </d:prop>
     </d:select>
@@ -942,25 +996,140 @@ export async function searchNextcloudFiles(conn, cfg, { query, folderPath = '/',
     priority: 'interactive',
     component,
     employeeId: employeeId || conn.userId || 0,
+    retryable: true,
     dedupeKey: `dav-search:${searchUrl}:${conn.loginName}:${scopeHref}:${needle}:${boundedLimit}`,
     db,
   });
+  const filterByUnicodeNeedle = itemsList => itemsList.filter(item => {
+    if (item.path === normFolder) return false;
+    const nameMatch = String(item.name || '').normalize('NFC').toLocaleLowerCase().includes(needleNorm);
+    const pathMatch = String(item.path || '').normalize('NFC').toLocaleLowerCase().includes(needleNorm);
+    return nameMatch || pathMatch;
+  });
   if (res.status === 207) {
-    const items = parseDavMultistatus(res.body.toString('utf8'), { baseUrl: conn.baseUrl, davRootPath })
-      .filter(item => item.path !== normFolder)
-      .slice(0, boundedLimit);
-    return { path: normFolder, items, searchMode: 'webdav_search' };
-  }
-  if ([400, 404, 405, 501].includes(res.status)) {
-    const listed = await listNextcloudFiles(conn, cfg, normFolder, { db, employeeId, component });
-    const low = needle.toLowerCase();
+    const webdavItems = parseDavMultistatus(res.body.toString('utf8'), { baseUrl: conn.baseUrl, davRootPath })
+      .filter(item => item.path !== normFolder);
+    if (webdavItems.length > 0 || !recursive) {
+      return { path: normFolder, items: webdavItems.slice(0, boundedLimit), searchMode: 'webdav_search' };
+    }
+    // WebDAV SEARCH can miss non-ASCII case folding (Russian / Armenian) or folder displaynames on some servers:
+    // perform a bounded recursive PROPFIND sweep inside the authorized folder.
+    const walked = await walkNextcloudTree(conn, cfg, {
+      folderPath: normFolder,
+      maxDepth: 5,
+      maxFolders: 40,
+      db,
+      employeeId,
+      component,
+    });
     return {
       path: normFolder,
-      items: listed.items.filter(i => i.name.toLowerCase().includes(low)).slice(0, boundedLimit),
+      items: filterByUnicodeNeedle(walked.items).slice(0, boundedLimit),
+      searchMode: 'webdav_search',
+    };
+  }
+  if ([400, 404, 405, 501].includes(res.status)) {
+    const walked = await walkNextcloudTree(conn, cfg, {
+      folderPath: normFolder,
+      maxDepth: recursive ? 5 : 1,
+      maxFolders: recursive ? 40 : 1,
+      db,
+      employeeId,
+      component,
+    });
+    return {
+      path: normFolder,
+      items: filterByUnicodeNeedle(walked.items).slice(0, boundedLimit),
       searchMode: 'folder_filter',
     };
   }
   throw mapNextcloudError(res.status, res.retryAfterSec, 'Не удалось выполнить поиск в Nextcloud Files');
+}
+
+export async function listRecentNextcloudFiles(conn, cfg, {
+  folderPath = '/',
+  since,
+  limit = 100,
+  maxDepth = 6,
+  maxFolders = 80,
+  includeFolders = true,
+  db,
+  employeeId = 0,
+  component = 'files',
+} = {}) {
+  const normFolder = normalizeNextcloudPath(folderPath);
+  const sinceRaw = String(since || '').trim();
+  const sinceMs = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(sinceRaw) ? `${sinceRaw}T00:00:00.000Z` : sinceRaw);
+  if (!sinceRaw || !Number.isFinite(sinceMs)) {
+    throw new HttpError(400, 'Укажите корректную дату/время `since` (ISO-8601 или YYYY-MM-DD)', 'INVALID_DATE');
+  }
+  const walked = await walkNextcloudTree(conn, cfg, {
+    folderPath: normFolder,
+    maxDepth: Math.max(1, Math.min(10, Number(maxDepth) || 6)),
+    maxFolders: Math.max(1, Math.min(200, Number(maxFolders) || 80)),
+    db,
+    employeeId,
+    component,
+  });
+  const boundedLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+  const items = walked.items
+    .filter(item => {
+      if (!includeFolders && item.isDir) return false;
+      const mTs = item.modifiedAt ? Date.parse(item.modifiedAt) : NaN;
+      return Number.isFinite(mTs) && mTs >= sinceMs;
+    })
+    .sort((a, b) => Date.parse(b.modifiedAt || 0) - Date.parse(a.modifiedAt || 0))
+    .slice(0, boundedLimit);
+  return {
+    path: normFolder,
+    since: new Date(sinceMs).toISOString(),
+    visitedFolders: walked.visitedFolders,
+    truncated: walked.truncated,
+    items,
+  };
+}
+
+export async function downloadNextcloudFileBuffer(conn, cfg, {
+  filePath,
+  maxBytes = 20 * 1024 * 1024,
+  db,
+  employeeId = 0,
+  component = 'files',
+} = {}) {
+  const normPath = normalizeNextcloudPath(filePath);
+  if (normPath === '/') throw new HttpError(400, 'Укажите путь к файлу Nextcloud');
+  const stat = await statNextcloudFile(conn, cfg, normPath, { db, employeeId, component });
+  if (stat.isDir) {
+    throw new HttpError(400, 'Указанный путь является папкой; для просмотра содержимого используйте list_folder.', 'IS_DIRECTORY');
+  }
+  if (Number(stat.sizeBytes || 0) > maxBytes) {
+    throw new HttpError(413, `Файл слишком велик для чтения (${stat.sizeBytes} байт; лимит ${maxBytes} байт).`, 'FILE_TOO_LARGE');
+  }
+  const davRootPath = buildDavRootPath(conn);
+  const targetUrl = `${new URL(conn.baseUrl).origin}${davRootPath}${encodeDavPath(normPath)}`;
+  const res = await governedNextcloudRequest(targetUrl, cfg, {
+    method: 'GET',
+    headers: { Authorization: basicAuthHeader(conn.loginName, conn.accessSecret), 'User-Agent': USER_AGENT },
+    allowedHosts: ncAllowedHosts(cfg),
+    maxBytes,
+    timeoutMs: 30_000,
+    priority: 'interactive',
+    component,
+    retryable: true,
+    employeeId: employeeId || conn.userId || 0,
+    db,
+  });
+  if (res.status < 200 || res.status >= 300) {
+    throw mapNextcloudError(res.status, res.retryAfterSec, 'Не удалось прочитать файл из Nextcloud');
+  }
+  const headerCt = String(res.headers?.['content-type'] || '').split(';')[0].trim().toLowerCase();
+  return {
+    stat: {
+      ...stat,
+      mimeType: stat.mimeType && stat.mimeType !== 'application/octet-stream' ? stat.mimeType : (headerCt || 'application/octet-stream'),
+    },
+    buffer: Buffer.isBuffer(res.body) ? res.body : Buffer.from(res.body || ''),
+  };
 }
 
 const PREVIEW_FALLBACK_MAX_BYTES = 15 * 1024 * 1024;

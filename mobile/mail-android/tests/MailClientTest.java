@@ -21,6 +21,7 @@ public final class MailClientTest implements MailClient.Store, MailClient.Transp
     static void check(boolean ok) { if (!ok) throw new AssertionError(); }
     public String read() { return saved; }
     public void save(String token) { saved = token; }
+    public void clearSession() { saved = ""; pendingJson = ""; }
     public void clear() { saved = ""; directJson = ""; pendingJson = ""; }
     public String readDirectAccounts() { return directJson; }
     public void saveDirectAccounts(String j) { directJson = j; }
@@ -118,12 +119,44 @@ public final class MailClientTest implements MailClient.Store, MailClient.Transp
         String app = "com.royalarm.mailbebest";
         JSONObject feed = new JSONObject().put("packageName", app).put("versionName", "2.1")
             .put("versionCode",21).put("url","https://example.invalid/ignored.apk");
+        for (String invalid : new String[]{"", "0", "z".repeat(64), "a".repeat(65)}) {
+            try { MailUpdate.parse(feed.put("sha256", invalid), app, 1); throw new AssertionError(); }
+            catch (java.io.IOException expected) {}
+        }
+        feed.put("sha256", "a".repeat(64));
+        check(MailUpdate.isReleaseUrl(new java.net.URL(MailUpdate.BASE + "mail-android.json")));
+        check(MailUpdate.isReleaseUrl(new java.net.URL("https://release-assets.githubusercontent.com/file?t=1")));
+        for (String invalid : new String[]{"http://release-assets.githubusercontent.com/file",
+                "https://release-assets.githubusercontent.com.evil.invalid/file",
+                "https://unrelated.githubusercontent.com/file", "https://github.com/somewhere",
+                "https://user@release-assets.githubusercontent.com/file",
+                "https://release-assets.githubusercontent.com:8443/file"}) {
+            check(!MailUpdate.isReleaseUrl(new java.net.URL(invalid)));
+        }
         check(MailUpdate.parse(feed,app,21) == null && MailUpdate.parse(feed,app,22) == null);
         check(MailUpdate.parse(feed,app,1).url.equals(MailUpdate.BASE + "MailBebest-V2.1.apk"));
         try { MailUpdate.parse(feed, "other",1); throw new AssertionError(); } catch (java.io.IOException expected) {}
         for (String name : new String[]{"2.2","2.1.0","2.1/other.apk","2.10"}) {
             try { MailUpdate.parse(feed.put("versionName",name), app,1); throw new AssertionError(); }
             catch (java.io.IOException expected) {}
+        }
+
+        byte[] artifact = "test signed payload".getBytes(StandardCharsets.UTF_8);
+        String sha = MailUpdate.hex(MessageDigest.getInstance("SHA-256").digest(artifact));
+        ByteArrayOutputStream copy = new ByteArrayOutputStream();
+        MailUpdate.copyVerified(new ByteArrayInputStream(artifact), copy, sha, artifact.length);
+        check(Arrays.equals(copy.toByteArray(), artifact));
+        for (byte[] bad : new byte[][] { new byte[0], new byte[artifact.length], new byte[artifact.length+1] }) {
+            try {
+                MailUpdate.copyVerified(new ByteArrayInputStream(bad), new ByteArrayOutputStream(), sha, artifact.length);
+                throw new AssertionError("Invalid APK accepted");
+            } catch (IOException expected) {}
+        }
+        feed.put("versionName","2.9").put("versionCode",29).put("sha256",sha.toUpperCase(Locale.ROOT));
+        check(MailUpdate.parse(feed,app,28).sha256.equals(sha) && MailUpdate.parse(feed,app,29) == null);
+        for (Object invalidCode : new Object[] { "29", 29.1, 4294967325L }) {
+            try { MailUpdate.parse(feed.put("versionCode",invalidCode),app,28); throw new AssertionError(); }
+            catch (IOException expected) {}
         }
 
         // Exercise Android browser PKCE handoff + Direct IMAP/SMTP + mixed multi-account
@@ -161,10 +194,14 @@ public final class MailClientTest implements MailClient.Store, MailClient.Transp
 
         try {
             dual.directTlsHooks = (sock, h, p) -> { throw new AssertionError("Expected plain test socket"); };
-            DirectMail.AccountConfig added = dual.addDirectAccount(new DirectMail.AccountConfig(
+            DirectMail.AccountConfig verified = dual.verifyDirectAccount(new DirectMail.AccountConfig(
                 "", "manual@example.am", "Manual User", "manual@example.am", "secret",
                 "127.0.0.1", imapSrv.getLocalPort(), "plain",
-                "127.0.0.1", smtpSrv.getLocalPort(), "plain"), true);
+                "127.0.0.1", smtpSrv.getLocalPort(), "plain"));
+            check(!dual.hasDirectAccounts());
+            try { dual.saveSender(verified, " ", "", true); throw new AssertionError(); } catch (MailClient.Problem expected) {}
+            DirectMail.AccountConfig added = dual.saveSender(verified, "Manual User", "Regards, Manual User", true);
+            check(dual.signatureFor(added.id).endsWith(added.displayName) && dual.signatureFor("other").isEmpty());
             check(MailClient.isDirectId(added.id) && dual.accounts().length() == 2); // 1 bebest (revoked cleared second) + 1 direct
 
             JSONObject folderList = dual.folders(added.id);
@@ -185,6 +222,15 @@ public final class MailClientTest implements MailClient.Store, MailClient.Transp
 
             MailClient reloaded = new MailClient(this, this);
             check(reloaded.restore() && reloaded.getDirectAccounts().size() == 1);
+            check(reloaded.sender(added.id).displayName.equals("Manual User"));
+            check(reloaded.signatureFor(added.id).endsWith("Regards, Manual User"));
+            reloaded.clearSessionOnly();
+            check(!reloaded.hasSession() && reloaded.hasDirectAccounts());
+            MailClient offline = new MailClient(this, this);
+            check(offline.restore() && offline.isSaved(added.id) && !offline.hasSession());
+            offline.saveSender(added, "Updated", "", false);
+            check(!offline.isSaved(added.id) && offline.signatureFor(added.id).isEmpty());
+            check(!new MailClient(this, this).restore());
             dual.removeDirectAccount(added.id);
             check(dual.getDirectAccounts().isEmpty());
         } finally {
@@ -264,5 +310,32 @@ public final class MailClientTest implements MailClient.Store, MailClient.Transp
             }
         }
     }
-    public static void main(String[] args) throws Exception { new MailClientTest().run(); }
+    public static void main(String[] args) throws Exception {
+        Ui.load(new FileInputStream(args[0]));
+        for (String[] check : new String[][] {
+            {"ru", "Вручную", "С уважением,\n", "Входящие"},
+            {"en", "Manual", "Best regards,\n", "Inbox"},
+            {"hy", "Ձեռքով", "Հարգանքով՝\n", "Մուտքային"}
+        }) {
+            Ui.select(check[0]);
+            if (!check[1].equals(Ui.t("manual")) || !check[2].equals(Ui.t("closing")) ||
+                !check[3].equals(Ui.t("inbox"))) throw new AssertionError("UI language " + check[0]);
+        }
+        Ui.select("unknown");
+        if (!Ui.language().equals("hy")) throw new AssertionError("Language fallback");
+        JSONArray existing = new JSONArray().put(new JSONObject().put("uid", 21));
+        AlertState first = new AlertState(-1, existing, false);
+        check(!first.notify && first.latest == 21);
+        check(!new AlertState(21, existing, false).notify);
+        check(new AlertState(0, existing, false).notify);
+        check(new AlertState(21, new JSONArray(), false).latest == 21);
+        check(!new AlertState(21, existing.put(new JSONObject().put("uid", 23).put("seen", true)), false).notify);
+        AlertState next = new AlertState(21, existing.put(new JSONObject().put("uid", 22).put("seen", false)), false);
+        check(next.notify && next.latest == 23 && !new AlertState(next.latest, existing, false).notify);
+        JSONArray pm = new JSONArray().put(new JSONObject().put("id", 102).put("readAt", JSONObject.NULL));
+        check(!new AlertState(-1, pm, true).notify && new AlertState(101, pm, true).notify);
+        pm.getJSONObject(0).put("readAt", 12345);
+        check(!new AlertState(101, pm, true).notify);
+        new MailClientTest().run();
+    }
 }

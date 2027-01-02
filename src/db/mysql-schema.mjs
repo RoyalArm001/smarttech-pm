@@ -4,7 +4,7 @@ import { MIGRATIONS_DIR } from '../core/config.mjs';
 import { sha256Hex } from '../auth/crypto.mjs';
 import { mysqlIdentifier } from './mysql-db.mjs';
 
-export const MYSQL_SCHEMA_VERSION = '036';
+export const MYSQL_SCHEMA_VERSION = '037';
 export const MYSQL_WORKSPACE_SCHEMA_VERSION = MYSQL_SCHEMA_VERSION;
 
 export function normalizeMysqlDatetime(val) {
@@ -368,6 +368,7 @@ export const UNIFIED_TABLES_DDL = [
     deadline VARCHAR(20) NULL DEFAULT NULL,
     owner_id BIGINT NULL DEFAULT NULL,
     budget DOUBLE NULL DEFAULT NULL,
+    cloud_folder VARCHAR(512) NOT NULL DEFAULT '',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_projects_owner (owner_id),
@@ -1626,6 +1627,52 @@ UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS user_mail_extras (
  CONSTRAINT fk_extra_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
  CONSTRAINT fk_extra_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS company_shared_mailbox (
+ id INT NOT NULL PRIMARY KEY,
+ enabled TINYINT NOT NULL DEFAULT 0,
+ email VARCHAR(190) NOT NULL DEFAULT '',
+ display_name VARCHAR(160) NOT NULL DEFAULT '',
+ imap_host VARCHAR(180) NOT NULL DEFAULT '',
+ imap_port INT NOT NULL DEFAULT 993,
+ imap_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ smtp_host VARCHAR(180) NOT NULL DEFAULT '',
+ smtp_port INT NOT NULL DEFAULT 465,
+ smtp_security VARCHAR(16) NOT NULL DEFAULT 'tls',
+ username VARCHAR(190) NOT NULL DEFAULT '',
+ password_enc TEXT NULL,
+ mcp_send_enabled TINYINT NOT NULL DEFAULT 0,
+ mcp_allow_personal_mailboxes TINYINT NOT NULL DEFAULT 0,
+ status VARCHAR(32) NOT NULL DEFAULT 'disconnected',
+ last_error VARCHAR(255) NOT NULL DEFAULT '',
+ last_checked_at DATETIME NULL DEFAULT NULL,
+ connected_at DATETIME NULL DEFAULT NULL,
+ updated_by BIGINT NULL DEFAULT NULL,
+ updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT fk_csm_actor FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+UNIFIED_TABLES_DDL.push(`CREATE TABLE IF NOT EXISTS mail_email_links (
+ id BIGINT AUTO_INCREMENT PRIMARY KEY,
+ mailbox_email VARCHAR(190) NOT NULL DEFAULT '',
+ mailbox_folder VARCHAR(190) NOT NULL DEFAULT 'INBOX',
+ uid BIGINT NOT NULL DEFAULT 0,
+ message_id VARCHAR(255) NOT NULL DEFAULT '',
+ thread_key VARCHAR(255) NOT NULL DEFAULT '',
+ subject VARCHAR(512) NOT NULL DEFAULT '',
+ from_address VARCHAR(190) NOT NULL DEFAULT '',
+ from_name VARCHAR(190) NOT NULL DEFAULT '',
+ email_date DATETIME NULL DEFAULT NULL,
+ project_id BIGINT NOT NULL,
+ task_id BIGINT NULL DEFAULT NULL,
+ note TEXT NULL,
+ created_by BIGINT NULL DEFAULT NULL,
+ created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ KEY idx_mel_project (project_id, created_at),
+ KEY idx_mel_task (task_id),
+ KEY idx_mel_message (message_id(191), thread_key(191)),
+ CONSTRAINT fk_mel_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+ CONSTRAINT fk_mel_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+ CONSTRAINT fk_mel_actor FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
 export const WORKSPACE_TABLES_DDL = UNIFIED_TABLES_DDL;
 
 const SCHEMA_LEDGER = [
@@ -1665,6 +1712,7 @@ const SCHEMA_LEDGER = [
   ['034', '034_webmail_signatures.sql'],
   ['035', '035_webmail_extra_accounts.sql'],
   ['036', '036_webmail_notifications.sql'],
+  ['037', '037_mcp_cloud_folder_and_shared_mail.sql'],
 ];
 
 function mysqlTableExists(db, table) {
@@ -2145,6 +2193,9 @@ export function upgradeMysqlSchema(db) {
   try {
     db.run('INSERT IGNORE INTO mail_system_settings (id) VALUES (1)');
   } catch { /* non-fatal if table newly initialized */ }
+  try {
+    db.run('INSERT IGNORE INTO company_shared_mailbox (id) VALUES (1)');
+  } catch { /* non-fatal if table newly initialized */ }
   if (ensureColumn(db, 'user_workspace_backgrounds', 'storage_key', 'VARCHAR(128) NULL DEFAULT NULL')) changed = true;
   const has030 = Boolean(currentMain) || (
     mysqlTableExists(db, 'schema_migrations')
@@ -2215,6 +2266,9 @@ export function upgradeMysqlSchema(db) {
     if (ensureColumn(db, 'user_mail_accounts', 'last_notified_uid', 'BIGINT NOT NULL DEFAULT 0')) changed = true;
     if (ensureColumn(db, 'user_mail_accounts', 'last_inbox_uidnext', 'BIGINT NOT NULL DEFAULT 0')) changed = true;
     if (ensureColumn(db, 'user_mail_accounts', 'last_inbox_sync_at', 'DATETIME NULL DEFAULT NULL')) changed = true;
+  }
+  if (mysqlTableExists(db, 'projects')) {
+    if (ensureColumn(db, 'projects', 'cloud_folder', "VARCHAR(512) NOT NULL DEFAULT ''")) changed = true;
   }
   if (mysqlTableExists(db, 'user_mail_extras')) {
     if (ensureColumn(db, 'user_mail_extras', 'last_notified_uid', 'BIGINT NOT NULL DEFAULT 0')) changed = true;

@@ -11,16 +11,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.5.0">
-    <img alt="Release" src="https://img.shields.io/badge/release-v2.5.0-2f81f7?style=for-the-badge">
+  <a href="https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.8">
+    <img alt="Release" src="https://img.shields.io/badge/release-v2.8-2f81f7?style=for-the-badge">
   </a>
-  <img alt="Source Version" src="https://img.shields.io/badge/source-2.5.0-1f6feb?style=for-the-badge">
+  <img alt="Source Version" src="https://img.shields.io/badge/source-2.8-1f6feb?style=for-the-badge">
   <a href="https://github.com/RoyalArm001/smarttech-pm/actions/workflows/ci.yml">
     <img alt="CI" src="https://img.shields.io/github/actions/workflow/status/RoyalArm001/smarttech-pm/ci.yml?branch=main&style=for-the-badge&label=CI">
   </a>
   <img alt="Database" src="https://img.shields.io/badge/database-MySQL%20%2F%20MariaDB-4479A1?style=for-the-badge">
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22.13%2B-339933?style=for-the-badge&logo=node.js&logoColor=white">
-  <img alt="Platforms" src="https://img.shields.io/badge/platform-Web%20%7C%20PWA%20%7C%20Android%20%7C%20iOS-8250df?style=for-the-badge">
+  <img alt="Platforms" src="https://img.shields.io/badge/platform-Web%20%7C%20PWA%20%7C%20Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-8250df?style=for-the-badge">
 </p>
 
 <p align="center">
@@ -56,16 +56,16 @@
 
 | Параметр | Значение |
 |---|---|
-| Application version | **2.5.0** (`main`) |
-| Release | [v2.5.0](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.5.0) (9/9 CI required) |
-| Versioning policy | Three-digit `0..9` minor/patch (`2.0.0 → 2.0.1 → … → 2.0.9 → 2.1.0 → … → 3.0.0`) |
-| Database schema | **036** (86 tables, additive migrations, encrypted SQLite backup compatible) |
-| API | `v1` + MCP `2025-11-25` (OAuth 2.1 + PKCE + 2FA, 48 tools) |
+| Application version | **2.8** (`main`, technical SemVer `2.8.0`) |
+| Release | [v2.8](https://github.com/RoyalArm001/smarttech-pm/releases/tag/v2.8) (9/9 CI required) |
+| Versioning policy | Two-part `MAJOR.MINOR` (`2.6 → 2.7 → 2.8 → 2.9 → 3.0`, `minor` 0..9; backwards-compatible with `≤ 2.5.x`) |
+| Database schema | **037** (`migrations/001..037`, additive migrations, encrypted SQLite backup compatible) |
+| API | `v1` + MCP `2025-11-25` (OAuth 2.1 + PKCE + 2FA: PM, Mail, Nextcloud Cloud Documents & Shared Company Mail) |
 | Live database | **MySQL / MariaDB only** |
 | Recovery snapshot | SQLite, encrypted AES-256-GCM |
 | Server runtime | Node.js **22.13+** |
-| Web / PWA version | **2.5.0** (`manifest.webmanifest` + stamped `sw.js`) |
-| Mobile client | Expo, Android / iOS, mobile version **1.2.0** |
+| Web / PWA versions | **2.8** (`manifest.webmanifest` for Smart Tech PM + `/mail-manifest.webmanifest` for Mail Bebest) |
+| Native Desktop & Mobile | Windows `.msi` (`V2.8`), macOS `.dmg`/`.zip` (`V2.8`), Linux `.deb`/`.tar.gz` (`V2.8`), Android APK (`V2.9`), Expo client (`1.2.0`) |
 | Production domain | [https://bebest.am](https://bebest.am) |
 
 > Release source and CI are linked from the versioned GitHub release.
@@ -156,16 +156,24 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 ### Nextcloud
 
 - Official Nextcloud Login Flow v2.
-- Nextcloud Files browsing, preview and attachment import.
+- Nextcloud Files browsing, preview and attachment import (`folder` + document indexing).
 - Nextcloud Talk rooms, message history, incremental sync, read status and file sharing.
 - Centralized **Nextcloud Control Center (`#system/nextcloud`)**: `manual` / `balanced` / `automatic` modes, distributed rate limits, request deduplication, adaptive circuit breaker, emergency background/full pause, and local `1h`–`30d` telemetry charts.
+- Per-project **Cloud Folder** binding (`nextcloudFolder`), read-only cloud folder/document access (`list_folder`, `read_file` for `.xlsx`/`.docx`/`.pdf` & scans, `list_recent_files`), and explicit `UPSTREAM_UNAVAILABLE` diagnostics when cloud storage is unreachable.
 - SSRF protection and host allow-list.
+
+### Mail Bebest (Корпоративная почта)
+
+- Встроенный корпоративный почтовый клиент (`#mail`) и независимое PWA-приложение (`/mail`), оформленные в стиле Outlook / BlueMail, с общим входом или ручной настройкой IMAP/SMTP (`465/993`).
+- Поддержка нескольких почтовых ящиков, автоматическое определение настроек сервера, 3-язычные корпоративные подписи с логотипом компании и дедупликация специальных папок (`INBOX`, `Sent`, `Drafts`, `Spam`, `Archive`, `Trash`).
+- Голосовой ввод текста (`HY` / `RU` / `EN`), мгновенные уведомления «почта → приложение / рабочий стол / Android» и импорт писем/вложений в задачи и проекты.
 
 ### Claude AI & Google Gemini / MCP
 
 - Remote Streamable HTTP MCP server (`https://bebest.am/mcp`, protocol `2025-11-25`) with OAuth 2.1 + PKCE S256, CIMD/DCR, Bearer personal tokens, and mandatory 2FA.
 - Supports both **Claude AI** (Web / Desktop / Claude Code) and **Google Gemini** (Gemini CLI, Antigravity, Gemini Code Assist) with interactive in-app step-by-step setup guides and 1-click JSON config generation.
-- Dedicated 5-tab **Claude AI / MCP** Admin Center (`#mcp`) supporting global kill switch, allowed roles (`super_admin`, `admin`, `hr`, `manager`, `employee`), read-only default scopes (`pm.read`, `pm.write`, `chat.read`), individual employee `allow`/`deny`/`inherit` overrides without role escalation, 8 local diagnostic checks, and redacted audit logs.
+- Cloud & Shared Mail capabilities: read-only Nextcloud project folder navigation and document extraction (`xlsx`/`docx`/`pdf`/scans), shared corporate mailbox monitoring (threads, reply/SLA tracking, drafts, project/task linking with send disabled by default and full audit logging).
+- Dedicated 5-tab **Claude AI / MCP** Admin Center (`#mcp`) supporting global kill switch, allowed roles (`super_admin`, `admin`, `hr`, `manager`, `employee`), fail-closed `allow`/`deny`/`inherit` employee overrides, 8 local diagnostic checks, and redacted audit logs.
 
 ### Google Drive
 
@@ -181,16 +189,16 @@ Smart Tech PM — серверное Node.js-приложение с веб-кл
 - Localized welcome, activation and password reset emails.
 - SMTP status and test-email controls.
 
-## PWA, мобильные приложения и интерфейсы
+## Приложения для платформ (PWA, Desktop и Mobile)
 
-- Installable PWA with PNG and maskable icons.
-- Automatic Service Worker update detection and safe cache replacement.
-- Android and iOS mobile client.
-- Desktop sidebar and mobile bottom navigation.
-- Responsive tables, cards, Kanban and dialogs.
-- Light/dark themes and system theme support.
-- Armenian, Russian and English interface translations.
-- Help Center, contextual help, privacy, terms, copyright and security information.
+- **Smart Tech PM & Mail Bebest PWA** (`/` и `/mail`): отдельные манифесты, иконки и изолированные Service Workers с автоматическим обнаружением обновлений.
+- **Windows (`desktop/windows/`, V2.8)**: нативное WPF + WebView2 приложение (включает `Bebest PM` и оффлайн `Mail Bebest` с шифрованным хранилищем AES-256-GCM / DPAPI и `.msi` установщиком для `Program Files`).
+- **macOS (`desktop/mac/`, V2.8)**: нативное Cocoa + `WKWebView` универсальное приложение (`BebestPM-mac.dmg` / `.zip`).
+- **Linux (`desktop/linux/`, V2.8)**: нативное GTK3 + WebKit2GTK приложение (`.deb` и `.tar.gz`).
+- **Android (`mobile/mail-android/`, V2.9)**: единое приложение `Bebest PM` + `Mail Bebest` со встроенными системными уведомлениями, 3-язычным интерфейсом (`HY`/`RU`/`EN`), проверкой v2/v3 подписи и SHA-256 при автоматических фоновых обновлениях.
+- **Expo Mobile (`mobile/`)**: кроссплатформенный мобильный проект Android/iOS.
+- Встроенная локальная проверка орфографии и пунктуации (`HY` / `RU` / `EN`) на базе Web Worker без передачи текстов во внешние сервисы.
+- Голосовой ввод текста, тёмная/светлая темы, 3 языка интерфейса (`HY`/`RU`/`EN`) и быстрая панель загрузки для всех 4 ОС (Windows / macOS / Linux / Android).
 
 ## Системные требования
 
@@ -303,18 +311,24 @@ src/                — modular server backend:
   ├─ routes/        — core routes, setup, settings, system admin, discussions, support, presence, reminders
   ├─ storage/       — encrypted file storage, quotas, sharing and documents
   ├─ mail/          — SMTP mail, welcome emails and Web/Expo push
+  ├─ webmail/       — IMAP/SMTP client, server auto-discovery, corporate signatures & alerts
   ├─ integrations/  — Nextcloud Files/Talk, Google Drive and Nextcloud Control Center
-  ├─ mcp/           — Claude/Gemini MCP server and OAuth 2.1 + 2FA
+  ├─ mcp/           — Claude/Gemini MCP server, OAuth 2.1 + 2FA, cloud document reader & shared mail
   └─ diagnostics/   — diagnostics engine, self-healing and incident monitoring
 lib/                — release verification, deployment, rollback and operations
-migrations/         — additive SQL migration files (001..026)
+migrations/         — additive SQL migration files (001..037)
 deploy/             — cPanel Apache security rules (.htaccess)
+resources/          — shared multilingual UI dictionary (native-ui.json for HY/RU/EN native apps)
+desktop/            — native desktop apps:
+  ├─ windows/       — WPF + WebView2 suite & Velopack MSI packaging
+  ├─ mac/           — Cocoa + WKWebView macOS bundle & DMG packaging
+  └─ linux/         — GTK3 + WebKit2GTK package (.deb & .tar.gz)
 public/             — web SPA, PWA, translations and static assets:
-  ├─ index.html, sw.js, manifest.webmanifest (PWA root entrypoints)
+  ├─ index.html, sw.js, mail-sw.js, manifest.webmanifest, mail-manifest.webmanifest
   ├─ styles/        — app.css
   ├─ js/            — core/, admin/, features/, vendor/
-  └─ assets/        — icons/, avatars/, screenshots/
-mobile/             — Expo Android/iOS client
+  └─ assets/        — icons/, avatars/, backgrounds/, screenshots/
+mobile/             — Expo mobile project and native Android APK (`mobile/mail-android/`)
 scripts/            — build, backup, migration, cPanel and recovery commands
 docs/               — structured documentation:
   ├─ audit/         — WORK-REPORT.md, reports/ and worklogs/{antigravity,codex,copilot}/

@@ -1,0 +1,108 @@
+name: Bebest PM Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/mail-android/**'
+      - 'resources/native-ui.json'
+      - 'public/assets/icons/icon-512.png'
+      - 'public/assets/icons/mail-icon-512.png'
+      - '.github/workflows/mail-android.yml'
+  pull_request:
+    paths:
+      - 'mobile/mail-android/**'
+      - 'resources/native-ui.json'
+      - 'public/assets/icons/icon-512.png'
+      - 'public/assets/icons/mail-icon-512.png'
+      - '.github/workflows/mail-android.yml'
+permissions:
+  contents: read
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  android:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+      - name: Test native strings, mail and updates
+        shell: pwsh
+        run: |
+          node --test tests/features/native-ui.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./mobile/mail-android/test.ps1
+          ./mobile/mail-android/build.ps1 -ValidateOnly
+  publish:
+    needs: android
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+      - name: Check release version
+        id: release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $info = ([xml](Get-Content mobile/mail-android/AndroidManifest.xml -Raw)).manifest
+          $version = $info.GetAttribute('versionName','http://schemas.android.com/apk/res/android')
+          $latest = gh release view mail-android --json assets | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cannot check current Android release' }
+          if ($latest.assets.name -contains 'mail-android.json') {
+            gh release download mail-android -p mail-android.json -D $env:RUNNER_TEMP
+            if ($LASTEXITCODE) { throw 'Cannot read the release index' }
+            $old = Get-Content "$env:RUNNER_TEMP/mail-android.json" -Raw | ConvertFrom-Json
+            if ([int]$old.versionCode -ge [int]$version.Replace('.','')) {
+              Write-Output 'No newer Android version to publish'
+              exit 0
+            }
+          }
+          "version=$version" | Out-File $env:GITHUB_OUTPUT -Append
+      - name: Build with original Android signing identity
+        id: signed
+        if: steps.release.outputs.version != ''
+        shell: pwsh
+        env:
+          ANDROID_P12_B64: ${{ secrets.ANDROID_SIGNING_P12_BASE64 }}
+          ANDROID_P12_PASS: ${{ secrets.ANDROID_SIGNING_P12_PASSWORD }}
+        run: |
+          if (!$env:ANDROID_P12_B64 -or !$env:ANDROID_P12_PASS) {
+            Write-Warning 'Signing secrets unavailable. Publish from the original signing workstation.'
+            exit 0
+          }
+          $dir = Join-Path $env:LOCALAPPDATA 'SmartTech/MailBebest-Android-Signing'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          try {
+            [IO.File]::WriteAllBytes("$dir/mail.p12", [Convert]::FromBase64String($env:ANDROID_P12_B64))
+            ConvertTo-SecureString $env:ANDROID_P12_PASS -AsPlainText -Force | ConvertFrom-SecureString |
+              Set-Content "$dir/password.dpapi" -Encoding ascii
+            Remove-Item Env:ANDROID_P12_B64, Env:ANDROID_P12_PASS
+            ./mobile/mail-android/build.ps1
+            'ready=true' | Out-File $env:GITHUB_OUTPUT -Append
+          } finally {
+            Remove-Item -LiteralPath "$dir/mail.p12","$dir/password.dpapi" -ErrorAction SilentlyContinue
+          }
+      - name: Verify uploaded APK and publish mail-android.json last
+        if: steps.signed.outputs.ready == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+        run: ./mobile/mail-android/publish.ps1 -Version $env:RELEASE_VERSION

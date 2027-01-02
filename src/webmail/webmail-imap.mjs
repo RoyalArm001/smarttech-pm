@@ -577,18 +577,27 @@ function parseHeaderFetchResponses(fetchRes, sliceUids) {
       const ctRaw = String(hdrs['content-type'] || '').toLowerCase();
       const hasAttachments = ctRaw.includes('multipart/mixed') || /\("attachment"/i.test(meta);
       const parsedDateMs = hdrs.date ? Date.parse(hdrs.date) : (dateM ? Date.parse(dateM[1]) : NaN);
+      const cleanId = v => String(v || '').trim();
+      const refs = String(hdrs.references || '')
+        .split(/\s+/)
+        .map(s => s.trim())
+        .filter(s => s.includes('@'));
       parsedItems.push({
         uid,
         seen: flags.includes('\\seen'),
         flagged: flags.includes('\\flagged'),
         answered: flags.includes('\\answered'),
+        draft: flags.includes('\\draft'),
         sizeBytes,
         hasAttachments,
         subject: decodeHeaderWords(hdrs.subject || '') || '(без темы)',
         from: parseAddressList(hdrs.from),
         to: parseAddressList(hdrs.to),
+        cc: parseAddressList(hdrs.cc),
         dateIso: Number.isFinite(parsedDateMs) ? new Date(parsedDateMs).toISOString() : null,
-        messageId: String(hdrs['message-id'] || '').trim(),
+        messageId: cleanId(hdrs['message-id']),
+        inReplyTo: cleanId(hdrs['in-reply-to']),
+        references: refs,
       });
       currentMsg = null;
     }
@@ -697,7 +706,7 @@ export async function listImapMessages(connOpts, { mailbox = 'INBOX', page = 1, 
     }
 
     const fetchRes = await client.cmd(
-      `UID FETCH ${sliceUids.join(',')} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] BODYSTRUCTURE)`
+      `UID FETCH ${sliceUids.join(',')} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)] BODYSTRUCTURE)`
     );
 
     const ordered = parseHeaderFetchResponses(fetchRes, sliceUids);
@@ -925,6 +934,307 @@ export async function saveImapSentCopy(connOpts, rawMimeStr) {
     return { saved: true, mailbox: sent.displayName };
   } catch {
     return { saved: false };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+export async function saveImapDraft(connOpts, rawMimeStr, { mailbox = '' } = {}) {
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+    let targetDraftBox = String(mailbox || '').trim();
+    if (!targetDraftBox) {
+      const res = await client.cmd('LIST "" "*"');
+      const candidates = res.lines
+        .map(parseListLine)
+        .filter(Boolean)
+        .map(f => ({
+          ...f,
+          role: classifyFolderRole(f.rawName, f.attrs),
+          hasSpecialAttr: hasMatchingSpecialAttr('drafts', f.attrs),
+          total: 0,
+          unseen: 0,
+        }))
+        .filter(f => f.role === 'drafts');
+      candidates.sort(compareSpecialCandidates);
+      targetDraftBox = candidates[0]?.displayName || 'Drafts';
+    }
+    try {
+      await client.appendMessage(targetDraftBox, rawMimeStr, ['\\Draft', '\\Seen']);
+    } catch (err) {
+      // Create Drafts folder on IMAP servers that do not pre-provision it
+      if (/TRYCREATE|NONEXISTENT|doesn't exist|no such mailbox/i.test(String(err?.message || ''))) {
+        await client.cmd(`CREATE ${imapAtomOrString(encodeModifiedUtf7(targetDraftBox))}`).catch(() => {});
+        await client.appendMessage(targetDraftBox, rawMimeStr, ['\\Draft', '\\Seen']);
+      } else {
+        throw err;
+      }
+    }
+    return { saved: true, mailbox: targetDraftBox };
+  } finally {
+    await client.logoutAndClose();
+  }
+}
+
+function normalizeThreadSubject(raw) {
+  let s = String(raw || '').trim();
+  for (let i = 0; i < 6; i++) {
+    const next = s.replace(/^(?:re|fwd?|aw|sv|ответ|пересл)\s*(?:\[\d+\])?\s*:\s*/i, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+  return s.toLowerCase();
+}
+
+export function countWorkingHoursMs(startMs, endMs, timeZone = 'Asia/Yerevan') {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return 0;
+  let formatter;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: timeZone || 'Asia/Yerevan',
+      weekday: 'short',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+  } catch {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Yerevan',
+      weekday: 'short',
+      hour12: false,
+    });
+  }
+  // Sample hour slices accurately while skipping Sat/Sun in target business timezone (capped for safety at 90 days)
+  const MAX_WINDOW_MS = 90 * 24 * 3600_000;
+  const clampedStart = Math.max(startMs, endMs - MAX_WINDOW_MS);
+  const STEP_MS = 30 * 60_000;
+  let workingMs = 0;
+  for (let t = clampedStart; t < endMs; t += STEP_MS) {
+    const sliceEnd = Math.min(endMs, t + STEP_MS);
+    const mid = t + Math.floor((sliceEnd - t) / 2);
+    const wd = formatter.formatToParts(new Date(mid)).find(p => p.type === 'weekday')?.value || '';
+    if (wd !== 'Sat' && wd !== 'Sun') {
+      workingMs += (sliceEnd - t);
+    }
+  }
+  return workingMs;
+}
+
+export async function listImapThreads(connOpts, {
+  mailbox = 'INBOX',
+  ownEmail = '',
+  limit = 40,
+  scanLimit = 150,
+  query = '',
+  unansweredOnly = false,
+  minWaitingWorkingDays = 0,
+  timeZone = 'Asia/Yerevan',
+  nowMs = Date.now(),
+} = {}) {
+  const client = new ImapConnection(connOpts);
+  try {
+    await client.connect();
+    await client.login();
+
+    const listRes = await client.cmd('LIST "" "*"');
+    const rawFolders = listRes.lines.map(parseListLine).filter(Boolean).map(f => ({
+      ...f,
+      role: classifyFolderRole(f.rawName, f.attrs),
+      hasSpecialAttr: hasMatchingSpecialAttr(classifyFolderRole(f.rawName, f.attrs), f.attrs),
+      total: 0,
+      unseen: 0,
+    }));
+    const sentCandidates = rawFolders.filter(f => f.role === 'sent');
+    sentCandidates.sort(compareSpecialCandidates);
+    const sentMailbox = sentCandidates[0]?.displayName || '';
+
+    async function fetchBoxHeaders(boxName, { searchQuery = '', maxItems = 150, roleLabel = 'inbox' }) {
+      const encoded = encodeModifiedUtf7(boxName);
+      await client.cmd(`EXAMINE ${imapAtomOrString(encoded)}`);
+      const q = sanitizeSearchTerm(searchQuery);
+      let searchCmd = 'UID SEARCH ALL';
+      if (q) {
+        const qAtom = imapAtomOrString(q);
+        searchCmd = /[^\x20-\x7e]/.test(q)
+          ? `UID SEARCH CHARSET UTF-8 OR OR SUBJECT ${qAtom} FROM ${qAtom} BODY ${qAtom}`
+          : `UID SEARCH OR OR SUBJECT ${qAtom} FROM ${qAtom} BODY ${qAtom}`;
+      }
+      let searchRes;
+      try {
+        searchRes = await client.cmd(searchCmd);
+      } catch {
+        searchRes = await client.cmd(q ? `UID SEARCH SUBJECT ${imapAtomOrString(q)}` : 'UID SEARCH ALL');
+      }
+      const uids = parseSearchUids(searchRes.lines);
+      const sliceUids = uids.slice(-Math.min(200, Math.max(20, maxItems))).reverse();
+      if (!sliceUids.length) return [];
+      const fetchRes = await client.cmd(
+        `UID FETCH ${sliceUids.join(',')} (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (FROM TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE)] BODYSTRUCTURE)`
+      );
+      return parseHeaderFetchResponses(fetchRes, sliceUids).map(m => ({ ...m, mailbox: boxName, folderRole: roleLabel }));
+    }
+
+    const cleanOwnEmail = String(ownEmail || connOpts.user || '').trim().toLowerCase();
+    const inboxMsgs = await fetchBoxHeaders(mailbox || 'INBOX', {
+      searchQuery: query,
+      maxItems: scanLimit,
+      roleLabel: 'inbox',
+    });
+    let sentMsgs = [];
+    if (sentMailbox && sentMailbox.toLowerCase() !== String(mailbox || 'INBOX').toLowerCase()) {
+      sentMsgs = await fetchBoxHeaders(sentMailbox, {
+        searchQuery: '',
+        maxItems: scanLimit,
+        roleLabel: 'sent',
+      }).catch(() => []);
+    }
+
+    const allMsgs = [...inboxMsgs, ...sentMsgs];
+    const msgByMsgId = new Map();
+    for (const m of allMsgs) {
+      if (m.messageId) msgByMsgId.set(m.messageId.toLowerCase(), m);
+    }
+
+    // Union-Find over Message-ID links, falling back to normalized subject
+    const parent = new Map();
+    const find = k => {
+      if (!parent.has(k)) parent.set(k, k);
+      let p = parent.get(k);
+      if (p !== k) {
+        p = find(p);
+        parent.set(k, p);
+      }
+      return p;
+    };
+    const unite = (a, b) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(rb, ra);
+    };
+
+    const msgKey = m => (m.messageId ? `mid:${m.messageId.toLowerCase()}` : `box:${m.mailbox}:${m.uid}`);
+    const subjBucketKey = m => `subj:${normalizeThreadSubject(m.subject) || '(empty)'}`;
+
+    for (const m of allMsgs) {
+      const mk = msgKey(m);
+      find(mk);
+      const links = [m.inReplyTo, ...(Array.isArray(m.references) ? m.references : [])].filter(Boolean);
+      for (const ref of links) {
+        unite(mk, `mid:${ref.toLowerCase()}`);
+      }
+      const nSubj = normalizeThreadSubject(m.subject);
+      if (nSubj && nSubj !== '(без темы)') {
+        unite(mk, subjBucketKey(m));
+      }
+    }
+
+    const threadMap = new Map();
+    for (const m of allMsgs) {
+      const root = find(msgKey(m));
+      if (!threadMap.has(root)) threadMap.set(root, []);
+      threadMap.get(root).push(m);
+    }
+
+    const threads = [];
+    for (const [rootKey, msgs] of threadMap.entries()) {
+      // Only include threads that contain at least one message from the target mailbox (unless query is empty & user asked Sent?)
+      const hasPrimaryBoxMsg = msgs.some(m => m.folderRole === 'inbox');
+      if (!hasPrimaryBoxMsg) continue;
+
+      const sorted = msgs.slice().sort((a, b) => Date.parse(a.dateIso || 0) - Date.parse(b.dateIso || 0));
+      const enriched = sorted.map(m => {
+        const fromAddrs = (m.from || []).map(x => String(x.address || '').toLowerCase()).filter(Boolean);
+        const isOutgoing = m.folderRole === 'sent' || (cleanOwnEmail && fromAddrs.includes(cleanOwnEmail));
+        return {
+          ...m,
+          direction: isOutgoing ? 'outgoing' : 'incoming',
+        };
+      });
+
+      const incoming = enriched.filter(m => m.direction === 'incoming');
+      const outgoing = enriched.filter(m => m.direction === 'outgoing');
+      const latest = enriched[enriched.length - 1];
+      const latestIncoming = incoming.length ? incoming[incoming.length - 1] : null;
+      const latestOutgoing = outgoing.length ? outgoing[outgoing.length - 1] : null;
+
+      const latestIncTs = latestIncoming?.dateIso ? Date.parse(latestIncoming.dateIso) : NaN;
+      const latestOutTs = latestOutgoing?.dateIso ? Date.parse(latestOutgoing.dateIso) : NaN;
+      const flaggedAnswered = Boolean(latestIncoming?.answered || msgs.some(m => m.answered));
+      const repliedAfterLatestIncoming = Number.isFinite(latestOutTs)
+        && (!Number.isFinite(latestIncTs) || latestOutTs >= latestIncTs);
+      const answered = flaggedAnswered || repliedAfterLatestIncoming;
+      const awaitingReply = Boolean(latestIncoming) && !answered && latest.direction === 'incoming';
+
+      let unansweredWorkingDays = 0;
+      let calendarHoursWaiting = 0;
+      if (awaitingReply && Number.isFinite(latestIncTs) && nowMs > latestIncTs) {
+        calendarHoursWaiting = Number(((nowMs - latestIncTs) / 3_600_000).toFixed(2));
+        unansweredWorkingDays = Number((countWorkingHoursMs(latestIncTs, nowMs, timeZone) / 86_400_000).toFixed(2));
+      }
+
+      const displayIncoming = latestIncoming || latest;
+      const senderEntry = displayIncoming?.from?.[0] || latest?.from?.[0] || { name: '', address: '' };
+      threads.push({
+        threadKey: rootKey,
+        subject: displayIncoming?.subject || latest?.subject || '(без темы)',
+        date: latest?.dateIso || null,
+        latestDateIso: latest?.dateIso || null,
+        firstDateIso: enriched[0]?.dateIso || null,
+        sender: senderEntry,
+        senderEmail: senderEntry.address || '',
+        senderName: senderEntry.name || senderEntry.address || '',
+        messageCount: enriched.length,
+        incomingCount: incoming.length,
+        outgoingCount: outgoing.length,
+        answered,
+        hasReply: answered,
+        awaitingReply,
+        repliedAt: repliedAfterLatestIncoming && latestOutgoing ? latestOutgoing.dateIso : null,
+        unansweredWorkingDays,
+        calendarHoursWaiting,
+        latestUid: displayIncoming?.uid || latest?.uid,
+        latestMailbox: displayIncoming?.mailbox || latest?.mailbox || mailbox,
+        messageId: displayIncoming?.messageId || latest?.messageId || '',
+        hasAttachments: enriched.some(m => m.hasAttachments),
+        unread: enriched.some(m => m.direction === 'incoming' && !m.seen),
+        messages: enriched.slice(-10).map(m => ({
+          uid: m.uid,
+          mailbox: m.mailbox,
+          direction: m.direction,
+          from: m.from,
+          to: m.to,
+          subject: m.subject,
+          dateIso: m.dateIso,
+          seen: m.seen,
+          answered: m.answered,
+          hasAttachments: m.hasAttachments,
+          messageId: m.messageId,
+        })),
+      });
+    }
+
+    const minWd = Math.max(0, Number(minWaitingWorkingDays) || 0);
+    const filtered = threads.filter(th => {
+      if (unansweredOnly && !th.awaitingReply) return false;
+      if (minWd > 0 && th.unansweredWorkingDays < minWd) return false;
+      return true;
+    });
+    filtered.sort((a, b) => Date.parse(b.latestDateIso || 0) - Date.parse(a.latestDateIso || 0));
+
+    const boundedLimit = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 40)));
+    return {
+      mailbox: mailbox || 'INBOX',
+      sentMailbox: sentMailbox || null,
+      totalThreads: filtered.length,
+      unansweredCount: filtered.filter(t => t.awaitingReply).length,
+      items: filtered.slice(0, boundedLimit),
+    };
   } finally {
     await client.logoutAndClose();
   }

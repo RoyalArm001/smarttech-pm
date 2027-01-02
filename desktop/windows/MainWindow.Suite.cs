@@ -49,11 +49,19 @@ public partial class MainWindow
 
     static void Configure(CoreWebView2 core, Uri? callback = null)
     {
+        core.Settings.UserAgent += " BebestPM-Desktop/" + typeof(MainWindow).Assembly.GetName().Version?.ToString(2);
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsWebMessageEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
         core.Settings.IsGeneralAutofillEnabled = false;
         core.Settings.AreDevToolsEnabled = false;
+        core.Settings.IsReputationCheckingRequired = true;
+        core.ServerCertificateErrorDetected += (_, e) => e.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+        core.PermissionRequested += (_, e) => {
+            if (callback != null || !Uri.TryCreate(e.Uri, UriKind.Absolute, out var origin) || !IsPmUri(origin))
+                e.State = CoreWebView2PermissionState.Deny;
+        };
+        if (callback != null) core.DownloadStarting += (_, e) => e.Cancel = true;
         core.NavigationStarting += (_, e) => {
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var dest)) { e.Cancel = true; return; }
             if (IsPmUri(dest)) return;
@@ -63,7 +71,7 @@ public partial class MainWindow
         };
         core.NewWindowRequested += (_, e) => {
             e.Handled = true;
-            if (!e.IsUserInitiated || !Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)) return;
+            if (callback != null || !e.IsUserInitiated || !Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri)) return;
             if (IsPmUri(uri)) core.Navigate(uri.AbsoluteUri);
             else External(uri);
         };
@@ -75,7 +83,7 @@ public partial class MainWindow
         if (pm?.CoreWebView2 != null && !reload) return;
         initializingPm = true;
         PmRetry.Visibility = Visibility.Collapsed;
-        PmStatus.Text = "Միացում…";
+        PmStatus.Text = Ui.T("connecting");
         try {
             var env = await EnvironmentForPm();
             if (disposedPm) return;
@@ -88,14 +96,14 @@ public partial class MainWindow
             browser.NavigationCompleted += (_, e) => {
                 if (pm != browser || e.IsSuccess || e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
                 browser.Visibility = Visibility.Collapsed;
-                PmStatus.Text = "Չհաջողվեց կապվել bebest.am-ի հետ։ Կարող եք բացել Mail Bebest-ը։";
+                PmStatus.Text = Ui.T("couldNotConnectToBebestAm");
                 PmRetry.Visibility = Visibility.Visible;
             };
             browser.CoreWebView2.Navigate(PmHome);
         } catch {
             environment = null;
             if (pm != null) { PmHost.Children.Remove(pm); pm.Dispose(); pm = null; }
-            PmStatus.Text = "Ստուգեք Microsoft Edge WebView2 Runtime-ի տեղադրումը։";
+            PmStatus.Text = Ui.T("checkYourMicrosoftEdgeWebview2Runtime");
             PmRetry.Visibility = Visibility.Visible;
         } finally { initializingPm = false; }
     }
@@ -147,6 +155,9 @@ public partial class MainWindow
         await browser.EnsureCoreWebView2Async(env);
         var core = browser.CoreWebView2;
         Configure(core);
+        if (!core.Settings.IsReputationCheckingRequired || core.Settings.AreHostObjectsAllowed ||
+            core.Settings.IsWebMessageEnabled || core.Settings.IsPasswordAutosaveEnabled)
+            throw new Exception("Unexpected WebView security settings");
         var done = new TaskCompletionSource<bool>();
         core.NavigationCompleted += (_, e) => done.TrySetResult(e.IsSuccess);
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);

@@ -204,14 +204,17 @@ export function attachDeviceCookie(res, cfg, deviceToken) {
 }
 
 /* ================= Session Creation & Token Issuance ================= */
-function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restricted = false }) {
+function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restricted = false, staySignedIn = false }) {
   const now = Date.now();
   const sessionId = randomUuid();
   const tokenFamily = randomUuid();
   const restrictedTtlMs = cfg.restrictedSessionMinutes * 60_000;
   const accessTtlSec = restricted ? Math.min(cfg.accessTokenTtlSec, cfg.restrictedSessionMinutes * 60) : cfg.accessTokenTtlSec;
   const accessToken = signJwt({ sub: user.id, sid: sessionId, role: user.access }, cfg.authSecret, accessTtlSec);
-  const rawSessionSecret = randomToken(32);
+  // The marker is covered by token_hash. Editing a normal cookie cannot extend its session.
+  const rememberedWeb = clientType === 'web' && staySignedIn === true && !restricted &&
+    !user.must_change_password && !user.mustChangePassword;
+  const rawSessionSecret = (rememberedWeb ? 'r1.' : '') + randomToken(32);
   const rawRefresh = restricted ? null : randomToken(36);
   const webExpiresAt = now + (restricted ? restrictedTtlMs : cfg.sessionIdleHours * 3600_000);
   const refreshExpiresAt = restricted ? null : now + cfg.refreshTokenDays * 86_400_000;
@@ -230,7 +233,7 @@ function issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restrict
     String(userAgent || '').slice(0, 250),
     now,
     now,
-    restricted ? webExpiresAt : (clientType === 'web' ? webExpiresAt : refreshExpiresAt),
+    restricted || (clientType === 'web' && !rememberedWeb) ? webExpiresAt : refreshExpiresAt,
     refreshExpiresAt,
     restricted ? 1 : 0
   );
@@ -509,7 +512,8 @@ export function authenticateRequest(db, cfg, req) {
   if (!sidCookie) return null;
 
   const row = db.get(
-    `SELECT s.id AS sid, s.revoked_at AS revokedAt, s.expires_at AS exp, s.last_used_at AS lastUsedAt,
+    `SELECT s.id AS sid, s.revoked_at AS revokedAt, s.expires_at AS exp, s.last_used_at AS lastUsedAt, s.client_type AS clientType,
+            s.refresh_expires_at AS rememberUntil,
             s.mfa_restricted AS mfaRestricted,
             u.id, u.name, u.title, u.email, u.access, u.active, u.mfa_enabled AS mfaEnabled,
             u.must_change_password AS mustChangePassword, u.permissions_json AS permissionsJson,
@@ -521,15 +525,18 @@ export function authenticateRequest(db, cfg, req) {
   );
   if (!row || row.revokedAt || row.exp < now || !row.active || row.deletedAt || (row.accountStatus ?? 'active') !== 'active') return null;
 
-  // Enforce idle session expiration
-  if (now - row.lastUsedAt > cfg.sessionIdleHours * 3600_000) {
+  // A remembered browser has a fixed server-side deadline. It still obeys revocation,
+  // account status and MFA rules. Never roll the deadline on background polling.
+  const remembered = row.clientType === 'web' && !row.mfaRestricted && sidCookie.startsWith('r1.');
+  if (remembered && (!row.rememberUntil || row.rememberUntil <= now)) return null;
+  if (!remembered && now - row.lastUsedAt > cfg.sessionIdleHours * 3600_000) {
     db.run("UPDATE sessions SET revoked_at = ?, revoked_reason = 'idle_timeout' WHERE id = ?", now, row.sid);
     markPresenceSessionEnded(db, { sessionId: row.sid, userId: row.id, reason: 'expired', nowMs: now });
     return null;
   }
 
   // Restricted (MFA enrolment) sessions have a fixed short lifetime and are never extended.
-  if (row.mfaRestricted) {
+  if (row.mfaRestricted || remembered) {
     db.run('UPDATE sessions SET last_used_at = ? WHERE id = ?', now, row.sid);
   } else {
     db.run('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE id = ?', now, now + cfg.sessionIdleHours * 3600_000, row.sid);
@@ -641,7 +648,7 @@ function reportSuspiciousActivity(db, cfg, user, ip, userAgent) {
 }
 
 /* ================= Login ================= */
-export async function loginWithPassword(db, cfg, { email, password, clientType = 'web', ip = '', userAgent = '', deviceToken = '' }) {
+export async function loginWithPassword(db, cfg, { email, password, clientType = 'web', staySignedIn = false, ip = '', userAgent = '', deviceToken = '' }) {
   if (!['web', 'mobile'].includes(clientType)) throw new HttpError(400, 'Недопустимый тип клиента');
   const normEmail = String(email || '').trim().toLowerCase().slice(0, 254);
   const pw = typeof password === 'string' ? password : '';
@@ -791,7 +798,7 @@ export async function loginWithPassword(db, cfg, { email, password, clientType =
 
   // Mandatory MFA for privileged roles: restricted session that can only complete MFA enrolment
   const restricted = needsMfaEnrollment(cfg, user);
-  const issued = issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restricted });
+  const issued = issueSessionTokens(db, cfg, { user, clientType, ip, userAgent, restricted, staySignedIn });
   const newDeviceToken = restricted ? null : rememberDevice(db, user.id, deviceToken);
   db.appendAuditLog({
     actorUserId: user.id,
@@ -846,7 +853,7 @@ export function storeRecoveryCodes(db, userId, codes) {
   }
 }
 
-export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, ip = '', userAgent = '', deviceToken = '' }) {
+export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, staySignedIn = false, ip = '', userAgent = '', deviceToken = '' }) {
   const ch = db.tx(() => {
     const lockSql = db.engine === 'mysql' ? ' FOR UPDATE' : '';
     const row = db.get(
@@ -915,7 +922,7 @@ export function verifyMfaChallenge(db, cfg, { challengeId, code, recoveryCode, i
 
   const consumed = db.run('UPDATE mfa_challenges SET consumed_at = ? WHERE challenge_id = ? AND consumed_at IS NULL', now, ch.challenge_id);
   if (consumed.changes !== 1) throw new HttpError(401, 'Код подтверждения уже использован');
-  const issued = issueSessionTokens(db, cfg, { user: ch, clientType: ch.client_type, ip, userAgent });
+  const issued = issueSessionTokens(db, cfg, { user: ch, clientType: ch.client_type, ip, userAgent, staySignedIn });
   const newDeviceToken = rememberDevice(db, ch.user_id, deviceToken);
   db.appendAuditLog({
     actorUserId: ch.user_id,

@@ -162,7 +162,7 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
   const currentVer = verJson.version;
   const expectedPkgVer = toTechnicalVersion(currentVer);
   assert.equal(verJson.api, 1);
-  assert.equal(verJson.schema.target, 36);
+  assert.equal(verJson.schema.target, 37);
   assert.equal(pkgJson.version, expectedPkgVer);
   assert.equal(lockJson.version, expectedPkgVer);
   assert.equal(lockJson.packages[''].version, expectedPkgVer);

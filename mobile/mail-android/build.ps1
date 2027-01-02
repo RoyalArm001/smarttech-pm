@@ -1,3 +1,5 @@
+[CmdletBinding()]
+param([switch]$Preview, [switch]$ValidateOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $sdk = $env:ANDROID_HOME
@@ -10,6 +12,7 @@ $signer = Join-Path $tools 'apksigner.bat'
 $align = Join-Path $tools 'zipalign.exe'
 $work = Join-Path $root ('tmp/mail-android-' + [Guid]::NewGuid().ToString('N'))
 $out = Join-Path $root 'dist/android'
+if ($Preview) { $out = Join-Path $root 'tmp/android-preview' }
 $apk = Join-Path $out 'BebestPM.apk'
 $manifest = Join-Path $PSScriptRoot 'AndroidManifest.xml'
 $info = ([xml](Get-Content -Raw -LiteralPath $manifest)).manifest
@@ -23,7 +26,9 @@ function Invoke-MailBuildTool($Executable, [string[]]$Arguments) {
     if ($LASTEXITCODE) { throw "$Executable failed ($LASTEXITCODE)" }
 }
 New-Item -ItemType Directory -Force -Path $out,"$work/res/drawable-nodpi","$work/classes","$work/dex","$work/generated" | Out-Null
-Copy-Item -LiteralPath "$PSScriptRoot/res/xml" -Destination "$work/res" -Recurse
+New-Item -ItemType Directory -Force -Path "$work/res/raw" | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'resources/native-ui.json') -Destination "$work/res/raw/native_ui.json"
+Copy-Item -LiteralPath "$PSScriptRoot/res/xml","$PSScriptRoot/res/drawable" -Destination "$work/res" -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'public/assets/icons/mail-icon-512.png') -Destination "$work/res/drawable-nodpi/mail.png"
 Copy-Item -LiteralPath (Join-Path $root 'public/assets/icons/icon-512.png') -Destination "$work/res/drawable-nodpi/pm.png"
 Invoke-MailBuildTool $aapt @('compile','--dir',"$work/res",'-o',"$work/res.zip")
@@ -35,31 +40,29 @@ Invoke-MailBuildTool (Join-Path $tools 'd8.bat') @('--release','--lib',$android,
 Invoke-MailBuildTool 'jar' @('uf',"$work/base.apk",'-C',"$work/dex",'classes.dex')
 Invoke-MailBuildTool $align @('-p','4',"$work/base.apk","$work/aligned.apk")
 
+if ($ValidateOnly) {
+    Invoke-MailBuildTool $align @('-c','4',"$work/aligned.apk")
+    Write-Output "Compiled and aligned Bebest PM V$version for validation. No release was signed."
+    return
+}
+
 # A separate local key for this app only. Never overwrite an existing signing identity.
 $keys = Join-Path $env:LOCALAPPDATA 'SmartTech\MailBebest-Android-Signing'
-New-Item -ItemType Directory -Force -Path $keys | Out-Null
 $key = Join-Path $keys 'mail.p12'
 $protected = Join-Path $keys 'password.dpapi'
-if ((Test-Path $key) -xor (Test-Path $protected)) { throw 'Incomplete signing identity. Restore the missing file.' }
+if (!(Test-Path -LiteralPath $key -PathType Leaf) -or !(Test-Path -LiteralPath $protected -PathType Leaf)) {
+    throw 'Restore the original Android signing identity. A new key cannot update installed copies.'
+}
+$secret = $null
 try {
-    if (!(Test-Path $key)) {
-        $bytes = New-Object byte[] 32
-        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-        try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-        $env:MAIL_APK_BUILD_PW = [Convert]::ToBase64String($bytes)
-        $secret = ConvertTo-SecureString -String $env:MAIL_APK_BUILD_PW -AsPlainText -Force
-        ConvertFrom-SecureString $secret | Set-Content -LiteralPath $protected -Encoding ASCII
-        Invoke-MailBuildTool 'keytool' @('-genkeypair','-storetype','PKCS12','-keystore',$key,'-alias','mail','-keyalg','RSA','-keysize','3072','-validity','10000','-dname','CN=Mail Bebest Local','-storepass:env','MAIL_APK_BUILD_PW','-noprompt')
-    } else {
-        $secret = Get-Content -LiteralPath $protected | ConvertTo-SecureString
-        $env:MAIL_APK_BUILD_PW = [Net.NetworkCredential]::new('', $secret).Password
-    }
-    Invoke-MailBuildTool $signer @('sign','--ks',$key,'--ks-key-alias','mail','--ks-pass','env:MAIL_APK_BUILD_PW','--v4-signing-enabled','false','--out',"$work/signed.apk","$work/aligned.apk")
+    $secret = Get-Content -LiteralPath $protected | ConvertTo-SecureString
+    $env:MAIL_APK_BUILD_PW = [Net.NetworkCredential]::new('', $secret).Password
+    Invoke-MailBuildTool $signer @('sign','--ks',$key,'--ks-key-alias','mail','--ks-pass','env:MAIL_APK_BUILD_PW','--v2-signing-enabled','true','--v3-signing-enabled','true','--v4-signing-enabled','false','--out',"$work/signed.apk","$work/aligned.apk")
 } finally {
     $env:MAIL_APK_BUILD_PW = $null
     if ($secret) { $secret.Dispose() }
 }
-Invoke-MailBuildTool $signer @('verify','--verbose','--print-certs',"$work/signed.apk")
+& (Join-Path $PSScriptRoot 'verify-apk.ps1') -Apk "$work/signed.apk" -Version $version
 Invoke-MailBuildTool $align @('-c','4',"$work/signed.apk")
 Copy-Item -LiteralPath "$work/signed.apk" -Destination $apk -Force
 $hash = Get-FileHash -LiteralPath $apk -Algorithm SHA256

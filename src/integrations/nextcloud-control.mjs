@@ -1188,7 +1188,7 @@ export async function governedNextcloudRequest(rawUrl, cfg, {
         maxBytes,
         allowedHosts,
         stream,
-        skipCircuit,
+        skipCircuit: skipCircuit || !isBg, // Interactive calls use distributed DB circuit state; background calls keep separate bg: cooldown scheduling.
         priority,
       });
       const durationMs = Math.max(0, Date.now() - startedMs);
@@ -1248,9 +1248,13 @@ export async function governedNextcloudRequest(rawUrl, cfg, {
       return res;
     } catch (err) {
       const durationMs = Math.max(0, Date.now() - startedMs);
+      const isCircuitOpenErr = err?.code === 'UPSTREAM_CIRCUIT_OPEN';
       const isTimeout = err?.code === 'UPSTREAM_TIMEOUT' || Number(err?.status) === 504;
       const isRl = err?.code === 'UPSTREAM_RATE_LIMIT' || Number(err?.status) === 429;
-      const is5xx = [502, 503, 504].includes(Number(err?.status)) || ['UPSTREAM_UNREACHABLE', 'UPSTREAM_DNS_ERROR', 'UPSTREAM_UNAVAILABLE'].includes(err?.code);
+      const is5xx = !isCircuitOpenErr && (
+        [502, 503, 504].includes(Number(err?.status))
+        || ['UPSTREAM_UNREACHABLE', 'UPSTREAM_DNS_ERROR', 'UPSTREAM_UNAVAILABLE'].includes(err?.code)
+      );
       recordNextcloudMetric(activeDb, {
         installationKey: origin,
         component,
@@ -1297,7 +1301,7 @@ export async function governedNextcloudRequest(rawUrl, cfg, {
         lastErr = err;
         const canRetry = attempt < maxRetries
           && !err?._localBudgetExceeded
-          && ['UPSTREAM_TIMEOUT', 'UPSTREAM_UNREACHABLE'].includes(err?.code);
+          && ['UPSTREAM_TIMEOUT', 'UPSTREAM_UNREACHABLE', 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_DNS_ERROR'].includes(err?.code);
         if (!canRetry) throw err;
         await delayBrief(Math.min(1500, 250 * Math.pow(2, attempt)));
       }

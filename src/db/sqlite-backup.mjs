@@ -312,11 +312,11 @@ export const TABLE_SPECS = [
     datetimeCols: new Set(['created_at', 'updated_at']),
     cols: [
       'id', 'name', 'client', 'description', 'status', 'priority',
-      'start_date', 'deadline', 'owner_id', 'budget', 'created_at', 'updated_at',
+      'start_date', 'deadline', 'owner_id', 'budget', 'cloud_folder', 'created_at', 'updated_at',
     ],
     defaults: {
       client: '', description: '', status: 'planning', priority: 'medium',
-      start_date: null, deadline: null, owner_id: null, budget: null,
+      start_date: null, deadline: null, owner_id: null, budget: null, cloud_folder: '',
     },
   },
   {
@@ -1369,6 +1369,46 @@ export const TABLE_SPECS = [
       updated_by: null,
     },
   },
+  {
+    table: 'company_shared_mailbox',
+    pk: ['id'],
+    autoInc: false,
+    uniqueKeys: [],
+    datetimeCols: new Set(['last_checked_at', 'connected_at', 'updated_at']),
+    cols: [
+      'id', 'enabled', 'email', 'display_name',
+      'imap_host', 'imap_port', 'imap_security',
+      'smtp_host', 'smtp_port', 'smtp_security',
+      'username', 'password_enc', 'mcp_send_enabled', 'mcp_allow_personal_mailboxes',
+      'status', 'last_error', 'last_checked_at', 'connected_at',
+      'updated_by', 'updated_at',
+    ],
+    defaults: {
+      enabled: 0, email: '', display_name: '',
+      imap_host: '', imap_port: 993, imap_security: 'tls',
+      smtp_host: '', smtp_port: 465, smtp_security: 'tls',
+      username: '', password_enc: null, mcp_send_enabled: 0, mcp_allow_personal_mailboxes: 0,
+      status: 'disconnected', last_error: '', last_checked_at: null, connected_at: null,
+      updated_by: null,
+    },
+  },
+  {
+    table: 'mail_email_links',
+    pk: ['id'],
+    autoInc: true,
+    uniqueKeys: [],
+    datetimeCols: new Set(['email_date', 'created_at']),
+    cols: [
+      'id', 'mailbox_email', 'mailbox_folder', 'uid', 'message_id', 'thread_key',
+      'subject', 'from_address', 'from_name', 'email_date',
+      'project_id', 'task_id', 'note', 'created_by', 'created_at',
+    ],
+    defaults: {
+      mailbox_email: '', mailbox_folder: 'INBOX', uid: 0, message_id: '', thread_key: '',
+      subject: '', from_address: '', from_name: '', email_date: null,
+      task_id: null, note: '', created_by: null,
+    },
+  },
 ];
 
 const primaryMailSpec = TABLE_SPECS.find(spec => spec.table === 'user_mail_accounts');
@@ -1644,7 +1684,7 @@ export function exportMysqlToSqliteSnapshot(mysqlDb, targetSqlitePath, { migrati
     // Export inside a MySQL transaction so child/parent row sets are point-in-time consistent
     mysqlDb.tx(() => {
       // Remove default seed rows (e.g. storage_settings id=1) so MySQL snapshot rows populate verbatim
-      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings; DELETE FROM presence_settings; DELETE FROM workspace_admin_defaults; DELETE FROM mail_system_settings;');
+      sdb.exec('DELETE FROM storage_settings; DELETE FROM reminder_settings; DELETE FROM integration_monitoring_settings; DELETE FROM mcp_settings; DELETE FROM nextcloud_control_settings; DELETE FROM diagnostic_settings; DELETE FROM presence_settings; DELETE FROM workspace_admin_defaults; DELETE FROM mail_system_settings; DELETE FROM company_shared_mailbox;');
 
       const snapshotAll = (sql, params = [], timeoutMs = 120000) => {
         if (mysqlDb?.raw?.query) {

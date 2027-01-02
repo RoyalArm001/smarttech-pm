@@ -1,6 +1,21 @@
 'use strict';
 /* Smart Tech — интерфейс управления проектами (RBAC, 2FA, CSRF, Encrypted PII) */
 
+const NATIVE_APP_KIND = /BebestPM-Android/i.test(navigator.userAgent || '')
+  ? 'android'
+  : (/BebestPM-(?:macOS|Linux|Desktop)/i.test(navigator.userAgent || '') ? 'desktop' : '');
+if (NATIVE_APP_KIND) {
+  document.documentElement.dataset.nativeApp = NATIVE_APP_KIND;
+  if (NATIVE_APP_KIND === 'android' && navigator.userAgent.includes('BebestShell/1')) {
+    const menu = document.createElement('a');
+    menu.id = 'nativeSuiteMenu';
+    menu.href = 'bebest-app://menu';
+    menu.setAttribute('aria-label', 'Bebest PM / Mail Bebest');
+    menu.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>';
+    document.querySelector('#preferences')?.prepend(menu);
+  }
+}
+
 const STATUS_P = {planning:'Планирование', active:'В работе', hold:'Приостановлен', done:'Завершён'};
 const STATUS_T = {todo:'К выполнению', progress:'В работе', review:'На проверке', done:'Готово', cancelled:'Отменена'};
 const PRIO = {low:'Низкий', medium:'Средний', high:'Высокий', critical:'Критичный'};
@@ -296,17 +311,17 @@ function renderTopProfilePopover() {
       </button>
     </div>
     <div class="top-pop-apps-row" aria-label="${esc(AppI18n.translate('Скачать приложение'))}">
-      <button type="button" class="top-pop-app-btn" data-app-dl="windows" title="Bebest PM — Windows (.msi)" aria-label="Bebest PM — Windows (.msi)">
-        <svg class="ui-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 4.6 11 3.5v7.8H3V4.6zm9-1.2L21 2v9.3h-9V3.4zM3 12.7h8v7.8l-8-1.1v-6.7zm9 0h9V22l-9-1.3v-8z"/></svg>
-        <span>Windows</span>
+      <button type="button" class="top-pop-app-btn is-win" data-app-dl="windows" title="Windows" aria-label="Windows">
+        ${appPlatformSvg('windows')}
       </button>
-      <button type="button" class="top-pop-app-btn" data-app-dl="android" title="Bebest PM — Android (.apk)" aria-label="Bebest PM — Android (.apk)">
-        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 5.5h3"/><circle cx="12" cy="18" r="1" fill="currentColor" stroke="none"/></svg>
-        <span>Android</span>
+      <button type="button" class="top-pop-app-btn is-mac" data-app-dl="mac" title="macOS" aria-label="macOS">
+        ${appPlatformSvg('mac')}
       </button>
-      <button type="button" class="top-pop-app-btn" data-app-dl="pwa" title="PWA" aria-label="PWA">
-        <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2.4"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="M12 8v5"/><path d="m9.5 11.5 2.5 2.5 2.5-2.5"/></svg>
-        <span>PWA</span>
+      <button type="button" class="top-pop-app-btn is-linux" data-app-dl="linux" title="Linux" aria-label="Linux">
+        ${appPlatformSvg('linux')}
+      </button>
+      <button type="button" class="top-pop-app-btn is-phone" data-app-dl="android" title="Android" aria-label="Android">
+        ${appPlatformSvg('android')}
       </button>
     </div>`;
 }
@@ -1214,81 +1229,42 @@ function closeQuickAppsPopover({ restoreFocus = false } = {}) {
   if (restoreFocus) btn?.focus();
 }
 
-function formatAppBytesMb(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return '';
-  const mb = n / (1024 * 1024);
-  return `${mb >= 10 ? mb.toFixed(1) : Math.max(0.1, mb).toFixed(1)} ${AppI18n.translate('МБ')}`;
-}
-
 function appPlatformSvg(kind) {
   if (kind === 'windows') {
     return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 4.6 11 3.5v7.8H3V4.6zm9-1.2L21 2v9.3h-9V3.4zM3 12.7h8v7.8l-8-1.1v-6.7zm9 0h9V22l-9-1.3v-8z"/></svg>';
   }
+  if (kind === 'mac') {
+    return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.4 12.6c0-2.1 1.7-3.2 1.8-3.3-1-1.4-2.5-1.6-3-1.7-1.3-.1-2.5.8-3.1.8s-1.6-.8-2.7-.7c-1.4 0-2.7.8-3.4 2-1.5 2.5-.4 6.2 1 8.2.7 1 1.5 2.1 2.6 2 1 0 1.4-.7 2.7-.7 1.3 0 1.6.7 2.7.7 1.1 0 1.8-1 2.5-2 .8-1.1 1.1-2.2 1.1-2.3-.1-.1-2.2-.9-2.2-3zm-2-6.5c.6-.7 1-1.7.9-2.6-.9 0-1.9.6-2.5 1.3-.5.6-1 1.6-.9 2.5 1 .1 2-.5 2.5-1.2z"/></svg>';
+  }
+  if (kind === 'linux') {
+    return '<svg class="top-apps-svg" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2.4c-2.5 0-4.1 1.9-4.1 4.6 0 1.3.2 2.4-.7 3.6-1.3 1.7-2.2 3.3-2.2 5.1 0 1.7.7 2.9 1.6 3.5l-.6 1.6h4.2l-.3-1.1c.7.2 1.4.3 2.1.3s1.4-.1 2.1-.3l-.3 1.1H18l-.6-1.6c.9-.6 1.6-1.8 1.6-3.5 0-1.8-.9-3.4-2.2-5.1-.9-1.2-.7-2.3-.7-3.6 0-2.7-1.6-4.6-4.1-4.6z"/><circle cx="10.4" cy="6.4" r=".8" fill="var(--panel)"/><circle cx="13.6" cy="6.4" r=".8" fill="var(--panel)"/><path d="M10.1 8c.6.6 3.2.6 3.8 0-.5.9-1.1 1.4-1.9 1.4S10.6 8.9 10.1 8z" fill="#f59e0b"/><ellipse cx="12" cy="14.5" rx="3.3" ry="3.8" fill="var(--panel)" opacity=".92"/></svg>';
+  }
   if (kind === 'android') {
-    return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 5.5h3"/><circle cx="12" cy="18" r="1" fill="currentColor" stroke="none"/></svg>';
+    return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.6 8.2 6.3 5.9a.5.5 0 0 1 .9-.5l1.3 2.3a7.1 7.1 0 0 1 7 0l1.3-2.3a.5.5 0 0 1 .9.5l-1.3 2.3A6 6 0 0 1 19 13.4H5a6 6 0 0 1 2.6-5.2zm2.2 2.4a.8.8 0 1 0 0-1.6.8.8 0 0 0 0 1.6zm4.4 0a.8.8 0 1 0 0-1.6.8.8 0 0 0 0 1.6zM6.5 14.6h11V19a1.8 1.8 0 0 1-1.8 1.8H15v1.9a1 1 0 0 1-2 0v-1.9h-2v1.9a1 1 0 0 1-2 0v-1.9h-.7A1.8 1.8 0 0 1 6.5 19v-4.4z"/></svg>';
   }
   return '<svg class="top-apps-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2.4"/><path d="M8 21h8"/><path d="M12 18v3"/><path d="M12 8v5"/><path d="m9.5 11.5 2.5 2.5 2.5-2.5"/></svg>';
 }
 
 function renderQuickAppsPopover() {
   const pop = $('#quickAppsPopover');
-  if (!pop || !S.me) return;
-  const cat = quickAppsCatalog || {};
-  const win = cat.windows || { version: '2.7', available: true };
-  const andr = cat.android || { version: '2.7', available: true };
-  const pwaVer = cat.pwa?.version || (window.SmartTechVersion?.format?.(S.serverVersion) || '');
-  const winSub = [
-    AppI18n.translate('Установщик для Windows x64 (.msi · Program Files)'),
-    win.version ? `v${esc(win.version)}` : '',
-    formatAppBytesMb(win.sizeBytes),
-  ].filter(Boolean).join(' · ');
-  const andrSub = [
-    AppI18n.translate('Android APK · Установить на телефон'),
-    andr.version ? `v${esc(andr.version)}` : '',
-    formatAppBytesMb(andr.sizeBytes),
-  ].filter(Boolean).join(' · ');
-  const pwaSub = [
-    AppI18n.translate('Установить в браузер / на экран'),
-    pwaVer ? `v${esc(pwaVer)}` : '',
-  ].filter(Boolean).join(' · ');
+  if (!pop || !S.me || NATIVE_APP_KIND) return;
 
   pop.setAttribute('aria-label', AppI18n.translate('Скачать приложение'));
   pop.innerHTML = `
-    <div class="top-apps-head">
-      <div class="top-apps-title">${esc(AppI18n.translate('Скачать приложение'))}</div>
-      <div class="top-apps-sub">${esc(AppI18n.translate('Bebest PM и Mail Bebest в одном приложении'))}</div>
-    </div>
-    <div class="top-apps-list">
-      <button type="button" class="top-apps-item" data-app-dl="windows">
-        <span class="top-apps-ico is-win">${appPlatformSvg('windows')}</span>
-        <span class="top-apps-meta">
-          <span class="top-apps-name">${esc(AppI18n.translate('Bebest PM — Windows'))}</span>
-          <span class="top-apps-desc">${esc(winSub)}</span>
-        </span>
-        <span class="top-apps-dl-arrow" aria-hidden="true">↓</span>
+    <div class="top-apps-os-row" role="group" aria-label="${esc(AppI18n.translate('Скачать приложение'))}">
+      <button type="button" class="top-apps-os-btn is-win" data-app-dl="windows" title="Windows" aria-label="Windows">
+        ${appPlatformSvg('windows')}
       </button>
-      <button type="button" class="top-apps-item" data-app-dl="android">
-        <span class="top-apps-ico is-phone">${appPlatformSvg('android')}</span>
-        <span class="top-apps-meta">
-          <span class="top-apps-name">${esc(AppI18n.translate('Bebest PM — Android'))}</span>
-          <span class="top-apps-desc">${esc(andrSub)}</span>
-        </span>
-        <span class="top-apps-dl-arrow" aria-hidden="true">↓</span>
+      <button type="button" class="top-apps-os-btn is-mac" data-app-dl="mac" title="macOS" aria-label="macOS">
+        ${appPlatformSvg('mac')}
       </button>
-      <button type="button" class="top-apps-item" data-app-dl="pwa">
-        <span class="top-apps-ico is-pwa">${appPlatformSvg('pwa')}</span>
-        <span class="top-apps-meta">
-          <span class="top-apps-name">${esc(AppI18n.translate('Веб-приложение (PWA)'))}</span>
-          <span class="top-apps-desc">${esc(pwaSub)}</span>
-        </span>
-        <span class="top-apps-dl-arrow" aria-hidden="true">+</span>
+      <button type="button" class="top-apps-os-btn is-linux" data-app-dl="linux" title="Linux" aria-label="Linux">
+        ${appPlatformSvg('linux')}
       </button>
-    </div>
-    <button type="button" class="top-apps-mail-pwa-link" data-app-dl="mail-pwa">
-      ${appPlatformSvg('pwa')}
-      <span>${esc(AppI18n.translate('Открыть Mail Bebest в браузере'))}</span>
-    </button>`;
+      <button type="button" class="top-apps-os-btn is-phone" data-app-dl="android" title="Android" aria-label="Android">
+        ${appPlatformSvg('android')}
+      </button>
+    </div>`;
 }
 
 async function ensureQuickAppsCatalog() {
@@ -1336,6 +1312,32 @@ async function handleQuickAppDownloadAction(kind) {
     );
     return;
   }
+  if (kind === 'mac') {
+    const mac = cat?.mac;
+    if (mac && mac.available === false) {
+      toast(AppI18n.translate('Установщик macOS пока не загружен'), true);
+      return;
+    }
+    toast(AppI18n.translate('Скачивание Bebest PM для macOS…'));
+    triggerFileBrowserDownload(
+      mac?.downloadUrl || '/api/apps/mac/download',
+      mac?.filename || 'BebestPM-mac.dmg'
+    );
+    return;
+  }
+  if (kind === 'linux') {
+    const lin = cat?.linux;
+    if (lin && lin.available === false) {
+      toast(AppI18n.translate('Установщик Linux пока не загружен'), true);
+      return;
+    }
+    toast(AppI18n.translate('Скачивание Bebest PM для Linux…'));
+    triggerFileBrowserDownload(
+      lin?.downloadUrl || '/api/apps/linux/download',
+      lin?.filename || 'BebestPM-linux.deb'
+    );
+    return;
+  }
   if (kind === 'android') {
     const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || '');
     if (isIos) {
@@ -1355,7 +1357,7 @@ async function handleQuickAppDownloadAction(kind) {
 function toggleQuickAppsPopover(force) {
   const pop = $('#quickAppsPopover');
   const btn = $('#quickInstallPwaBtn');
-  if (!pop || !S.me) {
+  if (!pop || !S.me || NATIVE_APP_KIND) {
     closeQuickAppsPopover();
     return;
   }
@@ -1373,6 +1375,17 @@ function toggleQuickAppsPopover(force) {
 }
 
 function renderPwaInstallUi() {
+  if (NATIVE_APP_KIND) {
+    const topBtn = $('#quickInstallPwaBtn');
+    if (topBtn) topBtn.hidden = true;
+    closeQuickAppsPopover();
+    const banner = $('#pwaInstallBanner');
+    if (banner) {
+      banner.hidden = true;
+      banner.innerHTML = '';
+    }
+    return;
+  }
   const standalone = isStandalonePwa();
   const isMailPwaMode = document.documentElement.dataset.appMode === 'mail-pwa';
   const signedIn = Boolean(S.me && !S.setupMode);
@@ -1695,12 +1708,13 @@ $('#loginForm').addEventListener('submit', async e => {
       const body = code.length === 6 && /^\d+$/.test(code)
         ? {challengeId: pendingChallengeId, code}
         : {challengeId: pendingChallengeId, recoveryCode: code};
+      body.staySignedIn = f.staySignedIn.checked;
       res = await api('POST', '/api/auth/mfa/verify', body);
       pendingChallengeId = null;
       f.mfaCode.value = '';
       $('#mfaStep').hidden = true;
     } else {
-      res = await api('POST', '/api/login', {email, password, clientType: 'web'});
+      res = await api('POST', '/api/login', {email, password, clientType: 'web', staySignedIn: f.staySignedIn.checked});
       if (res.mfaRequired) {
         if (f.email.value !== email || f.password.value !== password) return;
         pendingChallengeId = res.challengeId;
@@ -1717,6 +1731,7 @@ $('#loginForm').addEventListener('submit', async e => {
     }
     f.hidden = true;
     f.password.value = '';
+    f.staySignedIn.checked = false;
     offerLoginPassword(res, email, password);
     if (res.mfaSetupRequired && !setupStatus?.setupMode) return showMfaEnrollment();
     await refresh();
@@ -4012,6 +4027,7 @@ function renderProject(id, rest = []) {
       <div class="kv"><span>Клиент</span>${esc(p.client || '—')}</div>
       <div class="kv"><span>Сроки</span>${esc(fmtDate(p.start))} → ${deadlineCell(p)}</div>
       <div class="kv"><span>Бюджет</span>${p.budget != null ? esc(Number(p.budget).toLocaleString(AppI18n.locale)) + ' $' : '—'}</div>
+      <div class="kv"><span>Папка в облаке</span>${p.cloudFolder ? `<code data-no-translate>${esc(p.cloudFolder)}</code>` : '—'}</div>
       <div class="kv"><span>Задачи</span>${archivedTs.length} из ${ts.length} выполнено${open.filter(isOverdue).length ? ` · ${badge(open.filter(isOverdue).length + ' просрочено', 'b-bad')}` : ''}</div>
       <div class="kv wide"><span>Прогресс</span>${progBar(progress(p.id))}</div>
       ${(() => {
@@ -7277,6 +7293,7 @@ function editProject(id) {
       {name:'start', label:'Начало', type:'date'},
       {name:'deadline', label:'Дедлайн', type:'date'},
       {name:'budget', label:'Бюджет, $', type:'number'},
+      {name:'cloudFolder', label:'Папка в облаке', placeholder:'/Project/Projects/Bedek', full:true},
       {name:'description', label:'Описание', type:'textarea', full:true},
     ],
     onSave: d => {

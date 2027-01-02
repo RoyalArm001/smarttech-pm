@@ -19,6 +19,7 @@ final class MailClient {
         String read();
         void save(String refresh) throws Exception;
         void clear();
+        void clearSession();
         default String readDirectAccounts() { return ""; }
         default void saveDirectAccounts(String json) throws Exception {}
         default String readPendingAuth() { return ""; }
@@ -41,7 +42,7 @@ final class MailClient {
     }
 
     static final class AccessRejected extends Problem {
-        AccessRejected() { super("Մուտքը թարմացվել է։ Կրկին փորձեք։"); }
+        AccessRejected() { super(Ui.t("sessionRefreshedTryAgain")); }
     }
 
     static byte[] readLimited(InputStream input, int limit) throws Exception {
@@ -50,7 +51,7 @@ final class MailClient {
             byte[] buf = new byte[16384];
             int count;
             while ((count = in.read(buf)) != -1) {
-                if (out.size() + count > limit) throw new Problem("Ֆայլը չափազանց մեծ է։");
+                if (out.size() + count > limit) throw new Problem(Ui.t("fileIsTooLarge"));
                 out.write(buf, 0, count);
             }
             return out.toByteArray();
@@ -81,20 +82,20 @@ final class MailClient {
             try { code = json(readLimited(conn.getErrorStream(), 65536)).optString("code"); }
             catch (Exception ignored) {}
             if ("MAIL_AUTH_FAILED".equals(code))
-                throw new Problem("Փոստարկղը վերամիացնելու համար դիմեք ադմինիստրատորին։");
+                throw new Problem(Ui.t("contactYourAdministratorToReconnectThe"));
             if (status == 401 && !access.isEmpty()) throw new AccessRejected();
             if ("MFA_SETUP_REQUIRED".equals(code) || "MUST_CHANGE_PASSWORD".equals(code))
-                throw new Problem("Ավարտեք հաշվի կարգավորումը Smart Tech PM-ում։", true);
+                throw new Problem(Ui.t("finishSettingUpYourAccountIn"), true);
             if (status == 401 && path.equals("auth/refresh"))
-                throw new Problem("Կրկին մուտք գործեք։", true);
+                throw new Problem(Ui.t("signInAgain"), true);
             if (status == 403 && path.equals("webmail/status"))
-                throw new Problem("Փոստի հասանելիությունը սահմանափակված է։", true);
-            if (status == 429) throw new Problem("Շատ հաճախակի հարցումներ։ Փորձեք մի փոքր ուշ։");
+                throw new Problem(Ui.t("mailAccessIsRestricted"), true);
+            if (status == 429) throw new Problem(Ui.t("tooManyRequestsTryAgainLater"));
             if (path.equals("mobile/login") || path.startsWith("auth/mfa/"))
-                throw new Problem("Ստուգեք մուտքի տվյալները կամ հաստատման կոդը։");
+                throw new Problem(Ui.t("checkYourCredentialsOrVerificationCode"));
             if (path.equals("auth/mail-app/exchange"))
-                throw new Problem("Չհաջողվեց հաստատել մուտքը bebest.am-ից։ Փորձեք կրկին։");
-            throw new Problem("Սերվերի սխալ (" + status + ")։");
+                throw new Problem(Ui.t("couldNotConfirmSignInOn"));
+            throw new Problem(Ui.t("serverError") + status + ")");
         } finally { conn.disconnect(); }
     }
 
@@ -115,16 +116,18 @@ final class MailClient {
     private String access = "", refresh = "", challenge = "";
     private long renewAt;
     private boolean remember;
+    private final Set<String> rememberedDirect = new HashSet<>();
 
     MailClient(Store store, Transport transport) { this.store = store; this.transport = transport; }
 
     boolean restore() {
         refresh = store.read();
         loadDirectAccounts();
-        remember = !refresh.isEmpty() || !directAccounts.isEmpty();
-        return remember;
+        remember = !refresh.isEmpty();
+        return hasAnyAccount();
     }
 
+    boolean savedSession() { return remember && !refresh.isEmpty(); }
     boolean hasSession() { return !refresh.isEmpty() || !access.isEmpty(); }
     boolean hasDirectAccounts() { return !directAccounts.isEmpty(); }
     boolean hasAnyAccount() { return hasSession() || hasDirectAccounts(); }
@@ -133,21 +136,24 @@ final class MailClient {
 
     private void loadDirectAccounts() {
         directAccounts.clear();
+        rememberedDirect.clear();
         String raw = store.readDirectAccounts();
         if (raw == null || raw.isEmpty()) return;
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); ++i) {
                 DirectMail.AccountConfig c = DirectMail.AccountConfig.fromJson(arr.getJSONObject(i));
-                if (!c.email.isEmpty() && !c.imapHost.isEmpty()) directAccounts.add(c);
+                if (!c.email.isEmpty() && !c.imapHost.isEmpty()) {
+                    directAccounts.add(c);
+                    rememberedDirect.add(c.id);
+                }
             }
         } catch (Exception ignored) {}
     }
 
-    private void persistDirectAccounts(boolean save) throws Exception {
-        if (!save) return;
+    private void storeAccounts(List<DirectMail.AccountConfig> accounts, Set<String> saved) throws Exception {
         JSONArray arr = new JSONArray();
-        for (DirectMail.AccountConfig c : directAccounts) arr.put(c.toJson());
+        for (DirectMail.AccountConfig c : accounts) if (saved.contains(c.id)) arr.put(c.toJson());
         store.saveDirectAccounts(arr.toString());
     }
 
@@ -176,14 +182,14 @@ final class MailClient {
         String raw = store.readPendingAuth();
         store.clearPendingAuth();
         if (raw == null || raw.isEmpty())
-            throw new Problem("Մուտքի հաստատման հարցումը չգտնվեց կամ արդեն ավարտված է։");
+            throw new Problem(Ui.t("signInRequestNotFoundOr"));
         JSONObject p = new JSONObject(raw);
         String expectedState = p.optString("state");
         String verifier = p.optString("verifier");
         boolean save = p.optBoolean("save", true);
         if (code == null || code.isEmpty() || expectedState.isEmpty() ||
             !MessageDigest.isEqual(expectedState.getBytes(StandardCharsets.UTF_8), (state == null ? "" : state).getBytes(StandardCharsets.UTF_8))) {
-            throw new Problem("Անվավեր հաստատման պատասխան bebest.am-ից։");
+            throw new Problem(Ui.t("invalidConfirmationFromBebestAm"));
         }
         JSONObject exchanged = json(transport.request("auth/mail-app/exchange", new JSONObject()
             .put("platform", "android")
@@ -192,7 +198,7 @@ final class MailClient {
             .put("codeVerifier", verifier), ""));
         JSONObject user = exchanged.optJSONObject("user");
         if (exchanged.optBoolean("mfaSetupRequired") || (user != null && user.optBoolean("mustChangePassword")))
-            throw new Problem("Ավարտեք հաշվի կարգավորումը Smart Tech PM-ում։", true);
+            throw new Problem(Ui.t("finishSettingUpYourAccountIn"), true);
         remember = save;
         session(exchanged);
         return true;
@@ -212,7 +218,7 @@ final class MailClient {
         challenge = "";
         JSONObject user = response.optJSONObject("user");
         if (response.optBoolean("mfaSetupRequired") || (user != null && user.optBoolean("mustChangePassword")))
-            throw new Problem("Ավարտեք հաշվի կարգավորումը Smart Tech PM-ում։", true);
+            throw new Problem(Ui.t("finishSettingUpYourAccountIn"), true);
         remember = save;
         session(response);
         return true;
@@ -224,28 +230,30 @@ final class MailClient {
         renewAt = System.currentTimeMillis() + Math.max(5, result.optInt("expiresIn", 600) - 60) * 1000L;
         if (remember && !refresh.isEmpty()) {
             try { store.save(refresh); }
-            catch (Exception ex) { clearSessionOnly(); throw new Problem("Չհաջողվեց հիշել մուտքը։ Փորձեք առանց հիշելու։", true); }
+            catch (Exception ex) { clearSessionOnly(); throw new Problem(Ui.t("couldNotSaveSignInTry"), true); }
         } else if (!remember) {
-            store.clear();
+            store.clearSession();
         }
     }
 
     private String token() throws Exception {
         if (access.isEmpty() || System.currentTimeMillis() >= renewAt) {
-            if (refresh.isEmpty()) throw new Problem("Կրկին մուտք գործեք։", true);
+            if (refresh.isEmpty()) throw new Problem(Ui.t("signInAgain"), true);
             session(json(transport.request("auth/refresh", new JSONObject().put("refreshToken", refresh), "")));
         }
         return access;
     }
 
-    private void clearSessionOnly() {
+    void clearSessionOnly() {
         access = refresh = challenge = "";
-        if (directAccounts.isEmpty()) remember = false;
+        remember = false;
+        store.clearSession();
     }
 
     void clear() {
         access = refresh = challenge = "";
         directAccounts.clear();
+        rememberedDirect.clear();
         remember = false;
         store.clear();
     }
@@ -258,10 +266,10 @@ final class MailClient {
         }
     }
 
-    DirectMail.AccountConfig addDirectAccount(DirectMail.AccountConfig input, boolean save) throws Exception {
+    DirectMail.AccountConfig verifyDirectAccount(DirectMail.AccountConfig input) throws Exception {
         String cleanEmail = input.email == null ? "" : input.email.trim().toLowerCase(Locale.ROOT);
-        if (!cleanEmail.contains("@")) throw new Problem("Նշեք վավեր էլ․ փոստի հասցե։");
-        if (input.password == null || input.password.isEmpty()) throw new Problem("Մուտքագրեք փոստի գաղտնաբառը։");
+        if (!cleanEmail.contains("@")) throw new Problem(Ui.t("enterAValidEmailAddress"));
+        if (input.password == null || input.password.isEmpty()) throw new Problem(Ui.t("enterYourMailboxPassword"));
         String id = (input.id != null && !input.id.isEmpty()) ? input.id : ("direct:" + UUID.randomUUID().toString().replace("-", "").substring(0, 12));
         DirectMail.AccountConfig cfg = new DirectMail.AccountConfig(
             id, cleanEmail, input.displayName == null ? "" : input.displayName.trim(),
@@ -275,32 +283,58 @@ final class MailClient {
         }
         DirectMail.sendSmtp(cfg, new JSONObject(), true, directTlsHooks);
 
-        int idx = -1;
-        for (int i = 0; i < directAccounts.size(); ++i) {
-            if (directAccounts.get(i).email.equalsIgnoreCase(cfg.email)) { idx = i; break; }
+        for (DirectMail.AccountConfig old : directAccounts) {
+            if (old.email.equalsIgnoreCase(cleanEmail)) {
+                return new DirectMail.AccountConfig(old.id, cfg.email, old.displayName, cfg.username, cfg.password,
+                    cfg.imapHost, cfg.imapPort, cfg.imapSecurity, cfg.smtpHost, cfg.smtpPort, cfg.smtpSecurity, old.signature);
+            }
         }
-        if (idx >= 0) {
-            cfg = new DirectMail.AccountConfig(directAccounts.get(idx).id, cfg.email, cfg.displayName, cfg.username,
-                cfg.password, cfg.imapHost, cfg.imapPort, cfg.imapSecurity, cfg.smtpHost, cfg.smtpPort, cfg.smtpSecurity);
-            directAccounts.set(idx, cfg);
-        } else directAccounts.add(cfg);
-        if (save) remember = true;
-        persistDirectAccounts(save);
         return cfg;
     }
 
+    DirectMail.AccountConfig saveSender(DirectMail.AccountConfig cfg, String name, String signature, boolean save) throws Exception {
+        String display = name.trim();
+        if (display.isEmpty() || display.length() > 100 || display.chars().anyMatch(Character::isISOControl))
+            throw new Problem(Ui.t("enterASenderName"));
+        if (signature.length() > 2000) throw new Problem(Ui.t("signatureTooLong"));
+        DirectMail.AccountConfig next = new DirectMail.AccountConfig(cfg.id, cfg.email, display, cfg.username,
+            cfg.password, cfg.imapHost, cfg.imapPort, cfg.imapSecurity, cfg.smtpHost, cfg.smtpPort, cfg.smtpSecurity, signature.trim());
+        List<DirectMail.AccountConfig> updated = new ArrayList<>(directAccounts);
+        int idx = -1;
+        for (int i = 0; i < updated.size(); i++) if (updated.get(i).id.equals(cfg.id)) idx = i;
+        if (idx < 0) updated.add(next); else updated.set(idx, next);
+        Set<String> saved = new HashSet<>(rememberedDirect);
+        if (save) saved.add(cfg.id); else saved.remove(cfg.id);
+        if (save || rememberedDirect.contains(cfg.id)) storeAccounts(updated, saved);
+        directAccounts.clear(); directAccounts.addAll(updated);
+        rememberedDirect.clear(); rememberedDirect.addAll(saved);
+        return next;
+    }
+
+    boolean isSaved(String id) { return rememberedDirect.contains(id); }
+    DirectMail.AccountConfig sender(String id) {
+        for (DirectMail.AccountConfig c : directAccounts) if (c.id.equals(id)) return c;
+        return null;
+    }
+
+    String signatureFor(String id) {
+        DirectMail.AccountConfig c = sender(id);
+        return c == null || c.signature.isEmpty() ? "" : "\n\n" + c.signature;
+    }
+
     void removeDirectAccount(String id) throws Exception {
-        for (int i = directAccounts.size() - 1; i >= 0; --i) {
-            if (directAccounts.get(i).id.equals(id)) directAccounts.remove(i);
-        }
-        persistDirectAccounts(true);
+        List<DirectMail.AccountConfig> updated = new ArrayList<>(directAccounts);
+        updated.removeIf(c -> c.id.equals(id));
+        if (rememberedDirect.contains(id)) storeAccounts(updated, rememberedDirect);
+        rememberedDirect.remove(id);
+        directAccounts.clear(); directAccounts.addAll(updated);
     }
 
     private DirectMail.AccountConfig findDirect(String id) throws Problem {
         for (DirectMail.AccountConfig c : directAccounts) {
             if (c.id.equals(id)) return c;
         }
-        throw new Problem("Փոստարկղը չգտնվեց կամ հեռացված է։");
+        throw new Problem(Ui.t("mailboxNotFoundOrRemoved"));
     }
 
     byte[] request(String path, String account, String query, JSONObject body) throws Exception {
@@ -332,14 +366,23 @@ final class MailClient {
                 }
             }
         }
-        for (DirectMail.AccountConfig c : directAccounts) {
-            boxes.put(new JSONObject()
-                .put("accountId", c.id)
-                .put("email", c.email)
-                .put("configured", true)
-                .put("direct", true));
-        }
+        appendDirectBoxes(boxes);
         return boxes;
+    }
+
+    JSONArray directBoxes() {
+        JSONArray boxes = new JSONArray();
+        appendDirectBoxes(boxes);
+        return boxes;
+    }
+
+    private void appendDirectBoxes(JSONArray boxes) {
+        for (DirectMail.AccountConfig c : directAccounts) {
+            try {
+                boxes.put(new JSONObject().put("accountId", c.id).put("email", c.email)
+                    .put("configured", true).put("direct", true));
+            } catch (org.json.JSONException invalid) { throw new IllegalStateException(invalid); }
+        }
     }
 
     JSONObject folders(String account) throws Exception {
@@ -380,7 +423,7 @@ final class MailClient {
             for (DirectMail.AttachmentItem a : pm.attachments) {
                 if (a.index == index) return a.data;
             }
-            throw new Problem("Կցորդը չգտնվեց։");
+            throw new Problem(Ui.t("attachmentNotFound"));
         }
     }
 
@@ -430,6 +473,6 @@ final class MailClient {
                 return;
             }
         }
-        throw new Problem("Փոստարկղը փոխվել է։ Թարմացրեք ցուցակը։");
+        throw new Problem(Ui.t("mailboxChangedRefreshTheList"));
     }
 }

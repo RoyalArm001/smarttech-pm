@@ -1,0 +1,60 @@
+name: Bebest PM Linux App
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/linux/**'
+      - '.github/workflows/app-linux.yml'
+  pull_request:
+    paths:
+      - 'desktop/linux/**'
+      - '.github/workflows/app-linux.yml'
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install GTK3 and WebKit2GTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev dpkg-dev
+      - name: Validate and build Linux package
+        run: |
+          bash -n desktop/linux/build.sh
+          bash desktop/linux/build.sh
+      - name: Verify DEB package and CLI smoke check
+        run: |
+          dpkg-deb -I dist/linux/BebestPM-linux.deb
+          dpkg-deb -c dist/linux/BebestPM-linux.deb
+          ./desktop/linux/build/bebest-pm --version
+          (cd dist/linux && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bebest-pm-linux
+          path: dist/linux/*
+          retention-days: 14
+  publish:
+    if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/mail-linux'))) || github.event_name == 'workflow_dispatch'
+    needs: [linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: bebest-pm-linux
+          path: dist/linux
+      - name: Publish mail-linux GitHub release assets
+        run: |
+          VER="$(node -p "require('./dist/linux/releases.linux.json').version")"
+          if gh release view mail-linux >/dev/null 2>&1; then
+            gh release upload mail-linux dist/linux/BebestPM-linux.deb dist/linux/BebestPM-linux.tar.gz dist/linux/releases.linux.json dist/linux/SHA256SUMS.txt --clobber
+          else
+            gh release create mail-linux dist/linux/BebestPM-linux.deb dist/linux/BebestPM-linux.tar.gz dist/linux/releases.linux.json dist/linux/SHA256SUMS.txt \
+              --title "Bebest PM Linux v${VER}" --notes "Bebest PM & Mail Bebest for Linux v${VER}"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}

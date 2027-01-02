@@ -334,7 +334,7 @@ test('MCP OAuth 2.1 + 2FA, all 18 tools, RBAC isolation, concurrency, Nextcloud 
     assert.equal(initRes.json.result.protocolVersion, '2025-03-26');
 
     const dirTools = await mcpCall(dirTokens.access_token, 'tools/list');
-    assert.equal(dirTools.json.result.tools.length, 39, 'All 39 pm.read/pm.write/chat.read MCP tools must be exposed');
+    assert.equal(dirTools.json.result.tools.length, 43, 'All 43 pm.read/pm.write/chat.read MCP tools must be exposed');
 
     const pm2Tools = await mcpCall(pm2Tokens.access_token, 'tools/list');
     assert.equal(pm2Tools.json.result.tools.every(t => t.annotations.readOnlyHint === true), true, 'pm.read token must only list read-only tools');
@@ -2299,7 +2299,7 @@ test('v2.0.7: Move task, reviewer/approver workflow, file upload, time tracking,
       headers: { Authorization: `Bearer ${admTok}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     });
-    assert.equal(listAll.json.result.tools.length, 41);
+    assert.equal(listAll.json.result.tools.length, 45);
 
     // 1. Create task with reviewer (managerId), approver (directorId), coassignees, watchers
     const ct = await callTool(admTok, 'create_task', {
@@ -2588,7 +2588,7 @@ test('v2.0.8: Super Admin-only platform work-time accrual (schema 025) & AI Syst
       headers: { Authorization: `Bearer ${saTok}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     });
-    assert.equal(saList.json.result.tools.length, 48);
+    assert.equal(saList.json.result.tools.length, 52);
 
     const admList = await httpReq(baseUrl, 'POST', '/mcp', {
       headers: { Authorization: `Bearer ${admTok}`, 'Content-Type': 'application/json' },
@@ -2603,7 +2603,7 @@ test('v2.0.8: Super Admin-only platform work-time accrual (schema 025) & AI Syst
     // Admin reads updates, problems, diagnostics, users (WITHOUT workTimeToday), audit logs — and is blocked from work-time report
     const stRes = await callTool(admTok, 'get_system_status_and_updates');
     assert.equal(Boolean(stRes.json.result?.isError), false, stRes.text);
-    assert.equal(stRes.json.result.structuredContent.schemaVersion, '036');
+    assert.equal(stRes.json.result.structuredContent.schemaVersion, '037');
 
     const probRes = await callTool(admTok, 'list_system_problems_and_bugs', { includeSupportRequests: true });
     assert.equal(Boolean(probRes.json.result?.isError), false, probRes.text);
@@ -2915,6 +2915,348 @@ test('v2.1.1: MCP task checklists CRUD/toggle + recurring tasks (monthly/weekly/
   } finally {
     try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
     await new Promise(r => appServer?.close(r));
+    try { db?.close(); } catch { /* ignore */ }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('MCP Nextcloud reliability, project cloudFolder scoping, read-only list_folder/read_file/list_recent_files, Unicode search, and scan extraction', async t => {
+  upstreamBreakers.clear();
+  upstreamHostScheduler.clear();
+  clearNextcloudCapabilitiesCache();
+  const { createRequire } = await import('node:module');
+  const zlib = await import('node:zlib');
+  const XLSX = createRequire(import.meta.url)('../../public/js/vendor/sheetjs.js');
+
+  function makeMinimalZip(entries) {
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      crcTable[i] = c >>> 0;
+    }
+    const crc32 = b => {
+      let c = 0xffffffff;
+      for (let i = 0; i < b.length; i++) c = crcTable[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    for (const [name, content] of entries) {
+      const nameBuf = Buffer.from(name, 'utf8');
+      const dataBuf = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8');
+      const crc = crc32(dataBuf);
+      const lhdr = Buffer.alloc(30);
+      lhdr.writeUInt32LE(0x04034b50, 0);
+      lhdr.writeUInt16LE(20, 4);
+      lhdr.writeUInt16LE(0, 8);
+      lhdr.writeUInt32LE(crc, 14);
+      lhdr.writeUInt32LE(dataBuf.length, 18);
+      lhdr.writeUInt32LE(dataBuf.length, 22);
+      lhdr.writeUInt16LE(nameBuf.length, 26);
+      localParts.push(lhdr, nameBuf, dataBuf);
+
+      const cd = Buffer.alloc(46);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(20, 4);
+      cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(0, 10);
+      cd.writeUInt32LE(crc, 16);
+      cd.writeUInt32LE(dataBuf.length, 20);
+      cd.writeUInt32LE(dataBuf.length, 24);
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(offset, 42);
+      centralParts.push(cd, nameBuf);
+      offset += 30 + nameBuf.length + dataBuf.length;
+    }
+    const cdBuf = Buffer.concat(centralParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...localParts, cdBuf, eocd]);
+  }
+
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+    ['Наименование', 'Дата', 'Итого AMD'],
+    ['Бедек Давиташен — Акт №19', '2026-12-30', 3450000],
+  ]), 'Акты');
+  const xlsxBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+  const docxXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:body>
+        <w:p><w:r><w:t>Договор подряда — Бедек Давиташен</w:t></w:r></w:p>
+        <w:tbl>
+          <w:tr><w:tc><w:p><w:r><w:t>Этап</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Сумма</w:t></w:r></w:p></w:tc></w:tr>
+          <w:tr><w:tc><w:p><w:r><w:t>Монтаж</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>980000</w:t></w:r></w:p></w:tc></w:tr>
+        </w:tbl>
+      </w:body>
+    </w:document>`;
+  const docxBuf = makeMinimalZip([['word/document.xml', docxXml]]);
+  const textPdfBuf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/Contents 4 0 R>>endobj\n4 0 obj<</Length 58>>stream\nBT /F1 12 Tf 10 200 Td (Act 2026-12-31 Total: 720000 AMD) Tj ET\nendstream\nendobj\ntrailer<</Size 5/Root 1 0 R>>\n%%EOF', 'latin1');
+  const scanPdfBuf = Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/Resources<</XObject<</Im1 4 0 R>>>>>>endobj\n4 0 obj<</Type/XObject/Subtype/Image/Width 200/Height 200/Length 4>>stream\nSCAN\nendstream\nendobj\ntrailer<</Size 5/Root 1 0 R>>\n%%EOF', 'latin1');
+  const scanPngBuf = Buffer.concat([Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'), Buffer.from('00000001000000010802000000907753de', 'hex')]);
+
+  const ncEntries = new Map([
+    ['/Private', { isDir: true, mime: 'httpd/unix-directory', buf: Buffer.alloc(0), mtime: 'Wed, 30 Dec 2026 09:00:00 GMT', owner: 'Alice PM' }],
+    ['/Private/secret.txt', { isDir: false, mime: 'text/plain', buf: Buffer.from('PRIVATE KEY DATA'), mtime: 'Wed, 30 Dec 2026 09:00:00 GMT', owner: 'Alice PM' }],
+    ['/Project/Projects/Bedek', { isDir: true, mime: 'httpd/unix-directory', buf: Buffer.alloc(0), mtime: 'Wed, 30 Dec 2026 09:00:00 GMT', owner: 'Armen Engineer' }],
+    ['/Project/Projects/Bedek/Акты 2026', { isDir: true, mime: 'httpd/unix-directory', buf: Buffer.alloc(0), mtime: 'Wed, 30 Dec 2026 10:00:00 GMT', owner: 'Armen Engineer' }],
+    ['/Project/Projects/Bedek/Հաշիվներ', { isDir: true, mime: 'httpd/unix-directory', buf: Buffer.alloc(0), mtime: 'Mon, 14 Dec 2026 10:00:00 GMT', owner: 'Armen Engineer' }],
+    ['/Project/Projects/Bedek/Акты 2026/Акт_Бедек_19.xlsx', { isDir: false, mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buf: xlsxBuf, mtime: 'Wed, 30 Dec 2026 12:00:00 GMT', owner: 'Narek PM' }],
+    ['/Project/Projects/Bedek/Акты 2026/Договор_Бедек.docx', { isDir: false, mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buf: docxBuf, mtime: 'Mon, 28 Dec 2026 12:00:00 GMT', owner: 'Narek PM' }],
+    ['/Project/Projects/Bedek/Հաշիվներ/Ակտ_Հաշիվ_2026.pdf', { isDir: false, mime: 'application/pdf', buf: textPdfBuf, mtime: 'Thu, 31 Dec 2026 08:00:00 GMT', owner: 'Sona Accounting' }],
+    ['/Project/Projects/Bedek/Акты 2026/Скан_акт.pdf', { isDir: false, mime: 'application/pdf', buf: scanPdfBuf, mtime: 'Mon, 07 Dec 2026 08:00:00 GMT', owner: 'Narek PM' }],
+    ['/Project/Projects/Bedek/Акты 2026/Скан_фото.png', { isDir: false, mime: 'image/png', buf: scanPngBuf, mtime: 'Tue, 29 Dec 2026 15:00:00 GMT', owner: 'Armen Engineer' }],
+  ]);
+
+  let ncDown = false;
+  let forceSearchEmpty = false;
+  let ncServer = null;
+  let baseUrl = '';
+  let db = null;
+  let appServer = null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stpm-nc-mcp-'));
+
+  try {
+    ncServer = http.createServer(async (req, res) => {
+      if (ncDown) {
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'Nextcloud unavailable' }));
+      }
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const u = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'GET' && u.pathname.includes('/spreed/api/v4/room')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ocs: { data: [{ token: 'room-bedek', type: 2, displayName: 'Bedek Chat', unreadMessages: 0 }] } }));
+      }
+      if (req.method === 'SEARCH' && u.pathname === '/remote.php/dav/') {
+        // Simulates Nextcloud SEARCH returning empty XML (e.g. non-ASCII case folding quirk) to exercise recursive Unicode fallback
+        if (forceSearchEmpty) {
+          res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
+          return res.end('<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"></d:multistatus>');
+        }
+        res.writeHead(405);
+        return res.end();
+      }
+      const prefix = '/remote.php/dav/files/pmuser';
+      if (u.pathname.startsWith(prefix)) {
+        const relRaw = decodeURIComponent(u.pathname.slice(prefix.length)) || '/';
+        const rel = relRaw.length > 1 ? relRaw.replace(/\/+$/, '') : '/';
+        if (req.method === 'PROPFIND') {
+          const depth = String(req.headers.depth || '1');
+          const matches = [];
+          for (const [p, entry] of ncEntries.entries()) {
+            if (p === rel) matches.push([p, entry]);
+            else if (depth !== '0') {
+              const parent = p.slice(0, p.lastIndexOf('/')) || '/';
+              if (parent === rel) matches.push([p, entry]);
+            }
+          }
+          if (!matches.length) {
+            res.writeHead(404);
+            return res.end();
+          }
+          const xmlRows = matches.map(([p, e]) => {
+            const name = p.split('/').pop();
+            const href = `${prefix}${p.split('/').map(encodeURIComponent).join('/')}`;
+            return `<d:response><d:href>${href}</d:href><d:propstat><d:prop>
+              <d:displayname>${name}</d:displayname>
+              <d:resourcetype>${e.isDir ? '<d:collection/>' : ''}</d:resourcetype>
+              <d:getcontenttype>${e.isDir ? '' : e.mime}</d:getcontenttype>
+              <d:getcontentlength>${e.buf.length}</d:getcontentlength>
+              <d:getlastmodified>${e.mtime}</d:getlastmodified>
+              <oc:fileid>${Math.abs(p.length * 101)}</oc:fileid>
+              <oc:owner-display-name>${e.owner}</oc:owner-display-name>
+              <nc:last-modified-by>${e.owner}</nc:last-modified-by>
+            </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+          }).join('');
+          res.writeHead(207, { 'Content-Type': 'application/xml; charset=utf-8' });
+          return res.end(`<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">${xmlRows}</d:multistatus>`);
+        }
+        if (req.method === 'GET') {
+          const entry = ncEntries.get(rel);
+          if (!entry || entry.isDir) { res.writeHead(404); return res.end(); }
+          res.writeHead(200, { 'Content-Type': entry.mime, 'Content-Length': entry.buf.length });
+          return res.end(entry.buf);
+        }
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise(r => ncServer.listen(0, '127.0.0.1', r));
+    const ncOrigin = `http://127.0.0.1:${ncServer.address().port}`;
+
+    const dbPath = path.join(dir, 'nc-mcp.db');
+    fs.mkdirSync(path.join(dir, 'uploads'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'backups'), { recursive: true });
+    const cfg = loadConfig({
+      NODE_ENV: 'test',
+      DB_PATH: dbPath,
+      DB_TYPE: 'mysql',
+      DB_HOST: '127.0.0.1',
+      DB_PORT: '3306',
+      DB_NAME: 'nc_mcp_test',
+      DB_USER: 'root',
+      DB_PASSWORD: 'test-password',
+      SETUP_LOCKED: '1',
+      SHARED_DIR: dir,
+      UPLOADS_DIR: path.join(dir, 'uploads'),
+      BACKUPS_DIR: path.join(dir, 'backups'),
+      APP_URL: 'https://bebest.am',
+      DATA_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      AUTH_TOKEN_SECRET: crypto.randomBytes(32).toString('hex'),
+      BACKUP_ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
+      NEXTCLOUD_DEFAULT_URL: ncOrigin,
+      NEXTCLOUD_ALLOWED_HOSTS: new URL(ncOrigin).host,
+      SMARTTECH_TEST_ALLOW_LOCAL_INTEGRATIONS: '1',
+    });
+    cfg.integrations.allowLocalInTest = true;
+    db = openDatabase(dbPath);
+    initSqliteBackupSchema(db.raw);
+    const pwHash = await hashPassword('Pass!2026');
+    db.run("INSERT INTO users (id, name, email, password_hash, access, active, account_status, must_change_password, mfa_enabled) VALUES (1, 'Director', 'dir@bebest.am', ?, 'admin', 1, 'active', 0, 1)", pwHash);
+    db.run("INSERT INTO projects (id, name, client, status, owner_id, cloud_folder) VALUES (1, 'Бедек Давиташен', 'Bedek', 'active', 1, '/Project/Projects/Bedek')");
+    db.run("INSERT INTO mcp_settings (id, enabled, allowed_roles_json, allowed_scopes_json, personal_tokens_enabled, rate_limit_per_min) VALUES (1, 1, '[\"admin\",\"manager\"]', '[\"pm.read\",\"pm.write\",\"chat.read\"]', 1, 240) ON CONFLICT(id) DO UPDATE SET enabled=1, allowed_roles_json='[\"admin\",\"manager\"]', allowed_scopes_json='[\"pm.read\",\"pm.write\",\"chat.read\"]'");
+    upsertIntegration(db, cfg, {
+      userId: 1,
+      provider: 'nextcloud',
+      baseUrl: ncOrigin,
+      authType: 'app_password',
+      accountId: 'pmuser',
+      loginName: 'pmuser',
+      accountEmail: 'dir@bebest.am',
+      accountName: 'PM User',
+      accessSecret: 'nc-app-pw-secret-2026',
+      status: 'connected',
+      filesStatus: 'ok',
+      talkStatus: 'ok',
+    });
+
+    const routes = createRoutes(db, cfg);
+    const handler = createRequestHandler({ db, cfg, routes });
+    appServer = http.createServer((req, res) => handler(req, res));
+    await new Promise(r => appServer.listen(0, '127.0.0.1', r));
+    baseUrl = `http://127.0.0.1:${appServer.address().port}`;
+
+    const tok = 'stpm_mcpa_' + crypto.randomBytes(36).toString('base64url');
+    db.run("INSERT INTO mcp_connections (user_id, client_id, scopes) VALUES (1, 'claude', 'pm.read pm.write chat.read')");
+    const cid = db.get('SELECT max(id) AS id FROM mcp_connections').id;
+    db.run("INSERT INTO mcp_tokens (connection_id, user_id, token_type, token_hash, scopes, expires_at) VALUES (?, 1, 'access', ?, 'pm.read pm.write chat.read', datetime('now','+1 hour'))",
+      cid, crypto.createHash('sha256').update(tok).digest('hex'));
+
+    const call = (name, args = {}) => httpReq(baseUrl, 'POST', '/mcp', {
+      headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+
+    // 1. cloudFolder present in list_projects and get_project
+    const projs = await call('list_projects', { search: 'Бедек' });
+    assert.equal(projs.json.result.structuredContent.items[0].cloudFolder, '/Project/Projects/Bedek');
+    const gotProj = await call('get_project', { projectId: 1 });
+    assert.equal(gotProj.json.result.structuredContent.cloudFolder, '/Project/Projects/Bedek');
+
+    // 2. Circuit breaker recovery check: 503 outage -> open circuit -> recovery elapsed -> immediately succeeds without infinite UPSTREAM_CIRCUIT_OPEN loop
+    ncDown = true;
+    for (let i = 0; i < 4; i++) {
+      const errCall = await call('list_chats');
+      assert.equal(errCall.json.result.isError, true);
+    }
+    const openCall = await call('list_chats');
+    assert.equal(openCall.json.result.isError, true);
+    assert.match(openCall.text, /UPSTREAM_CIRCUIT_OPEN|UPSTREAM_UNAVAILABLE/);
+
+    // Also search_files(includeNextcloud=true) MUST return an explicit error (NOT empty list []) when Nextcloud is down
+    const downSearch = await call('search_files', { query: 'акт', includeNextcloud: true });
+    assert.equal(downSearch.json.result.isError, true, 'search_files with includeNextcloud=true must fail explicitly on outage');
+
+    // Fast-forward DB circuit cooldown past half-open probe window and restore Nextcloud -> succeeds immediately!
+    db.run("UPDATE nextcloud_runtime_state SET circuit_state = 'half_open', circuit_open_until_ms = ?, cooldown_until_ms = 0, adaptive_bg_suspended_until_ms = 0, half_open_probe_in_flight = 0", Date.now() - 5000);
+    ncDown = false;
+    const recoveredChats = await call('list_chats');
+    assert.equal(recoveredChats.json.result.isError, false, recoveredChats.text);
+    assert.equal(recoveredChats.json.result.structuredContent.items[0].token, 'room-bedek');
+
+    // 3. Disconnected Nextcloud with search_files(includeNextcloud=true) gives explicit error
+    db.run("UPDATE user_integrations SET status = 'needs_reauth' WHERE user_id = 1 AND provider = 'nextcloud'");
+    const reauthSearch = await call('search_files', { query: 'акт', includeNextcloud: true });
+    assert.equal(reauthSearch.json.result.isError, true);
+    db.run("UPDATE user_integrations SET status = 'connected' WHERE user_id = 1 AND provider = 'nextcloud'");
+
+    // 4. Unicode search_files finds BOTH folders and files in Russian, Armenian, and Latin even when SEARCH returns empty 207
+    forceSearchEmpty = true;
+    const ruSearch = await call('search_files', { query: 'акт', includeNextcloud: true });
+    assert.equal(ruSearch.json.result.isError, false, ruSearch.text);
+    assert.ok(ruSearch.json.result.structuredContent.items.some(i => i.name === 'Акты 2026' && i.type === 'folder'));
+    assert.ok(ruSearch.json.result.structuredContent.items.some(i => i.name === 'Акт_Бедек_19.xlsx' && i.type === 'file'));
+    assert.ok(!ruSearch.text.includes('secret.txt'));
+
+    const hySearch = await call('search_files', { query: 'ակտ', includeNextcloud: true });
+    assert.ok(hySearch.json.result.structuredContent.items.some(i => i.name === 'Ակտ_Հաշիվ_2026.pdf'));
+    const latSearch = await call('search_files', { query: 'Bedek', includeNextcloud: true });
+    assert.ok(latSearch.json.result.structuredContent.items.some(i => i.path.includes('Договор_Бедек.docx')));
+
+    // 5. list_folder & security confinement (forbids /Private and path traversal)
+    const rootList = await call('list_folder', { path: '/' });
+    assert.equal(rootList.json.result.structuredContent.items.length, 1);
+    assert.equal(rootList.json.result.structuredContent.items[0].path, '/Project/Projects/Bedek');
+
+    const bedekList = await call('list_folder', { path: '/Project/Projects/Bedek' });
+    assert.equal(bedekList.json.result.isError, false, bedekList.text);
+    assert.equal(bedekList.json.result.structuredContent.items[0].modifiedBy, 'Armen Engineer');
+
+    const privDenied = await call('list_folder', { path: '/Private' });
+    assert.equal(privDenied.json.result.isError, true);
+    assert.match(privDenied.text, /CLOUD_PATH_FORBIDDEN/);
+    const travDenied = await call('read_file', { path: '/Project/Projects/Bedek/../../Private/secret.txt' });
+    assert.equal(travDenied.json.result.isError, true);
+
+    // 6. read_file extracts XLSX tables, DOCX paragraphs+tables, PDF text, and returns scans natively
+    const xlsxRead = await call('read_file', { path: '/Project/Projects/Bedek/Акты 2026/Акт_Бедек_19.xlsx' });
+    assert.equal(xlsxRead.json.result.isError, false, xlsxRead.text);
+    assert.equal(xlsxRead.json.result.structuredContent.kind, 'spreadsheet');
+    assert.match(xlsxRead.json.result.structuredContent.text, /3450000/);
+
+    const docxRead = await call('read_file', { path: '/Project/Projects/Bedek/Акты 2026/Договор_Бедек.docx' });
+    assert.equal(docxRead.json.result.structuredContent.kind, 'docx');
+    assert.match(docxRead.json.result.structuredContent.text, /Договор подряда/);
+    assert.equal(docxRead.json.result.structuredContent.tables[0].rows[1][1], '980000');
+
+    const pdfRead = await call('read_file', { path: '/Project/Projects/Bedek/Հաշիվներ/Ակտ_Հաշիվ_2026.pdf' });
+    assert.equal(pdfRead.json.result.structuredContent.kind, 'pdf');
+    assert.equal(pdfRead.json.result.structuredContent.isScan, false);
+    assert.match(pdfRead.json.result.structuredContent.text, /720000 AMD/);
+
+    const scanPdfRead = await call('read_file', { path: '/Project/Projects/Bedek/Акты 2026/Скан_акт.pdf' });
+    assert.equal(scanPdfRead.json.result.structuredContent.isScan, true);
+    assert.equal(scanPdfRead.json.result.structuredContent.returnRawFile, true);
+    assert.ok(scanPdfRead.json.result.content.some(b => b.type === 'resource' && b.resource?.mimeType === 'application/pdf'));
+
+    const scanPngRead = await call('read_file', { path: '/Project/Projects/Bedek/Акты 2026/Скан_фото.png' });
+    assert.equal(scanPngRead.json.result.structuredContent.isScan, true);
+    assert.ok(scanPngRead.json.result.content.some(b => b.type === 'image' && b.mimeType === 'image/png'));
+
+    const privFileDenied = await call('read_file', { path: '/Private/secret.txt' });
+    assert.equal(privFileDenied.json.result.isError, true);
+
+    // 7. list_recent_files recursively includes subfolder updates >= since and excludes older scans
+    const recent = await call('list_recent_files', { path: '/Project/Projects/Bedek', since: '2026-12-28T00:00:00Z' });
+    assert.equal(recent.json.result.isError, false, recent.text);
+    const recentNames = recent.json.result.structuredContent.items.map(x => x.name);
+    assert.ok(recentNames.includes('Акт_Бедек_19.xlsx'));
+    assert.ok(recentNames.includes('Ակտ_Հաշիվ_2026.pdf'));
+    assert.equal(recentNames.includes('Скан_акт.pdf'), false, 'Older December 7 scan must be excluded');
+    assert.equal(recentNames.includes('secret.txt'), false, 'Private folder must never appear');
+  } finally {
+    try { appServer?.closeAllConnections?.(); } catch { /* ignore */ }
+    await new Promise(r => appServer?.close(r));
+    await new Promise(r => ncServer?.close(r));
     try { db?.close(); } catch { /* ignore */ }
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
   }

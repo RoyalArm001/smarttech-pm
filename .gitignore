@@ -22,6 +22,8 @@ logs/
 *.lock
 *.pem
 *.p12
+*.pfx
+*.pvk
 *.jks
 *.keystore
 *.mobileprovision
