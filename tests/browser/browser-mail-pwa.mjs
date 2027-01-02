@@ -407,19 +407,19 @@ try {
   );
   assert.ok(uiVerCheck.footer252.includes('2.5') && !uiVerCheck.footer252.includes('2.5.2'));
 
-  await deskPage.evaluate(() => {
+  await deskPage.evaluate(version => {
     window.SmartTechMaintenance.ingestStatus({
       active: false,
       lifecycleState: 'countdown_active',
-      version: '2.6',
+      version,
       targetVersion: '2.5.2',
       countdownSeconds: 30,
       countdownEndsAt: new Date(Date.now() + 25000).toISOString(),
     });
-  });
+  }, versionPkg);
   const noticeVer = await deskPage.locator('#globalUpdateNotice .global-upd-ver').innerText();
   assert.ok(noticeVer.includes('v2.5') && !noticeVer.includes('2.5.2'), noticeVer);
-  await deskPage.evaluate(() => window.SmartTechMaintenance.ingestStatus({ active: false, lifecycleState: 'idle', version: '2.6' }));
+  await deskPage.evaluate(version => window.SmartTechMaintenance.ingestStatus({ active: false, lifecycleState: 'idle', version }), versionPkg);
 
   await deskPage.evaluate(() => {
     window.SmartTechMaintenance.observe({

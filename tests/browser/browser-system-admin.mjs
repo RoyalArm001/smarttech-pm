@@ -139,7 +139,8 @@ try {
       assert.equal(await page.locator('.sys-stage-item').count(), 8, 'system must show 8 stage steps');
       const bodyText = await page.locator('#view').textContent();
       assert.doesNotMatch(bodyText, /HiddenPass999/);
-      assert.ok(bodyText.includes('v2.7') && !bodyText.includes('v2.7.0'), 'System updates view must display two-part v2.7');
+      const currentTag = 'v' + JSON.parse(fs.readFileSync(path.resolve('version.json'), 'utf8')).version;
+      assert.ok(bodyText.includes(currentTag) && !bodyText.includes(currentTag + '.0'), 'System updates view must display two-part ' + currentTag);
       assert.ok(bodyText.includes('v1.8') && !bodyText.includes('v1.8.6'), 'Failure diagnostic must display two-part v1.8');
     }
     if (hash === 'system/backups') {
