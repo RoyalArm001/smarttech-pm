@@ -238,8 +238,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     };
   }
 
-  const setupName = 'MailBebest-win-Setup.exe';
-  const msiName = 'MailBebest-win.msi';
+  const setupName = 'BebestPM-win.msi';
   const localWinFile = name => (!cfg.isProduction && cfg.appRoot ? path.join(cfg.appRoot, 'dist', 'windows', name) : '');
   const hasLocalSetup = () => {
     const p = localWinFile(setupName);
@@ -254,8 +253,7 @@ export function registerWebmailRoutes(rawRoute, { db, workDb, cfg, notify }) {
     if (!settings.enabled || !listMailAccounts(db, user.id, settings, primary).some(a => a.configured)) {
       throw new HttpError(403, 'Нет доступа к корпоративной почте');
     }
-    const wantMsi = url?.searchParams?.get('format') === 'msi';
-    const targetName = wantMsi ? msiName : setupName;
+    const targetName = setupName;
     const localTarget = localWinFile(targetName);
     const hasLocalTarget = Boolean(localTarget && !cfg.mailWindowsReleased && (() => {
       try { return fs.statSync(localTarget).isFile(); } catch { return false; }

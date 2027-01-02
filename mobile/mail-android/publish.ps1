@@ -6,7 +6,7 @@ $repo = 'RoyalArm001/smarttech-pm'
 $tag = 'mail-android'
 $folder = Join-Path $PSScriptRoot '../../dist/android/release'
 $index = Join-Path $folder 'mail-android.json'
-$asset = Join-Path $folder "MailBebest-V$Version.apk"
+$asset = Join-Path $folder '../BebestPM.apk'
 $release = Get-Content -LiteralPath $index -Raw | ConvertFrom-Json
 if ($release.versionName -cne $Version -or $release.packageName -cne 'com.royalarm.mailbebest' -or
     $release.versionCode -ne [int]$Version.Replace('.','') -or
@@ -24,12 +24,12 @@ if ($LASTEXITCODE -or !($signatures -match '^Signer #1 certificate SHA-256 diges
 $details = & (Join-Path $tools 'aapt.exe') dump badging $asset
 $expected = "package: name='com.royalarm.mailbebest' versionCode='$($release.versionCode)' versionName='$Version' "
 if ($LASTEXITCODE -or !$details[0].StartsWith($expected)) { throw 'APK identity mismatch' }
-Write-Output "Verified Mail Bebest V$Version ($($release.sha256))"
-if (!$PSCmdlet.ShouldProcess("$repo / $tag", "Publish Mail Bebest V$Version for Android")) { return }
+Write-Output "Verified Bebest PM V$Version ($($release.sha256))"
+if (!$PSCmdlet.ShouldProcess("$repo / $tag", "Publish Bebest PM V$Version for Android")) { return }
 Get-Command gh -ErrorAction Stop | Out-Null
 $existing = gh release view $tag --repo $repo --json assets,isPrerelease
 if ($LASTEXITCODE) {
-    gh release create $tag --repo $repo --prerelease --latest=false --title 'Mail Bebest for Android' --notes 'Mail Bebest Android updates'
+    gh release create $tag --repo $repo --prerelease --latest=false --title 'Bebest PM for Android' --notes 'Bebest PM with Mail Bebest'
     if ($LASTEXITCODE) { throw 'Could not create the Android release' }
 } else {
     $meta = $existing | ConvertFrom-Json
@@ -42,7 +42,12 @@ if ($LASTEXITCODE) {
         if (!$old.versionCode -or [int]$old.versionCode -ge [int]$release.versionCode) { throw 'Expected a newer version' }
     }
 }
-gh release upload $tag --repo $repo $asset --clobber
+# Older installed versions derive the GitHub asset name from this stable identifier.
+$upload = Join-Path $PSScriptRoot "../../tmp/MailBebest-V$Version.apk"
+Copy-Item -LiteralPath $asset -Destination $upload -Force
+gh release upload $tag --repo $repo $upload --clobber
 if ($LASTEXITCODE) { throw 'APK upload failed' }
 gh release upload $tag --repo $repo $index --clobber
 if ($LASTEXITCODE) { throw 'Android release index upload failed' }
+gh release edit $tag --repo $repo --title "Bebest PM v$Version for Android" --notes "Install MailBebest-V$Version.apk on Android 8 or later. Includes the full Bebest PM workspace and Mail Bebest. The APK keeps the original Mail package ID and signing certificate for upgrades."
+if ($LASTEXITCODE) { throw 'Android release description update failed' }

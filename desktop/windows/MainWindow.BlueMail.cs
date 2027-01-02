@@ -53,12 +53,12 @@ public partial class MainWindow
     void NavCalendarClick(object sender, RoutedEventArgs e) => SwitchModule("calendar");
     void NavContactsClick(object sender, RoutedEventArgs e) => SwitchModule("contacts");
     void NavTasksClick(object sender, RoutedEventArgs e) => SwitchModule("tasks");
-    void NavPmClick(object sender, RoutedEventArgs e) => SwitchModule("pm");
+    void NavPmClick(object sender, RoutedEventArgs e) => ShowSection(true);
 
     void ApplyLaunchStateBeforeLoad(string rawArg)
     {
         if (rawArg.Contains("--pm", StringComparison.OrdinalIgnoreCase))
-            activeModule = "pm";
+            ShowSection(true);
         else if (rawArg.StartsWith("mailbebest://", StringComparison.OrdinalIgnoreCase))
             activeModule = "mail";
     }
@@ -68,9 +68,10 @@ public partial class MainWindow
         Restore();
         if (string.IsNullOrWhiteSpace(rawArg)) return;
         if (rawArg.Contains("--pm", StringComparison.OrdinalIgnoreCase)) {
-            SwitchModule("pm");
+            ShowSection(true);
             return;
         }
+        if (rawArg.StartsWith("mailbebest://", StringComparison.OrdinalIgnoreCase)) ShowSection(false);
         if (rawArg.StartsWith("mailbebest://compose", StringComparison.OrdinalIgnoreCase)) {
             SwitchModule("mail");
             string toAddr = "";
@@ -98,6 +99,7 @@ public partial class MainWindow
         if (!preferences.HasPasscode) return;
         PasscodeInput.Clear();
         PasscodeError.Text = "";
+        Suite.Visibility = Visibility.Collapsed;
         PasscodeOverlay.Visibility = Visibility.Visible;
         PasscodeInput.Focus();
     }
@@ -108,6 +110,8 @@ public partial class MainWindow
             PasscodeInput.Clear();
             PasscodeError.Text = "";
             PasscodeOverlay.Visibility = Visibility.Collapsed;
+            Suite.Visibility = Visibility.Visible;
+            if (PmPanel.IsVisible && !testing) _ = LoadPm();
         } else {
             PasscodeError.Text = "Սխալ PIN կոդ։ Փորձեք նորից։";
             PasscodeInput.SelectAll();
@@ -258,11 +262,7 @@ public partial class MainWindow
         Feedback("Օրացույցն ու առաջադրանքները թարմացվել են։");
     }
 
-    void OpenWebPmClick(object sender, RoutedEventArgs e)
-    {
-        try { Process.Start(new ProcessStartInfo(api.WebOrigin) { UseShellExecute = true }); }
-        catch { Feedback("Չհաջողվեց բացել bebest.am-ը։", true); }
-    }
+    void OpenWebPmClick(object sender, RoutedEventArgs e) => ShowSection(true);
 
     void TaskEmailAssigneeClick(object sender, RoutedEventArgs e)
     {

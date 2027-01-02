@@ -1,6 +1,6 @@
 {
-  "version": "2.6",
-  "releaseTitle": "v2.6 — Two-part release versioning and reliable mail server discovery (Schema 036)",
+  "version": "2.7",
+  "releaseTitle": "v2.7 — Bebest PM with Mail Bebest for Windows and Android (Schema 036)",
   "versionPolicy": {
     "scheme": "two-part-0-9",
     "effectiveFrom": "2.6",

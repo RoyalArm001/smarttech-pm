@@ -171,6 +171,15 @@ internal sealed class Smoke : HttpMessageHandler
                     throw new Exception("Session/tray defaults");
                 var version = typeof(MailApi).Assembly.GetName().Version!;
                 if (!window.Title.EndsWith($"V{version.Major}.{version.Minor}")) throw new Exception("Displayed version");
+                if (!MainWindow.IsPmUri(new Uri("https://bebest.am/#board")) ||
+                    MainWindow.IsPmUri(new Uri("https://bebest.am.invalid/")) ||
+                    MainWindow.IsPmUri(new Uri("http://bebest.am/"))) throw new Exception("PM origin guard");
+                window.ShowSection(true);
+                if (!window.PmPanel.IsVisible || window.MailPanel.IsVisible) throw new Exception("PM tab");
+                window.ShowSection(false);
+                if (!window.MailPanel.IsVisible || window.PmPanel.IsVisible) throw new Exception("Mail tab");
+                if (Environment.GetEnvironmentVariable("BEBEST_TEST_WEBVIEW") == "1")
+                    await window.TestEmbeddedPm(output);
                 Capture(window, Path.Combine(output, "login.png"));
                 window.ModeManualBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
                 window.ManualEmail.Text = "user@smarttechllc.am";

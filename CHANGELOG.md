@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.7 — 2027-01-02
+
+**Bebest PM with Mail Bebest for Windows and Android (Schema `036`)**
+
+- Open the full Bebest PM workspace and switch to Mail Bebest within the same installation. PM needs an internet connection. The first Mail sign-in may ask you to confirm access.
+- Download [Windows x64 MSI](https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/BebestPM-win.msi) or [Android 8+ APK](https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-android/MailBebest-V2.7.apk). Windows requires administrator approval and Edge WebView2 Runtime. The MSI is unsigned.
+- Existing Mail clients keep their package IDs and update channels. Android uses the original signing certificate. Check for updates and confirm installation when prompted.
+- Server API and database schema are unchanged.
+
 ## 2.6 — 2027-01-01
 
 **Two-Part Release Versioning & Automatic Mail Server Discovery Improvements (Schema `036`)**

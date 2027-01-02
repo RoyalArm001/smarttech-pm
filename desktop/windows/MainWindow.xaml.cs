@@ -101,9 +101,7 @@ public partial class MainWindow : Window
         this.pendingLaunchArg = launchArg ?? "";
         InitializeComponent();
         preferences = testing ? new() : DesktopOptions.Read();
-        if (string.IsNullOrWhiteSpace(pendingLaunchArg) && !testing) {
-            activeModule = preferences.DefaultStartModule == "pm" ? "pm" : "mail";
-        }
+        activeModule = "mail";
         timer.Interval = preferences.SyncInterval;
         ApplyTheme(preferences.DarkTheme);
         UpdateFilterButtons();
@@ -112,26 +110,27 @@ public partial class MainWindow : Window
         ApplySignInModeUi();
         UpdateSyncModeUi();
         var v = Assembly.GetExecutingAssembly().GetName().Version!;
-        Title = Version.Text = $"Mail Bebest V{v.Major}.{v.Minor}";
+        Title = Version.Text = $"Bebest PM V{v.Major}.{v.Minor}";
         LoginVersion.Text = $"bebest.am    ·    V{v.Major}.{v.Minor}";
+        ShowSection(!testing && !pendingLaunchArg.StartsWith("mailbebest://", StringComparison.OrdinalIgnoreCase));
         if (testing) return;
 
         tray = new Forms.NotifyIcon {
             Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!),
-            Text = "Mail Bebest", Visible = true, ContextMenuStrip = new Forms.ContextMenuStrip()
+            Text = "Bebest PM", Visible = true, ContextMenuStrip = new Forms.ContextMenuStrip()
         };
-        tray.ContextMenuStrip.Items.Add("Բացել փոստը", null, (_, _) => { Restore(); SwitchModule("mail"); });
-        tray.ContextMenuStrip.Items.Add("Smart Tech PM", null, (_, _) => { Restore(); SwitchModule("pm"); });
+        tray.ContextMenuStrip.Items.Add("Բացել փոստը", null, (_, _) => { Restore(); ShowSection(false); SwitchModule("mail"); });
+        tray.ContextMenuStrip.Items.Add("Bebest PM", null, (_, _) => { Restore(); ShowSection(true); });
         tray.ContextMenuStrip.Items.Add("Կողպել (PIN)", null, (_, _) => LockWorkspaceIfConfigured());
         tray.ContextMenuStrip.Items.Add("Ելք", null, (_, _) => { if (IsEnabled) { closing = true; Close(); } });
         tray.DoubleClick += (_, _) => Restore();
         tray.BalloonTipClicked += (_, _) => Restore();
         Closing += (_, e) => {
-            if (KeepInTray(closing, preferences.Tray, api.HasAnyAccount)) { e.Cancel = true; Hide(); }
+            if (KeepInTray(closing, preferences.Tray, api.HasAnyAccount || pm?.CoreWebView2 != null)) { e.Cancel = true; Hide(); }
         };
-        Closed += (_, _) => { browserAuthCts?.Cancel(); timer.Stop(); tray.Visible = false; tray.Dispose(); };
+        Closed += (_, _) => { DisposePm(); browserAuthCts?.Cancel(); timer.Stop(); tray.Visible = false; tray.Dispose(); };
         timer.Tick += async (_, _) => {
-            if (!busy && IsEnabled && Workspace.IsVisible && api.HasAnyAccount && preferences.AutoSyncEnabled)
+            if (!busy && IsEnabled && Workspace.Visibility == Visibility.Visible && api.HasAnyAccount && preferences.AutoSyncEnabled)
                 await Run(() => Sync(true));
             if (IsEnabled && DateTime.UtcNow >= checkAgain) await Updates(false);
         };
@@ -140,6 +139,7 @@ public partial class MainWindow : Window
             _ = Updates(false);
             if (!string.IsNullOrWhiteSpace(pendingLaunchArg)) ApplyLaunchStateBeforeLoad(pendingLaunchArg);
             if (preferences.HasPasscode) {
+                Suite.Visibility = Visibility.Collapsed;
                 PasscodeOverlay.Visibility = Visibility.Visible;
                 PasscodeInput.Focus();
             } else {
@@ -147,6 +147,7 @@ public partial class MainWindow : Window
                 await Task.Delay(240);
                 SplashOverlay.Visibility = Visibility.Collapsed;
             }
+            if (!preferences.HasPasscode && PmPanel.IsVisible) _ = LoadPm();
             if (api.HasAnyAccount) {
                 Remember.IsChecked = true;
                 await Run(() => Sync(false));
@@ -383,7 +384,7 @@ public partial class MainWindow : Window
         BrowserWaitPanel.Visibility = Visibility.Visible;
         LoginError.Text = "";
         try {
-            await api.LoginWithBrowserAsync(Remember.IsChecked == true, null, browserAuthCts.Token);
+            await LoginInsidePm(browserAuthCts.Token);
             if (!preferences.SetupCompleted && !testing) {
                 await ShowNotificationsSetup();
             } else {
@@ -1112,29 +1113,35 @@ public partial class MainWindow : Window
 
     async void SignOutClick(object sender, RoutedEventArgs e) => await Run(() => Reset(true));
     async void UpdateClick(object sender, RoutedEventArgs e) => await Updates(true);
+    void UpdateFeedback(string message, bool warning = false)
+    {
+        if (PmPanel.IsVisible) MessageBox.Show(this, message, "Bebest PM", MessageBoxButton.OK,
+            warning ? MessageBoxImage.Warning : MessageBoxImage.Information);
+        else Feedback(message, warning);
+    }
     async Task Updates(bool manual)
     {
-        if (checking || testing) return;
+        if (checking || testing || PasscodeOverlay.IsVisible) return;
         checkAgain = DateTime.UtcNow.AddHours(6);
         checking = true;
         try {
             var manager = new UpdateManager(Feed);
-            if (!manager.IsInstalled) { if (manual) Feedback("Թարմացումները գործում են տեղադրված տարբերակում։"); return; }
+            if (!manager.IsInstalled) { if (manual) UpdateFeedback("Թարմացումները գործում են տեղադրված տարբերակում։"); return; }
             var update = await manager.CheckForUpdatesAsync();
             if (update == null) {
                 offeredVersion = "";
-                UpdateButton.Content = "Ստուգել թարմացումները";
-                if (manual) Feedback("Տեղադրված է վերջին տարբերակը։");
+                SuiteUpdate.Content = UpdateButton.Content = "Ստուգել թարմացումները";
+                if (manual) UpdateFeedback("Տեղադրված է վերջին տարբերակը։");
                 return;
             }
             var v = update.TargetFullRelease.Version;
             var label = $"V{v.Major}.{v.Minor}";
-            UpdateButton.Content = $"Թարմացնել՝ {label}";
+            SuiteUpdate.Content = UpdateButton.Content = $"Թարմացնել՝ {label}";
             if (!manual && offeredVersion != label && preferences.Notify)
-                tray?.ShowBalloonTip(5000, "Mail Bebest", $"Հասանելի է {label} տարբերակը։ Բացեք փոստը՝ թարմացնելու համար։", Forms.ToolTipIcon.Info);
+                tray?.ShowBalloonTip(5000, "Bebest PM", $"Հասանելի է {label} տարբերակը։ Բացեք ծրագիրը՝ թարմացնելու համար։", Forms.ToolTipIcon.Info);
             offeredVersion = label;
             if (!manual || !IsEnabled) return;
-            if (MessageBox.Show(this, $"Ներբեռնե՞լ Mail Bebest {label} տարբերակը և վերագործարկել ծրագիրը։", "Mail Bebest", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            if (MessageBox.Show(this, $"Ներբեռնե՞լ Bebest PM {label} տարբերակը և վերագործարկել ծրագիրը։", "Bebest PM", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
             IsEnabled = false;
             Feedback("Ներբեռնում…");
             await manager.DownloadUpdatesAsync(update);
@@ -1142,11 +1149,11 @@ public partial class MainWindow : Window
             manager.ApplyUpdatesAndRestart(update);
         } catch (UnauthorizedAccessException) {
             closing = false;
-            if (manual) Feedback("Program Files թարմացման համար անհրաժեշտ է ադմինիստրատորի հաստատում։", true);
+            if (manual) UpdateFeedback("Program Files թարմացման համար անհրաժեշտ է ադմինիստրատորի հաստատում։", true);
         } catch {
             closing = false;
             checkAgain = DateTime.UtcNow.AddMinutes(30);
-            if (manual) Feedback("Չհաջողվեց ստուգել կամ ներբեռնել թարմացումը։", true);
+            if (manual) UpdateFeedback("Չհաջողվեց ստուգել կամ ներբեռնել թարմացումը։", true);
         } finally { if (manual) IsEnabled = true; checking = false; }
     }
 }

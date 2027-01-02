@@ -1,8 +1,8 @@
 <Window x:Class="MailBebest.MainWindow"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="Mail Bebest" Width="1380" Height="860" MinWidth="1000" MinHeight="650"
- Icon="Mail.png" WindowStartupLocation="CenterScreen" Background="{DynamicResource AppBg}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14"
+ Title="Bebest PM" Width="1380" Height="860" MinWidth="1000" MinHeight="650"
+ Icon="PM.png" WindowStartupLocation="CenterScreen" Background="{DynamicResource AppBg}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14"
  Foreground="{DynamicResource TextBrush}" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
   <SolidColorBrush x:Key="AppBg" Color="#F3F6FB"/>
@@ -247,6 +247,34 @@
  </Window.Resources>
 
  <Grid Background="{DynamicResource AppBg}">
+  <DockPanel x:Name="Suite">
+   <Border DockPanel.Dock="Top" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,0,1" Padding="14,7">
+    <DockPanel>
+     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+      <Button Name="PmReload" Content="↻" FontSize="19" ToolTip="Թարմացնել Bebest PM-ը" Click="PmReloadClick" Margin="4,0"/>
+      <Button Name="SuiteUpdate" Content="Ստուգել թարմացումները" Click="UpdateClick" Margin="4,0"/>
+     </StackPanel>
+     <StackPanel Orientation="Horizontal">
+      <Button Name="PmTab" Click="PmTabClick" Padding="14,6" Margin="0,0,6,0">
+       <StackPanel Orientation="Horizontal"><Image Source="PM.png" Width="24" Height="24"/><TextBlock VerticalAlignment="Center" Text="Bebest PM" FontWeight="SemiBold" Margin="9,0,0,0"/></StackPanel>
+      </Button>
+      <Button Name="MailTab" Click="MailTabClick" Padding="14,6">
+       <StackPanel Orientation="Horizontal"><Image Source="Mail.png" Width="24" Height="24"/><TextBlock VerticalAlignment="Center" Text="Mail Bebest" FontWeight="SemiBold" Margin="9,0,0,0"/></StackPanel>
+      </Button>
+     </StackPanel>
+    </DockPanel>
+   </Border>
+   <Grid>
+    <Grid x:Name="PmPanel">
+     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+      <Image Source="PM.png" Width="58" Height="58"/>
+      <TextBlock Text="Bebest PM" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,12"/>
+      <TextBlock x:Name="PmStatus" Text="Միացում…" HorizontalAlignment="Center" Margin="12"/>
+      <Button Name="PmRetry" Click="PmReloadClick" Content="Կրկին փորձել" Visibility="Collapsed"/>
+     </StackPanel>
+     <Grid x:Name="PmHost"/>
+    </Grid>
+    <Grid x:Name="MailPanel" Visibility="Collapsed">
   <!-- 1. Sign In -->
   <Grid x:Name="SignIn" Width="458" VerticalAlignment="Center" Margin="16">
    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="780">
@@ -854,6 +882,9 @@
    </Border>
   </Grid>
 
+    </Grid>
+   </Grid>
+  </DockPanel>
   <!-- 4. Passcode Lock Overlay -->
   <Grid x:Name="PasscodeOverlay" Visibility="Collapsed" Background="{DynamicResource AppBg}">
    <Border Width="370" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="16" Padding="26">
@@ -861,7 +892,7 @@
      <Border Width="58" Height="58" CornerRadius="16" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center" Margin="0,0,0,12">
       <Image Source="Mail.png" Width="38" Height="38"/>
      </Border>
-     <TextBlock Text="Mail Bebest-ը կողպված է" FontSize="19" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,6"/>
+     <TextBlock Text="Bebest PM-ը կողպված է" FontSize="19" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,6"/>
      <TextBlock Text="Մուտքագրեք ձեր PIN կոդը՝ շարունակելու համար" FontSize="12.5" Foreground="{DynamicResource muted}" HorizontalAlignment="Center" Margin="0,0,0,14"/>
      <PasswordBox x:Name="PasscodeInput" Height="40" Margin="0,0,0,10" KeyDown="PasscodeKey"/>
      <TextBlock x:Name="PasscodeError" Foreground="#DC443C" FontSize="12" Margin="0,0,0,8"/>
@@ -875,9 +906,9 @@
    <Border Width="310" Height="280" VerticalAlignment="Center" HorizontalAlignment="Center" Background="{DynamicResource CardBg}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="20" Padding="28">
     <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
      <Border Width="90" Height="90" CornerRadius="24" Background="{DynamicResource AccentSoftBrush}" HorizontalAlignment="Center" Margin="0,0,0,18">
-      <Image Source="Mail.png" Width="62" Height="62"/>
+      <Image Source="PM.png" Width="62" Height="62"/>
      </Border>
-     <TextBlock Text="Mail Bebest" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
+     <TextBlock Text="Bebest PM" FontSize="22" FontWeight="Bold" HorizontalAlignment="Center" Margin="0,0,0,4"/>
      <TextBlock Text="Մեկնարկում է…" FontSize="13.5" Foreground="{DynamicResource muted}" HorizontalAlignment="Center"/>
     </StackPanel>
    </Border>

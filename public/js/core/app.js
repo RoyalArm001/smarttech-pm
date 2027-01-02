@@ -296,11 +296,11 @@ function renderTopProfilePopover() {
       </button>
     </div>
     <div class="top-pop-apps-row" aria-label="${esc(AppI18n.translate('Скачать приложение'))}">
-      <button type="button" class="top-pop-app-btn" data-app-dl="windows" title="Mail Bebest — Windows (.exe)" aria-label="Mail Bebest — Windows (.exe)">
+      <button type="button" class="top-pop-app-btn" data-app-dl="windows" title="Bebest PM — Windows (.msi)" aria-label="Bebest PM — Windows (.msi)">
         <svg class="ui-ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 4.6 11 3.5v7.8H3V4.6zm9-1.2L21 2v9.3h-9V3.4zM3 12.7h8v7.8l-8-1.1v-6.7zm9 0h9V22l-9-1.3v-8z"/></svg>
         <span>Windows</span>
       </button>
-      <button type="button" class="top-pop-app-btn" data-app-dl="android" title="Mail Bebest — Android (.apk)" aria-label="Mail Bebest — Android (.apk)">
+      <button type="button" class="top-pop-app-btn" data-app-dl="android" title="Bebest PM — Android (.apk)" aria-label="Bebest PM — Android (.apk)">
         <svg class="ui-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.6"/><path d="M10.5 5.5h3"/><circle cx="12" cy="18" r="1" fill="currentColor" stroke="none"/></svg>
         <span>Android</span>
       </button>
@@ -1235,14 +1235,13 @@ function renderQuickAppsPopover() {
   const pop = $('#quickAppsPopover');
   if (!pop || !S.me) return;
   const cat = quickAppsCatalog || {};
-  const win = cat.windows || { version: '2.3', available: true };
-  const andr = cat.android || { version: '2.2', available: true };
+  const win = cat.windows || { version: '2.7', available: true };
+  const andr = cat.android || { version: '2.7', available: true };
   const pwaVer = cat.pwa?.version || (window.SmartTechVersion?.format?.(S.serverVersion) || '');
-  const preferMsi = Boolean(win.msiAvailable && win.msiDownloadUrl);
   const winSub = [
-    AppI18n.translate(preferMsi ? 'Установщик для Windows x64 (.msi · Program Files)' : 'Установщик для Windows x64 (.exe)'),
+    AppI18n.translate('Установщик для Windows x64 (.msi · Program Files)'),
     win.version ? `v${esc(win.version)}` : '',
-    formatAppBytesMb(preferMsi ? win.msiSizeBytes : win.sizeBytes),
+    formatAppBytesMb(win.sizeBytes),
   ].filter(Boolean).join(' · ');
   const andrSub = [
     AppI18n.translate('Android APK · Установить на телефон'),
@@ -1258,13 +1257,13 @@ function renderQuickAppsPopover() {
   pop.innerHTML = `
     <div class="top-apps-head">
       <div class="top-apps-title">${esc(AppI18n.translate('Скачать приложение'))}</div>
-      <div class="top-apps-sub">${esc(AppI18n.translate('Выберите платформу для установки'))}</div>
+      <div class="top-apps-sub">${esc(AppI18n.translate('Bebest PM и Mail Bebest в одном приложении'))}</div>
     </div>
     <div class="top-apps-list">
       <button type="button" class="top-apps-item" data-app-dl="windows">
         <span class="top-apps-ico is-win">${appPlatformSvg('windows')}</span>
         <span class="top-apps-meta">
-          <span class="top-apps-name">${esc(AppI18n.translate('Mail Bebest — Windows'))}</span>
+          <span class="top-apps-name">${esc(AppI18n.translate('Bebest PM — Windows'))}</span>
           <span class="top-apps-desc">${esc(winSub)}</span>
         </span>
         <span class="top-apps-dl-arrow" aria-hidden="true">↓</span>
@@ -1272,7 +1271,7 @@ function renderQuickAppsPopover() {
       <button type="button" class="top-apps-item" data-app-dl="android">
         <span class="top-apps-ico is-phone">${appPlatformSvg('android')}</span>
         <span class="top-apps-meta">
-          <span class="top-apps-name">${esc(AppI18n.translate('Mail Bebest — Телефон'))}</span>
+          <span class="top-apps-name">${esc(AppI18n.translate('Bebest PM — Android'))}</span>
           <span class="top-apps-desc">${esc(andrSub)}</span>
         </span>
         <span class="top-apps-dl-arrow" aria-hidden="true">↓</span>
@@ -1288,7 +1287,7 @@ function renderQuickAppsPopover() {
     </div>
     <button type="button" class="top-apps-mail-pwa-link" data-app-dl="mail-pwa">
       ${appPlatformSvg('pwa')}
-      <span>${esc(AppI18n.translate('Установить Mail Bebest (PWA)'))}</span>
+      <span>${esc(AppI18n.translate('Открыть Mail Bebest в браузере'))}</span>
     </button>`;
 }
 
@@ -1330,11 +1329,10 @@ async function handleQuickAppDownloadAction(kind) {
       toast(AppI18n.translate('Установщик Windows пока не загружен'), true);
       return;
     }
-    const useMsi = Boolean(win?.msiAvailable && win?.msiDownloadUrl);
-    toast(AppI18n.translate('Скачивание Mail Bebest для Windows…'));
+    toast(AppI18n.translate('Скачивание Bebest PM для Windows…'));
     triggerFileBrowserDownload(
-      useMsi ? win.msiDownloadUrl : (win?.downloadUrl || '/api/apps/windows/download'),
-      useMsi ? (win.msiFilename || 'MailBebest-win.msi') : (win?.filename || 'MailBebest-win-Setup.exe')
+      win?.downloadUrl || '/api/apps/windows/download',
+      win?.filename || 'BebestPM-win.msi'
     );
     return;
   }
@@ -1349,8 +1347,8 @@ async function handleQuickAppDownloadAction(kind) {
       toast(AppI18n.translate('APK-файл пока не загружен'), true);
       return;
     }
-    toast(AppI18n.translate('Скачивание Mail Bebest для Android…'));
-    triggerFileBrowserDownload(andr?.downloadUrl || '/api/apps/android/download', andr?.filename || 'MailBebest.apk');
+    toast(AppI18n.translate('Скачивание Bebest PM для Android…'));
+    triggerFileBrowserDownload(andr?.downloadUrl || '/api/apps/android/download', andr?.filename || 'BebestPM.apk');
   }
 }
 

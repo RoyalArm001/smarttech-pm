@@ -10,7 +10,7 @@ $signer = Join-Path $tools 'apksigner.bat'
 $align = Join-Path $tools 'zipalign.exe'
 $work = Join-Path $root ('tmp/mail-android-' + [Guid]::NewGuid().ToString('N'))
 $out = Join-Path $root 'dist/android'
-$apk = Join-Path $out 'MailBebest.apk'
+$apk = Join-Path $out 'BebestPM.apk'
 $manifest = Join-Path $PSScriptRoot 'AndroidManifest.xml'
 $info = ([xml](Get-Content -Raw -LiteralPath $manifest)).manifest
 $version = $info.GetAttribute('versionName','http://schemas.android.com/apk/res/android')
@@ -25,6 +25,7 @@ function Invoke-MailBuildTool($Executable, [string[]]$Arguments) {
 New-Item -ItemType Directory -Force -Path $out,"$work/res/drawable-nodpi","$work/classes","$work/dex","$work/generated" | Out-Null
 Copy-Item -LiteralPath "$PSScriptRoot/res/xml" -Destination "$work/res" -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'public/assets/icons/mail-icon-512.png') -Destination "$work/res/drawable-nodpi/mail.png"
+Copy-Item -LiteralPath (Join-Path $root 'public/assets/icons/icon-512.png') -Destination "$work/res/drawable-nodpi/pm.png"
 Invoke-MailBuildTool $aapt @('compile','--dir',"$work/res",'-o',"$work/res.zip")
 Invoke-MailBuildTool $aapt @('link','-I',$android,'--manifest',$manifest,'--java',"$work/generated",'-o',"$work/base.apk","$work/res.zip")
 $sources = (Get-ChildItem -Path "$PSScriptRoot/src","$work/generated" -Recurse -Filter '*.java').FullName
@@ -64,7 +65,6 @@ Copy-Item -LiteralPath "$work/signed.apk" -Destination $apk -Force
 $hash = Get-FileHash -LiteralPath $apk -Algorithm SHA256
 $assets = Join-Path $out 'release'
 New-Item -ItemType Directory -Path $assets -Force | Out-Null
-Copy-Item -LiteralPath $apk -Destination (Join-Path $assets "MailBebest-V$version.apk") -Force
 [ordered]@{
     packageName = $info.package
     versionName = $version

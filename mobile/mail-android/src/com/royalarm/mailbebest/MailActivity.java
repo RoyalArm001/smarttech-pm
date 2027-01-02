@@ -23,7 +23,7 @@ import static com.royalarm.mailbebest.MailClient.*;
 public final class MailActivity extends Activity {
     private static final int BLUE = 0xff215be4, INK = 0xff142340, MUTED = 0xff536785,
         BG = 0xfff3f6fc, TINT = 0xffe3edff, WHITE = Color.WHITE;
-    private static final int ADD_FILE = 41, SAVE_FILE = 42;
+    private static final int ADD_FILE = 41, SAVE_FILE = 42, PM_CONSENT = 43;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private SessionStore sessionStore;
@@ -164,7 +164,7 @@ public final class MailActivity extends Activity {
                 break;
             case "list":
                 if (number > 1 || !search.isEmpty() || !folder.equals("INBOX")) load(account, "INBOX", "", 1, false);
-                else moveTaskToBack(true);
+                else PmActivity.showPm(this);
                 break;
             default: finish();
         }
@@ -284,6 +284,7 @@ public final class MailActivity extends Activity {
         root.removeAllViews();
         LinearLayout body = group(null, false);
         root.addView(body, -1, -1);
+        body.addView(PmActivity.tabs(this, false), -1, -2);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true); progress.setVisibility(View.INVISIBLE); body.addView(progress, -1, d(4));
         notice = text(body, "", 14, 0xff9e3026, false);
@@ -431,10 +432,11 @@ public final class MailActivity extends Activity {
         }
 
         if (!mfa) {
-            button(page, "🌐 Մուտք bebest.am-ով (1 սեղմում)", true, () -> {
+            button(page, "Մուտք Bebest PM-ի հաշվով", true, () -> {
                 try {
                     String authUrl = client.startBrowserAuth(true);
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)).addCategory(Intent.CATEGORY_BROWSABLE));
+                    startActivityForResult(new Intent(this, PmActivity.class)
+                        .putExtra("authorize", authUrl), PM_CONSENT);
                 } catch (Exception ex) {
                     error("Չհաջողվեց բացել դիտարկիչը։ Փորձեք գաղտնաբառով։");
                 }
@@ -652,7 +654,7 @@ public final class MailActivity extends Activity {
     private void offerUpdate() {
         MailUpdate release = available;
         if (release == null || !active || screen.equals("compose")) return;
-        new AlertDialog.Builder(this).setTitle("Mail Bebest V" + release.version)
+        new AlertDialog.Builder(this).setTitle("Bebest PM V" + release.version)
             .setMessage("Ներբեռնե՞լ նոր տարբերակը GitHub-ից։ Ներբեռնումից հետո բացեք APK-ն և հաստատեք թարմացումը՝ առանց հին ծրագիրը հեռացնելու։")
             .setNegativeButton("Ավելի ուշ", null)
             .setPositiveButton("Ներբեռնել", (dialog, which) -> {
@@ -892,6 +894,10 @@ public final class MailActivity extends Activity {
         super.onActivityResult(code, result, data);
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        if (code == PM_CONSENT && "mailbebest".equals(uri.getScheme())) {
+            handleBrowserCallback(uri);
+            return;
+        }
         if (!"content".equals(uri.getScheme())) return;
         if (code == ADD_FILE && screen.equals("compose") && !files.contains(uri)) {
             files.add(uri);

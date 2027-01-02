@@ -43,7 +43,7 @@ internal static class Program
 #if DEBUG
         if (args.Length == 2 && args[0] == "--test") return Smoke.Run(app, args[1]);
 #endif
-        EnsurePerUserProtocolAndShortcuts();
+        EnsurePerUserProtocol();
 
         string cmdArg = string.Join(" ", args ?? []).Trim();
         using var instance = new Mutex(true, @"Local\SmartTech.MailBebest", out bool first);
@@ -97,7 +97,7 @@ internal static class Program
         }, ct);
     }
 
-    static void EnsurePerUserProtocolAndShortcuts()
+    static void EnsurePerUserProtocol()
     {
         string? exe = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) return;
@@ -111,24 +111,5 @@ internal static class Program
             cmdKey.SetValue("", $"\"{exe}\" \"%1\"");
         } catch { /* ignore registry restriction */ }
 
-        try {
-            string programsDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.Programs), "Smart Tech");
-            Directory.CreateDirectory(programsDir);
-            string pmShortcut = Path.Combine(programsDir, "Smart Tech PM.lnk");
-            if (!File.Exists(pmShortcut)) {
-                var shellType = Type.GetTypeFromProgID("WScript.Shell");
-                if (shellType != null) {
-                    dynamic shell = Activator.CreateInstance(shellType)!;
-                    dynamic lnk = shell.CreateShortcut(pmShortcut);
-                    lnk.TargetPath = exe;
-                    lnk.Arguments = "--pm";
-                    lnk.Description = "Smart Tech PM (Bebest)";
-                    lnk.IconLocation = exe + ",0";
-                    lnk.WorkingDirectory = Path.GetDirectoryName(exe) ?? "";
-                    lnk.Save();
-                }
-            }
-        } catch { /* non-fatal on restricted environments */ }
     }
 }

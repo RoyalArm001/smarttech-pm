@@ -167,11 +167,10 @@ internal sealed class MailApi : IDisposable
         try {
 #if DEBUG
             if (BrowserLaunchOverride != null) BrowserLaunchOverride(authUrl);
-            else Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
-#else
-            Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
+            else
 #endif
-            onBrowserOpened?.Invoke(authUrl);
+            if (onBrowserOpened != null) onBrowserOpened(authUrl);
+            else Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromMinutes(3));

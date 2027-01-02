@@ -1,4 +1,4 @@
-name: Mail Bebest for Windows
+name: Bebest PM for Windows
 on:
   push:
     tags: ['mail-win-v*']
@@ -65,7 +65,7 @@ jobs:
           if ((Get-FileHash $file).Hash -ne $asset.SHA256) { throw 'Update hash mismatch' }
           gh release view mail-windows --json tagName
           if ($LASTEXITCODE) {
-            gh release create mail-windows --target $env:GITHUB_SHA --prerelease --latest=false --title 'Mail Bebest for Windows' --notes 'Mail Bebest for Windows x64. Download MailBebest-win-Setup.exe.'
+            gh release create mail-windows --target $env:GITHUB_SHA --prerelease --latest=false --title 'Bebest PM for Windows' --notes 'Bebest PM with Mail Bebest. Download BebestPM-win.msi.'
             if ($LASTEXITCODE) { throw 'Release creation failed' }
           } else {
             $meta = gh release view mail-windows --json assets | ConvertFrom-Json
@@ -77,7 +77,10 @@ jobs:
               if ([version]$asset.Version -le [version]$old.Version) { throw 'Expected a newer version' }
             }
           }
-          gh release upload mail-windows $file windows/MailBebest-win-Setup.exe windows/MailBebest-win.msi --clobber
+          gh release upload mail-windows $file windows/BebestPM-win.msi --clobber
           if ($LASTEXITCODE) { throw 'Binary upload failed' }
           gh release upload mail-windows windows/releases.win.json --clobber
           if ($LASTEXITCODE) { throw 'Update index upload failed' }
+          $display = ([version]$asset.Version).ToString(2)
+          gh release edit mail-windows --title "Bebest PM v$display for Windows" --notes "Install BebestPM-win.msi for Windows x64. Includes Mail Bebest. Requires administrator approval and Edge WebView2 Runtime. The MSI is unsigned. Existing installations can check for updates inside the app."
+          if ($LASTEXITCODE) { throw 'Release description update failed' }

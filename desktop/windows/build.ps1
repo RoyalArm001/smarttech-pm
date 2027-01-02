@@ -13,14 +13,12 @@ $output = Join-Path $root 'dist/windows'
 $staging = Join-Path $root ("tmp/win-out-" + [Guid]::NewGuid().ToString("N"))
 dotnet publish $project -c Release --self-contained true -r win-x64 -o $publish -p:DebugType=None -p:DebugSymbols=false
 if ($LASTEXITCODE) { throw 'Mail Bebest build failed' }
-& $pack pack --runtime win-x64 --channel win --packId MailBebest --packTitle 'Mail Bebest' --packAuthors 'Smart Tech LLC' --packVersion $version --packDir $publish --outputDir $staging --mainExe MailBebest.exe --icon (Join-Path $PSScriptRoot 'MailBebest.ico') --msi --instLocation PerMachine --delta None
+& $pack pack --runtime win-x64 --channel win --packId MailBebest --packTitle 'Bebest PM' --packAuthors 'Smart Tech LLC' --packVersion $version --packDir $publish --outputDir $staging --mainExe MailBebest.exe --icon (Join-Path $PSScriptRoot 'BebestPM.ico') --msi --instLocation PerMachine --delta None
 if ($LASTEXITCODE) { throw 'Windows packaging failed' }
 New-Item -ItemType Directory -Force -Path $output | Out-Null
-foreach ($asset in @("MailBebest-$version-full.nupkg", "MailBebest-win-Setup.exe", "MailBebest-win.msi", "releases.win.json")) {
+foreach ($asset in @("MailBebest-$version-full.nupkg", "releases.win.json")) {
     Copy-Item -LiteralPath (Join-Path $staging $asset) -Destination $output -Force
 }
-foreach ($bin in @('MailBebest-win-Setup.exe', 'MailBebest-win.msi')) {
-    $p = Join-Path $output $bin
-    if (!(Test-Path -LiteralPath $p)) { throw "$bin missing" }
-    Get-FileHash -LiteralPath $p -Algorithm SHA256
-}
+$installer = Join-Path $output 'BebestPM-win.msi'
+Copy-Item -LiteralPath (Join-Path $staging 'MailBebest-win.msi') -Destination $installer -Force
+Get-FileHash -LiteralPath $installer -Algorithm SHA256

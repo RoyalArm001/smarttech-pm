@@ -1028,8 +1028,8 @@ test('Remote update check runs inline without deploymentRoot, expires stale queu
         },
       }),
       appReleaseResolver: async kind => (kind === 'windows'
-        ? { kind, redirectUrl: 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/MailBebest-win-Setup.exe', filename: 'MailBebest-win-Setup.exe', version: '2.2', sizeBytes: 123456, source: 'github' }
-        : { kind, redirectUrl: 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-android/MailBebest-V2.2.apk', filename: 'MailBebest-V2.2.apk', version: '2.2', sizeBytes: 65432, source: 'github' }),
+        ? { kind, redirectUrl: 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/BebestPM-win.msi', filename: 'BebestPM-win.msi', version: '2.7', sizeBytes: 123456, source: 'github' }
+        : { kind, redirectUrl: 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-android/MailBebest-V2.7.apk', filename: 'MailBebest-V2.7.apk', version: '2.7', sizeBytes: 65432, source: 'github' }),
     });
 
     // Inline check succeeds without 503 even when deploymentRoot is unset
@@ -1075,6 +1075,9 @@ test('Remote update check runs inline without deploymentRoot, expires stale queu
     // Platform app downloads enforce auth and return catalog + download stream / redirect
     await assert.rejects(() => callRoute(routes, 'GET', '/api/apps/downloads', {}), err => err.status === 401);
     const { result: catalog } = await callRoute(routes, 'GET', '/api/apps/downloads', { user: users.emp });
+    assert.deepEqual(catalog.modules, ['Bebest PM', 'Mail Bebest']);
+    assert.equal(catalog.windows.filename, 'BebestPM-win.msi');
+    assert.equal(catalog.android.filename, 'BebestPM.apk');
     assert.equal(catalog.windows.available, true);
     assert.equal(catalog.windows.downloadUrl, '/api/apps/windows/download');
     assert.equal(catalog.windows.installLocation, 'Program Files');

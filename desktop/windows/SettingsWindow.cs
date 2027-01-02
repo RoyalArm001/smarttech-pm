@@ -219,18 +219,10 @@ internal sealed class SettingsWindow : Window
         stack.Children.Add(dark);
         stack.Children.Add(tray);
         stack.Children.Add(startup);
-        stack.Children.Add(new TextBlock { Text = "Մեկնարկային բաժին", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 6) });
-        var startCombo = new ComboBox { Width = 280, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 14) };
-        startCombo.Items.Add(new ComboBoxItem { Tag = "mail", Content = "Mail Bebest (Փոստարկղ)" });
-        startCombo.Items.Add(new ComboBoxItem { Tag = "pm", Content = "Smart Tech PM (Աշխատանքային տարածք)" });
-        startCombo.SelectedItem = startCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == prefs.DefaultStartModule) ?? startCombo.Items[0];
-        stack.Children.Add(startCombo);
-
         var save = new Button { Content = "Պահպանել փոփոխությունները", Style = (Style)Resources["Blue"], HorizontalAlignment = HorizontalAlignment.Left };
         save.Click += (_, _) => {
             prefs.DarkTheme = dark.IsChecked == true;
             prefs.Tray = tray.IsChecked == true;
-            prefs.DefaultStartModule = (startCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "mail";
             try { DesktopOptions.SetLaunchWithWindows(startup.IsChecked == true); } catch { }
             SaveAndNotify();
             MessageBox.Show(this, "Կարգավորումները պահպանվեցին։", "Mail Bebest");

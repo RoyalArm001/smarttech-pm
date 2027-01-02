@@ -17,7 +17,6 @@ internal sealed class DesktopOptions
     public string SyncMode { get; set; } = "push";
     public string SyncPeriod { get; set; } = "2w";
     public bool SyncContactsFromDb { get; set; } = true;
-    public string DefaultStartModule { get; set; } = "mail";
     public string LockPasscodeSalt { get; set; } = "";
     public string LockPasscodeHash { get; set; } = "";
     public bool SetupCompleted { get; set; } = false;

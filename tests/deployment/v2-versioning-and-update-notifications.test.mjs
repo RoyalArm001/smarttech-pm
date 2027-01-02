@@ -218,11 +218,11 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
   const synth27 = cloneWithVersions('2.7', '2.7');
   assert.equal(inspect(synth27.bytes, { version: '2.7', digest: synth27.digest }).meta.version, '2.7');
 
-  // Verify CI publish CHANGELOG extraction regex finds the two-part ## 2.6 section cleanly
+  // Verify CI publish CHANGELOG extraction regex finds the current two-part release section cleanly
   const changelog = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8');
   const ciRe = new RegExp('(?:^|\\n)## v?' + currentVer.replace(/\./g, '\\.') + '(?=$|[\\s—-])([\\s\\S]*?)(?=\\n## |$)');
   const ciMatch = changelog.match(ciRe);
-  assert.ok(ciMatch && ciMatch[0].includes('Two-Part Release Versioning'), 'CI CHANGELOG extractor must match ## ' + currentVer);
+  assert.ok(ciMatch && ciMatch[0].includes('Bebest PM with Mail Bebest') && !ciMatch[0].includes('## 2.6 '), 'CI CHANGELOG extractor must match ## ' + currentVer);
 
   // Verify immutable v2.5.2 updater behavior and working bridge transition (v2.5.2 -> v2.5.3 [display 2.5] -> v2.6)
   let hasV252Tag = false;
@@ -253,9 +253,9 @@ test('1. Two-part release versioning policy (2.6 -> 3.0), 2.5.2 -> 2.5 display, 
       assert.equal(formatDisplayVersion(bridgeRel.version), '2.5');
       assert.ok(oldCompare(bridgeRel.version, '2.5.2') > 0);
       assert.equal(oldInspect(bridge253.bytes, bridgeRel).meta.version, '2.5.3');
-      // Upgraded bridge then accepts 2-part v2.6 + technical 2.6.0
+      // Upgraded bridge accepts the current two-part release and its technical version
       assert.equal(compareVersions('2.5.3', '2.6'), -1);
-      assert.equal(inspect(packed, await mockSource('2.6', packed.length).latest()).meta.version, '2.6');
+      assert.equal(inspect(packed, await mockSource(currentVer, packed.length).latest()).meta.version, currentVer);
     } finally {
       fs.rmSync(v252Dir, { recursive: true, force: true });
     }

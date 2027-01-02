@@ -243,7 +243,7 @@ try {
   app.cfg.mailWindowsReleased = true;
   const released = await fetch(installer, { headers: auth, redirect: 'manual' });
   assert.equal(released.status, 302);
-  assert.equal(released.headers.get('location'), 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/MailBebest-win-Setup.exe');
+  assert.equal(released.headers.get('location'), 'https://github.com/RoyalArm001/smarttech-pm/releases/download/mail-windows/BebestPM-win.msi');
   app.cfg.mailWindowsReleased = releasedBefore;
   assert.equal((await fetch(origin + '/api/v1/logout', { method: 'POST', headers: auth })).status, 200);
 
@@ -345,7 +345,7 @@ try {
   await deskPage.locator('.wm-workspace').waitFor({ state: 'visible', timeout: 8000 });
   await deskPage.locator('.wm-msg-item').first().waitFor({ state: 'visible', timeout: 8000 });
 
-  const setup = path.join(app.cfg.appRoot, 'dist', 'windows', 'MailBebest-win-Setup.exe');
+  const setup = path.join(app.cfg.appRoot, 'dist', 'windows', 'BebestPM-win.msi');
   if (process.env.WINDOWS_INSTALLER_TEST === '1') {
     assert.equal(await deskPage.locator('#pwaInstallBanner').isVisible(), false);
     assert.equal(await deskPage.locator('#quickInstallPwaBtn').isVisible(), false);
@@ -357,7 +357,14 @@ try {
     const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
     assert.equal(digest(await download.path()), digest(setup));
     await download.delete();
-    console.log('Windows installer download verified (SHA-256)');
+    const apk = path.join(app.cfg.appRoot, 'dist', 'android', 'BebestPM.apk');
+    for (const [kind, target] of [['windows', setup], ['android', apk]]) {
+      const response = await deskPage.request.get(origin + '/api/v1/apps/' + kind + '/download');
+      assert.equal(response.status(), 200);
+      assert.equal(createHash('sha256').update(await response.body()).digest('hex'), digest(target));
+      await response.dispose();
+    }
+    console.log('Bebest PM Windows and Android downloads verified (SHA-256)');
   } else if (!fs.existsSync(setup) && !app.cfg.mailWindowsReleased) {
     assert.equal(await deskPage.locator('.wm-windows').count(), 0);
   }

@@ -139,7 +139,7 @@ try {
       assert.equal(await page.locator('.sys-stage-item').count(), 8, 'system must show 8 stage steps');
       const bodyText = await page.locator('#view').textContent();
       assert.doesNotMatch(bodyText, /HiddenPass999/);
-      assert.ok(bodyText.includes('v2.6') && !bodyText.includes('v2.6.0'), 'System updates view must display two-part v2.6');
+      assert.ok(bodyText.includes('v2.7') && !bodyText.includes('v2.7.0'), 'System updates view must display two-part v2.7');
       assert.ok(bodyText.includes('v1.8') && !bodyText.includes('v1.8.6'), 'Failure diagnostic must display two-part v1.8');
     }
     if (hash === 'system/backups') {
@@ -366,6 +366,8 @@ try {
       const pop = document.querySelector('#quickAppsPopover');
       const r = pop.getBoundingClientRect();
       return {
+        product: pop.querySelector('.top-apps-sub')?.textContent,
+        installers: Array.from(pop.querySelectorAll('[data-app-dl="windows"] .top-apps-name, [data-app-dl="android"] .top-apps-name'), el => el.textContent),
         winSvg: Boolean(pop.querySelector('[data-app-dl="windows"] svg.top-apps-svg')),
         phoneSvg: Boolean(pop.querySelector('[data-app-dl="android"] svg.top-apps-svg')),
         pwaSvg: Boolean(pop.querySelector('[data-app-dl="pwa"] svg.top-apps-svg')),
@@ -376,6 +378,8 @@ try {
       };
     });
     assert.deepEqual(appItems, {
+      product: 'Bebest PM և Mail Bebest՝ մեկ հավելվածում',
+      installers: ['Bebest PM — Windows', 'Bebest PM — Android'],
       winSvg: true,
       phoneSvg: true,
       pwaSvg: true,

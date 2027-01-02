@@ -1247,9 +1247,9 @@
             </nav>
             ${offerWindows ? `
               <div class="wm-sidebar-foot wm-windows">
-                <a href="/api/v1/webmail/windows/download" download="MailBebest-win-Setup.exe" referrerpolicy="no-referrer">
+                <a href="/api/v1/webmail/windows/download" download="BebestPM-win.msi" referrerpolicy="no-referrer">
                   <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M1 1h8.25v8.25H1zM10.75 1H19v8.25h-8.25zM1 10.75h8.25V19H1zM10.75 10.75H19V19h-8.25z"/></svg>
-                  <span><strong data-no-translate>Mail Bebest</strong>${esc(tr('Скачать для Windows'))}</span>
+                  <span><strong data-no-translate>Bebest PM + Mail</strong>${esc(tr('Скачать для Windows'))}</span>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
                 </a>
               </div>` : ''}
