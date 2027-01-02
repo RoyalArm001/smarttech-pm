@@ -15,12 +15,13 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v5
       - name: Install GTK3 and WebKit2GTK build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev dpkg-dev
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev dpkg-dev
       - name: Validate and build Linux package
         run: |
           bash -n desktop/linux/build.sh

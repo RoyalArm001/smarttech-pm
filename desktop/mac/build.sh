@@ -45,7 +45,7 @@ SWIFT_FLAGS=(-O "$ROOT_DIR/Sources/main.swift" -sdk "$(xcrun --sdk macosx --show
 swiftc -target arm64-apple-macos13.0 "${SWIFT_FLAGS[@]}" -o "$BIN_ARM"
 swiftc -target x86_64-apple-macos13.0 "${SWIFT_FLAGS[@]}" -o "$BIN_X64"
 lipo -create "$BIN_ARM" "$BIN_X64" -output "$MACOS_DIR/BebestPM"
-lipo -verify_arch arm64 x86_64 "$MACOS_DIR/BebestPM"
+lipo "$MACOS_DIR/BebestPM" -verify_arch arm64 x86_64
 chmod +x "$MACOS_DIR/BebestPM"
 
 if [ -n "${APPLE_SIGN_IDENTITY:-}" ]; then

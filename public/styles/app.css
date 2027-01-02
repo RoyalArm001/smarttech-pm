@@ -983,7 +983,7 @@ label.chk input{width:auto;margin:0}
   box-shadow:0 24px 64px rgba(0,0,0,.55),0 0 36px rgba(37,99,235,.16);
 }
 .login-card .login-remember{display:flex;align-items:center;gap:9px;cursor:pointer;font-size:13px;line-height:1.45;margin:12px 0}
-.login-card .login-remember input{width:17px;height:17px;min-height:0;margin:0;flex:none;accent-color:var(--primary)}
+.login-card .login-remember input{width:17px;height:17px;min-height:0;font-size:16px;margin:0;flex:none;accent-color:var(--primary)}
 .brand-login{padding-bottom:20px;margin-bottom:18px;border-bottom:1px solid var(--line)}
 .logo-wrap{position:relative;width:44px;height:44px;flex-shrink:0}
 .logo-wrap::after{

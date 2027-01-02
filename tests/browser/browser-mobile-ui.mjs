@@ -90,7 +90,7 @@ try {
     const page = await context.newPage();
     page.on('pageerror', e => errors.push('iphone: ' + e.message));
     await page.goto(origin);
-    const fonts = await page.$$eval('#loginForm input', els => els.filter(e => e.offsetParent).map(e => parseFloat(getComputedStyle(e).fontSize)));
+    const fonts = await page.$$eval('#loginForm input:not([type=checkbox]):not([type=radio])', els => els.filter(e => e.offsetParent).map(e => parseFloat(getComputedStyle(e).fontSize)));
     assert.ok(fonts.length >= 2 && fonts.every(s => s >= 16), 'iOS: login fields >= 16px so Safari does not zoom: ' + fonts);
     assert.equal(await page.locator('#loginForm input[name=email]').getAttribute('autocapitalize'), 'off');
     await login(page, 'employee');
